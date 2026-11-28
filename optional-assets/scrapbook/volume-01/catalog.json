@@ -1,0 +1,307 @@
+{
+  "version": 1,
+  "families": [
+    {
+      "id": "autumn-courtyard",
+      "name": "秋日猫院",
+      "tags": [
+        "botanical",
+        "cute",
+        "vintage"
+      ],
+      "style": "Warm low-saturation oatmeal, muted amber and dusty sage; tactile vintage rag paper, dried daisies, tiny original line cat and subtle paw motifs. Cozy autumn courtyard.",
+      "assets": [
+        "autumn-courtyard--paper.png",
+        "autumn-courtyard--frame.png",
+        "autumn-courtyard--ornament.png",
+        "autumn-courtyard--tape.png"
+      ]
+    },
+    {
+      "id": "ink-garden",
+      "name": "水墨小园",
+      "tags": [
+        "chinese",
+        "ink",
+        "nature"
+      ],
+      "style": "Chinese literati ink wash; warm xuan paper, soft ink gray, pale moss, a single restrained cinnabar accent; bamboo, plum branches and simple scholar rock. Airy contemporary Chinese aesthetics.",
+      "assets": [
+        "ink-garden--paper.png",
+        "ink-garden--frame.png",
+        "ink-garden--ornament.png",
+        "ink-garden--tape.png"
+      ]
+    },
+    {
+      "id": "blue-porcelain",
+      "name": "青花来信",
+      "tags": [
+        "chinese",
+        "porcelain",
+        "botanical"
+      ],
+      "style": "Chinese blue-and-white porcelain inspired original floral scrolls; pale ivory and desaturated cobalt, porcelain glaze detail, lotus and ginkgo motifs. Elegant calm fine lines.",
+      "assets": [
+        "blue-porcelain--paper.png",
+        "blue-porcelain--frame.png",
+        "blue-porcelain--ornament.png",
+        "blue-porcelain--tape.png"
+      ]
+    },
+    {
+      "id": "vermilion-paper",
+      "name": "朱砂剪纸",
+      "tags": [
+        "chinese",
+        "papercut",
+        "festival"
+      ],
+      "style": "Original Chinese folded paper-cut craft, restrained vermilion and warm ivory, tiny peony and auspicious cloud geometry, layered matte cut paper with delicate edge detail. No written symbols.",
+      "assets": [
+        "vermilion-paper--paper.png",
+        "vermilion-paper--frame.png",
+        "vermilion-paper--ornament.png",
+        "vermilion-paper--tape.png"
+      ]
+    },
+    {
+      "id": "jade-silk",
+      "name": "玉色绢笺",
+      "tags": [
+        "chinese",
+        "jade",
+        "elegant"
+      ],
+      "style": "Chinese pale celadon jade and silk, cream, soft antique brass, restrained orchid silhouettes and flowing knotted silk cords, fine weave and small jade pendant.",
+      "assets": [
+        "jade-silk--paper.png",
+        "jade-silk--frame.png",
+        "jade-silk--ornament.png",
+        "jade-silk--tape.png"
+      ]
+    },
+    {
+      "id": "wabi-studio",
+      "name": "侘寂纸室",
+      "tags": [
+        "japanese",
+        "minimal",
+        "paper"
+      ],
+      "style": "Japanese wabi-sabi stationery: handmade kozo paper, charcoal ink, weathered indigo, sand and oat; irregular quiet geometry, a single reed or simple gingko leaf, indigo washi.",
+      "assets": [
+        "wabi-studio--paper.png",
+        "wabi-studio--frame.png",
+        "wabi-studio--ornament.png",
+        "wabi-studio--tape.png"
+      ]
+    },
+    {
+      "id": "botanical-herbarium",
+      "name": "森林标本",
+      "tags": [
+        "western",
+        "botanical",
+        "vintage"
+      ],
+      "style": "European vintage botanical herbarium; soft moss, antique cream, faded olive and umber; pressed fern, tiny wildflowers, deckle rag paper and delicate archival line illustration.",
+      "assets": [
+        "botanical-herbarium--paper.png",
+        "botanical-herbarium--frame.png",
+        "botanical-herbarium--ornament.png",
+        "botanical-herbarium--tape.png"
+      ]
+    },
+    {
+      "id": "rose-letter",
+      "name": "玫瑰信笺",
+      "tags": [
+        "western",
+        "romantic",
+        "floral"
+      ],
+      "style": "Romantic French stationery, muted dusty rose and warm ivory, antique brass, silk ribbon, delicate rose sprig, restrained old paper textures. Refined grown-up soft elegance.",
+      "assets": [
+        "rose-letter--paper.png",
+        "rose-letter--frame.png",
+        "rose-letter--ornament.png",
+        "rose-letter--tape.png"
+      ]
+    },
+    {
+      "id": "antique-archive",
+      "name": "旧物档案",
+      "tags": [
+        "western",
+        "vintage",
+        "archive"
+      ],
+      "style": "Antique European study journal, sepia, parchment, walnut and aged brass; original blank labels, thin ruled paper, small wax seals, nib pen motifs; no real document reproduction.",
+      "assets": [
+        "antique-archive--paper.png",
+        "antique-archive--frame.png",
+        "antique-archive--ornament.png",
+        "antique-archive--tape.png"
+      ]
+    },
+    {
+      "id": "winter-moon",
+      "name": "月白冬笺",
+      "tags": [
+        "winter",
+        "celestial",
+        "elegant"
+      ],
+      "style": "Frosted silver-blue and pearl winter fantasy; satin bows, icy pressed white flowers, subtle crystal crescent and snowflake geometry. Very delicate translucent watercolor-like details.",
+      "assets": [
+        "winter-moon--paper.png",
+        "winter-moon--frame.png",
+        "winter-moon--ornament.png",
+        "winter-moon--tape.png"
+      ]
+    },
+    {
+      "id": "starlit-observatory",
+      "name": "星野观测",
+      "tags": [
+        "celestial",
+        "western",
+        "dark"
+      ],
+      "style": "Antique celestial observatory, muted midnight navy, parchment, aged gold, original star maps and moon phase ornaments, tiny fine engraved constellations without text.",
+      "assets": [
+        "starlit-observatory--paper.png",
+        "starlit-observatory--frame.png",
+        "starlit-observatory--ornament.png",
+        "starlit-observatory--tape.png"
+      ]
+    },
+    {
+      "id": "gothic-rose",
+      "name": "夜蔷薇",
+      "tags": [
+        "gothic",
+        "cool",
+        "dark"
+      ],
+      "style": "Elegant gothic black ink and tarnished silver, pale gray parchment; original thorny rose vines, pointed architectural arches, tiny bats and chain details; intricate but restrained, no logo or copied tattoo design.",
+      "assets": [
+        "gothic-rose--paper.png",
+        "gothic-rose--frame.png",
+        "gothic-rose--ornament.png",
+        "gothic-rose--tape.png"
+      ]
+    },
+    {
+      "id": "cherry-picnic",
+      "name": "樱桃野餐",
+      "tags": [
+        "cute",
+        "food",
+        "gingham"
+      ],
+      "style": "Cute cozy cherry picnic stationery, desaturated cherry red, warm cream, tiny gingham, rounded handmade paper, small original cherries and ribbon bows. Gentle and playful.",
+      "assets": [
+        "cherry-picnic--paper.png",
+        "cherry-picnic--frame.png",
+        "cherry-picnic--ornament.png",
+        "cherry-picnic--tape.png"
+      ]
+    },
+    {
+      "id": "cloud-candy",
+      "name": "云朵奶糖",
+      "tags": [
+        "cute",
+        "pastel",
+        "kawaii"
+      ],
+      "style": "Soft kawaii but original non-branded designs: tiny smiling cloud, rounded star, pastel butter yellow, pale lavender, dusty mint and cream; crayon and soft cut-paper textures.",
+      "assets": [
+        "cloud-candy--paper.png",
+        "cloud-candy--frame.png",
+        "cloud-candy--ornament.png",
+        "cloud-candy--tape.png"
+      ]
+    },
+    {
+      "id": "sweet-punk",
+      "name": "甜酷黑粉",
+      "tags": [
+        "cute",
+        "cool",
+        "punk"
+      ],
+      "style": "Original sweet punk journal stationery: dusty pink, off-black, dull silver, little safety pins and chunky ribbon, stitched heart, fine checker detail. Cute and cool balanced.",
+      "assets": [
+        "sweet-punk--paper.png",
+        "sweet-punk--frame.png",
+        "sweet-punk--ornament.png",
+        "sweet-punk--tape.png"
+      ]
+    },
+    {
+      "id": "chrome-signal",
+      "name": "银色讯号",
+      "tags": [
+        "y2k",
+        "cool",
+        "metal"
+      ],
+      "style": "Futurist Y2K journal assets, brushed chrome, smoky charcoal, very restrained icy blue, original orbit motifs, small abstract UI control shapes and metallic rivets. Polished tech-cool.",
+      "assets": [
+        "chrome-signal--paper.png",
+        "chrome-signal--frame.png",
+        "chrome-signal--ornament.png",
+        "chrome-signal--tape.png"
+      ]
+    },
+    {
+      "id": "urban-collage",
+      "name": "都市拼贴",
+      "tags": [
+        "urban",
+        "cool",
+        "collage"
+      ],
+      "style": "Editorial street collage with off-white torn stock, matte charcoal, muted orange accent, staple and binder-clip detail, diagonal strips and abstract halftone grids. Clean punk collage, no text or logos.",
+      "assets": [
+        "urban-collage--paper.png",
+        "urban-collage--frame.png",
+        "urban-collage--ornament.png",
+        "urban-collage--tape.png"
+      ]
+    },
+    {
+      "id": "sea-breeze",
+      "name": "海盐夏信",
+      "tags": [
+        "summer",
+        "marine",
+        "nature"
+      ],
+      "style": "Airy summer coastal journal, washed aqua, powder blue, linen ivory and sand, tiny original shell, sea glass and white flower motifs, watercolor linen paper, soft natural lighting.",
+      "assets": [
+        "sea-breeze--paper.png",
+        "sea-breeze--frame.png",
+        "sea-breeze--ornament.png",
+        "sea-breeze--tape.png"
+      ]
+    }
+  ],
+  "asset_count": 72,
+  "status": "generated_alpha_and_visual_checked",
+  "not_exhaustive": true,
+  "model": "gpt-image-2.5-sunburst",
+  "generation": {
+    "mode": "official OpenAI Images API generate-batch",
+    "quality": "high",
+    "size": "1024x1024",
+    "background": "transparent",
+    "format": "png",
+    "raster_count": 72
+  },
+  "license": "CC0-1.0 for generated artwork; MIT for vector definitions and examples",
+  "provenance": "Original prompts and compositions. Reference screenshots and personal courtyard wallpaper are not included."
+}

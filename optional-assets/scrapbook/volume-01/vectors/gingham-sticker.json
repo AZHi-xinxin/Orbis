@@ -1,0 +1,57 @@
+{
+  "anchor": "topCenter",
+  "size": 48,
+  "rotation": -8,
+  "drawing": {
+    "layers": [
+      {
+        "path": "M8 35 L89 26 L92 51 L11 60 Z",
+        "strokeWidth": 0.7,
+        "stroke": "#BAA184",
+        "fill": "#D6BE9C"
+      },
+      {
+        "path": "M14 34.3 L17 58.3",
+        "strokeWidth": 6,
+        "opacity": 0.8,
+        "stroke": "#EFE2CE"
+      },
+      {
+        "path": "M28 32.8 L31 56.8",
+        "strokeWidth": 6,
+        "opacity": 0.8,
+        "stroke": "#EFE2CE"
+      },
+      {
+        "path": "M42 31.2 L45 55.2",
+        "strokeWidth": 6,
+        "opacity": 0.8,
+        "stroke": "#EFE2CE"
+      },
+      {
+        "path": "M56 29.7 L59 53.7",
+        "strokeWidth": 6,
+        "opacity": 0.8,
+        "stroke": "#EFE2CE"
+      },
+      {
+        "path": "M70 28.1 L73 52.1",
+        "strokeWidth": 6,
+        "opacity": 0.8,
+        "stroke": "#EFE2CE"
+      },
+      {
+        "path": "M84 26.6 L87 50.6",
+        "strokeWidth": 6,
+        "opacity": 0.8,
+        "stroke": "#EFE2CE"
+      },
+      {
+        "path": "M10 47 L90 38",
+        "strokeWidth": 5,
+        "opacity": 0.7,
+        "stroke": "#EFE2CE"
+      }
+    ]
+  }
+}

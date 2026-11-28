@@ -1,0 +1,14 @@
+{
+  "anchor": "bottomEnd",
+  "size": 48,
+  "opacity": 0.65,
+  "drawing": {
+    "layers": [
+      {
+        "path": "M14 85 Q55 70 82 18 M35 75 Q12 64 19 50 Q38 52 40 72 M48 64 Q62 66 77 50 Q58 48 48 64 M61 48 Q40 42 44 29 Q58 31 65 42 M72 33 Q82 38 94 25 Q86 21 74 30",
+        "strokeWidth": 1.5,
+        "stroke": "#A5845B"
+      }
+    ]
+  }
+}

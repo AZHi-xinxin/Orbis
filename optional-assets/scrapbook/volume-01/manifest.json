@@ -1,0 +1,460 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "path": "LICENSE-ART.txt",
+      "bytes": 553,
+      "sha256": "06da6df895c5783e4fa038c5bdc699056d43245fbcd9a302e91436e8fe7272c3"
+    },
+    {
+      "path": "LICENSE-CODE.txt",
+      "bytes": 1075,
+      "sha256": "1688e134ebd17a5c91c268f5907f50cdb8f30129a82764a36acab95b02519cd8"
+    },
+    {
+      "path": "README.md",
+      "bytes": 2244,
+      "sha256": "6e49dc26abae0eb2755ee7584d7179316af3fe487434c89171740b3e9202e751"
+    },
+    {
+      "path": "catalog.json",
+      "bytes": 9927,
+      "sha256": "3eb114f40b04b15e7f1e238b2e3dd52cd45ec99d54ee5068e9d02d210845c6e4"
+    },
+    {
+      "path": "index.html",
+      "bytes": 23008,
+      "sha256": "7eafcee622c81e9cb9a2d9bcda3180200eba34e4d11aba1c03b8768fc590729d"
+    },
+    {
+      "path": "png/antique-archive--frame.png",
+      "bytes": 1029170,
+      "sha256": "b0d1c8a5084fda73ffee142c8c97472022094cdde86edc1e8c27a1aaa30aba89"
+    },
+    {
+      "path": "png/antique-archive--ornament.png",
+      "bytes": 1551250,
+      "sha256": "2ea3232443d65f38aab8471d276734db7265a95c796059f4e1dd31a72cc6a174"
+    },
+    {
+      "path": "png/antique-archive--paper.png",
+      "bytes": 1559018,
+      "sha256": "82c6af7748dbfcd3732370045bbca2e3da23e7c1c4e50504b8e6a6e47ae29749"
+    },
+    {
+      "path": "png/antique-archive--tape.png",
+      "bytes": 883965,
+      "sha256": "a4267e68f59506ce902e3e3fc7759bc8ef5b9c80db94e2fa1ccb86db27324bca"
+    },
+    {
+      "path": "png/autumn-courtyard--frame.png",
+      "bytes": 1335813,
+      "sha256": "0296db19aee3e5682a160949c9225875fdc8307ca1ad8942e8773a367edde70f"
+    },
+    {
+      "path": "png/autumn-courtyard--ornament.png",
+      "bytes": 1587428,
+      "sha256": "40a08aef3a42b7bdb0e54a79a9c7e3371525be88967c556cdbdf8c689ea7f776"
+    },
+    {
+      "path": "png/autumn-courtyard--paper.png",
+      "bytes": 1651458,
+      "sha256": "59b26e7596c1ba1da7f50ee2f99da905b62c7671f380446882cb6bd5564a5948"
+    },
+    {
+      "path": "png/autumn-courtyard--tape.png",
+      "bytes": 910208,
+      "sha256": "d4bedfc84928b064e05a216b2e91d9426e1ff07629922999ea7bfbec8610ffdd"
+    },
+    {
+      "path": "png/blue-porcelain--frame.png",
+      "bytes": 1160318,
+      "sha256": "7fa016e630e8e70f727d15db9644bd789ab856da3d36c145e485b2bf6aa2e302"
+    },
+    {
+      "path": "png/blue-porcelain--ornament.png",
+      "bytes": 1522948,
+      "sha256": "6c93ffc9795500df8d1016e88cac36e073a1395ab30a1e10b399d27656507209"
+    },
+    {
+      "path": "png/blue-porcelain--paper.png",
+      "bytes": 1481163,
+      "sha256": "a7f2854fcda8e151672be47372e709b4286bbbb289acab5819677ec9ff98f14d"
+    },
+    {
+      "path": "png/blue-porcelain--tape.png",
+      "bytes": 820808,
+      "sha256": "1ea22c87126052efd7289c1a400b742a09143f16ec2499733bff4d8bb387a173"
+    },
+    {
+      "path": "png/botanical-herbarium--frame.png",
+      "bytes": 1338635,
+      "sha256": "4f981a74952f19c09e1513931a9173843d3d61b505cfcf7e857ca516839ec41a"
+    },
+    {
+      "path": "png/botanical-herbarium--ornament.png",
+      "bytes": 1468119,
+      "sha256": "fe335d10dbb5bc65909808ada56c828b7956d236c40ff1b1fb06ffd62e87ea74"
+    },
+    {
+      "path": "png/botanical-herbarium--paper.png",
+      "bytes": 1515690,
+      "sha256": "639ecf3e9a1d470de002b8fc5c34de7da6afa6a68c618076d7ddb778f10aea58"
+    },
+    {
+      "path": "png/botanical-herbarium--tape.png",
+      "bytes": 891584,
+      "sha256": "62414b0ceef9e01c38816993c5aea51087ebd0181e183b414feaf3954c37408b"
+    },
+    {
+      "path": "png/cherry-picnic--frame.png",
+      "bytes": 1278850,
+      "sha256": "905684e7ed4daaeec7d18759147cb5ff943982162546e803aed649e293f9ca9a"
+    },
+    {
+      "path": "png/cherry-picnic--ornament.png",
+      "bytes": 1621756,
+      "sha256": "afc8cea1ca6684fa8c1ec44cdb0cd2d72d294958e503f9f936a0f395c4390ae4"
+    },
+    {
+      "path": "png/cherry-picnic--paper.png",
+      "bytes": 1430590,
+      "sha256": "e0108efeaa66cb22103b0ea596ed87e8ada6d00f38385bc5dc06bc32e838aa0a"
+    },
+    {
+      "path": "png/cherry-picnic--tape.png",
+      "bytes": 791200,
+      "sha256": "fa9bc1781002c263a7b10ba93e1f720c207306a9aa21d2dd481dc9bf7e6f525e"
+    },
+    {
+      "path": "png/chrome-signal--frame.png",
+      "bytes": 974755,
+      "sha256": "8eccf3b918a507de8729506ffc0b31e2613ad96195297bc7ae2e43bfd7a2b925"
+    },
+    {
+      "path": "png/chrome-signal--ornament.png",
+      "bytes": 1200666,
+      "sha256": "f8ffd192d4560fdaec9e4ce16ac781f73264f437cb790cae11ae7010459e1949"
+    },
+    {
+      "path": "png/chrome-signal--paper.png",
+      "bytes": 1407144,
+      "sha256": "dedb4a5db969365f6c063462db6d55d8a424ae0856800e2d03fa934fb940e505"
+    },
+    {
+      "path": "png/chrome-signal--tape.png",
+      "bytes": 781359,
+      "sha256": "c54dd5e8d8c3016da3c40cfc42b08b2910e2577f09bec6df95b168b48cb58120"
+    },
+    {
+      "path": "png/cloud-candy--frame.png",
+      "bytes": 1143313,
+      "sha256": "e5db41c284b512524c4d8c5e55d3aa8ebdfbe1e0795e3d4c8f5fa3b406c6d7db"
+    },
+    {
+      "path": "png/cloud-candy--ornament.png",
+      "bytes": 1246407,
+      "sha256": "8f411e74b01b9f1c10bc5c2b7960a8f8200c4886636a3ed048db765f4b4cb054"
+    },
+    {
+      "path": "png/cloud-candy--paper.png",
+      "bytes": 1317894,
+      "sha256": "643d63431bdca47a34acff3f48d53e10930a07b0e682edb0d0614b0939ebe92a"
+    },
+    {
+      "path": "png/cloud-candy--tape.png",
+      "bytes": 733446,
+      "sha256": "d6d27e6aa854d3db9679b3998dd526383b3cd9f025e6cb9e279e6850a3bfd9af"
+    },
+    {
+      "path": "png/gothic-rose--frame.png",
+      "bytes": 1273369,
+      "sha256": "0f7a42738680ec5b25f174041a411e2ad72972345795f4fc7f8c524b33247e5e"
+    },
+    {
+      "path": "png/gothic-rose--ornament.png",
+      "bytes": 1117800,
+      "sha256": "158c7bde40ef72b84eccf813956f33aad4d23b5c87f62403544bb6858ea1ec5f"
+    },
+    {
+      "path": "png/gothic-rose--paper.png",
+      "bytes": 1651840,
+      "sha256": "ba945227f2cd9f55b178e72af7b1fd88c8d4a768cc61e9f7ad6e79da2ddfc389"
+    },
+    {
+      "path": "png/gothic-rose--tape.png",
+      "bytes": 876739,
+      "sha256": "fc1041166a0a3f804b250ee1dec4ca638478e2226ef0e475b850f093ccec67cd"
+    },
+    {
+      "path": "png/ink-garden--frame.png",
+      "bytes": 1253732,
+      "sha256": "19d04196bd69b912688cc3943e725a771ac6ebdb7ccbffe7e8f5123443d7d598"
+    },
+    {
+      "path": "png/ink-garden--ornament.png",
+      "bytes": 1494362,
+      "sha256": "ed4ff0205fd3ee908007e94589888b5758b4aa49ce5be23b3c101ccc04fd9403"
+    },
+    {
+      "path": "png/ink-garden--paper.png",
+      "bytes": 1535192,
+      "sha256": "275862ab102380e5d5e4a7ab5545a73d4628f359d21be7d186d7612f7da232db"
+    },
+    {
+      "path": "png/ink-garden--tape.png",
+      "bytes": 803872,
+      "sha256": "99627c4fbe21e0df95d15e2f5f01d110c5c5031a6a1325f5d4d9e497b0735560"
+    },
+    {
+      "path": "png/jade-silk--frame.png",
+      "bytes": 1078398,
+      "sha256": "a58e831e7a2193fcbc3866a214c9a38b6155364484a02face0dcf480a28a9a7b"
+    },
+    {
+      "path": "png/jade-silk--ornament.png",
+      "bytes": 1362208,
+      "sha256": "e24074e389ebd6a98a2c64d49c278c1e90da6d9a74f39df2bebe998170378d6e"
+    },
+    {
+      "path": "png/jade-silk--paper.png",
+      "bytes": 1475429,
+      "sha256": "c03ab51fcc4299071a8259d57da1a5e86df0eafe7f00fb7645b8c7d1aece0a87"
+    },
+    {
+      "path": "png/jade-silk--tape.png",
+      "bytes": 848923,
+      "sha256": "16fd0aff056bc25ad3a27ee484de6f917fed4abfb444482b6723c7ed37559b00"
+    },
+    {
+      "path": "png/rose-letter--frame.png",
+      "bytes": 1141444,
+      "sha256": "f76c80d39f1666cd9dfe31f668ff426fa1b9d79aa3b2d682bb94f157bb7a9b2f"
+    },
+    {
+      "path": "png/rose-letter--ornament.png",
+      "bytes": 1624961,
+      "sha256": "89021336a7a18a70ed41ec7531798919dbc4de1feda37340e0bba81965928202"
+    },
+    {
+      "path": "png/rose-letter--paper.png",
+      "bytes": 1505551,
+      "sha256": "eb9f2295f4a32efffcdcf70c67072e71b5757ebe9d05eddaf0a76e7ee6124d47"
+    },
+    {
+      "path": "png/rose-letter--tape.png",
+      "bytes": 879239,
+      "sha256": "96893c3cd7acc3331de97b7925157160c64cc41e5fc76051fb167741e2ae91d2"
+    },
+    {
+      "path": "png/sea-breeze--frame.png",
+      "bytes": 1214430,
+      "sha256": "23f60bd101a2213c4bf3a1d213e030f9a53c74619d42773cfc7f8302bb6950da"
+    },
+    {
+      "path": "png/sea-breeze--ornament.png",
+      "bytes": 1458238,
+      "sha256": "f4ec0c7798a4927a593a07381ba54d28bf2f6ce108bee1a7accf5fd9288d4301"
+    },
+    {
+      "path": "png/sea-breeze--paper.png",
+      "bytes": 1527869,
+      "sha256": "574bd0e47ad6ac911156f68501a5e31d66d215fbfdc2c007cae94fc4cc16ee1c"
+    },
+    {
+      "path": "png/sea-breeze--tape.png",
+      "bytes": 887076,
+      "sha256": "4881802f9d600c880284176b9d4ad845b9f04f903aa9f8f1ee8effd325252d16"
+    },
+    {
+      "path": "png/starlit-observatory--frame.png",
+      "bytes": 1150716,
+      "sha256": "0b3295da62929d66020ca61a3a23d9f637fef5b675e943bd8c589dca535a021e"
+    },
+    {
+      "path": "png/starlit-observatory--ornament.png",
+      "bytes": 1440897,
+      "sha256": "75d111cf75b64091e0466bcf9b19b887c97b4683486169574588abd0ecc91a1a"
+    },
+    {
+      "path": "png/starlit-observatory--paper.png",
+      "bytes": 1604424,
+      "sha256": "134aed2b385d0c4fc0d9d472230969613b613db5d818cea054d33f9cdb8c0278"
+    },
+    {
+      "path": "png/starlit-observatory--tape.png",
+      "bytes": 841203,
+      "sha256": "5be6924f2890fbdf71661fefa3e2b3adde9230b9d1af940671d24415df170c34"
+    },
+    {
+      "path": "png/sweet-punk--frame.png",
+      "bytes": 1289272,
+      "sha256": "a9580e281bef7a12b5498790dc25f90ca6c31eb29c2b746158478f9759a5af89"
+    },
+    {
+      "path": "png/sweet-punk--ornament.png",
+      "bytes": 1631443,
+      "sha256": "48e28aa60b7d0c90b5a223f550ebd885d00eb2d1f57952afa5525e0deaf02011"
+    },
+    {
+      "path": "png/sweet-punk--paper.png",
+      "bytes": 1543484,
+      "sha256": "4edb30342d63bad182ce1996ddd173a3eff9b36419dfb1cf16c99ad580d495f4"
+    },
+    {
+      "path": "png/sweet-punk--tape.png",
+      "bytes": 814144,
+      "sha256": "1e18104abc92f961467475f82a83de9af356e7a9235f3f54d901bc6e98de0c1d"
+    },
+    {
+      "path": "png/urban-collage--frame.png",
+      "bytes": 1142489,
+      "sha256": "7a0580934db246c1da3ce9b9c7957e606059b49ce388d6516a575accd950c255"
+    },
+    {
+      "path": "png/urban-collage--ornament.png",
+      "bytes": 1485326,
+      "sha256": "c8bd8f8ec46bc6f0ee54e9a948374394c2a7d4aba4670191734c0d70bfce43ee"
+    },
+    {
+      "path": "png/urban-collage--paper.png",
+      "bytes": 1537958,
+      "sha256": "30a9cb19dd012e5ce86aee20c120593e61d53d90518898c2ff309fe8a9971a8f"
+    },
+    {
+      "path": "png/urban-collage--tape.png",
+      "bytes": 829615,
+      "sha256": "6584c0ad1f54eb7b608fb22648ba5e4d527dd7134cab322367c6332be38f4c3d"
+    },
+    {
+      "path": "png/vermilion-paper--frame.png",
+      "bytes": 1140684,
+      "sha256": "b695ce2e604e9f854964cc708d356109541f4e4d92c63b16da91b6ce657f62da"
+    },
+    {
+      "path": "png/vermilion-paper--ornament.png",
+      "bytes": 1469915,
+      "sha256": "8d45f1b9caab14873dc2c1307a70d0eee7ce2aba53e96488f35bb25db0f1d000"
+    },
+    {
+      "path": "png/vermilion-paper--paper.png",
+      "bytes": 1550785,
+      "sha256": "3f4da8d356fb16f15bec0ccc5b84295efffa009586c10382a35a3cf2c1d598ad"
+    },
+    {
+      "path": "png/vermilion-paper--tape.png",
+      "bytes": 833148,
+      "sha256": "abfecd34a811814eaf9f13c3c163eff8268c4eb02a3d28a11c2f700f85c5de71"
+    },
+    {
+      "path": "png/wabi-studio--frame.png",
+      "bytes": 1090759,
+      "sha256": "1e63e4e687ac47aa27f31844be2bcbe60596b2a9d60e033edc647423854e23f5"
+    },
+    {
+      "path": "png/wabi-studio--ornament.png",
+      "bytes": 1486323,
+      "sha256": "2e575e4b95e159303a60874898f9fdbd075e072d0bef6437089612bef1869560"
+    },
+    {
+      "path": "png/wabi-studio--paper.png",
+      "bytes": 1539551,
+      "sha256": "69169af99376dd8f1fc4965fd3db98b46bf56e06789805a5449e8a359196d05d"
+    },
+    {
+      "path": "png/wabi-studio--tape.png",
+      "bytes": 808542,
+      "sha256": "e9ef847a4aa99159310d0b876c6a87e660dae9b0709ef8ee0404c554b1a734a4"
+    },
+    {
+      "path": "png/winter-moon--frame.png",
+      "bytes": 1269062,
+      "sha256": "4819a4f29066ccff1943b92af897ca19719ae51eeefaf73a2f4b875894183c8f"
+    },
+    {
+      "path": "png/winter-moon--ornament.png",
+      "bytes": 1511047,
+      "sha256": "816c9d7bc0999bad48e56dcc6fe98e2cffc50286bad5f81e26a9433a99d10227"
+    },
+    {
+      "path": "png/winter-moon--paper.png",
+      "bytes": 1591539,
+      "sha256": "07ff7c94e1172b97e8464dbb64d0e98798f17f5ba31f676028def58f3069f311"
+    },
+    {
+      "path": "png/winter-moon--tape.png",
+      "bytes": 888481,
+      "sha256": "29f3c3141f5f86633a54f715b98193021f42a516292bab86b394029a0cfc6035"
+    },
+    {
+      "path": "preview/series-contact-1.jpg",
+      "bytes": 97073,
+      "sha256": "6ac10f71768e3edbccc1e20643bd7d53ac0979c0450320de32244b8a4b59135a"
+    },
+    {
+      "path": "preview/series-contact-2.jpg",
+      "bytes": 93442,
+      "sha256": "587df6c74ab42cc133e81a30f805baae562b3f64a2af954368b2859dd3385f52"
+    },
+    {
+      "path": "preview/series-contact-3.jpg",
+      "bytes": 85417,
+      "sha256": "5d9a7734e3030cd64b151c1a8d4e5274bc590a1c974441d67ddd47e2ab7bd570"
+    },
+    {
+      "path": "preview/series-contact-4.jpg",
+      "bytes": 79102,
+      "sha256": "8f208d81febe1bc42ce074df5ee370266eca18b5b6435fcef5b93b54c81c4989"
+    },
+    {
+      "path": "preview/series-contact-5.jpg",
+      "bytes": 98305,
+      "sha256": "62fd4259716c456e66b5b56c81090f7b3b98a4ecb4bd952e853d7f25c45f358e"
+    },
+    {
+      "path": "preview/series-contact-6.jpg",
+      "bytes": 89358,
+      "sha256": "49f4e8cb951368a421b5c8dccb883867da66702533a3043d080f1de39643a56a"
+    },
+    {
+      "path": "prompts/series.jsonl",
+      "bytes": 143514,
+      "sha256": "b09e8213448fcd09b4e79c3cbd96e382e6dfac4f74c0e43fa59f8aa68e1f913f"
+    },
+    {
+      "path": "textures/ivory-rag-paper.png",
+      "bytes": 2753359,
+      "sha256": "6ab64c408f9ab3b25ccb795a82212740cac390b89a7159f3d1a3dc84420da479"
+    },
+    {
+      "path": "textures/weathered-oak.png",
+      "bytes": 2708041,
+      "sha256": "c5c4b5096f740a25e3a44785bd7acb9f9ae9b4e0ac117882ab2d0da904676d4e"
+    },
+    {
+      "path": "vectors/botanical-sticker.json",
+      "bytes": 346,
+      "sha256": "94145fd53fdeadcccc4083a26dc097d3981729710b4eef0dd1523dd51d8173f7"
+    },
+    {
+      "path": "vectors/daisy-sticker.json",
+      "bytes": 3497,
+      "sha256": "370687fd97214e40001cb3cc9710de47daa47308d527481b2e9f4ea6a1d6fdaf"
+    },
+    {
+      "path": "vectors/gingham-sticker.json",
+      "bytes": 1169,
+      "sha256": "627896ac897149c7d24ff5ac207ed986ef162dcd6eca8a3263ec8a38068a076b"
+    },
+    {
+      "path": "vectors/line-cat-sticker.json",
+      "bytes": 3290,
+      "sha256": "bee74f5e0a6d3468c61d2b5abf31536c09a50b665c0049d15a40596d5edb9234"
+    },
+    {
+      "path": "vectors/paw-sticker.json",
+      "bytes": 1811,
+      "sha256": "e9d343497872e77903da77bf68269b9fd7ae43f2cb343ee98d694c15c01ebd78"
+    }
+  ]
+}
