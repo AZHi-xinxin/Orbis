@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.orbis.music
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -12,16 +13,20 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 internal val musicJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+@Serializable internal enum class MusicKind { @SerialName("music") MUSIC, @SerialName("voice") VOICE }
 @Serializable internal data class MusicTrack(
     val id: String, val title: String, val artist: String = "未知歌手", val album: String = "",
     val durationMs: Long = 0, val extension: String = "audio", val cover: Boolean = false,
     val lyrics: String = "", val favorite: Boolean = false,
+    val kind: MusicKind = MusicKind.MUSIC, val revision: Int = 1,
+    val voiceSourceKey: String? = null, val contentSha256: String? = null,
 )
 @Serializable internal data class MusicPlaylist(
     val id: String = UUID.randomUUID().toString(), val name: String,
     val creatorId: String = "human", val creatorName: String = "我", val category: String = "未分类",
     val tracks: List<String> = emptyList(), val revision: Int = 1,
     val description: String = "", val categories: List<String> = listOf(category), val cover: Boolean = false,
+    val kind: MusicKind = MusicKind.MUSIC,
 )
 @Serializable internal data class MusicAppearance(
     val mode: String = "hidden", val opacity: Float = .92f, val lyricOpacity: Float = .65f,
@@ -50,6 +55,11 @@ internal class MusicRepository(val root: File) {
             check(s.tracks.all { it.id.matches(Regex("[a-f0-9]{64}")) && it.extension.matches(Regex("[a-z0-9]{1,8}")) }) { "music_library_invalid" }
             check(s.tracks.map { it.id }.distinct().size == s.tracks.size) { "music_library_invalid" }
             check(s.playlists.all { it.id.matches(Regex("[a-f0-9-]{36}")) }) { "music_library_invalid" }
+            check(s.tracks.all { it.revision > 0 && (it.kind != MusicKind.VOICE ||
+                (it.voiceSourceKey?.matches(Regex("[a-f0-9]{64}")) == true &&
+                    it.contentSha256?.matches(Regex("[a-f0-9]{64}")) == true)) }) { "music_library_invalid" }
+            check(s.playlists.filter { it.kind == MusicKind.VOICE }.all { p -> p.creatorId == "human" &&
+                p.tracks.all { id -> s.tracks.any { it.id == id && it.kind == MusicKind.VOICE } } }) { "music_library_invalid" }
         }
     }
     @Synchronized private fun update(block: (MusicLibrary) -> MusicLibrary): MusicLibrary {
@@ -73,6 +83,10 @@ internal class MusicRepository(val root: File) {
     }
     fun cover(track: MusicTrack) = File(root, "art/${track.id}.jpg")
     fun add(track: MusicTrack): Boolean {
+        require(track.id.matches(Regex("[a-f0-9]{64}")) && track.extension.matches(Regex("[a-z0-9]{1,8}")))
+        require(track.revision > 0 && (track.kind != MusicKind.VOICE ||
+            (track.voiceSourceKey?.matches(Regex("[a-f0-9]{64}")) == true &&
+                track.contentSha256?.matches(Regex("[a-f0-9]{64}")) == true))) { "music_library_invalid" }
         var added = false
         update { if (it.tracks.any { t -> t.id == track.id }) it else {
             check(it.tracks.size < 10000) { "music_library_full" }; added = true; it.copy(tracks = it.tracks + track)
@@ -80,7 +94,8 @@ internal class MusicRepository(val root: File) {
         return added
     }
     fun metadata(id: String, title: String, artist: String, album: String) = update { s ->
-        track(id); s.copy(tracks = s.tracks.map { if(it.id == id) it.copy(title = label(title), artist = label(artist), album = album.take(300)) else it })
+        check(track(id).kind == MusicKind.MUSIC) { "music_track_kind_mismatch" }
+        s.copy(tracks = s.tracks.map { if(it.id == id) it.copy(title = label(title), artist = label(artist), album = album.take(300)) else it })
     }
     fun reorderCategories(names: List<String>) = update { s ->
         require(names.size == s.categories.size && names.toSet() == s.categories.toSet()); s.copy(categories = names)
@@ -90,25 +105,30 @@ internal class MusicRepository(val root: File) {
     }
     fun playlistCoverFile(id: String): File { require(id.matches(Regex("[a-f0-9-]{36}"))); return File(root, "art/playlist-$id.jpg") }
     fun selectedBy(name: String, actorId: String) = update { it.copy(selectedBy = name, selectedById = actorId) }
-    fun favorite(id: String) = update { it.copy(tracks = it.tracks.map { t -> if(t.id == id) t.copy(favorite = !t.favorite) else t }) }
+    fun favorite(id: String) = update {
+        check(track(id).kind == MusicKind.MUSIC) { "music_track_kind_mismatch" }
+        it.copy(tracks = it.tracks.map { t -> if(t.id == id) t.copy(favorite = !t.favorite) else t })
+    }
     fun lyrics(id: String, text: String) = update {
         require(text.length <= 200000) { "music_lyrics_too_large" }
-        track(id); it.copy(tracks = it.tracks.map { t -> if(t.id == id) t.copy(lyrics = text) else t })
+        check(track(id).kind == MusicKind.MUSIC) { "music_track_kind_mismatch" }
+        it.copy(tracks = it.tracks.map { t -> if(t.id == id) t.copy(lyrics = text) else t })
     }
     fun category(name: String, replacement: String? = null) = update { s ->
         val value = label(name).also { require(',' !in it && '，' !in it) { "music_category_invalid" } }
         if (replacement == null) s.copy(categories = (s.categories + value).distinct()) else {
             val new = label(replacement)
             s.copy(categories = (s.categories.filterNot { it == value } + new).distinct(),
-                playlists = s.playlists.map { if(value in it.categories) it.copy(category = if(it.category == value) new else it.category, categories = it.categories.map { c -> if(c == value) new else c }.distinct(), revision = it.revision + 1) else it })
+                playlists = s.playlists.map { if(it.kind == MusicKind.MUSIC && value in it.categories) it.copy(category = if(it.category == value) new else it.category, categories = it.categories.map { c -> if(c == value) new else c }.distinct(), revision = it.revision + 1) else it })
         }
     }
     fun playlist(name: String, category: String, creatorId: String, creatorName: String,
                  ids: List<String>, id: String? = null, expected: Int? = null, description: String? = null): MusicPlaylist {
         var result: MusicPlaylist? = null
         update { s ->
-            require(ids.size <= 2000 && ids.all { key -> s.tracks.any { it.id == key } }) { "music_track_missing" }
+            require(ids.size <= 2000 && ids.all { key -> s.tracks.any { it.id == key && it.kind == MusicKind.MUSIC } }) { "music_track_missing" }
             val old = id?.let { key -> s.playlists.firstOrNull { it.id == key } ?: error("music_playlist_missing") }
+            check(old == null || old.kind == MusicKind.MUSIC) { "music_playlist_kind_mismatch" }
             check(old == null || expected == old.revision) { "music_revision_conflict" }
             check(creatorId == "human" || old == null || old.creatorId == creatorId) { "music_playlist_owner_conflict" }
             check(old != null || s.playlists.size < 500) { "music_playlists_full" }
@@ -123,13 +143,71 @@ internal class MusicRepository(val root: File) {
     }
     fun deletePlaylist(id: String, actor: String, expected: Int) = update { s ->
         val p = s.playlists.firstOrNull { it.id == id } ?: error("music_playlist_missing")
+        check(p.kind == MusicKind.MUSIC) { "music_playlist_kind_mismatch" }
         check(p.revision == expected) { "music_revision_conflict" }
         check(actor == "human" || actor == p.creatorId) { "music_playlist_owner_conflict" }
         s.copy(playlists = s.playlists.filterNot { it.id == id }) // Audio files remain in the library.
     }
+    /** Human-only voice collections. They never add categories or entries to ordinary music playlists. */
+    fun voicePlaylist(name: String, id: String? = null, expected: Int? = null): MusicPlaylist {
+        var result: MusicPlaylist? = null
+        update { s ->
+            val old = id?.let { key -> s.playlists.firstOrNull { it.id == key } ?: error("music_playlist_missing") }
+            check(old == null || (old.kind == MusicKind.VOICE && old.creatorId == "human")) { "music_playlist_kind_mismatch" }
+            check(old == null || old.revision == expected) { "music_revision_conflict" }
+            check(old != null || s.playlists.size < 500) { "music_playlists_full" }
+            val next = (old ?: MusicPlaylist(name = label(name), kind = MusicKind.VOICE))
+                .copy(name = label(name), revision = (old?.revision ?: 0) + 1)
+            result = next
+            s.copy(playlists = s.playlists.filterNot { it.id == next.id } + next)
+        }
+        return result!!
+    }
+    fun renameVoice(id: String, title: String, expected: Int): MusicTrack {
+        var result: MusicTrack? = null
+        update { s ->
+            val old = track(id)
+            check(old.kind == MusicKind.VOICE) { "music_track_kind_mismatch" }
+            check(old.revision == expected) { "music_revision_conflict" }
+            val next = old.copy(title = label(title), revision = old.revision + 1)
+            result = next
+            s.copy(tracks = s.tracks.map { if(it.id == id) next else it })
+        }
+        return result!!
+    }
+    /** Move to exactly one voice playlist (or none), preserving unrelated music and all audio files. */
+    fun moveVoice(id: String, playlistId: String?, expected: Int): MusicTrack {
+        var result: MusicTrack? = null
+        update { s ->
+            val old = track(id)
+            check(old.kind == MusicKind.VOICE) { "music_track_kind_mismatch" }
+            check(old.revision == expected) { "music_revision_conflict" }
+            val target = playlistId?.let { key -> s.playlists.firstOrNull { it.id == key } ?: error("music_playlist_missing") }
+            check(target == null || (target.kind == MusicKind.VOICE && target.creatorId == "human")) { "music_playlist_kind_mismatch" }
+            check(target == null || id in target.tracks || target.tracks.size < 2000) { "music_playlist_full" }
+            val playlists = s.playlists.map { p ->
+                if(p.kind != MusicKind.VOICE) p else {
+                    val ids = p.tracks.filterNot { it == id } + if(p.id == playlistId) listOf(id) else emptyList()
+                    if(ids == p.tracks) p else p.copy(tracks = ids, revision = p.revision + 1)
+                }
+            }
+            val next = if(playlists == s.playlists) old else old.copy(revision = old.revision + 1)
+            result = next
+            s.copy(tracks = s.tracks.map { if(it.id == id) next else it }, playlists = playlists)
+        }
+        return result!!
+    }
+    fun deleteVoicePlaylist(id: String, expected: Int) = update { s ->
+        val p = s.playlists.firstOrNull { it.id == id } ?: error("music_playlist_missing")
+        check(p.kind == MusicKind.VOICE && p.creatorId == "human") { "music_playlist_kind_mismatch" }
+        check(p.revision == expected) { "music_revision_conflict" }
+        s.copy(playlists = s.playlists.filterNot { it.id == id },
+            tracks = s.tracks.map { if(it.id in p.tracks) it.copy(revision = it.revision + 1) else it })
+    }
     /** Human UI only. Commit references first; delete only the app's imported copies. */
-    @Synchronized fun deleteTrack(id: String): Boolean {
+    @Synchronized fun deleteTrack(id: String, expected: Int? = null): Boolean {
         val track = track(id)
+        check(expected == null || track.revision == expected) { "music_revision_conflict" }
         val audio = audio(track)
         val art = cover(track)
         update { s ->

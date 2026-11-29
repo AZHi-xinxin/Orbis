@@ -23,6 +23,14 @@ data class ReplaceTextResult(
     val strategy: String,
 )
 
+/** Stable receipt identity, separate from the readable exception message. */
+internal enum class WorkspaceEditMatchFailure { NOT_FOUND, AMBIGUOUS }
+
+internal class WorkspaceEditMatchException(
+    val failure: WorkspaceEditMatchFailure,
+    message: String,
+) : IllegalArgumentException(message)
+
 val WorkspaceEditReplacers: List<TextReplacer> = listOf(
     ExactReplacer,
     LineTrimmedReplacer,
@@ -45,10 +53,11 @@ fun replaceText(
         val matches = replacer.findMatches(content, oldText, newText)
         if (matches.isEmpty()) continue
         if (!replaceAll) {
-            require(matches.size == 1) {
+            if (matches.size != 1) throw WorkspaceEditMatchException(
+                WorkspaceEditMatchFailure.AMBIGUOUS,
                 "old_text matches ${matches.size} locations (strategy: ${replacer.name}); " +
-                    "add more surrounding context to make it unique, or set replace_all=true"
-            }
+                    "add more surrounding context to make it unique, or set replace_all=true",
+            )
         }
         val applied = if (replaceAll) matches.sortedBy { it.start } else listOf(matches.minBy { it.start })
         val builder = StringBuilder(content.length)
@@ -66,7 +75,8 @@ fun replaceText(
             strategy = replacer.name,
         )
     }
-    throw IllegalArgumentException(
+    throw WorkspaceEditMatchException(
+        WorkspaceEditMatchFailure.NOT_FOUND,
         "old_text was not found, even with whitespace-tolerant matching; " +
             "read the file again and copy old_text exactly from its current content"
     )

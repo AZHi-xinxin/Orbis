@@ -12,10 +12,25 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.isOrbisVoiceNote
 
 internal data class MusicImportFile(val uri: Uri, val name: String, val bytes: Long = 0, val title: String = "", val artist: String = "", val durationMs: Long = 0)
 internal data class MusicImportResult(val added: Int, val duplicate: Int, val failed: List<String>, val ids: List<String>)
 internal class MusicImporter(private val context: Context, private val store: MusicRepository) {
+    suspend fun favoriteVoice(audio: UIMessagePart.Audio, sourceKey: String, title: String): VoiceFavoriteResult = withContext(Dispatchers.IO) {
+        require(audio.isOrbisVoiceNote()) { "voice_favorite_source_invalid" }
+        val job = currentCoroutineContext()
+        VoiceFavoriteCopy(File(context.filesDir, "upload"), store).save(audio.url, sourceKey, title,
+            inspectDuration = { file ->
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.path)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                } catch(_: Exception) { error("voice_favorite_audio_invalid") }
+                finally { retriever.release() }
+            }, checkActive = { job.ensureActive() })
+    }
     suspend fun files(uris: List<Uri>): List<MusicImportFile> = withContext(Dispatchers.IO) {
         uris.map { uri ->
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

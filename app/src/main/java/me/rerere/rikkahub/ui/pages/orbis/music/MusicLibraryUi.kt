@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.orbis.music
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import coil3.compose.AsyncImage
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
@@ -52,11 +54,13 @@ import me.rerere.rikkahub.data.orbis.music.*
     val importer = remember { MusicImporter(context.applicationContext, runtime.store) }
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("歌单") }
+    val libraryTabScroll = rememberScrollState()
     var categories by remember { mutableStateOf(emptySet<String>()) }
     var creator by remember { mutableStateOf("全部") }
     var opened by remember { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf<MusicPlaylist?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var creatingVoice by remember { mutableStateOf(false) }
     var categoryDialog by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<List<MusicImportFile>?>(null) }
     var preparing by remember { mutableStateOf(false) }
@@ -87,7 +91,8 @@ import me.rerere.rikkahub.data.orbis.music.*
         if(uri != null && id != null) scope.launch { try { importer.playlistCover(id, uri) }
             catch(e: CancellationException) { throw e } catch(e: Exception) { result = friendlyMusicError(e) } }
     }
-    val playlist = library.playlists.firstOrNull { it.id == opened }
+    val playlist = library.playlists.firstOrNull { it.id == opened && it.kind == MusicKind.MUSIC }
+    val showingVoices = playlist == null && tab == VOICE_FAVORITES_TAB
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val light = LocalMusicLight.current
         val view = androidx.compose.ui.platform.LocalView.current
@@ -117,7 +122,10 @@ import me.rerere.rikkahub.data.orbis.music.*
                                 Text(if(playlist == null) "星河音乐" else "我的歌单", fontSize = 20.sp, fontWeight = FontWeight.Medium)
                                 Text(if(playlist == null) "把喜欢的歌，留在星河里" else "${playlist.tracks.size} 首 · ${playlist.creatorName}创建", color = MusicMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if(playlist == null) MusicButton("+", "创建歌单") { creating = true }
+                            if(playlist == null) MusicButton("+", if(showingVoices) "新建语音歌单" else "创建歌单",
+                                if(showingVoices) Modifier.testTag("voice-favorites-new-playlist") else Modifier) {
+                                if(showingVoices) creatingVoice = true else creating = true
+                            }
                             else Box {
                                 var menu by remember { mutableStateOf(false) }
                                 MusicButton("⋮", "歌单操作") { menu = true }
@@ -129,10 +137,15 @@ import me.rerere.rikkahub.data.orbis.music.*
                             }
                         }
                         val songs = (if(playlist != null) playlist.tracks.mapNotNull { id -> library.tracks.firstOrNull { it.id == id } } else library.tracks)
+                            .filter { it.kind == MusicKind.MUSIC }
                             .filter { (tab != "收藏" || playlist != null || it.favorite) && (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query, true)) }
-                        val playlists = library.playlists.filter { (categories.isEmpty() || it.categories.any { c -> c in categories }) &&
+                        val playlists = library.playlists.filter { it.kind == MusicKind.MUSIC && (categories.isEmpty() || it.categories.any { c -> c in categories }) &&
                             (creator == "全部" || if(creator == "我创建") it.creatorId == "human" else it.creatorId.startsWith("ai:")) && it.name.contains(query, true) }
-                        LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.weight(1f),
+                        if(showingVoices) Column(Modifier.weight(1f).padding(top = 10.dp)) {
+                            MusicSearch(query, { query = it }, "搜索收藏的语音")
+                            MusicLibraryTabs(tab, libraryTabScroll) { tab = it; query = "" }
+                            VoiceFavoritesPanel(runtime, query, creatingVoice, { creatingVoice = false }, Modifier.weight(1f))
+                        } else LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(top = 10.dp, bottom = 16.dp)) {
                             if(runtime.store.loadError != null) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -172,8 +185,9 @@ import me.rerere.rikkahub.data.orbis.music.*
                             }
                             if(playlist == null) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                                        listOf("歌单", "歌曲", "收藏").forEach { value -> MusicLibraryTab(value, tab == value) { tab = value } }
+                                    MusicLibraryTabs(tab, libraryTabScroll) { value ->
+                                        if(value == VOICE_FAVORITES_TAB) query = ""
+                                        tab = value
                                     }
                                 }
                                 if(tab == "歌单") {
@@ -302,9 +316,18 @@ import me.rerere.rikkahub.data.orbis.music.*
 }
 
 @Composable private fun MusicLibraryTab(label: String, selected: Boolean, small: Boolean = false, select: () -> Unit) {
-    Column(Modifier.heightIn(min = 48.dp).clickable(onClick = select).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
-        Text(label, color = if(selected) MusicMint else MusicMuted, fontSize = if(small) 12.sp else 15.sp, fontWeight = if(selected) FontWeight.Medium else FontWeight.Normal)
+    Column(Modifier.then(if(label == VOICE_FAVORITES_TAB) Modifier.testTag("voice-favorites-tab") else Modifier)
+        .heightIn(min = 48.dp).clickable(onClick = select).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
+        Text(label, color = if(selected) MusicMint else MusicMuted, fontSize = if(small) 12.sp else 15.sp, fontWeight = if(selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
         Box(Modifier.padding(top = 7.dp).width(if(small) 22.dp else 28.dp).height(2.dp).background(if(selected) MusicMint else Color.Transparent, CircleShape))
+    }
+}
+
+@Composable internal fun MusicLibraryTabs(selected: String, scroll: ScrollState, select: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        listOf("歌单", "歌曲", "收藏", VOICE_FAVORITES_TAB).forEach { value ->
+            MusicLibraryTab(value, selected == value) { select(value) }
+        }
     }
 }
 
@@ -329,7 +352,7 @@ import me.rerere.rikkahub.data.orbis.music.*
         OutlinedTextField(query, { query = it }, label = { Text("选择曲目 · 已选 ${selected.size}") }, singleLine = true)
         LazyColumn(Modifier.height(190.dp)) {
             item { Row(Modifier.horizontalScroll(rememberScrollState())) { selected.forEachIndexed { index, id -> TextButton(onClick = { if(index > 0) selected = selected.toMutableList().also { java.util.Collections.swap(it, index, index - 1) } }, enabled = index > 0) { Text("↑ " + (library.tracks.firstOrNull { it.id == id }?.title ?: ""), maxLines = 1) } } } }
-            items(library.tracks.filter { "${it.title} ${it.artist}".contains(query, true) }, key = { it.id }) { t ->
+            items(library.tracks.filter { it.kind == MusicKind.MUSIC && "${it.title} ${it.artist}".contains(query, true) }, key = { it.id }) { t ->
             Row(Modifier.fillMaxWidth().clickable { selected = if(t.id in selected) selected - t.id else selected + t.id }, verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(t.id in selected, null); Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -343,7 +366,7 @@ import me.rerere.rikkahub.data.orbis.music.*
         Text("音乐副本和歌单保存在本机，当前聊天备份暂不包含音乐库。", style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(target == null, { target = null }, label = { Text("仅加入曲库") })
-            library.playlists.forEach { p -> FilterChip(target == p.id, { target = p.id }, label = { Text(p.name) }) }
+            library.playlists.filter { it.kind == MusicKind.MUSIC }.forEach { p -> FilterChip(target == p.id, { target = p.id }, label = { Text(p.name) }) }
         }
         TextButton(onClick = { create = true }) { Text("+ 先建一张歌单") }
         Row { TextButton(onClick = { selected = files.toSet() }) { Text("全选") }; TextButton(onClick = { selected = emptySet() }) { Text("清空选择") } }

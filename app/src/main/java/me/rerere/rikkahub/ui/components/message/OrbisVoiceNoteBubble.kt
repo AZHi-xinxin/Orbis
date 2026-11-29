@@ -33,6 +33,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Clock
+import me.rerere.rikkahub.data.orbis.music.MusicRuntime
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import me.rerere.ai.ui.UIMessagePart
@@ -126,6 +134,7 @@ internal fun OrbisVoiceNoteRows(
     loading: Boolean,
     segmentedReply: Boolean,
     onPlayed: ((OrbisVoiceNoteDisplayItem.Voice) -> Unit)? = null,
+    saveFavorite: (suspend (UIMessagePart.Audio, String, String) -> Boolean)? = null,
     renderParts: @Composable (List<UIMessagePart>) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -143,7 +152,8 @@ internal fun OrbisVoiceNoteRows(
                 is OrbisVoiceNoteDisplayItem.Voice -> key("voice-note", row.occurrenceKey) {
                     val voiceContent = @Composable {
                         OrbisVoiceNoteBubble(row.audio, message.id.toString(), row.occurrenceKey, row.details,
-                            user = message.role == me.rerere.ai.core.MessageRole.USER, onPlayed = onPlayed?.let { callback -> { callback(row) } })
+                            user = message.role == me.rerere.ai.core.MessageRole.USER,
+                            createdAt = message.createdAt, saveFavorite = saveFavorite, onPlayed = onPlayed?.let { callback -> { callback(row) } })
                     }
                     Column(Modifier.testTag("orbis-voice-independent-row")) {
                         if (BuildConfig.ORBIS_ENABLED) {
@@ -166,6 +176,8 @@ internal fun OrbisVoiceNoteBubble(
     details: List<UIMessagePart> = emptyList(),
     onPlayed: (() -> Unit)? = null,
     user: Boolean = false,
+    createdAt: LocalDateTime? = null,
+    saveFavorite: (suspend (UIMessagePart.Audio, String, String) -> Boolean)? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val key = remember(audio.metadata, messageKey, occurrenceKey) { audio.voiceNotePlaybackKey(messageKey, occurrenceKey) }
@@ -188,6 +200,11 @@ internal fun OrbisVoiceNoteBubble(
     var exportPath by rememberSaveable(key) { mutableStateOf<String?>(null) }
     var exportTemporary by rememberSaveable(key) { mutableStateOf(false) }
     var saved by remember(key) { mutableStateOf(false) }
+    var favoriting by remember(key) { mutableStateOf(false) }
+    var favoriteFeedback by remember(key) { mutableStateOf<String?>(null) }
+    var favoriteFailed by remember(key) { mutableStateOf(false) }
+    var favoriteJob by remember(key) { mutableStateOf<Job?>(null) }
+    val currentSaveFavorite by rememberUpdatedState(saveFavorite)
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mpeg")) { uri ->
         val path = exportPath
         exportPath = null
@@ -207,7 +224,9 @@ internal fun OrbisVoiceNoteBubble(
         android.animation.ValueAnimator.areAnimatorsEnabled()
     val duration = audio.voiceNoteDurationMs()
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(key) { onDispose { VoiceNotePlayback.stop(key) } }
+    DisposableEffect(key) {
+        onDispose { favoriteJob?.cancel(); VoiceNotePlayback.stop(key) }
+    }
     DisposableEffect(key, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) VoiceNotePlayback.stop(key)
@@ -238,6 +257,33 @@ internal fun OrbisVoiceNoteBubble(
             }
           }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text(if (favoriting) "正在收藏…" else "收藏") },
+                    enabled = !favoriting, modifier = Modifier.testTag("orbis-voice-favorite-action"),
+                    onClick = {
+                        if (!favoriting) {
+                            menu = false; favoriting = true; favoriteFeedback = null; favoriteFailed = false
+                            val title = voiceNoteFavoriteTitle(createdAt ?: Clock.System.now()
+                                .toLocalDateTime(TimeZone.currentSystemDefault()))
+                            // Even initial music-library loading belongs off the UI thread. No runtime,
+                            // media service or file is opened merely by displaying this menu.
+                            val saver = currentSaveFavorite
+                            favoriteJob = exportScope.launch {
+                                try {
+                                    val added = withContext(Dispatchers.IO) {
+                                        saver?.invoke(audio, key, title)
+                                            ?: MusicRuntime.get(context).favoriteVoice(audio, key, title).added
+                                    }
+                                    favoriteFeedback = if (added) "已收藏，可在星河音乐 → 语音条收藏 → 我收藏的语音条查看"
+                                        else "已收藏过这条语音，可在星河音乐 → 语音条收藏 → 我收藏的语音条查看"
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (e: Exception) {
+                                    favoriteFailed = true
+                                    favoriteFeedback = "收藏未完成：" + voiceNoteFavoriteError(e)
+                                } finally { favoriting = false }
+                            }
+                        }
+                    })
                 DropdownMenuItem(text = { Text(if (exporting) "正在准备 MP3…" else "保存为 MP3") }, enabled = !exporting,
                     onClick = {
                         menu = false; exporting = true; error = null; saved = false
@@ -258,6 +304,12 @@ internal fun OrbisVoiceNoteBubble(
                 if (details.isNotEmpty()) DropdownMenuItem(text = { Text("生成详情") },
                     onClick = { menu = false; detailsVisible = true })
             }
+        }
+        if (favoriting) Text("正在收藏语音条…", Modifier.testTag("orbis-voice-favorite-progress"),
+            style = MaterialTheme.typography.bodySmall)
+        favoriteFeedback?.let { feedback ->
+            Text(feedback, Modifier.testTag("orbis-voice-favorite-feedback"), style = MaterialTheme.typography.bodySmall,
+                color = if (favoriteFailed) MaterialTheme.colorScheme.error else LocalOrbisChatTextColor.current ?: Color.Unspecified)
         }
         if (exporting) Text("正在准备并保存原语音…", style = MaterialTheme.typography.bodySmall)
         if (saved) Text("MP3 已保存到你选择的位置", style = MaterialTheme.typography.bodySmall)

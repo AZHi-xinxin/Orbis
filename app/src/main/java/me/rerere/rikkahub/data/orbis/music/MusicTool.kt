@@ -31,8 +31,9 @@ internal fun musicTool(context: Context, owner: String, ownerName: String, enabl
             val store = runtime.store
             check(store.loadError == null) { "music_library_unreadable" }
             val result = if(action in setOf("state", "play", "resume", "pause", "stop", "next", "previous", "seek", "mode", "queue")) {
-                val ids = if(str("playlist_id").isNotEmpty()) store.state.value.playlists.firstOrNull { it.id == str("playlist_id") }?.tracks ?: error("music_playlist_missing")
+                val ids = if(str("playlist_id").isNotEmpty()) store.state.value.toolPlaylists().firstOrNull { it.id == str("playlist_id") }?.tracks ?: error("music_playlist_missing")
                     else args["track_ids"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+                if(action in setOf("play", "queue")) ids.forEach { store.toolTrack(it) }
                 val expected = if(action == "state") null else args["expected_revision"]?.jsonPrimitive?.longOrNull ?: error("music_revision_required")
                 val state = runtime.command(action, ids, num("index").toInt(), num("position_ms"), str("repeat", "all"), ownerName, expected, enabled, actorId = "ai:$owner")
                 buildJsonObject {
@@ -43,13 +44,20 @@ internal fun musicTool(context: Context, owner: String, ownerName: String, enabl
                         val limit = num("limit", 10).coerceIn(1, 20).toInt()
                         put("queue_offset", offset)
                         put("queue", JsonArray(state.queue.drop(offset).take(limit).mapIndexed { i, id ->
-                            buildJsonObject { put("index", offset + i); put("track_id", id)
-                                store.state.value.tracks.firstOrNull { it.id == id }?.let { put("title", it.title); put("artist", it.artist) } }
+                            buildJsonObject { put("index", offset + i)
+                                val track = store.state.value.tracks.firstOrNull { it.id == id }
+                                if(track?.kind == MusicKind.MUSIC) {
+                                    put("track_id", id); put("title", track.title); put("artist", track.artist)
+                                } else put("kind", "human_voice_favorite") }
                         }))
                         if(offset + limit < state.queue.size) put("queue_next_offset", offset + limit)
                     }
                     put("queue_count", state.queue.size); put("index", state.index); put("selected_by", buildJsonObject { put("name", if(store.state.value.selectedById == "human") "人类" else state.selectedBy); put("role", if(store.state.value.selectedById == "human") "human" else "ai"); put("actor_id", store.state.value.selectedById) })
-                    state.trackId?.let { id -> put("track", musicJson.encodeToJsonElement(store.track(id).copy(lyrics = ""))) }
+                    state.trackId?.let { id ->
+                        val track = store.track(id)
+                        if(track.kind == MusicKind.MUSIC) put("track", musicToolTrack(track))
+                        else put("current_kind", "human_voice_favorite")
+                    }
                     state.error?.let { put("playback_error", it) }
                     if(action != "state") put("status", "command_accepted; state可查询实际播放结果")
                 }
@@ -64,20 +72,20 @@ internal fun musicTool(context: Context, owner: String, ownerName: String, enabl
                         "guide" -> put("guide", MUSIC_GUIDE)
                         "search", "playlist_read" -> {
                             val selected = if(action == "playlist_read") {
-                                val p = s.playlists.firstOrNull { it.id == str("id") } ?: error("music_playlist_missing")
+                                val p = s.toolPlaylists().firstOrNull { it.id == str("id") } ?: error("music_playlist_missing")
                                 put("playlist", musicJson.encodeToJsonElement(p.copy(tracks = emptyList())))
-                                p.tracks.map { store.track(it) }
-                            } else s.tracks.filter { str("query").isBlank() || "${it.title} ${it.artist} ${it.album}".contains(str("query"), true) }
-                            put("total", selected.size); put("tracks", musicJson.encodeToJsonElement(selected.drop(offset).take(limit).map { it.copy(lyrics = "") }))
+                                p.tracks.map { store.toolTrack(it) }
+                            } else s.toolTracks().filter { str("query").isBlank() || "${it.title} ${it.artist} ${it.album}".contains(str("query"), true) }
+                            put("total", selected.size); put("tracks", JsonArray(selected.drop(offset).take(limit).map(::musicToolTrack)))
                             if(offset + limit < selected.size) put("next_offset", offset + limit)
                         }
                         "lyrics" -> {
-                            val t = store.track(str("id")); val at = num("offset").coerceIn(0, 200000).toInt()
+                            val t = store.toolTrack(str("id")); val at = num("offset").coerceIn(0, 200000).toInt()
                             put("track_id", t.id); put("text", t.lyrics.drop(at).take(4000)); put("total_chars", t.lyrics.length)
                             if(at + 4000 < t.lyrics.length) put("next_offset", at + 4000)
                         }
                         "playlists" -> {
-                            val selected = s.playlists.filter { it.name.contains(str("query"), true) || it.category.contains(str("query"), true) }
+                            val selected = s.toolPlaylists().filter { it.name.contains(str("query"), true) || it.category.contains(str("query"), true) }
                             put("total", selected.size); put("playlists", JsonArray(selected.drop(offset).take(limit).map {
                                 buildJsonObject { put("id", it.id); put("name", it.name); put("category", it.category); put("creator", it.creatorName); put("count", it.tracks.size); put("revision", it.revision) }
                             })); if(offset + limit < selected.size) put("next_offset", offset + limit)

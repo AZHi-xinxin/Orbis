@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import me.rerere.ai.ui.UIMessagePart
 
 internal data class MusicPlayback(
     val trackId: String? = null, val playing: Boolean = false, val loading: Boolean = false,
@@ -46,6 +47,8 @@ internal class MusicRuntime private constructor(private val context: Context) {
     fun human(block: suspend () -> Unit) { scope.launch { try { block() } catch(e: CancellationException) { throw e }
         catch(e: Exception) { uiError.value = friendlyMusicError(e) } } }
     fun appearance(block: (MusicAppearance) -> MusicAppearance) = human { withContext(Dispatchers.IO) { store.appearance(block) }; Unit }
+    suspend fun favoriteVoice(audio: UIMessagePart.Audio, sourceKey: String, title: String): VoiceFavoriteResult =
+        MusicImporter(context, store).favoriteVoice(audio, sourceKey, title)
     private suspend fun connected(): MediaController {
         controller?.takeIf { it.isConnected }?.let { return it }
         val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, OrbisMusicService::class.java)))
@@ -121,9 +124,9 @@ internal class MusicRuntime private constructor(private val context: Context) {
         }
     }
     /** Only called from the human's confirmed song menu; deliberately absent from the AI tool. */
-    suspend fun deleteTrack(id: String): Boolean = withContext(Dispatchers.Main.immediate) {
+    suspend fun deleteTrack(id: String, expected: Int? = null): Boolean = withContext(Dispatchers.Main.immediate) {
         mutex.withLock {
-            withContext(Dispatchers.IO) { store.track(id) }
+            withContext(Dispatchers.IO) { check(expected == null || store.track(id).revision == expected) { "music_revision_conflict" } }
             val c = if(id in playback.value.queue || controller?.isConnected == true) connected() else null
             if(c != null) {
                 val indices = (0 until c.mediaItemCount).filter { c.getMediaItemAt(it).mediaId == id }
@@ -133,7 +136,7 @@ internal class MusicRuntime private constructor(private val context: Context) {
                     playback.first { id !in it.queue }
                 }
             }
-            val cleaned = withContext(Dispatchers.IO) { store.deleteTrack(id) }
+            val cleaned = withContext(Dispatchers.IO) { store.deleteTrack(id, expected) }
             mutable.value = mutable.value.copy(revision = mutable.value.revision + 1)
             cleaned
         }
@@ -152,6 +155,14 @@ internal fun mediaItem(store: MusicRepository, track: MusicTrack): MediaItem {
             .setArtworkUri(if(track.cover) Uri.fromFile(store.cover(track)) else null).build()).build()
 }
 internal fun friendlyMusicError(e: Exception): String = when(e.message) {
+    "voice_favorite_source_invalid" -> "只能收藏这条语音已保存在本机的音频，不能读取外部链接或其他文件。"
+    "voice_favorite_source_missing" -> "这条语音的原音频已不在本机，暂时无法收藏。"
+    "voice_favorite_size_invalid" -> "语音文件为空或超过 32 MB，暂时无法收藏。"
+    "voice_favorite_format_unsupported", "voice_favorite_audio_invalid" -> "暂时无法识别这条语音的音频格式。"
+    "voice_favorite_saved_missing" -> "收藏记录仍在，但收藏副本暂时无法读取，请保留现场后反馈。"
+    "voice_favorite_source_changed" -> "这条语音文件刚刚发生变化，请重新打开后再试。"
+    "voice_favorite_identity_conflict", "voice_favorite_existing_conflict", "voice_favorite_save_failed" -> "收藏未完成，原记录与音频已保留，请稍后重试。"
+    "music_track_kind_mismatch", "music_playlist_kind_mismatch" -> "音乐和语音条收藏需在各自的列表中管理。"
     "music_library_too_large" -> "曲库文字记录已达容量上限，原记录保持不变。可先缩短过长的歌词后再保存。"
     "music_folder_too_large" -> "所选文件夹内容较多，请分批选择较小的文件夹导入。"
     "music_revision_conflict" -> "播放或歌单刚刚有变化，请刷新后再操作。"
