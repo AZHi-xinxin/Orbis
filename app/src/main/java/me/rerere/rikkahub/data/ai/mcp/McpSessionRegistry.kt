@@ -499,6 +499,7 @@ internal fun createMcpTransport(config: McpServerConfig, httpClient: HttpClient)
             requestBuilder = {
                 if (method == HttpMethod.Get) reconnectGuard.beforeGet()
                 appendMcpHeaders(config)
+                applyMcpLegacyHeaderCompatibility(config.url)
             },
         )
     }

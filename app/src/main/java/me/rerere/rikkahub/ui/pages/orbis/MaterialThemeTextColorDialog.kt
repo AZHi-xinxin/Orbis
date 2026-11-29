@@ -29,6 +29,7 @@ import java.util.Locale
     error: String?,
     onDismiss: () -> Unit,
     onSave: (String?) -> Unit,
+    followHumanAccent: Boolean = false,
 ) {
     OrbisInterfaceTheme {
         var draft by rememberSaveable { mutableStateOf(colors.get(target)) }
@@ -38,12 +39,13 @@ import java.util.Locale
             title = { Text(target.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ThemeChatPreview(displayed, image, compact = target != MaterialTextTarget.CHROME, assets = assets, followHumanAccent = true,
-                        followHumanChrome = colors.with(target,draft).chrome == null)
-                    Text("只调整这款主题的字色，背景和玻璃质感保持原样。", style = MaterialTheme.typography.bodySmall)
+                    ThemeChatPreview(displayed, image, compact = target != MaterialTextTarget.CHROME, assets = assets, followHumanAccent = followHumanAccent,
+                        followHumanChrome = followHumanAccent && colors.with(target,draft).chrome == null)
+                    Text("只调整这款主题的显示字色，保留 AI 原设计；它继续更新同一主题时，你手选的字色也会保留。", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={draft=null},enabled=!busy) { Text("恢复主题原色") }
                     OrbisChatTextColorEditor(
                         color = draft?.let(::themeArgb),
-                        defaultColor = if(target==MaterialTextTarget.CHROME) OrbisTheme.colors.ink else Color(themeArgb(body.defaultTextColor(target))),
+                        defaultColor = if(target==MaterialTextTarget.CHROME && followHumanAccent) OrbisTheme.colors.ink else Color(themeArgb(body.defaultTextColor(target))),
                         onColorChange = { draft = it?.let { argb -> String.format(Locale.ROOT, "#%06X", argb and 0xFFFFFF) } },
                     )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

@@ -18,3 +18,16 @@ internal fun stickerEditorError(tags: List<String>): String? = when {
         "标签合计最多 ${OrbisStickerLimits.MAX_TAG_TOTAL_LENGTH} 个字符。"
     else -> null
 }
+
+/** Keep the last outcome and the current blocker visible; neither proves a send succeeded. */
+internal fun stickerPanelFeedback(notice: String?, busy: Boolean, writeBlocked: Boolean,
+    hasSendCallback: Boolean, sendEnabled: Boolean, sendUnavailableReason: String?): List<String> =
+    listOfNotNull(
+        notice,
+        when {
+            writeBlocked -> "表情库需要重新核验，暂时不能选择或发送；原内容保留。"
+            busy -> "正在处理本张表情，请稍后再点选；不会自动补发。"
+            hasSendCallback && !sendEnabled -> sendUnavailableReason ?: "当前不能发送；不会排队或自动补发。"
+            else -> null
+        },
+    ).filter(String::isNotBlank).distinct()

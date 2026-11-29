@@ -21,8 +21,8 @@ android {
         applicationId = "org.orbis.agent"
         minSdk = 26
         targetSdk = 37
-        versionCode = 316
-        versionName = "3.0.2"
+        versionCode = 317
+        versionName = "3.0.3"
 
         // Public and ordinary local builds keep consultation closed, including old saved settings.
         buildConfigField("boolean", "ORBIS_CONSULTATION_ENABLED", "false")
@@ -144,6 +144,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
+        aidl = true
         compose = true
         buildConfig = true
     }
@@ -155,6 +156,9 @@ android {
     }
     packaging {
         jniLibs {
+            // The app supports arm64/x86_64 only. Sherpa's legacy x86 bundle also carries
+            // an ORT shared library; exclude that unsupported ABI, keeping our pinned ORT intact.
+            excludes += "lib/x86/**"
             useLegacyPackaging = true
             pickFirsts += "lib/*/libtermux.so"
         }
@@ -196,6 +200,11 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.github.topjohnwu.libsu:service:6.0.0")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.2.aar"))
+    implementation(files("libs/pinyin4j-2.5.1.jar"))
     implementation("de.sciss:jump3r:1.0.5") // Offline MP3 export of existing voice attachments.
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)

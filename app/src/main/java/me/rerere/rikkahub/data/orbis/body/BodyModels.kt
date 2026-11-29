@@ -75,7 +75,6 @@ object BodyRules {
         require(def.autoPolicy.maxConcentration.isFinite() && def.autoPolicy.maxConcentration in 0.1..10.0 &&
             def.autoPolicy.windowMinutes in 1..1440 && def.autoPolicy.maxEventsPerWindow in 1..60) { "body_auto_policy_invalid" }
         require(def.triggerMode in setOf("manual", "auto")) { "body_trigger_mode_invalid" }
-        require(def.dimensions.size <= 16 && def.rules.size <= 64) { "body_definition_limit" }
         require(def.dimensions.map { it.id }.distinct().size == def.dimensions.size) { "body_duplicate_dimension" }
         def.dimensions.forEach { d ->
             require(id(d.id) && d.label.isNotBlank() && d.label.length <= 32 && d.label.none(Char::isISOControl)) { "body_dimension_label" }
@@ -96,7 +95,7 @@ object BodyRules {
             require(it.synonyms.size <= 24 && it.synonyms.all { word -> word.isNotBlank() && word.length <= 64 && word.none(Char::isISOControl) }) { "body_keyword_limit" }
             require(it.weight.isFinite() && it.weight in 0.1..3.0) { "body_weight_invalid" }
         }
-        require(def.absence.graceMinutes in 1..1440 && def.absence.capHours in 1..24) { "body_absence_bounds" }
+        require(def.absence.graceMinutes >= 0 && def.absence.capHours >= 1) { "body_absence_bounds" }
         checkDelta(def.absence.perHour)
         require(def.absence.returnEvent == null || def.rules.any { it.event == def.absence.returnEvent }) { "body_return_event" }
         val events = def.rules.map { it.event }.toSet()

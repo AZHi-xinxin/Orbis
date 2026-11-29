@@ -26,7 +26,8 @@ import kotlin.random.Random
     val asset = texture.asset?.let { theme?.assets?.get(it) }
     val image = if (texture.type == "image" && asset != null) {
         val request = remember(asset, context) { ImageRequest.Builder(context).data(asset).size(512).build() }
-        val async = rememberAsyncImagePainter(request, onError = { theme?.onImageError?.invoke() })
+        val ready = rememberThemeImageReady(request)
+        val async = rememberAsyncImagePainter(request, onSuccess = { ready() }, onError = { theme?.onImageError?.invoke() })
         val state by async.state.collectAsState()
         (state as? AsyncImagePainter.State.Success)?.painter
     } else null

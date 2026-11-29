@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import androidx.compose.ui.graphics.Color
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
@@ -71,8 +73,9 @@ internal fun OrbisToolEntryCard(
     val colors = OrbisTheme.colors
     Surface(onClick = onClick, enabled = enabled,
         modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        shape = RoundedCornerShape(20.dp), color = colors.raisedPanel,
+        shape = RoundedCornerShape((LocalInterfaceTheme.current?.body?.interfaceTheme?.surfaceFor("card")?.radius ?: 20).dp), color = if (LocalInterfaceTheme.current == null) colors.raisedPanel else Color.Transparent,
         contentColor = colors.ink, border = BorderStroke(1.dp, colors.border)) {
+        OrbisInterfaceSurface("card", Modifier.fillMaxWidth(), color = colors.raisedPanel) {
         Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center, content = artwork)
@@ -82,6 +85,7 @@ internal fun OrbisToolEntryCard(
             Text(subtitle, modifier = Modifier.fillMaxWidth(), fontSize = 10.sp, lineHeight = 15.sp,
                 color = colors.mutedInk, textAlign = TextAlign.Center,
                 minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         }
     }
 }

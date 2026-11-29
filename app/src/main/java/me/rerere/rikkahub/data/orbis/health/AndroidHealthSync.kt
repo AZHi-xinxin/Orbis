@@ -46,6 +46,7 @@ internal object AndroidHealthSync {
     }
     @Synchronized fun configure(context:Context,server:McpServerConfig?,enabled:Boolean) {
         require(!enabled || server!=null&&supportsHealthSync(server)){"health_sync_server_unavailable"}
+        if(enabled) MiFitnessSync.disable(context)
         val old=read(context)
         save(context,if(!enabled)old.copy(enabled=false,status="自动同步已关闭") else HealthSyncSettings(true,server!!.id.toString(),healthSyncBinding(server),generation=java.util.UUID.randomUUID().toString(),status="来源已选择 · 等待首次同步"))
         schedule(context)

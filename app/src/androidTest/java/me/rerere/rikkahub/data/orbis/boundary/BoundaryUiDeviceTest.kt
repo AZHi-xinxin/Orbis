@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.orbis.boundary
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -64,14 +66,18 @@ class BoundaryUiDeviceTest {
     @Test fun grantSwitchPauseAndHumanResetUseSameLedger() {
         val assistant=Assistant(name="合成助手");val model=Model(modelId="synthetic");val store=store(assistant,model)
         val owner=assistant.id.toString();val host=BoundaryHost.get(context)
-        compose.setContent { MaterialTheme { BoundarySettingsCard(owner,store) } }
-        compose.onNodeWithTag("boundary-all").performClick()
+        compose.setContent { MaterialTheme {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                BoundarySettingsCard(owner,store)
+            }
+        } }
+        compose.onNodeWithTag("boundary-all").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(BOUNDARY_CATEGORIES,host.state(owner).grants)
         compose.runOnIdle { host.update(owner) { changeBoundary(it,it.revision,"chat","pause","conversation","",reason="今天想休息",until=System.currentTimeMillis()+120_000,now=System.currentTimeMillis()) } }
         compose.onNodeWithText("今天想休息").assertDoesNotExist()
-        compose.onNodeWithText("已暂停的对话 · 1 · 查看").performClick()
-        compose.onNodeWithText("今天想休息").assertIsDisplayed()
-        compose.onNodeWithText("人类重置这些选择").performClick()
+        compose.onNodeWithText("已暂停的对话 · 1 · 查看").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("今天想休息").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("人类重置这些选择").performScrollTo().assertIsDisplayed().performClick()
         assertNull(host.pause(owner,"chat"));assertEquals("human",host.state(owner).events.last().actor)
     }
     @Test fun settingsKeepFiveEventsAndCollapseActiveChoicesUntilRequested() {

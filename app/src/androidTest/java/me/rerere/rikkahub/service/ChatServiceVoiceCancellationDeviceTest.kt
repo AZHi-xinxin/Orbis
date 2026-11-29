@@ -1,5 +1,18 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.orbis.external.*
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.application.install
+import io.ktor.server.sse.SSE
+import io.ktor.server.routing.routing
+import io.ktor.server.routing.post
+import io.ktor.server.routing.get
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondText
+import io.ktor.server.cio.CIO
+import me.rerere.rikkahub.web.configureWebApi
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.web.dto.toDto
 
@@ -23,6 +36,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -68,6 +82,7 @@ import me.rerere.rikkahub.data.orbis.FreshHumanInputRecoveryStore
 import me.rerere.rikkahub.data.orbis.FreshHumanRecoveryStatus
 import me.rerere.rikkahub.data.orbis.OrbisQueuePauseStore
 import me.rerere.rikkahub.data.orbis.QueuePauseStatus
+import me.rerere.rikkahub.data.orbis.body.*
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRecord
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallStatus
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository
@@ -109,12 +124,136 @@ import kotlin.uuid.Uuid
  * Actual ChatService enqueue -> production Job -> cancelVoiceCallReply -> Room/journal -> queue.
  * Unlike policy-only tests, these never write partialSafelySaved or call settlement helpers.
  * Requires the isolated runner: only fixture-owned FilesManager/SettingsStore bindings; no app modules,
- * user DB/settings, camera, mic, UI, ST or external requests. Run this class in its own process.
+ * user DB/settings, camera, mic, production UI, ST or external requests. Run this class in its own process.
  * Persistence gates and the actual ingress mutex only delay work; their implementations remain real.
  * A legacy hold fixture writes a real restriction, never a successful remote ACK or settlement.
  */
 @RunWith(AndroidJUnit4::class)
 class ChatServiceVoiceCancellationDeviceTest {
+    // An empty, owned test activity prevents MIUI from suspending loopback timing in the background.
+    @get:org.junit.Rule val foreground = me.rerere.rikkahub.testutil.ShellComposeActivityRule()
+    @org.junit.Before fun keepSyntheticFixtureAwake() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            foreground.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    @Test fun externalChatRichInputUsesOriginalHistoryWithoutHumanActivityOrSentinelSwitch() = runBlocking {
+        fixture(maxRequests=1,connectCall=false,initialCompactionEpoch=1) { it.assertExternalChatRich() }
+    }
+    @Test fun externalChatNativePluginHasOwnerScopeAndSaveOnlySupport() = runBlocking {
+        fixture(maxRequests=0,connectCall=false) { it.assertExternalChatPlugin() }
+    }
+    @Test fun externalChatHttpUsesWebAuthenticationAndReturnsCorrelatedResult() = runBlocking {
+        fixture(maxRequests=1,connectCall=false) { it.assertExternalChatHttp() }
+    }
+    @Test fun externalChatConcurrentRequestsEachGetOnlyTheirOwnReply() = runBlocking {
+        fixture(maxRequests=2,connectCall=false) { it.assertExternalChatConcurrent() }
+    }
+
+    @Test fun bodyDriveCanStayQuietWithoutPublishingAnything() = runBlocking {
+        fixture(maxRequests=1,connectCall=false) { it.assertBodyDrive(false) }
+    }
+    @Test fun bodyDriveCanContinueWithHiddenInputAndVisibleReply() = runBlocking {
+        fixture(maxRequests=2,connectCall=false) { it.assertBodyDrive(true) }
+    }
+    @Test fun bodyDriveCanStayQuietInCurrentLaneOverOldGatewayHold() = runBlocking {
+        fixture(maxRequests=2,connectCall=false) { it.assertBodyDrive(false, continuation=true) }
+    }
+    @Test fun bodyDriveCanContinueInCurrentLaneWithoutClearingOldGatewayHold() = runBlocking {
+        fixture(maxRequests=3,connectCall=false) { it.assertBodyDrive(true, continuation=true) }
+    }
+    @Test fun bodyDriveQuietRuleDoesNotBlockAnotherRuleInSameWindow() = runBlocking {
+        fixture(maxRequests=2,connectCall=false) {
+            it.assertBodyDrive(false)
+            it.assertNextBodyDriveAfterSpentRule(2)
+        }
+    }
+    @Test fun bodyDriveContinuedRuleDoesNotBlockAnotherRuleOverOldHold() = runBlocking {
+        fixture(maxRequests=4,connectCall=false) {
+            it.assertBodyDrive(true, continuation=true)
+            it.assertNextBodyDriveAfterSpentRule(4)
+        }
+    }
+    @Test fun simultaneousBodyDrivesMakeOneQuietDecision() = runBlocking {
+        fixture(maxRequests=1,connectCall=false) { it.assertBodyDrive(false, batch=true) }
+    }
+    @Test fun simultaneousBodyDrivesMakeOneVisibleReplyOverOldHold() = runBlocking {
+        fixture(maxRequests=3,connectCall=false) { it.assertBodyDrive(true, continuation=true, batch=true) }
+    }
+    @Test fun privateQuietMemorySurvivesDriveDeletionAndOnlyReachesTheNextModel() = runBlocking {
+        fixture(maxRequests=3,connectCall=false) {
+            it.assertBodyDrive(false, continuation=true)
+            it.assertPrivateDriveMemory()
+        }
+    }
+    @Test fun microphoneWakeSummaryOffRetainsOriginalContext() = runBlocking {
+        fixture(maxRequests=4,connectCall=false) { it.assertMicrophoneWakeSummary(disabled=true) }
+    }
+    @Test fun microphoneWakeBatchesUntilManualMessageThenArchivesExternally() = runBlocking {
+        fixture(maxRequests=5,connectCall=false) {it.assertMicrophoneWakeSummary()}
+    }
+
+    @Test fun humanHangupArchivesOriginalAssistantProseAndNextRequestUsesSummary() = runBlocking {
+        fixture(maxRequests=2,connectCall=false){it.assertVoiceSummary(me.rerere.rikkahub.service.OrbisVoiceCallEndReason.USER)}
+    }
+    @Test fun assistantHangupArchivesOriginalAssistantProseAndNextRequestUsesSummary() = runBlocking {
+        fixture(maxRequests=2,connectCall=false){it.assertVoiceSummary(me.rerere.rikkahub.service.OrbisVoiceCallEndReason.AI_END)}
+    }
+    @Test fun humanHangupReasoningModelKeepsExactOriginalSummary() = runBlocking {
+        fixture(maxRequests=2,connectCall=false){it.assertVoiceSummary(OrbisVoiceCallEndReason.USER, reasoning=true)}
+    }
+    @Test fun assistantHangupReasoningModelKeepsExactOriginalSummary() = runBlocking {
+        fixture(maxRequests=2,connectCall=false){it.assertVoiceSummary(OrbisVoiceCallEndReason.AI_END, reasoning=true)}
+    }
+    @Test fun summaryWakeWaitsForBusyOriginalChatAndDuplicateHangupDoesNotResend() = runBlocking {
+        fixture(maxRequests=3,connectCall=false){it.assertVoiceSummary(OrbisVoiceCallEndReason.USER, busy=true)}
+    }
+    @Test fun originalSummaryHttpFailureUsesConfiguredFallbackOnlyAfterNormalWake() = runBlocking {
+        fixture(maxRequests=3,connectCall=false){it.assertVoiceSummary(OrbisVoiceCallEndReason.USER, fallback=true)}
+    }
+    @Test fun hangupWaitsForLastCallReplyBeforeSummaryAndExcludesItsTools() = runBlocking {
+        fixture(maxRequests=3,connectCall=false){it.assertVoiceSummary(OrbisVoiceCallEndReason.USER, busy=true, voiceBusy=true)}
+    }
+    @Test fun movingCurrentChatChangesOnlyOwnerAndRejectsStaleSave() = runBlocking {
+        fixture(connectCall = false) { it.assertAssistantMove(unloaded = false) }
+    }
+    @Test fun movingAnotherDrawerChatPreservesCurrentSession() = runBlocking {
+        fixture(connectCall = false) { it.assertAssistantMove(unloaded = true) }
+    }
+    @Test fun movingWhileGeneratingKeepsOriginalOwnerAndReply() = runBlocking {
+        fixture(connectCall = false) { it.assertAssistantMoveBusy() }
+    }
+    @Test fun rapidMultiToolApprovalsKeepTheResumedRequestInForeground() = runBlocking {
+        fixture(connectCall = false) { it.assertRapidToolApprovalForeground() }
+    }
+    @Test fun foregroundLeaseSpansActualToolRoundTripButSaveOnlyDoesNotAcquire() = runBlocking {
+        fixture(maxRequests = 2, connectCall = false) { f ->
+            f.context.captureChatForeground = true
+            f.assertFreshInputCanDrain()
+            assertTrue(f.context.chatForegroundIntents.isEmpty())
+            f.assertSelfCheckRoundTrip()
+            f.assertOneForegroundLeaseReleased()
+        }
+    }
+
+    @Test fun foregroundLeaseIsHeldDuringRequestAndReleasedWhenStopped() = runBlocking {
+        fixture(connectCall = false) { f ->
+            f.context.captureChatForeground = true
+            f.peer.holdFirstRequest.set(true)
+            withContext(Dispatchers.Main) {
+                assertTrue(f.service.sendMessage(f.conversationId, listOf(UIMessagePart.Text("Synthetic held request"))))
+            }
+            withTimeout(10_000) { f.peer.firstRequestHeld.await() }
+            assertEquals(listOf("me.rerere.rikkahub.action.CHAT_GENERATION_ACQUIRE"), f.context.chatForegroundIntents.map { it.action })
+            val job = f.currentJob()
+            withContext(Dispatchers.Main) { f.service.stopGeneration(f.conversationId) }
+            f.peer.releaseFirstRequest.countDown()
+            withTimeout(10_000) { job.join() }
+            f.assertOneForegroundLeaseReleased()
+        }
+    }
+
     @Test fun tabletopRecoveryWindowKeepsOriginalHistoryAndMemory() = runBlocking {
         fixture(maxRequests=2,connectCall=false) { it.assertTabletopCompanion(false,recovered=true) }
     }
@@ -689,13 +828,544 @@ class ChatServiceVoiceCancellationDeviceTest {
     }
 
     private class Fixture(maxRequests: Int) {
+        suspend fun assertExternalChatRich() {
+            val sentinels = me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context)
+            sentinels.rules.setHumanEnabled(false, System.currentTimeMillis())
+            val doc = files.saveManagedText(me.rerere.rikkahub.data.files.FileFolders.UPLOAD, "ATTACHMENT_TEXT", "detail.txt")
+            val bitmap = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+            val png = try {
+                bitmap.eraseColor(android.graphics.Color.MAGENTA)
+                java.io.ByteArrayOutputStream().use { output ->
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+                    output.toByteArray()
+                }
+            } finally { bitmap.recycle() }
+            val image = files.saveManagedFromBytes(me.rerere.rikkahub.data.files.FileFolders.UPLOAD, png, "picture.png", "image/png")
+            val request = ExternalChatRequest(conversationId.toString(), "EXTERNAL_NOTIFICATION", "Test sensor", "same-request",
+                attachments = listOf(ExternalChatAttachment(file_id=doc.id),ExternalChatAttachment(type="image",file_id=image.id)))
+            val accepted = service.externalChat.send(request)
+            val result = service.externalChat.result(accepted.receipt_id,waitMs=15000)
+            assertEquals(result.toString(),"replied",result.state);assertEquals(ANSWER,result.text)
+            assertTrue(service.externalChat.send(request).duplicate)
+            assertEquals(1,peer.requests.get())
+            assertTrue(runCatching {service.externalChat.send(request.copy(message="DIFFERENT"))}.isFailure)
+            val wire = peer.requestBodies.single()
+            assertTrue(wire.contains("synthetic retained history"));assertTrue(wire.contains("Synthetic local fixture"))
+            assertTrue(wire.contains("EXTERNAL_NOTIFICATION"));assertTrue(wire.contains("ATTACHMENT_TEXT"))
+            assertTrue("Image missing from synthetic provider request: $wire",wire.contains("image_url"))
+            assertTrue("External provenance missing: $wire",wire.contains("human_authored"))
+            assertFalse(wire.contains("callback_url"))
+            val saved = repository.getConversationById(conversationId)!!
+            val input = saved.currentMessages.single { it.id.toString()==accepted.receipt_id }
+            assertTrue(isExternalChatSource(input.orbisEvent!!.source));assertEquals(3,input.parts.size)
+            assertEquals("synthetic retained history",saved.currentMessages.first().toText())
+            assertTrue(fixtureBodyRepo.snapshot().auto.marks.isEmpty())
+            assertFalse(sentinels.rules.refresh().enabled)
+            assertEquals(result,service.externalChat.result(accepted.receipt_id))
+        }
+
+        suspend fun assertExternalChatPlugin() {
+            isolatedKoin.koin.declare(workspace);isolatedKoin.koin.declare(repository);isolatedKoin.koin.declare(service)
+            settings.settingsFlow.value=settings.settingsFlow.value.let {it.copy(assistants=it.assistants.map {a ->
+                a.copy(localTools=listOf(me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.PersonalPlugins))})}
+            val host=me.rerere.rikkahub.data.orbis.plugins.PluginHost(context,assistant.id.toString(),settings,workspace,conversationId.toString())
+            val body=me.rerere.rikkahub.data.orbis.plugins.PluginManifest("external_probe","External probe","Synthetic","Synthetic test","return true;",permissions=listOf("all"))
+            val proposal=host.repository.propose(body,null,0);host.approve(proposal.id,proposal.revision,1,setOf("all"))
+            val entry=host.repository.snapshot().entries.single();val hash=entry.active()!!.hash
+            val directory=File(host.repository.root,"data/${entry.id}").apply {mkdirs()}
+            File(directory,"note.txt").writeText("PLUGIN_ATTACHMENT")
+            val bridge=me.rerere.rikkahub.data.orbis.plugins.PluginNativeBridge(context,assistant.id.toString(),conversationId.toString(),entry.id,hash,"test") {}
+            val result=bridge.execute("chat.send",buildJsonObject {
+                put("message","PLUGIN_EXTERNAL");put("generate",false)
+                put("attachments",buildJsonArray {add(buildJsonObject {put("name","note.txt")})})
+            }).jsonObject
+            val receipt=result["receipt_id"]!!.jsonPrimitive.content
+            val finished=service.externalChat.result(receipt,waitMs=10000)
+            assertEquals(finished.toString(),"displayed",finished.state);assertTrue(finished.replies.isEmpty())
+            assertEquals(0,peer.requests.get())
+            val list=bridge.execute("chat.list",JsonObject(emptyMap())).jsonArray
+            assertTrue(list.any {it.jsonObject["conversation_id"]==JsonPrimitive(conversationId.toString())})
+            val other=Conversation(assistantId=Uuid.random(),messageNodes=emptyList());repository.insertConversation(other)
+            assertTrue(runCatching {bridge.execute("chat.send",buildJsonObject {
+                put("conversation_id",other.id.toString());put("message","NOT_ALLOWED")
+            })}.isFailure)
+            val polled=bridge.execute("chat.result",buildJsonObject {put("receipt_id",receipt)})
+            assertEquals("displayed",polled.jsonObject["state"]!!.jsonPrimitive.content)
+            val stored=repository.getConversationById(conversationId)!!.currentMessages.single {it.id.toString()==receipt}
+            val attachment=stored.parts.filterIsInstance<UIMessagePart.Document>().single()
+            assertEquals("PLUGIN_ATTACHMENT",File(java.net.URI(attachment.url)).readText())
+        }
+
+        suspend fun assertExternalChatHttp() {
+            settings.settingsFlow.value=settings.settingsFlow.value.copy(webServerJwtEnabled=true,webServerAccessPassword="synthetic-password")
+            val callback = CompletableDeferred<String>()
+            val server=embeddedServer(CIO,host="127.0.0.1",port=0) {
+                install(SSE) // Production startWebServer installs this before configureWebApi.
+                configureWebApi(context,service,repository,FolderRepository(database.folderDao(),gatedDao),settings,files)
+                routing {
+                    post("/synthetic-callback") {
+                        assertEquals("callback-secret",call.request.headers["X-Test-Callback"])
+                        callback.complete(call.receiveText());call.respondText("ok")
+                    }
+                    get("/attachment.txt") {call.respondText("REMOTE_ATTACHMENT_TEXT")}
+                }
+            }.start(wait=false)
+            try {
+                val url="http://127.0.0.1:${server.engine.resolvedConnectors().single().port}/api"
+                val http=OkHttpClient.Builder().proxy(Proxy.NO_PROXY).callTimeout(20,TimeUnit.SECONDS).build()
+                fun post(path:String,body:String,token:String?=null):Pair<Int,String> {
+                    val builder=okhttp3.Request.Builder().url(url+path).post(body.toRequestBody("application/json".toMediaType()))
+                    token?.let {builder.header("Authorization","Bearer $it")}
+                    return http.newCall(builder.build()).execute().use {it.code to it.body.string()}
+                }
+                val request=Json.encodeToString(ExternalChatRequest.serializer(),ExternalChatRequest(conversationId.toString(),"HTTP_EXTERNAL",request_id="http-id",
+                    attachments=listOf(ExternalChatAttachment(url=url.removeSuffix("/api")+"/attachment.txt")),
+                    callback_url=url.removeSuffix("/api")+"/synthetic-callback",callback_headers=mapOf("X-Test-Callback" to "callback-secret")))
+                assertEquals(401,post("/external-chat",request).first);assertEquals(0,peer.requests.get())
+                val login=post("/auth/token","""{"password":"synthetic-password"}""")
+                assertEquals(login.toString(),200,login.first)
+                val token=Json.parseToJsonElement(login.second).jsonObject["token"]!!.jsonPrimitive.content
+                assertEquals(400,post("/external-chat?wait_ms=-1",request,token).first)
+                assertEquals(0,peer.requests.get())
+                val response=post("/external-chat?wait_ms=15000",request,token)
+                assertEquals(response.toString(),200,response.first)
+                val result=Json.parseToJsonElement(response.second).jsonObject
+                assertEquals("http-id",result["request_id"]!!.jsonPrimitive.content)
+                assertEquals(ANSWER,result["text"]!!.jsonPrimitive.content)
+                assertTrue(peer.requestBodies.single().contains("REMOTE_ATTACHMENT_TEXT"))
+                assertFalse(peer.requestBodies.single().contains("callback-secret"))
+                val returned = Json.parseToJsonElement(withTimeout(5000) {callback.await()}).jsonObject
+                assertEquals(result["receipt_id"],returned["receipt_id"]);assertEquals(ANSWER,returned["text"]!!.jsonPrimitive.content)
+                val again=post("/external-chat",request,token)
+                assertTrue(Json.parseToJsonElement(again.second).jsonObject["duplicate"]!!.jsonPrimitive.boolean)
+                assertEquals(1,peer.requests.get())
+            } finally {server.stop(0,1000)}
+        }
+
+        suspend fun assertExternalChatConcurrent() = coroutineScope {
+            peer.responseForRequest={body ->
+                val messages=Json.parseToJsonElement(body).jsonObject["messages"]!!.jsonArray
+                val content=messages.last {it.jsonObject["role"]==JsonPrimitive("user")}.jsonObject["content"].toString()
+                buildJsonObject {put("role","assistant");put("content",if(content.contains("INPUT_A")) "ANSWER_A" else "ANSWER_B")}.toString()
+            }
+            val accepted=listOf("A","B").map {tag ->async {service.externalChat.send(ExternalChatRequest(
+                conversationId.toString(),"INPUT_$tag",request_id=tag))}}.awaitAll()
+            val results=accepted.map {async {service.externalChat.result(it.receipt_id,waitMs=15000)}}.awaitAll()
+            assertEquals(setOf("ANSWER_A","ANSWER_B"),results.map {it.text}.toSet())
+            results.forEach {assertEquals("ANSWER_${it.request_id}",it.text);assertEquals(1,it.replies.size)}
+            assertEquals(2,peer.requests.get())
+        }
+
+        suspend fun assertBodyDrive(continueAction: Boolean, continuation: Boolean = false, batch: Boolean = false) {
+            isolatedKoin.koin.declare(memory); isolatedKoin.koin.declare(client)
+            isolatedKoin.koin.declare<Json>(JsonInstant); isolatedKoin.koin.declare(workspace)
+            isolatedKoin.koin.declare(repository)
+            isolatedKoin.koin.declare(TemplateTransformer(PebbleEngine.Builder().loader(AssistantTemplateLoader(settings)).build(),settings))
+            isolatedKoin.koin.declare(me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRuntime(database,localMemory,settings))
+            val oldHold = if (continuation) installLegacyGatewayHold() else null
+            if (continuation) {
+                peer.customMessages.add("""{"role":"assistant","content":"CURRENT_LANE_ONLY_REPLY"}""")
+                peer.holdBoundaryRequest.set(true)
+                withContext(Dispatchers.Main) {
+                    assertTrue(service.sendMessage(conversationId, listOf(UIMessagePart.Text("CURRENT_LANE_ONLY_INPUT"))))
+                }
+                withTimeout(10_000) { peer.boundaryRequestHeld.await() }
+                val busy = checkNotNull(service.bodyDriveDecisionConversation(conversationId, assistant.id))
+                assertFalse(service.mayRunBodyDriveDecision(conversationId, assistant.id, busy))
+                peer.releaseBoundaryRequest.countDown()
+                withTimeout(10_000) {
+                    while (session().humanContinuation.value?.let {
+                        it.state.value.currentMessages.any { m -> m.toText() == "CURRENT_LANE_ONLY_REPLY" } &&
+                            it.communityIdleAndSaved()
+                    } != true) kotlinx.coroutines.delay(30)
+                }
+                assertLegacyGatewayHoldUnchanged(checkNotNull(oldHold))
+            }
+            settings.settingsFlow.value=settings.settingsFlow.value.let { it.copy(assistants=it.assistants.map { a -> a.copy(orbisBodyEnabled=true) }) }
+            val body=OrbisBody.open(context,assistant.id.toString())
+            val definition=BodyDefinition(dimensions=listOf(BodyDimension("synthetic", "Synthetic",baseline=80.0)))
+            body.define(definition,0,"test-definition"); body.activate(1,"test-publish"); body.setRunning(true)
+            val host=BodyDriveHost.get(context)
+            val rule=host.store.put(BodyDriveRule(Uuid.random().toString(),assistant.id.toString(),conversationId.toString(),
+                "synthetic",70.0,"PRIVATE_DRIVE_SYNTHETIC"),0,definition)
+            val second = if (batch) host.store.put(BodyDriveRule(Uuid.random().toString(), assistant.id.toString(),
+                conversationId.toString(), "synthetic", 75.0, "SECOND_PRIVATE_DRIVE_SYNTHETIC"), 1, definition) else null
+            val owner=me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context)
+            val before=repository.getConversationById(conversationId)!!
+            val notificationsBefore = notificationEvents.size
+            peer.responseForRequest = { request -> buildJsonObject { put("role","assistant")
+                put("content", if(request.contains("仅输出 NO_ACTION")) if(continueAction) "CONTINUE" else "NO_ACTION" else ANSWER)
+            }.toString() }
+            host.tick(owner,service)
+            withTimeout(15000) {
+                while(host.store.get(rule.id)?.outcome !in setOf("quiet","accepted","unknown","changed")) {
+                    host.tick(owner,service)
+                    kotlinx.coroutines.delay(30)
+                }
+            }
+            assertEquals(if(continueAction) "accepted" else "quiet",host.store.get(rule.id)!!.outcome)
+            if (second != null) {
+                assertEquals(host.store.get(rule.id)!!.eventId, host.store.get(second.id)!!.eventId)
+                assertEquals(host.store.get(rule.id)!!.outcome, host.store.get(second.id)!!.outcome)
+                assertFalse(host.store.get(second.id)!!.armed)
+            }
+            if(continueAction) {
+                awaitFreshHumanAnswer()
+                withTimeout(10000){ service.getGenerationJobStateFlow(conversationId).first { it==null } }
+                val saved=repository.getConversationById(conversationId)!!
+                val input=saved.currentMessages.single { it.orbisEvent?.source=="body_drive.${rule.id}" }
+                assertTrue(input.toDto().orbisHidden); assertTrue(input.toDto().parts.isEmpty())
+                assertFalse(saved.toDto().toString().contains("PRIVATE_DRIVE_SYNTHETIC"))
+                assertTrue(saved.currentMessages.single { it.toText()==ANSWER }.orbisBodyDriveReply)
+                assertTrue(service.orbisEvents.inbox.state.value.events.none { it.isConversationNotification(assistant.id.toString(),conversationId.toString()) })
+                assertEquals(1, service.orbisEvents.inbox.state.value.events.count { it.source.startsWith("body_drive.") })
+            } else {
+                assertEquals(before,repository.getConversationById(conversationId))
+                assertTrue(service.orbisEvents.inbox.state.value.events.isEmpty())
+                assertEquals(notificationsBefore, notificationEvents.size)
+            }
+            host.tick(owner,service); kotlinx.coroutines.delay(200)
+            assertEquals((if(continueAction) 2 else 1) + (if(continuation) 1 else 0),peer.requests.get())
+            val decisionRequest = peer.requestBodies[if(continuation) 1 else 0]
+            assertTrue(decisionRequest.contains("Synthetic local fixture"))
+            assertTrue(decisionRequest.contains("body_drive."))
+            if (second != null) assertTrue(decisionRequest.contains("SECOND_PRIVATE_DRIVE_SYNTHETIC"))
+            assertFalse(decisionRequest.contains("私人驱动·正常行动阶段"))
+            if (continueAction) assertTrue(peer.requestBodies.last().contains("私人驱动·正常行动阶段"))
+            if (continuation) {
+                assertTrue(decisionRequest.contains("CURRENT_LANE_ONLY_INPUT"))
+                assertTrue(decisionRequest.contains("CURRENT_LANE_ONLY_REPLY"))
+                assertLegacyGatewayHoldUnchanged(checkNotNull(oldHold))
+            }
+        }
+
+        suspend fun assertPrivateDriveMemory() {
+            val host = BodyDriveHost.get(context)
+            val rule = host.store.snapshot().rules.single()
+            val owner = assistant.id.toString()
+            val window = conversationId.toString()
+            val history = me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
+            val remembered = history.page(owner, window).records.single()
+            assertEquals("NO_ACTION", remembered.decision)
+            assertEquals(rule.eventId, remembered.eventId)
+            val shortId = "#" + remembered.eventId.replace("-", "").take(12)
+            assertEquals(remembered, me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
+                .page(owner, window, id = shortId).records.single())
+            assertTrue(history.page(Uuid.random().toString(), window).records.isEmpty())
+            assertTrue(history.page(owner, Uuid.random().toString()).records.isEmpty())
+            val definition = OrbisBody.open(context, owner).snapshot().versions
+            host.store.delete(rule.id, owner, window, host.store.snapshot().revision)
+            assertEquals(definition, OrbisBody.open(context, owner).snapshot().versions)
+            assertEquals(remembered, history.page(owner, window).records.single())
+            val queried = host.tool(owner, window, "drive_history", buildJsonObject { put("id", shortId) }, null)
+            assertTrue(queried.toString().contains("PRIVATE_DRIVE_SYNTHETIC"))
+            val humanView = UIMessage.assistant("PUBLIC_REPLY").copy(parts = listOf(
+                UIMessagePart.Tool("history-query", "orbis_body", "{\"action\":\"drive_history\"}",
+                    listOf(UIMessagePart.Text(queried.toString()))), UIMessagePart.Text("PUBLIC_REPLY")))
+            assertFalse(humanView.toDto().toString().contains("PRIVATE_DRIVE_SYNTHETIC"))
+            assertTrue(humanView.toDto().toString().contains("PUBLIC_REPLY"))
+            withContext(Dispatchers.Main) {
+                assertTrue(service.sendMessage(conversationId, listOf(UIMessagePart.Text("MEMORY_CHECK_HUMAN"))))
+            }
+            awaitFreshHumanAnswer()
+            withTimeout(10000) { service.getGenerationJobStateFlow(conversationId).first { it == null } }
+            assertEquals(3, peer.requests.get())
+            val request = peer.requestBodies.last()
+            assertTrue(request.contains("我的私人驱动经历"))
+            assertTrue(request.contains("我选择保持安静"))
+            assertTrue(request.contains("PRIVATE_DRIVE_SYNTHETIC"))
+            val saved = repository.getConversationById(conversationId)!!
+            assertFalse(saved.toString().contains("我的私人驱动经历"))
+            assertFalse(saved.toDto().toString().contains("PRIVATE_DRIVE_SYNTHETIC"))
+        }
+
+        suspend fun assertNextBodyDriveAfterSpentRule(expectedRequests: Int) {
+            val host = BodyDriveHost.get(context)
+            val spent = host.store.snapshot().rules.single()
+            assertFalse(spent.armed)
+            assertTrue(spent.outcome in setOf("quiet", "accepted"))
+            val body = OrbisBody.open(context, assistant.id.toString())
+            val next = host.store.put(BodyDriveRule(Uuid.random().toString(), assistant.id.toString(),
+                conversationId.toString(), "synthetic", 70.0, "SECOND_PRIVATE_DRIVE_SYNTHETIC"),
+                host.store.snapshot().revision, body.snapshot().versions.last().definition)
+            val owner = me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context)
+            val before = repository.getConversationById(conversationId)
+            val inboxBefore = service.orbisEvents.inbox.state.value.events
+            val notificationsBefore = notificationEvents.size
+            peer.responseForRequest = { buildJsonObject {
+                put("role", "assistant"); put("content", "NO_ACTION")
+            }.toString() }
+            withTimeout(15000) {
+                while (host.store.get(next.id)?.outcome !in setOf("quiet", "accepted", "unknown", "changed")) {
+                    host.tick(owner, service)
+                    kotlinx.coroutines.delay(30)
+                }
+            }
+            assertEquals("quiet", host.store.get(next.id)!!.outcome)
+            assertEquals(spent, host.store.get(spent.id))
+            assertEquals(before, repository.getConversationById(conversationId))
+            assertEquals(inboxBefore, service.orbisEvents.inbox.state.value.events)
+            assertEquals(notificationsBefore, notificationEvents.size)
+            host.tick(owner, service); kotlinx.coroutines.delay(200)
+            assertEquals(expectedRequests, peer.requests.get())
+            assertTrue(peer.requestBodies.last().contains("SECOND_PRIVATE_DRIVE_SYNTHETIC"))
+        }
+
+        suspend fun assertMicrophoneWakeSummary(disabled: Boolean = false) {
+            fixtureBodyEnabled = true
+            fixtureBodyRepo.define(BodyDefinition(dimensions = listOf(
+                BodyDimension("feeling", "感受", baseline = 50.0),
+                BodyDimension("system", "系统词", baseline = 0.0)),
+                rules = listOf(BodyRule("spoken", mapOf("feeling" to 8.0), listOf("WAKE_SOURCE_SECRET", "SECOND_WAKE_SECRET")),
+                    BodyRule("never", mapOf("system" to 10.0), listOf("锁屏", "text_to_speech", "RAW_ASR_SECRET"))),
+                triggerMode = "auto"), 0, "synthetic-define")
+            fixtureBodyRepo.activate(1, "synthetic-activate"); fixtureBodyRepo.setRunning(true)
+            settings.settingsFlow.value = settings.settingsFlow.value.let { it.copy(
+                orbisVoiceArchiveModelId=model.id,
+                providers=it.providers.map { p -> (p as ProviderSetting.OpenAI).copy(models=listOf(model.copy(
+                    abilities=listOf(me.rerere.ai.provider.ModelAbility.TOOL)))) },
+                assistants=it.assistants.map { a -> a.copy(localTools=listOf(
+                    me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.CardTable)) }) }
+            isolatedKoin.koin.declare(memory)
+            isolatedKoin.koin.declare(client)
+            isolatedKoin.koin.declare<Json>(JsonInstant)
+            isolatedKoin.koin.declare(workspace)
+            isolatedKoin.koin.declare(TemplateTransformer(PebbleEngine.Builder().loader(AssistantTemplateLoader(settings)).build(),settings))
+            isolatedKoin.koin.declare(me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRuntime(database,localMemory,settings))
+            val wakeSettings=me.rerere.rikkahub.data.orbis.wake.VoiceWakeSettings.get(context)
+            val binding=me.rerere.rikkahub.data.orbis.wake.VoiceWakeBinding(phrase="阿止在吗",assistantId=assistant.id.toString(),conversationId=conversationId.toString(),windowName="synthetic")
+            wakeSettings.save(me.rerere.rikkahub.data.orbis.wake.VoiceWakeConfig(listOf(binding,binding.copy(id=Uuid.random().toString(),phrase="沈止戈"))))
+            val runtime=VoiceWakeRuntime.get(context)
+            runtime.started()
+            try {
+                val prose="人类叫了两次，助手回应，并约好了明天散步。"
+                peer.responseForRequest = { body ->
+                    val content = if (body.contains("你是外部记录整理器")) buildJsonObject {
+                        put("summary",prose);put("transcript","人类：WAKE_SOURCE_SECRET。助手：WAKE_REPLY_SECRET。人类：SECOND_WAKE_SECRET。助手回应。")
+                    }.toString() else if(body.contains("MANUAL_BOUNDARY_SECRET")) ANSWER else "WAKE_REPLY_SECRET"
+                    buildJsonObject {put("role","assistant");put("content",content)}.toString()
+                }
+                val (record,event)=service.acceptMicrophoneWake(binding,"WAKE_SOURCE_SECRET",true,"RAW_ASR_SECRET")
+                withTimeout(15000) {service.orbisEvents.inbox.state.first {it.events.any {e->e.id==event.id && e.state=="replied"}}}
+                assertTrue(peer.requestBodies.first().contains("Synthetic local fixture"))
+                assertTrue(peer.requestBodies.first().contains("WAKE_SOURCE_SECRET"))
+                val firstBody = checkNotNull(fixtureBodyRepo.statusForHuman(conversationId.toString(), event.id))
+                assertTrue(firstBody.contains("58")); assertTrue(firstBody.contains("\"系统词\"：0"))
+                assertTrue(peer.requestBodies.first().contains(JsonPrimitive(firstBody).toString()))
+                assertEquals(1, fixtureBodyRepo.snapshot().auto.marks.size)
+                val catalog=Json.parseToJsonElement(peer.requestBodies.first()).jsonObject["tools"]!!.jsonArray
+                    .map { it.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content }
+                assertEquals(1,catalog.count {it=="text_to_speech"})
+                assertTrue("Wake must retain normal game tools: $catalog","cardtable_lobby" in catalog)
+                assertEquals(conversationId.toString(),event.conversationId)
+                withTimeout(10000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+                service.finishMicrophoneWake(record.id,true);runtime.release(record.id)
+                kotlinx.coroutines.delay(200)
+                assertEquals(1,peer.requests.get())
+                assertEquals(0,service.voiceCalls.get(record.id)!!.archiveRequestCount)
+                val alias=wakeSettings.state.value.bindings[1]
+                val (second,secondEvent)=service.acceptMicrophoneWake(alias,"SECOND_WAKE_SECRET",false)
+                assertEquals(record.id,second.id)
+                withTimeout(15000){service.orbisEvents.inbox.state.first {it.events.any {e->e.id==secondEvent.id &&e.state=="replied"}}}
+                withTimeout(10000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+                service.finishMicrophoneWake(second.id,true);runtime.release(second.id)
+                kotlinx.coroutines.delay(200)
+                assertEquals(2,peer.requests.get())
+                val secondBody = checkNotNull(fixtureBodyRepo.statusForHuman(conversationId.toString(), secondEvent.id))
+                assertTrue(secondBody.contains("\"系统词\"：0"))
+                assertTrue(peer.requestBodies[1].contains(JsonPrimitive(secondBody).toString()))
+                assertEquals(2, fixtureBodyRepo.snapshot().auto.marks.size)
+                assertEquals(0,service.voiceCalls.get(record.id)!!.archiveRequestCount)
+                if (disabled) service.setMicrophoneWakeSummaryEnabled(false)
+                withContext(Dispatchers.Main){assertTrue(service.sendMessage(conversationId,listOf(UIMessagePart.Text("MANUAL_BOUNDARY_SECRET"))))}
+                if (disabled) {
+                    withTimeout(10000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+                    withContext(Dispatchers.Main){assertTrue(service.sendMessage(conversationId,listOf(UIMessagePart.Text("After wake retained question"))))}
+                    withTimeout(10000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+                    val raw=checkNotNull(service.voiceCalls.get(record.id))
+                    assertFalse(raw.wakeAutoSummarize); assertEquals(0,raw.archiveRequestCount);assertNull(raw.summary)
+                    assertEquals(4,peer.requests.get())
+                    assertTrue(peer.requestBodies.none { it.contains("你是外部记录整理器") })
+                    assertTrue(peer.requestBodies.last().contains("WAKE_SOURCE_SECRET"))
+                    assertTrue(peer.requestBodies.last().contains("SECOND_WAKE_SECRET"))
+                    assertTrue(peer.requestBodies.last().contains("WAKE_REPLY_SECRET"))
+                    service.setMicrophoneWakeSummaryEnabled(true)
+                    assertFalse(service.voiceCalls.get(record.id)!!.wakeAutoSummarize)
+                    return
+                }
+                val ready=withTimeout(15000) {
+                    var current:OrbisVoiceCallRecord
+                    do {kotlinx.coroutines.delay(30);current=checkNotNull(service.voiceCalls.get(record.id))}
+                    while(current.archiveStatus!=me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.READY &&
+                        current.archiveStatus!=me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.FAILED)
+                    current
+                }
+                assertEquals(ready.archiveFailureCode,me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.READY,ready.archiveStatus)
+                assertEquals(prose,ready.summary)
+                assertEquals(me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveAuthor.FALLBACK,ready.archiveAuthor)
+                withTimeout(10000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+                withContext(Dispatchers.Main){assertTrue(service.sendMessage(conversationId,listOf(UIMessagePart.Text("After wake question"))))}
+                withTimeout(10000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+                assertEquals(5,peer.requests.get())
+                assertEquals(1,ready.archiveRequestCount)
+                assertEquals("Archive and old wake history must not replay body triggers", 2, fixtureBodyRepo.snapshot().auto.marks.size)
+                assertEquals(2,ready.wakeTurns.size)
+                assertEquals("RAW_ASR_SECRET",ready.transcript.first().originalTranscript)
+                assertNotNull(ready.wakeBoundaryMessageId)
+                val external=peer.requestBodies.single {it.contains("你是外部记录整理器")}
+                assertFalse(external.contains("MANUAL_BOUNDARY_SECRET"))
+                assertFalse(external.contains("Synthetic local fixture"))
+                assertTrue(external.contains("SECOND_WAKE_SECRET"))
+                assertTrue(peer.requestBodies.last().contains("MANUAL_BOUNDARY_SECRET"))
+                assertFalse(peer.requestBodies.last().contains("SECOND_WAKE_SECRET"))
+                assertTrue(peer.requestBodies.last().contains(prose))
+                assertFalse(peer.requestBodies.last().contains("WAKE_SOURCE_SECRET"))
+                assertFalse(peer.requestBodies.last().contains("WAKE_REPLY_SECRET"))
+                assertFalse(peer.requestBodies.last().contains("当前为锁屏"))
+                assertTrue(ready.sourceNodesJson!!.contains("WAKE_SOURCE_SECRET"))
+                assertTrue(ready.sourceNodesJson!!.contains("WAKE_REPLY_SECRET"))
+                val read=me.rerere.rikkahub.data.ai.tools.createOrbisVoiceCallTools(service.voiceCalls,assistant.id.toString()).single {it.name=="orbis_call_read"}
+                val receipt=read.execute(buildJsonObject {put("call_id",record.id);put("section","source")}).toString()
+                assertTrue(receipt.contains("WAKE_SOURCE_SECRET"));assertTrue(receipt.contains("WAKE_REPLY_SECRET"))
+            } finally {
+                runtime.stopped()
+                for(type in listOf(VoiceWakeRuntime::class.java,me.rerere.rikkahub.data.orbis.wake.VoiceWakeSettings::class.java))
+                    type.getDeclaredField("instance").apply {isAccessible=true}.set(null,null)
+            }
+        }
+
+
+        suspend fun assertVoiceSummary(reason:OrbisVoiceCallEndReason, reasoning:Boolean=false, busy:Boolean=false, fallback:Boolean=false, voiceBusy:Boolean=false) {
+            isolatedKoin.koin.declare(memory)
+            isolatedKoin.koin.declare(client)
+            isolatedKoin.koin.declare<Json>(JsonInstant)
+            isolatedKoin.koin.declare(workspace)
+            isolatedKoin.koin.declare(TemplateTransformer(PebbleEngine.Builder().loader(AssistantTemplateLoader(settings)).build(),settings))
+            isolatedKoin.koin.declare(me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRuntime(database,localMemory,settings))
+            if(reasoning)settings.settingsFlow.value=settings.settingsFlow.value.copy(assistants=listOf(assistant.copy(streamOutput=true)))
+            if(fallback) {
+                settings.settingsFlow.value=settings.settingsFlow.value.copy(orbisVoiceArchiveModelId=model.id)
+                peer.balanceFailure.set(true)
+            }
+            val call="synthetic-ended-call"
+            val human=UIMessage.user("VOICE_SOURCE_SECRET").copy(orbisVoiceCallId=call,orbisVoiceCallKind="turn")
+            val answer=UIMessage.assistant("VOICE_REPLY_SECRET").copy(orbisVoiceCallId=call,orbisVoiceCallKind="turn",parts=listOf(
+                UIMessagePart.Tool("voice-old-tool","synthetic_completed_tool","{}",output=listOf(UIMessagePart.Text("VOICE_TOOL_SECRET")),approvalState=me.rerere.ai.ui.ToolApprovalState.Auto),
+                UIMessagePart.Text("VOICE_REPLY_SECRET")))
+            val before=service.getDisplayedConversationSnapshot(conversationId).copy(messageNodes=listOf(human.toMessageNode(),answer.toMessageNode()))
+            withContext(Dispatchers.Main){service.saveConversation(conversationId,before)}
+            service.voiceCalls.create(OrbisVoiceCallRecord(call,conversationId.toString(),assistant.id.toString(),1,
+                connectedAtMs=2,status=OrbisVoiceCallStatus.ACTIVE,modelId=model.id.toString()))
+            val prose="我记得我们约好了明天散步。这是原助手写下的总结。"
+            if(busy) peer.customMessages.add(buildJsonObject { put("role","assistant");put("content","BUSY_ORDINARY_REPLY") }.toString())
+            peer.customMessages.add(buildJsonObject {
+                put("role","assistant");put("content",if(fallback)buildJsonObject {
+                    put("summary",prose);put("transcript","用户：VOICE_SOURCE_SECRET。助手：VOICE_REPLY_SECRET。")
+                }.toString() else prose)
+                if(reasoning) put("reasoning_content","PRIVATE_REASONING_MUST_NOT_ENTER_SUMMARY")
+            }.toString())
+            if (busy) {
+                peer.holdBoundaryRequest.set(true)
+                withContext(Dispatchers.Main){
+                    if(voiceBusy)service.enqueueCallMessage(conversationId,call,"LATE_CALL_INPUT_SECRET")
+                    else assertTrue(service.sendMessage(conversationId,listOf(UIMessagePart.Text("BUSY_ORDINARY_INPUT"))))
+                }
+                withTimeout(10_000){peer.boundaryRequestHeld.await()}
+            }
+            service.endVoiceCall(call,OrbisVoiceCallEnd(call,reason,2,3,1))
+            if (busy) {
+                withTimeout(10_000){service.orbisEvents.inbox.state.first { state -> state.events.any {it.source=="voice_archive.$call"} }}
+                kotlinx.coroutines.delay(1200)
+                assertEquals(1,peer.requests.get())
+                assertEquals(me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.PENDING,service.voiceCalls.get(call)!!.archiveStatus)
+                service.endVoiceCall(call,OrbisVoiceCallEnd(call,reason,2,3,1))
+                peer.releaseBoundaryRequest.countDown()
+            }
+            val ready=withTimeout(20_000){
+                var record:OrbisVoiceCallRecord
+                do {kotlinx.coroutines.delay(30);record=checkNotNull(service.voiceCalls.get(call))}
+                while(record.archiveStatus != me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.READY &&
+                    (record.archiveStatus != me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.FAILED ||
+                        service.getGenerationJobStateFlow(conversationId).first() != null))
+                record
+            }
+            assertEquals(ready.archiveFailureCode,me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus.READY,ready.archiveStatus)
+            assertEquals(prose,ready.summary)
+            assertFalse(ready.summary.orEmpty().contains("PRIVATE_REASONING_MUST_NOT_ENTER_SUMMARY"))
+            assertEquals(if(fallback)me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveAuthor.FALLBACK else
+                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveAuthor.ASSISTANT,ready.archiveAuthor)
+            assertTrue(peer.requestBodies.first().contains("Synthetic local fixture"))
+            assertTrue(peer.requestBodies.first().contains("VOICE_SOURCE_SECRET"))
+            val stored=repository.getConversationById(conversationId)!!
+            assertEquals(before.messageNodes,stored.messageNodes.take(before.messageNodes.size))
+            val wake=service.orbisEvents.inbox.state.value.events.single {it.source=="voice_archive.$call"}
+            assertEquals(ready.summaryWakeId,wake.eventId)
+            assertEquals(conversationId.toString(),wake.conversationId)
+            assertEquals(assistant.id.toString(),wake.assistantId)
+            assertTrue(stored.currentMessages.any {it.orbisEvent?.recordId==wake.id && it.orbisVoiceCallKind=="summary_wake"})
+            if(!fallback)assertTrue(stored.currentMessages.any {it.orbisVoiceCallKind=="summary_wake" && it.role==MessageRole.ASSISTANT && it.toText().contains(prose)})
+            assertEquals(if(fallback)2 else 1,ready.archiveRequestCount)
+            withTimeout(10_000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+            service.endVoiceCall(call,OrbisVoiceCallEnd(call,reason,2,3,1))
+            kotlinx.coroutines.delay(200)
+            withContext(Dispatchers.Main){assertTrue(service.sendMessage(conversationId,listOf(UIMessagePart.Text("After call question"))))}
+            withTimeout(10_000){service.getGenerationJobStateFlow(conversationId).first {it==null}}
+            assertEquals(if(busy || fallback)3 else 2,peer.requests.get())
+            if(busy)assertEquals(!voiceBusy,peer.requestBodies.last().contains("BUSY_ORDINARY_REPLY"))
+            if(voiceBusy) {
+                assertFalse(peer.requestBodies.last().contains("LATE_CALL_INPUT_SECRET"))
+                assertTrue(ready.sourceNodesJson!!.contains("BUSY_ORDINARY_REPLY"))
+            }
+            assertTrue(peer.requestBodies.last().contains(prose));assertFalse(peer.requestBodies.last().contains("VOICE_SOURCE_SECRET"))
+            assertFalse(peer.requestBodies.last().contains("VOICE_REPLY_SECRET"))
+            assertFalse(peer.requestBodies.last().contains("VOICE_TOOL_SECRET"))
+            assertTrue(service.voiceCalls.get(call)!!.sourceNodesJson!!.contains("VOICE_TOOL_SECRET"))
+            assertTrue(checkNotNull(service.voiceCalls.get(call)).sourceNodesJson!!.contains("VOICE_SOURCE_SECRET"))
+        }
+
+        suspend fun assertAssistantMove(unloaded: Boolean) {
+            val target = assistant.copy(id = Uuid.random(), name = "Synthetic target")
+            settings.settingsFlow.value = settings.settingsFlow.value.copy(assistants = listOf(assistant, target))
+            val active = service.getDisplayedConversationSnapshot(conversationId)
+            val before = if (unloaded) active.copy(id = Uuid.random(), title = "Other drawer window") else active
+            if (unloaded) repository.insertConversation(before)
+            withContext(Dispatchers.Main) { service.moveConversationToAssistant(before.id, assistant.id, target.id) }
+            val moved = repository.getConversationById(before.id)!!
+            assertEquals(target.id, moved.assistantId)
+            assertNull(moved.folderId)
+            assertEquals(before.messageNodes, moved.messageNodes)
+            assertEquals(moved, service.getDisplayedConversationSnapshot(before.id))
+            assertEquals(0, peer.requests.get())
+            assertTrue(runCatching { withContext(Dispatchers.Main) { service.saveConversation(before.id, before) } }.isFailure)
+            assertTrue(runCatching { withContext(Dispatchers.Main) { service.moveConversationToAssistant(before.id, assistant.id, target.id) } }.isFailure)
+            assertEquals(moved, service.getDisplayedConversationSnapshot(before.id))
+            assertEquals(moved, repository.getConversationById(before.id))
+            if (unloaded) assertEquals(active, service.getDisplayedConversationSnapshot(conversationId))
+            withContext(Dispatchers.Main) { service.saveConversation(before.id, moved.copy(title = "Moved title")) }
+            assertEquals("Moved title", repository.getConversationById(before.id)!!.title)
+        }
+
+        suspend fun assertAssistantMoveBusy() {
+            val target = assistant.copy(id = Uuid.random(), name = "Synthetic target")
+            settings.settingsFlow.value = settings.settingsFlow.value.copy(assistants = listOf(assistant, target))
+            peer.holdFirstRequest.set(true)
+            withContext(Dispatchers.Main) { assertTrue(service.sendMessage(conversationId, listOf(UIMessagePart.Text("Synthetic move during reply")))) }
+            withTimeout(10_000) { peer.firstRequestHeld.await() }
+            assertTrue(runCatching { withContext(Dispatchers.Main) { service.moveConversationToAssistant(conversationId, assistant.id, target.id) } }.isFailure)
+            assertEquals(assistant.id, repository.getConversationById(conversationId)!!.assistantId)
+            val replyJob = currentJob()
+            peer.releaseFirstRequest.countDown()
+            withTimeout(10_000) { replyJob.join() }
+            assertEquals(assistant.id, service.getDisplayedConversationSnapshot(conversationId).assistantId)
+            assertEquals(1, peer.requests.get())
+        }
         private val instrumentation = InstrumentationRegistry.getInstrumentation().also {
             check(it is IsolatedGenerationLoopRunner)
             check(it.targetContext.applicationContext.javaClass == Application::class.java)
             check(it.targetContext.packageName in setOf("org.orbis.agent.dev", "org.orbis.agent.bodylab"))
             check(!LcExternalRecoveryGate.isAllowed())
             check(GlobalContext.getOrNull() == null) { "App Koin must not be initialized" }
-            listOf(OrbisVoiceCallRuntime::class.java, OrbisVideoCallRuntime::class.java, me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels::class.java).forEach { type ->
+            listOf(OrbisVoiceCallRuntime::class.java, OrbisVideoCallRuntime::class.java, BodyDriveHost::class.java, me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels::class.java).forEach { type ->
                 check(type.getDeclaredField("instance").apply { isAccessible = true }.get(null) == null) {
                     "Run this class alone; never replace another fixture's process runtime"
                 }
@@ -775,15 +1445,23 @@ class ChatServiceVoiceCancellationDeviceTest {
         private val tools = ChatToolFactory(JsonInstant, memory, repository,
             LocalTools(context, bus, TTSManager(context), settings), mcp, SkillManager(context, settings), workspace, context,
             settingsStore = settings)
+        private var fixtureBodyEnabled = false
+        private val fixtureBodyRepo = BodyRepository(object : me.rerere.rikkahub.data.orbis.activities.ActivityStorage {
+            private var saved: String? = null
+            override fun read() = saved
+            override fun write(text: String) { saved = text }
+        }) { BodyClock("synthetic-wake", 0, 1_000_000) }
+        private val fixtureBodyRuntime = BodyStatusRuntime(activeScope,
+            { BodyStatusOptions(fixtureBodyEnabled && it == assistant.id.toString(), true) }, { fixtureBodyRepo })
         val service = ChatService(context, activeScope, bus, settings, repository, memory,
-            GenerationLoop(context, manager, JsonInstant,
+            GenerationLoop(context, manager, JsonInstant, bodyStatus = fixtureBodyRuntime,
                 localMemory=me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRuntime(database,localMemory,settings),
                 readRecallState = { owner, id ->
                 repository.getConversationById(id)?.takeIf { it.assistantId == owner }?.currentMessages.orEmpty()
             }), TranslationHandler(manager),
             TemplateTransformer(PebbleEngine.Builder().loader(AssistantTemplateLoader(settings)).build(), settings),
             manager, tools, mcp, files, workspace, FolderRepository(database.folderDao(), gatedDao),
-            OrbisCompactionRepository(database, fts), client)
+            OrbisCompactionRepository(database, fts), client, bodyStatus = fixtureBodyRuntime)
         val journal = GenerationCheckpointJournal(AndroidGenerationCheckpointStore.create(context.noBackupFilesDir))
         val conversationId = Uuid.random()
         lateinit var callId: String
@@ -1995,6 +2673,48 @@ class ChatServiceVoiceCancellationDeviceTest {
             assertFalse(paused())
         }
 
+        fun assertOneForegroundLeaseReleased() {
+            val intents = context.chatForegroundIntents.toList()
+            assertEquals(listOf("me.rerere.rikkahub.action.CHAT_GENERATION_ACQUIRE",
+                "me.rerere.rikkahub.action.CHAT_GENERATION_RELEASE"), intents.map { it.action })
+            val generation = intents.first().getStringExtra("generation_id")
+            assertNotNull(generation)
+            assertEquals(generation, intents.last().getStringExtra("generation_id"))
+            assertEquals(conversationId.toString(), intents.first().getStringExtra("conversation_id"))
+        }
+
+        suspend fun assertRapidToolApprovalForeground() {
+            context.captureChatForeground = true
+            val tools = listOf("first", "second").map { id ->
+                UIMessagePart.Tool(id, "synthetic_never_execute", "{}",
+                    approvalState = me.rerere.ai.ui.ToolApprovalState.Pending)
+            }
+            withContext(Dispatchers.Main) {
+                val before = service.getDisplayedConversationSnapshot(conversationId)
+                service.saveConversation(conversationId, before.copy(messageNodes = listOf(
+                    UIMessage.user("Synthetic two pending tools").toMessageNode(),
+                    UIMessage.assistant("").copy(parts = tools).toMessageNode())))
+            }
+            peer.holdFirstRequest.set(true)
+            withContext(Dispatchers.Main) {
+                // Both clicks are queued before either async save has settled.
+                service.handleToolApproval(conversationId, "first", approved = false)
+                service.handleToolApproval(conversationId, "second", approved = false)
+            }
+            withTimeout(10_000) { peer.firstRequestHeld.await() }
+            val intents = context.chatForegroundIntents.toList()
+            assertTrue("A live resumed model request must have an unreleased foreground lease",
+                intents.count { it.action?.endsWith("_ACQUIRE") == true } >
+                    intents.count { it.action?.endsWith("_RELEASE") == true })
+            val resumedJob = currentJob()
+            peer.releaseFirstRequest.countDown()
+            withTimeout(10_000) { resumedJob.join() }
+            val final = context.chatForegroundIntents.toList()
+            assertEquals(final.filter { it.action?.endsWith("_ACQUIRE") == true }.map { it.getStringExtra("generation_id") }.sortedBy { it },
+                final.filter { it.action?.endsWith("_RELEASE") == true }.map { it.getStringExtra("generation_id") }.sortedBy { it })
+            assertEquals(1, peer.requests.get())
+        }
+
         suspend fun close() {
             allowHistorySave.complete(Unit)
             releaseSnapshot.countDown()
@@ -2013,7 +2733,7 @@ class ChatServiceVoiceCancellationDeviceTest {
             // Tool registration initializes idle runtime singletons. Stop only our exact
             // context-owned scopes so their maintenance jobs cannot outlive this cache tree.
             val runtimeJobs = withContext(Dispatchers.Main) {
-                listOf(OrbisVideoCallRuntime::class.java, OrbisVoiceCallRuntime::class.java, me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels::class.java).mapNotNull { type ->
+                listOf(OrbisVideoCallRuntime::class.java, OrbisVoiceCallRuntime::class.java, BodyDriveHost::class.java, me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels::class.java).mapNotNull { type ->
                     val instanceField = type.getDeclaredField("instance").apply { isAccessible = true }
                     val instance = instanceField.get(null) ?: return@mapNotNull null
                     val owner = type.getDeclaredField("context").apply { isAccessible = true }.get(instance)
@@ -2101,6 +2821,15 @@ class ChatServiceVoiceCancellationDeviceTest {
         }
     }
     private class StorageOnlyApplication(base: Context, private val owned: File) : Application() {
+        var captureChatForeground = false
+        val chatForegroundIntents = java.util.concurrent.CopyOnWriteArrayList<Intent>()
+        private fun captureService(service: Intent): ComponentName {
+            check(captureChatForeground && service.component?.className == ChatGenerationForegroundService::class.java.name) {
+                "Fixture does not start services"
+            }
+            chatForegroundIntents += Intent(service)
+            return checkNotNull(service.component)
+        }
         private val catalog = CatalogMemoryPreferences()
         private val tabletopPreferences=CatalogMemoryPreferences()
         init { attachBaseContext(base) }
@@ -2116,8 +2845,8 @@ class ChatServiceVoiceCancellationDeviceTest {
             check(name == "orbis_sentinel_transport") { "Real preferences forbidden" }
             return EmptySentinelPreferences()
         }
-        override fun startService(service: Intent): ComponentName? = error("Fixture does not start services")
-        override fun startForegroundService(service: Intent): ComponentName? = error("Fixture does not start foreground services")
+        override fun startService(service: Intent): ComponentName? = captureService(service)
+        override fun startForegroundService(service: Intent): ComponentName? = captureService(service)
         override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean = error("Fixture does not bind services")
         override fun startActivity(intent: Intent) { error("Fixture does not open UI") }
         override fun sendBroadcast(intent: Intent) { error("Fixture does not broadcast") }
@@ -2130,6 +2859,7 @@ class ChatServiceVoiceCancellationDeviceTest {
         val requests = AtomicInteger()
         val recallNext = AtomicBoolean(false)
         val customMessages = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        var responseForRequest: ((String) -> String?)? = null
         val holdBoundaryRequest = AtomicBoolean(false)
         val boundaryRequestHeld = CompletableDeferred<Unit>()
         val releaseBoundaryRequest = CountDownLatch(1)
@@ -2204,7 +2934,7 @@ class ChatServiceVoiceCancellationDeviceTest {
                         boundaryRequestHeld.complete(Unit)
                         check(releaseBoundaryRequest.await(15, TimeUnit.SECONDS))
                     }
-                    val customMessage = customMessages.poll()
+                    val customMessage = responseForRequest?.invoke(requestBodies.last()) ?: customMessages.poll()
                     val doRecall = recallNext.compareAndSet(true, false)
                     val responseMessage = customMessage ?: if (doRecall)
                         """{"role":"assistant","content":null,"tool_calls":[{"id":"recall-one","type":"function","function":{"name":"orbis_recall_message","arguments":"{\"recent_index\":1}"}}]}"""

@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.orbis.voice
 
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -45,11 +47,21 @@ internal fun strictVoiceCallReadableTranscript(record: OrbisVoiceCallRecord): Li
     val entries = record.transcript.toMutableList()
     for (node in nodes) {
         val message = node.currentMessage
-        if (message.orbisVoiceCallId != record.id || message.orbisVoiceCallKind !in setOf("turn", "opening", "visual") ||
+        if (message.orbisVoiceCallId != record.id || message.orbisVoiceCallKind !in setOf("turn", "opening", "visual", "wake") ||
             message.role !in setOf(MessageRole.USER, MessageRole.ASSISTANT)) continue
         if (message.orbisVoiceCallKind == "visual" && message.role != MessageRole.ASSISTANT) continue
+        // Wake prompts are host metadata; the real recognized human text is independently captured.
+        if (message.orbisVoiceCallKind == "wake" && message.role == MessageRole.USER) continue
         // Only real Text after filtering; think-only/tool-only visual notices are not utterances.
-        val readableText = message.privateRoomPublicReplyText() ?: continue
+        val spoken = if (record.isVoiceWake && message.role == MessageRole.ASSISTANT)
+            message.getTools().filter { tool -> tool.toolName == "text_to_speech" && tool.output.any { part ->
+                part is UIMessagePart.Text && runCatching {
+                    JsonInstant.parseToJsonElement(part.text).jsonObject["playback_completed"]?.jsonPrimitive?.booleanOrNull == true
+                }.getOrDefault(false)
+            } }.mapNotNull { tool -> (tool.inputAsJson() as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
+            else emptyList()
+        val readableText = (spoken + listOfNotNull(message.privateRoomPublicReplyText()))
+            .filter { it.isNotBlank() }.distinct().joinToString("\n").takeIf { it.isNotBlank() } ?: continue
         val index = entries.indexOfFirst { it.messageId == message.id.toString() }
         // Accepted ASR is stored before the host CALL_MODE wrapper is added. Keep its captured
         // corrected content AND original-ASR audit; never re-run current name rules on history.

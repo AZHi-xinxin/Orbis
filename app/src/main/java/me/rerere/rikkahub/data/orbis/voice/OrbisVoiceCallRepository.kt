@@ -60,7 +60,8 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
         require(author != OrbisVoiceArchiveAuthor.ASSISTANT_TOOL) { "voice_archive_invalid_request_author" }
         require(!modelId.isNullOrBlank() && modelId.length <= 128) { "voice_archive_model_missing" }
         val before = archiveOwned(id, assistantId)
-        if (before.archiveStatus == OrbisVoiceArchiveStatus.READY) return@locked null
+        if (before.isVoiceWake && !before.wakeAutoSummarize) return@locked null
+        if (before.archiveStatus in setOf(OrbisVoiceArchiveStatus.READY, OrbisVoiceArchiveStatus.NOT_NEEDED)) return@locked null
         requireArchiveSource(before, sourceDigest)
         if (before.archiveAttemptId == attemptId) {
             return@locked before.takeIf { it.archiveStatus == OrbisVoiceArchiveStatus.GENERATING &&
@@ -83,12 +84,13 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
         id: String, assistantId: String, sourceDigest: String, attemptId: String, archive: OrbisVoiceModelArchive,
     ): OrbisVoiceCallRecord? = locked {
         val before = archiveOwned(id, assistantId)
+        if (before.isVoiceWake && !before.wakeAutoSummarize) return@locked null
         if (before.archiveAttemptId != attemptId || before.archiveAttemptSourceDigest != sourceDigest) return@locked null
         if (before.archiveStatus == OrbisVoiceArchiveStatus.READY) return@locked before.takeIf {
             it.summary == archive.summary && it.modelTranscript == archive.transcript }
         if (before.archiveStatus != OrbisVoiceArchiveStatus.GENERATING) return@locked null
         if (voiceArchiveSourceDigest(before) != sourceDigest) return@locked null
-        validateSubmittedArchive(archive)
+        validateSubmittedArchive(archive, requireTranscript = before.archiveAttemptAuthor != OrbisVoiceArchiveAuthor.ASSISTANT)
         val after = before.copy(archiveStatus = OrbisVoiceArchiveStatus.READY,
             summary = archive.summary, modelTranscript = archive.transcript,
             archiveAuthor = checkNotNull(before.archiveAttemptAuthor), archiveReceiptId = null,
@@ -117,9 +119,12 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
     internal suspend fun submitAssistantArchive(
         id: String, assistantId: String, sourceDigest: String, receiptId: String, archive: OrbisVoiceModelArchive,
     ): OrbisVoiceCallRecord = locked {
+        val before = archiveOwned(id, assistantId)
+        // An ended empty record is already settled; do not invent a model summary or fail a supplement.
+        if (before.archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED) return@locked before
         validateVoiceCallId(receiptId)
         validateSubmittedArchive(archive)
-        val before = archiveOwned(id, assistantId)
+        check(!before.isVoiceWake || before.wakeAutoSummarize) { "voice_wake_summary_disabled" }
         requireArchiveSource(before, sourceDigest)
         if (before.archiveStatus == OrbisVoiceArchiveStatus.READY) {
             require(before.archiveAuthor == OrbisVoiceArchiveAuthor.ASSISTANT_TOOL &&
@@ -153,9 +158,9 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
         }) { "voice_archive_source_empty" }
     }
 
-    private fun validateSubmittedArchive(archive: OrbisVoiceModelArchive) {
+    private fun validateSubmittedArchive(archive: OrbisVoiceModelArchive, requireTranscript: Boolean = true) {
         require(archive.summary.length <= 64 * 1024 && archive.transcript.length <= 512 * 1024 &&
-            isUsableVoiceArchiveText(archive.summary) && isUsableVoiceArchiveText(archive.transcript) &&
+            isUsableVoiceArchiveText(archive.summary) && (!requireTranscript || isUsableVoiceArchiveText(archive.transcript)) &&
             archive.summary.toByteArray(Charsets.UTF_8).size <= 64 * 1024 &&
             archive.transcript.toByteArray(Charsets.UTF_8).size <= 512 * 1024) { "voice_call_archive_incomplete_or_too_large" }
     }
@@ -192,6 +197,20 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
     ): List<OrbisVoiceCallRecord> = locked {
         require(limit in 1..1000 && offset >= 0) { "invalid_voice_call_page" }
         records(conversationId, assistantId).drop(offset).take(limit)
+    }
+
+    suspend fun retainUnarchivedWakes(): List<String> = locked {
+        records(null, null).filter { it.isVoiceWake && it.wakeAutoSummarize && it.archiveStatus != OrbisVoiceArchiveStatus.READY }.map { before ->
+            val next = before.copy(wakeAutoSummarize = false, archiveStatus = OrbisVoiceArchiveStatus.PENDING,
+                archiveAttemptId = null, archiveAttemptSourceDigest = null, archiveAttemptAuthor = null,
+                archiveError = null, archiveFailureCode = null)
+            validateUpdate(before, next); commit(next); before.id
+        }
+    }
+
+    suspend fun openWakeBatches(conversationId: String, assistantId: String): List<OrbisVoiceCallRecord> = locked {
+        records(conversationId, assistantId).filter { it.awaitingManualWakeMessage &&
+            it.archiveStatus != OrbisVoiceArchiveStatus.READY }
     }
 
     suspend fun search(
@@ -252,10 +271,11 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
         return json.decodeFromString<OrbisVoiceCallRecord>(value).also {
             require(it.id == id) { "voice_call_archive_id_mismatch" }
             validate(it)
-        }
+        }.withArchiveContentStatus()
     }
 
-    private fun commit(record: OrbisVoiceCallRecord): OrbisVoiceCallRecord {
+    private fun commit(input: OrbisVoiceCallRecord): OrbisVoiceCallRecord {
+        val record = input.withArchiveContentStatus()
         validate(record)
         val value = json.encodeToString(record)
         require(value.length <= MAX_CHARS) { "voice_call_archive_too_large" }
@@ -267,9 +287,13 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
 
     private fun validateUpdate(before: OrbisVoiceCallRecord, after: OrbisVoiceCallRecord) {
         require(after.id == before.id && after.conversationId == before.conversationId &&
-            after.assistantId == before.assistantId && after.startedAtMs == before.startedAtMs && after.video == before.video) {
+            after.assistantId == before.assistantId && after.startedAtMs == before.startedAtMs && after.video == before.video &&
+            after.wakePhrase == before.wakePhrase && after.wakeLocked == before.wakeLocked && after.wakeEventId == before.wakeEventId) {
             "voice_call_identity_changed"
         }
+        require(after.wakeUntilManualMessage == before.wakeUntilManualMessage &&
+            after.wakeTurns.take(before.wakeTurns.size) == before.wakeTurns &&
+            (before.wakeBoundaryMessageId == null || (after.wakeBoundaryMessageId == before.wakeBoundaryMessageId && after.wakeTurns == before.wakeTurns))) { "wake_batch_identity_changed" }
         require(after.transcript.size >= before.transcript.size &&
             after.transcript.take(before.transcript.size) == before.transcript) { "voice_call_source_must_be_preserved" }
         require(after.sourceMessageIds.containsAll(before.sourceMessageIds)) { "voice_call_source_ids_must_be_preserved" }
@@ -320,6 +344,15 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
         require(record.acousticEvents.all { it.callId == record.id && it.kind in setOf("silence", "low_volume", "high_pitch") &&
             it.startMs >= 0 && it.endMs >= it.startMs && it.id.length <= 160 && (it.receipt?.length ?: 0) <= 128 })
         validateVoiceCallId(record.id)
+        require((record.wakePhrase == null) == (record.wakeEventId == null)) { "incomplete_voice_wake_identity" }
+        record.wakePhrase?.let { require(it.isNotBlank() && it.length <= 100 && !record.video) { "invalid_voice_wake_phrase" } }
+        record.wakeEventId?.let { require(java.util.UUID.fromString(it).toString() == it) }
+        require(!record.wakeUntilManualMessage || record.isVoiceWake)
+        require(record.wakeTurns.map { it.eventId }.distinct().size == record.wakeTurns.size)
+        require(record.wakeTurns.all { turn -> runCatching { validateVoiceCallId(turn.eventId) }.isSuccess &&
+            turn.phrase.isNotBlank() && turn.phrase.length <= 100 && record.transcript.any { it.id == turn.transcriptId && it.role == "USER" } })
+        record.wakeBoundaryMessageId?.let { validateVoiceCallId(it); require(record.wakeUntilManualMessage) }
+        require(!record.wakeLocked || record.wakePhrase != null) { "invalid_voice_wake_lock_state" }
         require(!record.chatCommitted || record.archiveStatus == OrbisVoiceArchiveStatus.READY) {
             "voice_call_chat_requires_complete_archive"
         }
@@ -368,7 +401,7 @@ class OrbisVoiceCallRepository internal constructor(private val storage: OrbisVo
             require(record.status == OrbisVoiceCallStatus.ENDED || record.status == OrbisVoiceCallStatus.INTERRUPTED) {
                 "active_voice_call_cannot_be_archived"
             }
-            require(isUsableVoiceArchiveText(record.summary) && isUsableVoiceArchiveText(record.modelTranscript)) {
+            require(isUsableVoiceArchiveText(record.summary) && (record.archiveAuthor == OrbisVoiceArchiveAuthor.ASSISTANT || isUsableVoiceArchiveText(record.modelTranscript))) {
                 "voice_call_archive_incomplete"
             }
         }

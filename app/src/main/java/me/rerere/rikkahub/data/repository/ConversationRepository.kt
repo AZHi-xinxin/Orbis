@@ -696,6 +696,14 @@ class ConversationRepository(
         conversationDAO.getSummaryOfAssistant(conversationId.toString(), assistantId.toString())
             ?.let { conversationSummaryToConversation(it) }
 
+    /** Human-requested ownership transfer: compare the OLD owner, touch metadata only. */
+    suspend fun moveConversationToAssistant(conversationId: Uuid, expectedOwner: Uuid, targetOwner: Uuid) {
+        database.withTransaction {
+            check(conversationDAO.moveAssistantIfOwned(conversationId.toString(), expectedOwner.toString(),
+                targetOwner.toString()) == 1) { "窗口已删除、归属已变化或不支持移动，请刷新后重试。" }
+        }
+    }
+
     /** Atomic compare-and-set: a model request cannot overwrite a later manual title edit. */
     suspend fun applyGeneratedTitleIfUnchanged(conversationId: Uuid, assistantId: Uuid, expectedTitle: String, title: String): Boolean =
         database.withTransaction {

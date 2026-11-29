@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import me.rerere.rikkahub.data.orbis.sentinel.timingSummary
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +35,7 @@ import com.lover.connect.ui.components.StarSwitch
 import me.rerere.rikkahub.data.orbis.OrbisInboxState
 import me.rerere.rikkahub.data.ai.tools.orbisSentinelGuide
 import me.rerere.rikkahub.data.orbis.sentinel.sentinelNextDueAtMs
+import me.rerere.rikkahub.data.orbis.sentinel.sentinelOnceExpiredBeforeSchedule
 import me.rerere.rikkahub.data.orbis.sentinel.SENTINEL_SYSTEM_TYPES
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelAction
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelExecution
@@ -67,16 +70,19 @@ internal fun OrbisSentinelPanel(
     recoveringConversationId: String? = null,
     onRecoverFutureAutomaticWakes: (String) -> Unit = {},
     onHumanMasterChange: (Boolean) -> Unit,
+    addressSaving: Boolean = false,
+    addressNotice: String? = null,
+    onSaveAddress: (Boolean, String) -> Unit = { _, _ -> },
 ) {
     var recordLimit by rememberSaveable { mutableIntStateOf(10) }
     var receiptLimit by rememberSaveable { mutableIntStateOf(10) }
     val sortedRecords = remember(records) { records.sortedByDescending { it.updatedAtMs } }
-    val sortedReceipts = remember(inbox.events) { inbox.events.sortedByDescending { it.receivedAt } }
+    val sortedReceipts = remember(inbox.events) { inbox.events.filterNot { me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(it.source) }.sortedByDescending { it.receivedAt } }
     val latestByRule = remember(sortedRecords) { sortedRecords.groupBy { it.ruleId }.mapValues { it.value.first() } }
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("哨兵与自我唤醒", style = MaterialTheme.typography.titleMedium)
+            SentinelAddressHeader(state.addressSettings, addressSaving, addressNotice, onSaveAddress)
             Text("AI 自由选择类别、时间和内容；人类控制总开关，也可处理投递暂停。以下均可展开查看，没有分项修改开关。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -149,16 +155,21 @@ internal fun OrbisSentinelPanel(
                     modifier = Modifier.testTag("sentinel-legacy-status"), style = MaterialTheme.typography.bodySmall)
             }
             SentinelReadOnlyDisclosure("sentinel-executions", "本机执行记录 · ${records.size} 条") {
-                Text("“已接收”仅表示进入固定收件箱，不等于 AI 已回复；详情可对照送达记录。", style = MaterialTheme.typography.bodySmall)
+                Text("“已暂存 / staged”仅固定待投递文本，尚不代表入箱。“已接收”仅表示进入固定收件箱，不等于 AI 已回复；详情可对照送达记录。", style = MaterialTheme.typography.bodySmall)
+                val skipped = records.sumOf { it.skippedCount }
+                if (skipped > 0) Text("现存记录包含 $skipped 个已跳过的计划点；旧版未记录的时段不反推数量。", style = MaterialTheme.typography.bodySmall)
                 if (records.isEmpty()) Text("暂无本机执行记录。", style = MaterialTheme.typography.bodySmall)
                 sortedRecords.take(recordLimit).forEach { record ->
                 SentinelReadOnlyDisclosure("sentinel-execution-${record.eventId}",
-                    "${orbisSentinelExecutionStatusLabel(record.status)} · ${orbisEventReceivedTime(record.updatedAtMs)}") {
+                    "${orbisSentinelExecutionStatusLabel(record.status)} · ${orbisEventReceivedTime(record.updatedAtMs)}",
+                    subtitle = record.timingSummary()) {
                     SentinelReadOnlyField("规则", state.rules.firstOrNull { it.id == record.ruleId }?.name?.ifBlank { record.ruleId } ?: record.ruleId)
                     SentinelTarget(record.assistantId, record.conversationId, assistantNames, conversationNames)
+                    SentinelReadOnlyField("时序", record.timingSummary())
                     SentinelReadOnlyField("动作", orbisSentinelActionLabel(record.action))
                     SentinelReadOnlyField("事件标识", record.eventId)
                     record.detail?.let { SentinelReadOnlyField("执行说明", it) }
+                    record.diagnostic?.let { SentinelReadOnlyField("失败阶段（非根因）", "${it.stage.label} · ${it.code}\n${it.stage.location} · ${orbisEventReceivedTime(it.atMs)}") }
                 }
                 }
                 if (recordLimit < records.size) TextButton(onClick = { recordLimit += 20 }) { Text("查看更多执行记录") }
@@ -173,8 +184,8 @@ internal fun OrbisSentinelPanel(
                 }
                 }
             }
-            SentinelReadOnlyDisclosure("sentinel-receipts", "送达记录 · ${inbox.events.size} 条") {
-                if (inbox.events.isEmpty()) Text("暂无送达记录。", style = MaterialTheme.typography.bodySmall)
+            SentinelReadOnlyDisclosure("sentinel-receipts", "送达记录 · ${sortedReceipts.size} 条") {
+                if (sortedReceipts.isEmpty()) Text("暂无送达记录。", style = MaterialTheme.typography.bodySmall)
                 sortedReceipts.take(receiptLimit).forEach { receipt ->
                 SentinelReadOnlyDisclosure("sentinel-receipt-${receipt.id}",
                     "${orbisEventSourceLabel(receipt.source)} · ${orbisSentinelReceiptStateLabel(receipt.state)} · ${orbisEventReceivedTime(receipt.receivedAt)}") {
@@ -191,7 +202,7 @@ internal fun OrbisSentinelPanel(
                     SentinelReadOnlyField("收到的原文", receipt.text)
                 }
                 }
-                if (receiptLimit < inbox.events.size) TextButton(onClick = { receiptLimit += 20 }) { Text("查看更多送达记录") }
+                if (receiptLimit < sortedReceipts.size) TextButton(onClick = { receiptLimit += 20 }) { Text("查看更多送达记录") }
             }
         }
     }
@@ -235,8 +246,9 @@ private fun SentinelRuleReadOnlyCard(
         SentinelReadOnlyField("通知级别", if (rule.notificationLevel == OrbisSentinelNotificationLevel.STRONG) "强提醒" else "轻提醒")
         SentinelReadOnlyField("冷却时间", orbisSentinelDurationLabel(rule.cooldownMs))
         SentinelReadOnlyField("再次触发", if (rule.rearm == OrbisSentinelRearm.AFTER_RESET) "条件复位后再触发" else "冷却结束后可再次触发")
-        SentinelReadOnlyField("内容来源", if (rule.type in SENTINEL_SYSTEM_TYPES) "系统真实观察，AI 不填写播报正文" else "AI 亲写原文，系统不改写")
+        SentinelReadOnlyField("内容来源", if (rule.type in SENTINEL_SYSTEM_TYPES) "系统真实观察，AI 不填写播报正文" else "AI 亲写原文；保存保持原样，发送时应用称呼设置")
         if (rule.type !in SENTINEL_SYSTEM_TYPES) SentinelReadOnlyField("规则原文", rule.prompt)
+        SentinelReadOnlyField("称呼", rule.customAddress?.let { "AI 单条设置：$it" } ?: "跟随全局称呼")
         SentinelReadOnlyField("时间标记", "每次事件由宿主自动加入真实日期、时间和时区")
         SentinelReadOnlyField("时区", rule.timezone ?: "跟随手机")
         if (rule.type == OrbisSentinelType.AGREEMENT) {
@@ -245,11 +257,13 @@ private fun SentinelRuleReadOnlyCard(
             rule.escalationAfter?.let { SentinelReadOnlyField("连续提示升级", "超过 $it 次后：${rule.escalationPrompt.orEmpty()}") }
         }
         SentinelReadOnlyField("下次计划", if (rule.lastError == "target_conversation_unavailable") "固定会话已失效，请先重新绑定"
+            else if (sentinelOnceExpiredBeforeSchedule(rule, resumedAtMs)) "预约早于调度起点，已过期且不会补发；请让助手更新为未来时间"
             else if (!masterEnabled || !rule.enabled) "已暂停，没有自动唤醒" else sentinelNextDueAtMs(rule, resumedAtMs)?.let { "${orbisEventReceivedTime(it)}（计划时间，非准时保证）" }
             ?: if (rule.type == OrbisSentinelType.RITUAL) "等待调度器确定下一日历时刻" else "等待条件满足或外部真实事件")
         rule.lastFiredAtMs?.let { SentinelReadOnlyField("最近进入收件箱", orbisEventReceivedTime(it)) }
         latest?.let { SentinelReadOnlyField("最近执行结果", "${orbisSentinelExecutionStatusLabel(it.status)} · ${orbisEventReceivedTime(it.updatedAtMs)}") }
         rule.lastError?.let { SentinelReadOnlyField("最近错误", it) }
+        rule.lastDiagnostic?.let { SentinelReadOnlyField("最近失败阶段（非根因）", "${it.stage.label} · ${it.code}\n${it.stage.location} · ${orbisEventReceivedTime(it.atMs)}") }
         if (rule.pendingBlocked) Text("此前待发事件已暂停；不会因重新开启而自动补发。", style = MaterialTheme.typography.bodySmall)
         else if (rule.pendingEventId != null) Text("有待处理事件；这不表示 AI 已回复。", style = MaterialTheme.typography.bodySmall)
         SentinelReadOnlyField("规则标识", rule.id)
@@ -257,7 +271,7 @@ private fun SentinelRuleReadOnlyCard(
 }
 
 @Composable
-private fun SentinelReadOnlyDisclosure(
+internal fun SentinelReadOnlyDisclosure(
     tag: String,
     title: String,
     subtitle: String? = null,
@@ -337,6 +351,7 @@ internal fun orbisSentinelExecutionStatusLabel(status: OrbisSentinelExecutionSta
     OrbisSentinelExecutionStatus.BLOCKED -> "已暂停或被阻止"
     OrbisSentinelExecutionStatus.ACCEPTED -> "收件箱已接收"
     OrbisSentinelExecutionStatus.CANCELLED -> "已取消"
+    OrbisSentinelExecutionStatus.SKIPPED -> "已跳过过期计划点"
 }
 
 internal fun orbisSentinelReceiptStateLabel(state: String): String = when (state) {

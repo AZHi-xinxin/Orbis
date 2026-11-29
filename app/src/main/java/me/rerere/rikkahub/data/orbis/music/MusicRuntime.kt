@@ -11,6 +11,7 @@ import androidx.media3.session.SessionToken
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -117,6 +118,24 @@ internal class MusicRuntime private constructor(private val context: Context) {
             // A controller command is asynchronous; report its acceptance separately from actual playback.
             if(action != "state") mutable.value = mutable.value.copy(revision = mutable.value.revision + 1)
             playback.value
+        }
+    }
+    /** Only called from the human's confirmed song menu; deliberately absent from the AI tool. */
+    suspend fun deleteTrack(id: String): Boolean = withContext(Dispatchers.Main.immediate) {
+        mutex.withLock {
+            withContext(Dispatchers.IO) { store.track(id) }
+            val c = if(id in playback.value.queue || controller?.isConnected == true) connected() else null
+            if(c != null) {
+                val indices = (0 until c.mediaItemCount).filter { c.getMediaItemAt(it).mediaId == id }
+                if(c.currentMediaItem?.mediaId == id) c.pause()
+                indices.reversed().forEach { c.removeMediaItem(it) }
+                if(indices.isNotEmpty()) withTimeout(10000) {
+                    playback.first { id !in it.queue }
+                }
+            }
+            val cleaned = withContext(Dispatchers.IO) { store.deleteTrack(id) }
+            mutable.value = mutable.value.copy(revision = mutable.value.revision + 1)
+            cleaned
         }
     }
     companion object {

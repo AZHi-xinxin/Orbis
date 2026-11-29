@@ -19,6 +19,8 @@ data class UIMessage(
     val role: MessageRole,
     val parts: List<UIMessagePart>,
     val annotations: List<UIMessageAnnotation> = emptyList(),
+    /** Host-owned presentation privacy for a reply to a private body reminder. */
+    val orbisBodyDriveReply: Boolean = false,
     val createdAt: LocalDateTime = Clock.System.now()
         .toLocalDateTime(TimeZone.currentSystemDefault()),
     val finishedAt: LocalDateTime? = null,
@@ -36,6 +38,16 @@ data class UIMessage(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val orbisPreparedContextUsage: OrbisPreparedContextUsage? = null,
     val translation: String? = null,
+    /**
+     * Host-owned boundary of the current provider response inside a merged UI bubble.
+     * Never serialized or sent to a provider. A fresh stream/result resets it to its own
+     * starting part; older persisted messages default to the original leading-block rule.
+     */
+    @Transient
+    val providerResponseStartIndex: Int = 0,
+    /** Raw stream only; visual projection persists these timestamps in the Reasoning part. */
+    @Transient
+    val taggedReasoningTiming: TaggedReasoningTiming? = null,
     /** Monotonic recall flags; original payload stays immutable for journal integrity. */
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)

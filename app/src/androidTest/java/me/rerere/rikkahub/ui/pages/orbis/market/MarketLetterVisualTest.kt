@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -41,7 +40,7 @@ class MarketLetterVisualTest {
     }
     private fun capture(name: String) {
         compose.waitForIdle()
-        val bitmap = compose.onNodeWithTag("market-letter-preview").captureToImage().asAndroidBitmap()
+        val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "Device screenshot unavailable" }
         val dir = File(instrumentation.targetContext.getExternalFilesDir(null), "market-letter-preview").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
     }

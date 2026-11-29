@@ -39,6 +39,19 @@ class BodyTimeTest {
         assertEquals(f.values(), f.values())
     }
 
+    @Test fun silenceAloneCanCrossDriveThresholdsWithoutKeywordsOrPanelWrites() {
+        val f = Fixture()
+        val above = BodyDriveRule("unused", "owner", "a", "up", 60.0, "synthetic")
+        val below = above.copy(dimension = "down", threshold = 40.0, direction = "below")
+        assertFalse(above.isDue(f.values().getValue("up"), f.clock.wallMs))
+        assertFalse(below.isDue(f.values().getValue("down"), f.clock.wallMs))
+        val persisted = f.memory.text
+        f.after(40)
+        assertTrue(above.isDue(f.values().getValue("up"), f.clock.wallMs))
+        assertTrue(below.isDue(f.values().getValue("down"), f.clock.wallMs))
+        assertEquals(persisted, f.memory.text)
+    }
+
     @Test fun frequentRefreshAndOneLateSettlementHaveSameValuesAndPeaks() {
         val small = Fixture(); val large = Fixture()
         for (minute in 1..180) { small.after(minute); small.repo.refresh() }

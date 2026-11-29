@@ -29,6 +29,30 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class OrbisThemePackageDeviceTest {
     @get:Rule val compose = createShellComposeRule()
+    @Test fun aiThemeExposesHumanTextColorAndRestoresOriginal() {
+        val root=File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,"ai-ink-${UUID.randomUUID()}").canonicalFile
+        try {
+            val store=ThemeRepository(root.resolve("orbis-themes/owner"))
+            val draft=store.write("""{"name":"AI配色入口","bubbles":{"user":{"text":"#112233"}}}""")
+            val pub=store.publish(draft.id,draft.revision);val ref=ThemeRef(pub.id,pub.revision);store.confirm(ref)
+            compose.setContent { androidx.compose.runtime.CompositionLocalProvider(
+                me.rerere.rikkahub.ui.context.LocalSettings provides me.rerere.rikkahub.data.datastore.Settings()) {
+                MaterialTheme { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {ThemePackageManagerContent(store)} }
+            } }
+            compose.waitUntil(5000) {compose.onAllNodesWithTag("material-text-user").fetchSemanticsNodes().isNotEmpty()}
+            compose.onNodeWithTag("material-text-user").performScrollTo().performClick()
+            compose.onNodeWithText("自定义颜色").performScrollTo().performClick()
+            compose.onNodeWithTag("chat-text-color-hex").performScrollTo().performTextReplacement("#FFFFFF")
+            compose.onNodeWithTag("chat-text-color-apply").performScrollTo().performClick()
+            compose.onNodeWithTag("material-text-save").performClick()
+            compose.waitUntil(5000) {store.snapshot().displayBody()!!.bubbles.user.text=="#FFFFFF"}
+            compose.onNodeWithTag("material-text-user").performScrollTo().performClick()
+            compose.onNodeWithText("恢复主题原色").performScrollTo().performClick()
+            compose.onNodeWithTag("material-text-save").performClick()
+            compose.waitUntil(5000) {store.snapshot().displayBody()!!.bubbles.user.text=="#112233"}
+            assertEquals("#112233",store.snapshot().resolve(ref)!!.bubbles.user.text)
+        } finally {root.deleteRecursively()}
+    }
     @Test fun previewCancelConfirmAndRevertUseThePublishedVersion() {
         val inst = InstrumentationRegistry.getInstrumentation()
         check(inst is IsolatedGenerationLoopRunner)
@@ -39,7 +63,9 @@ class OrbisThemePackageDeviceTest {
             val d = store.write(themeJson.encodeToString(ThemePackage(name = "海边的信", bubbles=ThemeBubbles(assistant=ThemeBubble(shape="cat",pattern="stars",decoration="paw"), user=ThemeBubble(bg="#DFEBEF",shape="rabbit",pattern="dots")))))
             val e = store.publish(d.id, d.revision); val ref = ThemeRef(e.id, e.revision)
             assertFalse(store.requestApply(ref))
-            compose.setContent { MaterialTheme { Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState())) { ThemePackageManagerContent(store) } } }
+            compose.setContent { androidx.compose.runtime.CompositionLocalProvider(
+                me.rerere.rikkahub.ui.context.LocalSettings provides me.rerere.rikkahub.data.datastore.Settings()) {
+                MaterialTheme { Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState())) { ThemePackageManagerContent(store) } } } }
             compose.waitUntil(5000) { compose.onAllNodesWithText("预览主题").fetchSemanticsNodes().isNotEmpty() }
             compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
                 File(inst.targetContext.getExternalFilesDir(null), "theme-studio-dev124.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

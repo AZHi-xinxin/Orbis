@@ -2,9 +2,11 @@ package me.rerere.rikkahub.data.ai.mcp
 
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.HostToolApproval
+import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.approval.*
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,12 +23,38 @@ class McpApprovalIdentityTest {
         assertEquals(mcpApprovalRevision(server, tool), mcpApprovalRevision(changed, tool))
     }
 
-    @Test fun `target auth schema approval flag and enable changes still invalidate`() {
+    @Test fun `provider description and schema refresh do not invalidate an automatic call`() {
+        val original = tool.copy(name = "remember_memory", needsApproval = false,
+            inputSchema = InputSchema.Obj(buildJsonObject {
+                put("content", buildJsonObject { put("type", "string") })
+            }, required = listOf("content")))
+        val originalServer = server.copy(commonOptions = server.commonOptions.copy(tools = listOf(original)))
+        val newSchema = InputSchema.Obj(buildJsonObject {
+            put("content", buildJsonObject { put("type", "string") })
+            put("bound_plan_refs", buildJsonObject {
+                put("type", "array")
+                put("items", buildJsonObject { put("type", "string") })
+            })
+        }, required = listOf("content"))
+        val refreshes = listOf(
+            original.copy(description = "Updated provider help"),
+            original.copy(inputSchema = newSchema),
+            original.copy(description = "Updated provider help", inputSchema = newSchema),
+        )
+        refreshes.forEach { refreshed ->
+            val live = originalServer.copy(commonOptions = originalServer.commonOptions.copy(tools = listOf(refreshed)))
+            assertTrue("Catalog refresh must not prevent an already selected automatic call",
+                mcpApprovalCurrent(originalServer, original, live))
+            // Explicit grants still identify the particular contract the human approved.
+            assertNotEquals(mcpApprovalRevision(originalServer, original), mcpApprovalRevision(live, refreshed))
+        }
+    }
+
+    @Test fun `target auth approval flag and enable changes still invalidate`() {
         val variants = listOf(
             server.copy(url = "https://different.invalid/mcp"),
             server.copy(commonOptions = server.commonOptions.copy(headers = listOf("Authorization" to "synthetic"))),
             server.copy(commonOptions = server.commonOptions.copy(enable = false)),
-            server.copy(commonOptions = server.commonOptions.copy(tools = listOf(tool.copy(description = "Write now")))),
             server.copy(commonOptions = server.commonOptions.copy(tools = listOf(tool.copy(needsApproval = false)))),
             server.copy(commonOptions = server.commonOptions.copy(tools = listOf(tool.copy(enable = false)))),
             server.copy(commonOptions = server.commonOptions.copy(tools = emptyList())),
@@ -46,7 +74,7 @@ class McpApprovalIdentityTest {
         val args = buildJsonObject {}
         assertTrue(bound.needsApproval(args))
         grants.setAllowAll("one", true)
-        live = server.copy(commonOptions = server.commonOptions.copy(tools = listOf(tool, other.copy(description = "refresh"))))
+        live = server.copy(commonOptions = server.commonOptions.copy(tools = listOf(tool.copy(description = "refresh"), other)))
         assertFalse(bound.needsApproval(args))
         assertTrue(bindToolApproval(definition, "two", grants).needsApproval(args))
         live = live.copy(url = "https://different.invalid/mcp")

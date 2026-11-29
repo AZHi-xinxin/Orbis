@@ -34,6 +34,7 @@ fun OrbisPhonePage(hostVisible: Boolean = true) {
             )) {
                 if (hostVisible) BridgeDashboard(Modifier.padding(padding), legacyAutomationReadOnly = true, headerContent = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OrbisToolInitiativePanel()
                         OrbisIntegrationSettingsEntry(me.rerere.rikkahub.data.orbis.integration.OrbisIntegration.TECH_HUB)
                         OrbisNativeToolSelectionPanel(OrbisNativeToolSection.COMPANION)
                     }

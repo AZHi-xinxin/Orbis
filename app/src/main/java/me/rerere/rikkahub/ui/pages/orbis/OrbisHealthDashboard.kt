@@ -25,6 +25,15 @@ import me.rerere.rikkahub.data.orbis.health.*
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
+@Composable private fun HealthSampleTime(cell:HealthCell?) {
+    val time=cell?.measuredAt?:cell?.sourceUpdatedAt?:return
+    val date=java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault())
+    val label=if(cell?.measuredAt!=null)"采样"else"小米更新"
+    val old=System.currentTimeMillis()-time>30*60_000
+    Text("$label ${date.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))}"+(if(old)" · 非当前实时值"else""),
+        style=MaterialTheme.typography.bodySmall,color=OrbisTheme.colors.mutedInk)
+}
+
 @Composable internal fun HealthDashboard(state: HealthState, selected: HealthDay, date: String, month: Boolean,
     busy: Boolean, error: String?, summary: JsonObject, start: LocalDate, end: LocalDate,
     onClose: () -> Unit, onRefresh: () -> Unit, onDate: (String) -> Unit, onMonth: (Boolean) -> Unit,
@@ -36,7 +45,8 @@ import java.time.temporal.ChronoUnit
     var dateInput by remember(date) { mutableStateOf(date) }
     fun value(key: String) = selected.fields[key]?.value?.takeUnless { it == JsonNull }
     val sleep = value("sleepMinutes")?.intOrNull
-    val heart = value("averageHeart") ?: value("restingHeart") ?: value("heartRate")
+    val heartKey = if(value("heartRate")!=null)"heartRate" else if(value("averageHeart")!=null)"averageHeart" else "restingHeart"
+    val heart = value(heartKey)
     Surface(Modifier.fillMaxSize(), color = colors.page, contentColor = colors.ink) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -68,6 +78,7 @@ import java.time.temporal.ChronoUnit
                             Text("分钟", Modifier.padding(bottom = 8.dp))
                         }
                         value("sleepQuality")?.let { Text(it.content, color = colors.mutedInk) }
+                        HealthSampleTime(selected.fields["sleepMinutes"])
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             HealthSmallValue("入睡", value("bedtime")?.content ?: "—", Modifier.weight(1f))
                             HealthSmallValue("起床", value("wakeTime")?.content ?: "—", Modifier.weight(1f))
@@ -79,12 +90,14 @@ import java.time.temporal.ChronoUnit
                         HealthSectionHeading("↗", "今日步数", colors.accent)
                         Text(value("steps")?.content ?: "—", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Medium)
                         Text("步", color = colors.mutedInk, style = MaterialTheme.typography.labelMedium)
+                        HealthSampleTime(selected.fields["steps"])
                         value("activeMinutes")?.let { Text("活动 ${it.content} 分钟", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk) }
                     }
                     HealthCard(Modifier.weight(1f)) {
-                        HealthSectionHeading("♡", if(value("averageHeart") != null) "平均心率" else if(value("restingHeart") != null) "静息心率" else "当次心率", Color(0xFFC8867C))
+                        HealthSectionHeading("♡", if(heartKey=="averageHeart") "平均心率" else if(heartKey=="restingHeart") "静息心率" else "当次心率", Color(0xFFC8867C))
                         Text(heart?.content ?: "—", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Medium)
                         Text("次 / 分钟", color = colors.mutedInk, style = MaterialTheme.typography.labelMedium)
+                        HealthSampleTime(selected.fields[heartKey])
                     }
                 } }
                 item { HealthCard {
@@ -127,7 +140,8 @@ import java.time.temporal.ChronoUnit
                                 Text(field.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text("${healthDisplay(field.id, cell.value)} ${if(field.min != null) field.unit else ""}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             }
-                            Text("${healthSource(cell.source)} · ${if(cell.actor == "human") "本人确认" else if(cell.actor=="device:hcmcp") "自动同步" else "助手记录"}", style = MaterialTheme.typography.labelSmall, color = colors.mutedInk)
+                            Text("${healthSource(cell.source)} · ${if(cell.actor == "human") "本人确认" else if(cell.actor.startsWith("device:")) "自动同步" else "助手记录"}", style = MaterialTheme.typography.labelSmall, color = colors.mutedInk)
+                            HealthSampleTime(cell)
                         }
                         if(selected.fields.values.none { it.value != JsonNull }) Text("还没有数据，不按 0 计算。", color = colors.mutedInk)
                         if(selected.revision > 0) TextButton(onClick = onHistory) { Text("查看修改记录") }

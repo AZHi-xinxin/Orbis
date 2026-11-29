@@ -7,6 +7,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.orbis.st.StRuntimeSpec
 import me.rerere.rikkahub.data.orbis.st.StRuntimeState
+import me.rerere.rikkahub.data.orbis.st.StRuntimeFailureStage
 
 internal fun createOrbisStRuntimeTool(
     allowed: suspend () -> Boolean,
@@ -40,6 +41,10 @@ internal fun createOrbisStRuntimeTool(
             }
             buildJsonObject {
                 put("ok", true); put("phase", state.phase); state.code?.let { put("code", it) }
+                StRuntimeFailureStage.accept(state.phase, state.code, state.failureStage)?.let { stage ->
+                    put("failure_stage", stage)
+                    StRuntimeFailureStage.hint(stage)?.let { put("failure_hint", it) }
+                }
                 state.gatewayPort?.let { put("gateway_url", "http://127.0.0.1:$it/v1") }
                 state.mcpPort?.let { put("mcp_url", "http://127.0.0.1:$it/mcp") }
                 state.checkedAt?.let { put("health_checked_at", it) }

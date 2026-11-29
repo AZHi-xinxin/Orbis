@@ -44,6 +44,7 @@ internal suspend fun runVoiceArchiveSequence(
     beforeRequest: suspend (VoiceArchiveAttempt) -> Unit,
     onAttemptFailed: suspend (VoiceArchiveAttempt, String) -> Unit,
     request: suspend (OrbisVoiceArchiveRequest) -> Flow<StreamChunk>,
+    includeOriginalAssistant: Boolean = true,
 ): VoiceArchiveSequenceResult {
     validateVoiceArchiveSource(record, conversation)
     // Removing the original owner is not permission to reroute their private transcript.
@@ -51,7 +52,7 @@ internal suspend fun runVoiceArchiveSequence(
     val digest = voiceArchiveSourceDigest(record)
     val current = currentAssistantVoiceArchiveModel(record, conversation, settings)
     val candidates = buildList {
-        current?.let { add(it to OrbisVoiceArchiveAuthor.ASSISTANT) }
+        if (includeOriginalAssistant) current?.let { add(it to OrbisVoiceArchiveAuthor.ASSISTANT) }
         voiceArchiveModelPlan(settings).forEach { add(it to OrbisVoiceArchiveAuthor.FALLBACK) }
     }.distinctBy { (id, _) ->
         val model = settings.findModelById(id)
@@ -66,11 +67,16 @@ internal suspend fun runVoiceArchiveSequence(
             if (author == OrbisVoiceArchiveAuthor.ASSISTANT) prepareAssistantVoiceArchive(record, conversation, settings, modelId)
             else prepareIsolatedVoiceArchive(record, conversation, settings, modelId)
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { failure = VoiceArchiveFailure("archive_preparation_failed"); continue }
+        catch (_: Exception) {
+            failure = VoiceArchiveFailure("archive_preparation_failed")
+            if(author==OrbisVoiceArchiveAuthor.ASSISTANT)throw failure
+            continue
+        }
         val attempt = VoiceArchiveAttempt(Uuid.random().toString(), modelId, author, digest, previousAttempt)
         beforeRequest(attempt)
         val archive = try {
             collectVoiceArchiveStream(
+                originalAssistantText = author == OrbisVoiceArchiveAuthor.ASSISTANT,
                 firstContentTimeoutMs = if (record.status == OrbisVoiceCallStatus.INTERRUPTED && author == OrbisVoiceArchiveAuthor.ASSISTANT)
                     VOICE_ARCHIVE_FIRST_CONTENT_MS else null,
                 stream = { request(prepared) },
@@ -86,6 +92,8 @@ internal suspend fun runVoiceArchiveSequence(
         // Retire the failed/expired attempt BEFORE another provider can be dispatched. A late
         // response must be rejected by the caller's attempt+source CAS, even after cancellation.
         onAttemptFailed(attempt, failure.safeCode)
+        // A failed completed generation may use the explicitly configured fallback. Local
+        // ownership/source/persistence failures already exit above and never reroute data.
         previousAttempt = attempt.attemptId
     }
     throw failure
@@ -123,6 +131,7 @@ internal suspend fun runIndependentVoiceArchive(
 }
 
 internal fun voiceArchiveFailureMessage(code: String): String = when (code) {
+    "invalid_archive_response" -> "本次总结没有取得完整有效的正文；原文保留，可重新请原助手整理。"
     "archive_source_unreadable" -> "部分原始消息片段无法读取，未向归档模型发送不完整记录。原文件与仍可读取的记录保留，请先核对。"
     "model_not_configured" -> "原始通话已保存。未配置独立归档模型，没有发送模型请求；可在设置中选择后手动整理。"
     "archive_source_changed" -> "整理期间原文继续更新，未用旧摘要覆盖新记录；完整原文保留，可稍后手动整理。"

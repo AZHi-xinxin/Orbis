@@ -876,35 +876,36 @@
       paragraphIndex: 0,
       excerpt: "",
     };
-    const overlay = element("div", "reading-cards-overlay reading-cards-overlay--open");
-    overlay.dataset.libraryOverlay = "true";
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-label", "AI 共读说明");
-    const sheet = element("section", "reading-cards-sheet");
+    // Use the same page-flow fallback as the backup guide. Nested fixed/backdrop
+    // sheets can leave only the blurred scrim on some Android WebViews.
+    document.querySelectorAll('[data-library-coreading="true"]').forEach((node) => node.remove());
+    const sheet = element("section", "local-section reading-coreading-guide");
+    sheet.dataset.libraryCoreading = "true";
+    sheet.setAttribute("aria-label", "AI 共读说明");
+    sheet.tabIndex = -1;
     const head = element("div", "reading-cards-sheet__head");
     const title = element("div", "");
     title.append(element("span", "reading-cards-sheet__eyebrow", "AI CO-READING"));
     title.append(element("span", "reading-cards-sheet__title", "带着这一页去聊天"));
-    const close = button("×", "reading-cards-close", () => overlay.remove(), "关闭");
+    const close = button("×", "reading-cards-close", () => sheet.remove(), "关闭共读说明");
     head.append(title, close);
-    const body = element("div", "reading-cards-body");
+    const body = element("div", "reading-coreading-body");
     body.append(element("div", "reading-moment-card", "藏书阁与共读记录都保存在本机，不连接旧 VPS。导入书籍不会自动发送给模型；本机书目和章节读取工具无需云端授权即可使用，空书库返回空。当助手调用读取工具时，指定章节片段会作为工具结果发送给当前选择的模型供应商，单次最多 32 KiB。写批注仍需开启相应工具并确认授权。"));
     body.append(element("div", "reading-moment-card", "AI 批注会用伙伴名称清楚署名，写入按宿主当前授权策略批准，并用书库版本校验防止覆盖并发修改；它不会冒充你的笔记，也不会改动你自己的阅读进度。这里不会假装已经把内容送进聊天。"));
     body.append(element("div", "reading-moment-card", `准备位置：《${context.title}》· ${context.chapterTitle}${context.paragraphIndex ? ` · 第 ${context.paragraphIndex + 1} 段` : ""}`));
     const actions = element("div", "reading-compose-actions");
-    actions.append(button("留在书里", "reading-small-btn", () => overlay.remove()));
+    actions.append(button("留在书里", "reading-small-btn", () => sheet.remove()));
     actions.append(button("返回聊天", "reading-small-btn reading-small-btn--primary", () => {
       if (!requestLeave()) return;
-      overlay.remove();
+      sheet.remove();
       if (typeof window.gardenRequest === "function") window.gardenRequest("chat").catch(() => {});
     }));
     body.append(actions);
     sheet.append(head, body);
-    overlay.append(sheet);
-    overlay.addEventListener("click", (event) => { if (event.target === overlay) overlay.remove(); });
-    document.body.append(overlay);
-    close.focus();
+    const header = document.querySelector("#garden-main .reading-header");
+    if (header) header.after(sheet); else document.getElementById("garden-main").prepend(sheet);
+    sheet.scrollIntoView({ block: "start" });
+    sheet.focus({ preventScroll: true });
   }
 
   function toast(message) {

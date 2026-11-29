@@ -12,5 +12,9 @@ internal fun mcpApprovalRevision(server: McpServerConfig, tool: McpTool, suffix:
 internal fun mcpApprovalCurrent(server: McpServerConfig, tool: McpTool, live: McpServerConfig?): Boolean {
     if (live == null || !live.commonOptions.enable) return false
     val currentTool = live.commonOptions.tools.singleOrNull { it.name == tool.name && it.enable } ?: return false
-    return mcpApprovalRevision(server, tool) == mcpApprovalRevision(live, currentTool)
+    // listTools may refresh provider metadata while a generation uses its frozen catalog.
+    // This checks the live destination and user settings, not the provider's help/schema.
+    // Keep the complete revision above for explicit grants to a particular tool contract.
+    return mcpApprovalRevision(server, tool.copy(description = null, inputSchema = null)) ==
+        mcpApprovalRevision(live, currentTool.copy(description = null, inputSchema = null))
 }

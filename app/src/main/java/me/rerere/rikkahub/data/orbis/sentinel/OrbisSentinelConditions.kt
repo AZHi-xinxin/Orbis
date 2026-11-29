@@ -27,6 +27,12 @@ fun sentinelCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObservation, 
         now - maxOf(since, baseline) >= threshold -> OrbisSentinelCondition.DUE
         else -> OrbisSentinelCondition.WAITING
     }
+    fun intervalCondition(): OrbisSentinelCondition = when {
+        now < maxOf(baseline, rule.lastFiredAtMs ?: 0, rule.policy.lastEvaluatedAtMs ?: 0,
+            rule.policy.intervalConsumedThroughMs ?: 0) -> OrbisSentinelCondition.UNKNOWN
+        now >= sentinelIntervalNext(rule, resumedAtMs) -> OrbisSentinelCondition.DUE
+        else -> OrbisSentinelCondition.WAITING
+    }
     return when (rule.type) {
         OrbisSentinelType.ONCE -> when {
             rule.dueAtMs == null -> OrbisSentinelCondition.UNKNOWN
@@ -34,7 +40,7 @@ fun sentinelCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObservation, 
             now >= rule.dueAtMs -> OrbisSentinelCondition.DUE
             else -> OrbisSentinelCondition.WAITING
         }
-        OrbisSentinelType.INTERVAL -> elapsed(maxOf(rule.lastFiredAtMs ?: baseline, baseline), checkNotNull(rule.intervalMs))
+        OrbisSentinelType.INTERVAL -> intervalCondition()
         OrbisSentinelType.CHAT_IDLE -> elapsed(facts.lastHumanMessageMs, checkNotNull(rule.thresholdMs))
         OrbisSentinelType.CHAT_LEFT -> if (facts.chatLeftAtMs == null) OrbisSentinelCondition.RESET
             else elapsed(facts.chatLeftAtMs, checkNotNull(rule.thresholdMs))
@@ -50,8 +56,7 @@ fun sentinelCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObservation, 
             facts.lastConversationActivityMs == null -> OrbisSentinelCondition.UNKNOWN
             else -> elapsed(maxOf(facts.lastConversationActivityMs, rule.policy.lastEvaluatedAtMs ?: baseline), checkNotNull(rule.thresholdMs))
         }
-        OrbisSentinelType.SCREEN_OBSERVATION -> elapsed(maxOf(rule.lastFiredAtMs ?: baseline,
-            rule.policy.lastEvaluatedAtMs ?: baseline, baseline), checkNotNull(rule.intervalMs))
+        OrbisSentinelType.SCREEN_OBSERVATION -> intervalCondition()
         OrbisSentinelType.NIGHT_USAGE -> when {
             !sentinelInsideLocalWindow(now, rule.windowStartLocal, rule.windowEndLocal, rule.timezone) -> OrbisSentinelCondition.RESET
             facts.nonChatUsageMs == null -> OrbisSentinelCondition.UNKNOWN

@@ -147,6 +147,7 @@ private fun ReasoningContent(
     scrollState: ScrollState,
     fadeHeight: Float,
     loading: Boolean,
+    translation: ReasoningTranslationState,
 ) {
     val isPreview = expandState == ReasoningCardState.Preview
     val reasoningTextStyle = orbisChatTextStyle(MaterialTheme.typography.bodySmall.copy(
@@ -186,9 +187,9 @@ private fun ReasoningContent(
                 }
             }
     ) {
-        val reasoningContent = @Composable {
+        val reasoningContent: @Composable (String) -> Unit = { displayedText ->
             MarkdownBlock(
-                content = reasoning.reasoning.replaceRegexes(
+                content = displayedText.replaceRegexes(
                     assistant = assistant,
                     scope = AssistantAffectScope.ASSISTANT,
                     visual = true,
@@ -200,10 +201,10 @@ private fun ReasoningContent(
         // 流式生成期间不启用 SelectionContainer，避免 selectable 列表并发修改导致的
         // ConcurrentModificationException（详见 ChatMessage.kt 文本块同样处理）。
         if (loading) {
-            reasoningContent()
+            reasoningContent(reasoning.reasoning)
         } else {
-            SelectionContainer {
-                reasoningContent()
+            ReasoningTranslationContent(translation) { text ->
+                SelectionContainer { reasoningContent(text) }
             }
         }
     }
@@ -230,6 +231,10 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
         return
     }
     val (state, loading) = rememberReasoningState(reasoning, generating)
+    val translation = rememberReasoningTranslationState(
+        source = reasoning.reasoning, complete = !loading, expanded = state.expandState.expanded,
+        owner = assistant?.id?.toString(),
+    )
     ReportLiquidGlassDetail(state.expandState != ReasoningCardState.Collapsed)
     val unknownDuration = !loading && reasoning.finishedAt == null
     val thinkingTitle = reasoning.reasoning.extractThinkingTitle()
@@ -273,6 +278,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                         color = ink,
                     )
                 }
+                ReasoningTranslationAction(translation) { state.onExpandedChange(true, loading) }
                 Icon(
                     if (expanded) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
                     null, modifier = Modifier.size(16.dp), tint = ink,
@@ -286,6 +292,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                     scrollState = state.scrollState,
                     fadeHeight = fadeHeight,
                     loading = loading,
+                    translation = translation,
                 )
             }
         }
@@ -327,6 +334,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                     modifier = Modifier.shimmer(isLoading = loading),
                 )
             }
+            ReasoningTranslationAction(translation) { state.onExpandedChange(true, loading) }
         },
         collapsedAdaptiveWidth = collapsedAdaptiveWidth,
         contentVisible = state.expandState != ReasoningCardState.Collapsed,
@@ -338,6 +346,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                 scrollState = state.scrollState,
                 fadeHeight = fadeHeight,
                 loading = loading,
+                translation = translation,
             )
         },
     )

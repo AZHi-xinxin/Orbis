@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticFailureTest {
+    @Test fun `actual message node storage guard retains its distinct code`() {
+        val event = diagnosticFailure(IllegalStateException("PRIVATE CHAT BODY",
+            me.rerere.rikkahub.data.db.MessageNodeCapacityException("message_node_storage_limit")))
+        assertEquals("message_node_storage_limit", event.code)
+        assertEquals("local_storage", event.phase)
+        assertEquals(event, event.sanitized())
+        assertTrue(event.code in diagnosticCodes)
+        assertFalse(Json.encodeToString(event).contains("PRIVATE"))
+        assertNull(event.httpStatus)
+    }
     @Test fun `plan failures retain status and structural parameter after journal sanitation`() {
         val original = me.rerere.ai.provider.chatgpt.ChatGptPlanFailure.from(
             HttpException("PRIVATE CHAT TOKEN", "array_above_max_length", httpStatus = 400,

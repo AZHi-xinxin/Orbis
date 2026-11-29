@@ -19,6 +19,7 @@ internal const val VOICE_ARCHIVE_RESPONSE_CHARS = 512 * 1024
 internal suspend fun collectVoiceArchiveStream(
     firstContentTimeoutMs: Long?,
     attemptTimeoutMs: Long = VOICE_ARCHIVE_ATTEMPT_TIMEOUT_MS,
+    originalAssistantText: Boolean = false,
     stream: suspend () -> Flow<StreamChunk>,
 ): OrbisVoiceModelArchive {
     require(firstContentTimeoutMs == null || firstContentTimeoutMs > 0)
@@ -59,7 +60,7 @@ internal suspend fun collectVoiceArchiveStream(
                             texts.getValue(chunk.id).append(chunk.text)
                             if (texts.keys.last() == chunk.id) probe.append(chunk.text)
                             else { probe = VoiceArchiveContentProbe(); probe.append(combined()) }
-                            if (probe.meaningful) firstContent.complete(Unit)
+                            if (probe.meaningful || originalAssistantText && chunk.text.isNotBlank()) firstContent.complete(Unit)
                         }
                         is StreamChunk.ReasoningDelta -> reserve(chunk.text.length) // Neither thinking nor heartbeat is summary progress.
                         is StreamChunk.TextEnd, is StreamChunk.ReasoningStart, is StreamChunk.ReasoningEnd,
@@ -76,7 +77,13 @@ internal suspend fun collectVoiceArchiveStream(
                 // complete; a valid-looking JSON prefix is not evidence that generation finished.
                 if (!finished || finishReason?.lowercase() !in setOf("stop", "end_turn", "stop_sequence", "completed"))
                     throw VoiceArchiveFailure("invalid_archive_response")
-                val archive = OrbisVoiceCallProtocol.parseModelArchive(combined()) ?: throw VoiceArchiveFailure("invalid_archive_response")
+                // The original assistant writes their own prose, not a serialization envelope.
+                // Accept old structured responses too; transport completion is still mandatory.
+                val text = combined()
+                val archive = OrbisVoiceCallProtocol.parseModelArchive(text)
+                    ?: if (originalAssistantText && isUsableVoiceArchiveText(text))
+                        OrbisVoiceModelArchive(text, "")
+                    else throw VoiceArchiveFailure("invalid_archive_response")
                 if (archive.summary.toByteArray(Charsets.UTF_8).size > 64 * 1024 ||
                     archive.transcript.toByteArray(Charsets.UTF_8).size > 512 * 1024)
                     throw VoiceArchiveFailure("archive_response_too_large")

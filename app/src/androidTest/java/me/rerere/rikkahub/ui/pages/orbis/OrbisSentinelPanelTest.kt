@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -221,7 +222,7 @@ class OrbisSentinelPanelTest {
         show(state = OrbisSentinelState(enabled = true, rules = listOf(ritual)))
         compose.onNodeWithTag("sentinel-rule-${rule.id}").assertDoesNotExist()
         compose.onNodeWithTag("sentinel-category-ritual").performScrollTo().performClick()
-        compose.onNodeWithTag("sentinel-rule-${rule.id}").assertExists().performClick()
+        compose.onNodeWithTag("sentinel-rule-${rule.id}").assertExists().performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText(rule.prompt, useUnmergedTree = true).assertExists()
         compose.onNodeWithText("每天 08:00 定点一次", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("sentinel-category-ritual").performScrollTo().performClick()

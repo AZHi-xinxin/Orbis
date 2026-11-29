@@ -13,7 +13,7 @@ internal suspend fun executeGenerationTool(tool: Tool, arguments: JsonElement,
     callId: String, messageId: String, conversationId: String?): List<UIMessagePart> {
     val needsIdentity = tool.name.startsWith("cloud_orbis_") || tool.name.startsWith("cloud_reading_") ||
         tool.name.startsWith("cloud_turtlesoup_") || tool.name == ORBIS_MEMORY_TOOL || tool.name == ORBIS_BODY_TOOL ||
-        tool.name == "orbis_web_shortcuts"
+        tool.name == "orbis_web_shortcuts" || tool.name == "orbis_theme"
     return if (needsIdentity) withContext(CloudToolInvocationContext(callId, messageId, conversationId)) {
         tool.execute(arguments)
     } else tool.execute(arguments)

@@ -95,6 +95,7 @@ internal class HumanContinuationLane(
     private val checkpoint: (suspend (Conversation) -> Boolean)? = null,
     val contextStore: HumanContinuationContextStore? = null,
     sharedState: MutableStateFlow<Conversation>? = null,
+    private val onInputSaved: ((Conversation, UIMessage) -> Unit)? = null,
 ) {
     // Main chat, drawer and continuation share the same authoritative state.
     val state = sharedState?.also { it.value = initial } ?: MutableStateFlow(initial)
@@ -437,10 +438,10 @@ internal class HumanContinuationLane(
         generate: suspend (Conversation, Long, (Conversation) -> Unit) -> Unit,
     ): Job {
         check(!retired) { "续聊通道已交回历史管理，请重新发送。" }
-        if (onInputPersisted != null) {
+        if (onInputPersisted != null || input != null && onInputSaved != null) {
             requireNotNull(input)
             check(input.id !in inputReceipts)
-            inputReceipts[input.id] = input to onInputPersisted
+            inputReceipts[input.id] = input to (onInputPersisted ?: {})
         }
         val owner = ++turn // Fence BEFORE cancellation: cancellation cleanup may publish late.
         workshopReservation = null
@@ -537,6 +538,9 @@ internal class HumanContinuationLane(
                 if (saved || failure != null) attempted.forEach { (id, receipt) ->
                     if (saved) inputReceipts.remove(id)
                     receipt.second(saved)
+                    // Deliver the exact committed snapshot once, independently of the model
+                    // job. A failed save/checkpoint must not end a voice-wake exchange.
+                    if (saved) onInputSaved?.invoke(snapshot, receipt.first)
                 }
                 if (savingRevision == revision) {
                     savedRevision = if (saved) savingRevision else -1L

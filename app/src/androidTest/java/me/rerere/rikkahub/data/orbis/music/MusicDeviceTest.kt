@@ -61,6 +61,47 @@ class MusicDeviceTest {
         val second = MusicImporter(context, runtime.store).import(listOf(source)) { _, _ -> }
         assertEquals(0, second.added); assertEquals(1, second.duplicate)
     }
+    @Test fun songDeleteMenuCancelsThenRemovesCurrentAudioAndCanReimportOriginal() {
+        val source = audio("误导入删除测试", 27)
+        val id = runBlocking { MusicImporter(context, runtime.store).import(listOf(source)) { _, _ -> }.ids.single() }
+        val track = runtime.store.track(id)
+        val playlist = runtime.store.playlist("删除引用测试", "测试", "human", "我", listOf(id))
+        runBlocking { runtime.command("play", listOf(id)) }
+        waitFor { runtime.playback.value.playing }
+        compose.setContent { MaterialTheme { MusicLibraryPage(runtime, "合成伙伴", {}) } }
+        compose.onNodeWithText("歌曲", useUnmergedTree = true).performClick()
+        compose.onNode(hasSetTextAction()).performTextInput(track.title)
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("${track.title}的操作"))
+        compose.onNodeWithContentDescription("${track.title}的操作").performClick()
+        compose.onNodeWithText("从曲库删除").performClick()
+        screenshot("delete-confirm")
+        compose.onNodeWithText("取消").performClick()
+        assertTrue(runtime.store.audio(track).isFile); assertEquals(track, runtime.store.track(id))
+        compose.onNodeWithContentDescription("${track.title}的操作").performClick()
+        compose.onNodeWithText("从曲库删除").performClick()
+        compose.onNodeWithText("删除歌曲").performClick()
+        waitFor { runtime.store.state.value.tracks.none { it.id == id } && !runtime.store.audio(track).exists() }
+        waitFor { id !in runtime.playback.value.queue && !runtime.playback.value.playing }
+        assertFalse(runtime.store.audio(track).exists())
+        assertTrue(runtime.store.state.value.playlists.single { it.id == playlist.id }.tracks.isEmpty())
+        assertTrue(File(source.uri.path!!).isFile)
+        val reimported = runBlocking { MusicImporter(context, runtime.store).import(listOf(source)) { _, _ -> } }
+        assertEquals(1, reimported.added); assertEquals(id, reimported.ids.single())
+    }
+    @Test fun deletingAnotherQueuedSongKeepsCurrentPlaybackAndRejectsStaleAi() {
+        val current = import("保留播放测试", 28); val removed = import("队列删除测试", 29)
+        runBlocking { runtime.command("play", listOf(current, removed, removed)) }
+        waitFor { runtime.playback.value.playing && runtime.playback.value.position > 500 }
+        val revision = runtime.playback.value.revision
+        val position = runtime.playback.value.position
+        assertTrue(runBlocking { runtime.deleteTrack(removed) })
+        waitFor { runtime.playback.value.queue == listOf(current) && runtime.playback.value.position >= position }
+        assertEquals(current, runtime.playback.value.trackId); assertTrue(runtime.playback.value.playing)
+        val error = runBlocking { runCatching { runtime.command("pause", expected = revision) }.exceptionOrNull() }
+        assertEquals("music_revision_conflict", error?.message)
+        runBlocking { runtime.command("pause") }
+    }
     @Test fun playbackSurvivesHiddenPanelAndHumanPauseRejectsStaleAi() {
         val id = import("synthetic-play")
         compose.setContent { MaterialTheme { Box(Modifier.fillMaxSize()) { MusicEntry(); MusicOverlay("合成伙伴", Modifier.fillMaxSize().padding(top = 60.dp)) } } }

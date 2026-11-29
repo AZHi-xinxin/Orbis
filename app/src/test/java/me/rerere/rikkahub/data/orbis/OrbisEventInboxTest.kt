@@ -195,6 +195,23 @@ class OrbisEventInboxTest {
     }
 
     @Test
+    fun `body batches preserve many valid prompts while generic event limits remain unchanged`() {
+        val disk = Storage()
+        val inbox = disk.open()
+        val bodySource = "body_drive.11111111-1111-4111-8111-111111111111"
+        inbox.bind(setOf(source, bodySource), first)
+        val text = (1..64).joinToString("\n\n") { "[驱动 $it]\n" + "界".repeat(4000) }
+        val accepted = inbox.accept(input(text = text).copy(source = bodySource), first, 1).first
+        assertEquals(text, accepted.text)
+        assertEquals(text, disk.open().state.value.events.single().text)
+        rejects("invalid_event_text") { inbox.accept(input("generic", text), first, 2) }
+        rejects("invalid_event_text") {
+            inbox.accept(input("oversized", "x".repeat(1024 * 1024 + 1)).copy(source = bodySource), first, 2)
+        }
+        assertEquals(1, inbox.state.value.events.size)
+    }
+
+    @Test
     fun `record capacity rejects new writes but still returns existing receipt`() {
         val events = List(2000) { archived(it) }
         val disk = Storage(json.encodeToString(OrbisInboxState(bindings = mapOf(source to first), events = events)))

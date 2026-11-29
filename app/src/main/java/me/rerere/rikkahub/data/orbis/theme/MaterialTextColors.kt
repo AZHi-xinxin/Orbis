@@ -31,6 +31,8 @@ internal enum class MaterialTextTarget(val title: String) {
         bubbles = body.bubbles.copy(
             assistant = body.bubbles.assistant.copy(text = assistant ?: body.bubbles.assistant.text),
             user = body.bubbles.user.copy(text = user ?: body.bubbles.user.text),
+            voiceAssistant = body.bubbles.voiceAssistant?.let { it.copy(text = assistant ?: it.text) },
+            voiceUser = body.bubbles.voiceUser?.let { it.copy(text = user ?: it.text) },
         ),
         chrome = body.chrome.copy(
             onComposer = chrome ?: body.chrome.onComposer,
@@ -45,6 +47,7 @@ internal fun ThemePackage.defaultTextColor(target: MaterialTextTarget): String =
     MaterialTextTarget.CHROME -> chrome.onComposer ?: colors.text
 }
 
-internal fun ThemeState.displayBody(ref: ThemeRef? = active): ThemePackage? = resolve(ref)?.let {
-    materialTextColors[ref?.id]?.display(it) ?: it
+internal fun ThemeState.displayBody(ref: ThemeRef? = active): ThemePackage? = resolve(ref)?.let { authored ->
+    val text = materialTextColors[ref?.id]?.display(authored) ?: authored
+    interfaceBackgroundStrength[ref?.id]?.let(text::withInterfaceBackgroundStrength) ?: text
 }

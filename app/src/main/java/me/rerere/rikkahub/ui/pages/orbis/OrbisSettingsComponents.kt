@@ -39,7 +39,7 @@ internal fun OrbisSettingsSection(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = OrbisTheme.colors
-    Surface(
+    OrbisInterfaceSurface(role = "card",
         modifier = Modifier.fillMaxWidth(), color = colors.panel, contentColor = colors.ink,
         shape = RoundedCornerShape(23.dp), border = BorderStroke(1.dp, colors.border.copy(alpha = .65f)),
     ) {

@@ -147,6 +147,8 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         if (current != null) return false
         val session = Session(callId, conversationId, enqueueMessage, onEnded, checkReplyResume)
         current = session
+        val wakeMicrophone = VoiceWakeRuntime.get(context).microphoneHandoff
+        wakeMicrophone.pauseForCall(session.token)
         displayedToken = session.token
         mutableCallState.value = OrbisVoiceCallState(callId, conversationId, title)
         acoustics = runCatching { me.rerere.rikkahub.data.orbis.voice.LiveCallAcoustics(context, callId,
@@ -162,15 +164,22 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
             return true
         }
         session.startupJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var startupFailure = "系统未能启动通话服务，请从聊天页面重新发起。[CALL_FOREGROUND_START_FAILED]"
             try {
                 OrbisVoiceCallForegroundService.start(context, session.token)
                 // ASR must not open its microphone until Android has accepted the foreground type.
                 withTimeout(10_000) { session.foregroundReady.await() }
+                startupFailure = "语音唤醒暂未释放麦克风，请关闭语音唤醒后重试通话。[CALL_WAKE_MICROPHONE_BUSY]"
+                // The wake service may still be reading a frame (or the rest of a phrase).
+                // Wait for its actual AudioRecord release before checking other recorders.
+                withTimeout(3_000) { wakeMicrophone.awaitCaptureReleased() }
                 if (current !== session || session.ending) return@launch
                 val audio = context.getSystemService(AudioManager::class.java)
+                startupFailure = "手机正在处理其他语音通话，请结束后重试。[CALL_OTHER_AUDIO_ACTIVE]"
                 check(audio.mode == AudioManager.MODE_NORMAL) { "手机正在处理其他语音通话" }
                 // Do not take over ordinary dictation or another recorder, including on a
                 // muted answer: its microphone switch must not imply that old capture stopped.
+                startupFailure = "麦克风仍被其他录音或听写占用，请结束后重试。[CALL_OTHER_RECORDER_ACTIVE]"
                 check(audio.activeRecordingConfigurations.isEmpty()) { "请先结束当前录音或听写" }
                 val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -179,6 +188,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                     .setOnAudioFocusChangeListener { change ->
                         scope.launch(start = CoroutineStart.UNDISPATCHED) { handleAudioFocusChange(session, change) }
                     }.build()
+                startupFailure = "系统暂未允许 Orbis 使用通话音频。[CALL_AUDIO_FOCUS_DENIED]"
                 check(audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { "暂时无法取得通话音频" }
                 session.focus = focus
                 session.audioRouting = AndroidVoiceCallAudioRouting(audio, scope,
@@ -201,11 +211,13 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                         publishFocusPause(session, "通话音频暂未恢复，收音与朗读已暂停。请点“恢复通话音频”重试。[AUDIO_ROUTE_UNAVAILABLE]", manual = true)
                     },
                 )
+                startupFailure = "通话音频输出未能就绪，请检查耳机或扬声器。[CALL_AUDIO_ROUTE_UNAVAILABLE]"
                 check(session.audioRouting?.start() == true) { "Audio route unavailable" }
                 check(current === session && !session.ending) { "Voice call has ended" }
                 // Route confirmation suspends. A focus-loss callback may have paused this
                 // owner while it waited; never open ASR from that stale startup continuation.
                 check(session.focusState == VoiceAudioFocusState.AVAILABLE) { "Audio focus lost during startup" }
+                startupFailure = "语音识别或通话初始化失败，请检查语音设置。[CALL_VOICE_SESSION_START_FAILED]"
                 voiceSession.start(
                     freshHumanReplies = true,
                     createAsr = { val recorder = createAsr(); runCatching { acoustics?.bind(recorder) }; recorder },
@@ -255,10 +267,10 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                 if (session.focusState != VoiceAudioFocusState.AVAILABLE) voiceSession.setAudioFocusSuspended(true)
             } catch (e: CancellationException) {
                 if (!session.ending && current === session) {
-                    finish(session, OrbisVoiceCallEndReason.STARTUP_FAILED, "语音服务未能及时启动")
+                    finish(session, OrbisVoiceCallEndReason.STARTUP_FAILED, startupFailure)
                 }
             } catch (e: Exception) {
-                finish(session, OrbisVoiceCallEndReason.STARTUP_FAILED, "无法启动后台语音服务，请检查录音权限和其他音频占用。[CALL_STARTUP_FAILED]")
+                finish(session, OrbisVoiceCallEndReason.STARTUP_FAILED, startupFailure)
             }
         }
         return true
@@ -479,7 +491,10 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                 joinStartup = { session.startupJob?.cancelAndJoin() },
                 joinVoice = { cleanup.include(voiceSession.stopAndJoin()) },
                 releaseConfirmed = { session.startupJob?.isCompleted != false && voiceSession.isStopped },
-                releaseOwner = { if (current === session) current = null },
+                releaseOwner = {
+                    if (current === session) current = null
+                    VoiceWakeRuntime.get(context).microphoneHandoff.resumeAfterCall(session.token)
+                },
                 persistEnd = { failures ->
                     session.onEnded(OrbisVoiceCallEnd(session.callId, reason, session.connectedAtMillis,
                         endedAt, duration, voiceCallCleanupError(error, failures), endReasonText))

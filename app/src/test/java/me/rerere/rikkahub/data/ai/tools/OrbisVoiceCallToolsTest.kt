@@ -228,4 +228,21 @@ class OrbisVoiceCallToolsTest {
         assertEquals("INTERRUPTED", result.getValue("status").jsonPrimitive.content)
         assertEquals(1, storage.writes)
     }
+    @Test fun `empty ended record has no-summary-needed in read and submit receipts`() = runTest {
+        val repo = OrbisVoiceCallRepository(MemoryStorage())
+        val empty = record().copy(transcript = emptyList(), summary = null, modelTranscript = null, archiveStatus = OrbisVoiceArchiveStatus.PENDING)
+        repo.create(empty)
+        val tools = createOrbisVoiceCallTools(repo, "assistant-a")
+        val read = execute(tools.single { it.name == "orbis_call_read" }, buildJsonObject { put("call_id", empty.id); put("section", "source") })
+        assertEquals("NOT_NEEDED", read.getValue("record").jsonObject.getValue("archive_status").jsonPrimitive.content)
+        assertEquals("", read.getValue("content").jsonPrimitive.content)
+        val submit = execute(tools.single { it.name == "orbis_call_archive_submit" }, buildJsonObject {
+            put("call_id", empty.id); put("source_digest", voiceArchiveSourceDigest(empty)); put("request_id", "receipt")
+            put("summary", ""); put("transcript", "")
+        })
+        assertEquals("NOT_NEEDED", submit.getValue("archive_status").jsonPrimitive.content)
+        assertTrue(submit.getValue("message").jsonPrimitive.content.contains("无需总结"))
+        assertNull(repo.get(empty.id)!!.summary)
+    }
+
 }

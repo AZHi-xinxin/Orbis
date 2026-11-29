@@ -36,14 +36,7 @@ internal fun StackchanConnectionCard(server: WebServerState) {
                 val (enabled, count) = chat.orbisTouchStatus()
                 val receipt = chat.latestOrbisTouchReceipt()
                 val last = receipt?.let {
-                    val outcome = when (it.status) {
-                        "accepted" -> "已交给 ${it.delivered} 条规则处理（不代表 AI 已回复）"
-                        "no_rules" -> "已收到，但没有启用的触摸规则"
-                        "suppressed" -> "已收到，本次未唤醒；检查总开关、冷却和规则条件"
-                        "rejected" -> "已收到，但事件时间不合适"
-                        "processing" -> "正在处理，勿重复发送"
-                        else -> "结果尚未确认，请核对原会话，勿重复发送"
-                    }
+                    val outcome = touchReceiptOutcome(it)
                     "最近接收：${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.receivedAtMs))}，$outcome"
                 } ?: "还没有收到通过鉴权的真实触摸。"
                 "自动唤醒：${if (enabled) "开启" else "关闭"} · 已启用触摸规则：$count 条\n$last"
@@ -67,8 +60,8 @@ internal fun StackchanConnectionCard(server: WebServerState) {
                         put("method", "POST")
                         put("headers", buildJsonObject { put("Authorization", "Bearer $token"); put("Content-Type", "application/json") })
                         put("body_fields", buildJsonObject { put("event_id", "每次真实触摸的唯一字符串ID；重试同一次事件保持不变")
-                            put("occurred_at", "触摸发生时间，Unix毫秒整数；不是秒") })
-                        put("instructions", "先GET status_url验证鉴权；只在真实触摸时POST。不要发送prompt或目标助手。超时先用receipt_url?event_id=原ID查回执，不换ID重放。")
+                            put("occurred_at", "实际触摸发生时取得的Unix毫秒整数；不是秒，不是配置时写死的示例时间") })
+                        put("instructions", "先GET status_url验证鉴权，并用server_time_ms核对设备时钟。只在真实触摸时POST；先前触摸不会因规则新建或恢复而补发。不要发送prompt或目标助手。超时先用receipt_url?event_id=原ID查回执，核对reason、occurred_at和received_at；不换ID或改时间重放旧事件。")
                     }.toString()
                 }
                 val clip = ClipData.newPlainText("StackChan 设备接入配置", config)

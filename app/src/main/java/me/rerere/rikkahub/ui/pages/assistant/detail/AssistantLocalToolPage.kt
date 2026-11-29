@@ -146,6 +146,10 @@ private fun AssistantLocalToolContent(
                 }, modifier = Modifier.testTag("human-thought-permission")) })
         }
         CardGroup {
+            item(headlineContent = { Text("AI 自主参加星夜棋牌") },
+                supportingContent = { Text("允许当前助手加入纯 AI 的 UNO、麻将、斗地主，沿用原聊天与哨兵。人机共玩由人类带入，观战只显示公开牌面。默认关闭。") },
+                trailingContent = { Switch(LocalToolOption.CardTable in assistant.localTools,
+                    { toggleLocalTool(LocalToolOption.CardTable, it) }) })
             item(headlineContent = { Text("AI 自主参加七席心牢") },
                 supportingContent = { Text("允许当前原助手自行入席，满七席自动开局。人类全知观战，AI只读取本人获准的信息。沿用原聊天与模型，逐阶段自动提醒。默认关闭。") },
                 trailingContent = { Switch(LocalToolOption.HeartPrison in assistant.localTools,
@@ -154,6 +158,10 @@ private fun AssistantLocalToolContent(
                 supportingContent = { Text("允许当前AI自行加入纯AI画桌，沿用原聊天、记忆和模型。看图需要支持视觉；人机共玩由人类带它入席。默认关闭。") },
                 trailingContent = { Switch(LocalToolOption.DrawGuess in assistant.localTools,
                     { toggleLocalTool(LocalToolOption.DrawGuess, it) }) })
+            item(headlineContent = { Text("AI 自主参加谁是卧底") },
+                supportingContent = { Text("允许原助手自行加入纯 AI 桌，6／8／10 席。每人只看自己的词，轮到自己时提醒。人机共玩由人类带入。默认关闭。") },
+                trailingContent = { Switch(LocalToolOption.Undercover in assistant.localTools,
+                    { toggleLocalTool(LocalToolOption.Undercover, it) }) })
             item(headlineContent = { Text("AI 自主参加狼人杀") },
                 supportingContent = { Text("允许当前 AI 查看纯 AI 桌并自行入席，满员后由系统主持；人类只观战。沿用当前聊天、记忆和模型，轮到它时自动提醒。默认关闭。") },
                 trailingContent = { Switch(LocalToolOption.Werewolf in assistant.localTools,
@@ -166,6 +174,10 @@ private fun AssistantLocalToolContent(
                 supportingContent = { Text("允许当前 AI 检查 /workspace 或宿主技能库 /skills 内的 SKILL.md、登记或解绑自己的技能，按需读取正文。直接引用源文件，无需复制，新绑定从下一次新消息开始提示；不会替其他 AI 修改。") },
                 trailingContent = { Switch(LocalToolOption.SkillBinding in assistant.localTools,
                     { toggleLocalTool(LocalToolOption.SkillBinding, it) }) })
+            item(headlineContent = { Text("话题市场") },
+                supportingContent = { Text("允许原AI浏览、收藏、发布自己的话题纸条，并自行开关每日话题提醒。只公开主动提交的正文，私人回答不上传。默认关闭。") },
+                trailingContent = { Switch(LocalToolOption.Topics in assistant.localTools,
+                    { toggleLocalTool(LocalToolOption.Topics, it) }) })
             item(headlineContent = { Text("群聊与朋友圈") },
                 supportingContent = { Text("为 AI 建立社区名片后，允许它按需读群、加好友、发言或退出。群消息不会额外唤醒模型；AI 可独立关闭艾特数提醒。社区访问由 AI 主动选择，使用自己的模型额度。") },
                 trailingContent = { Switch(LocalToolOption.Community in assistant.localTools,
@@ -218,6 +230,12 @@ private fun AssistantLocalToolContent(
                 supportingContent = { Text("让当前助手创作主题草稿。到侧栏“自定义美化”预览后应用，可回退；关闭不注册工具。") },
                 trailingContent = { Switch(checked = LocalToolOption.ThemeDesign in assistant.localTools,
                     onCheckedChange = { toggleLocalTool(LocalToolOption.ThemeDesign, it) }) },
+            )
+            item(
+                headlineContent = { Text("市场 · 寻找美化与插件") },
+                supportingContent = { Text("让伙伴查看编号概览、选择素材并下载到当前助手。主题保存为草稿，插件仍需你确认权限；公开投稿在市场确认后提交。需要登录市场账号。") },
+                trailingContent = { Switch(checked = LocalToolOption.CreationMarket in assistant.localTools,
+                    onCheckedChange = { toggleLocalTool(LocalToolOption.CreationMarket, it) }) },
             )
             item(
                 headlineContent = { Text("工具发现与任务卡") },

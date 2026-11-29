@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.gallery
 
 import kotlinx.serialization.encodeToString
+import me.rerere.rikkahub.data.orbis.text.replaceUniqueText
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -162,6 +163,27 @@ internal class GalleryRepository(
         file("draft-$id.txt").delete(); file("draft-$id.json").delete()
         entry
     }
+    /** Read, match and publish under the same shelf lock, preserving all other content/metadata. */
+    fun patch(id: String, expectedRevision: Int, oldText: String, newText: String, actor: String): GalleryItem = synchronized(lock) {
+        require(actor in setOf("human", "ai")) { "gallery_invalid_parameters" }
+        val before = index()
+        val old = item(before, id)
+        require(old.current.revision == expectedRevision) { "gallery_revision_changed" }
+        require(old.versions.size < GalleryLimits.VERSIONS) { "gallery_version_limit" }
+        val content = replaceUniqueText(body(id, expectedRevision), oldText, newText)
+        val bytes = content.toByteArray()
+        require(bytes.isNotEmpty()) { "gallery_body_empty" }
+        require(bytes.size <= GalleryLimits.BODY_BYTES) { "gallery_file_too_large" }
+        if (old.kind == "questionnaire") parseGalleryQuestionnaire(content)
+        val updated = now()
+        val revision = expectedRevision + 1
+        val entry = old.copy(updatedAt = updated, preview = galleryPreview(old.kind, content),
+            versions = old.versions + GalleryVersion(revision, bytes.size, galleryHash(bytes), updated, actor))
+        durable("${entry.id}-r$revision.txt", bytes)
+        commit(before.copy(items = before.items.map { if (it.id == id) entry else it }))
+        entry
+    }
+
     fun cancelDraft(id: String, actor: String) = synchronized(lock) {
         require(draft(id).actor == actor); file("draft-$id.txt").delete(); file("draft-$id.json").delete(); Unit
     }

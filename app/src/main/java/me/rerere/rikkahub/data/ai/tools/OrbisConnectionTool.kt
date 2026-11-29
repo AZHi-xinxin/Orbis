@@ -96,7 +96,7 @@ internal fun createConnectionProposalTool(owner: String, snapshot: () -> Setting
         catch(e: CancellationException) { throw e }
         catch(_: Exception) { buildJsonObject {
             put("ok", false); put("status", "not_saved")
-            put("help", "只关弹窗请用dismiss_setup，可省略id关闭本助手全部提示，不需要验证；id若提供必须属于本助手。complete需本助手已保存、启用且通过当前配置检查的id；rename需本助手创建的MCP的id/name。propose需kind(tts_openai/model_openai/mcp_http/mcp_sse)、name、endpoint、auth(none/bearer)；模型连接需model，TTS另需voice。不要传密钥、脚本或带查询参数的地址。原配置保留，可继续回复。")
+            put("help", "只关弹窗请用dismiss_setup，可省略id关闭本助手全部提示，不需要验证；id若提供必须属于本助手。complete需本助手已保存、启用且通过当前配置检查的id；rename需本助手创建的MCP的id/name。propose需kind(tts_openai/model_openai/mcp_http/mcp_sse)、name、endpoint、auth(none/bearer)；模型连接需model，TTS另需voice。不要传密钥或脚本；查询参数仅允许mcp_http的tool_profile=daily日常精简档。原配置保留，可继续回复。")
         } }
         listOf(UIMessagePart.Text(result.toString()))
     },

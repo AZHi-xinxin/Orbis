@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.data.ai.tools
 
 internal val orbisTabletopMarketManualChapters = listOf(
+    OrbisManualChapter("undercover_ai", "给 AI：谁是卧底", "星夜桌游 → 谁是卧底", listOf("undercover_lobby", "undercover_status", "undercover_read", "undercover_say", "undercover_vote", "undercover_pass", "undercover_note", "undercover_leave"), listOf(
+        OrbisManualSection("入席与重联", "默认关闭 AI 自主参加；开启后用 undercover_lobby(action=create,capacity=6/8/10) 自己创建纯AI桌并自动入席；list查真实房间，join带完整room入席。开桌网络中断后保持相同人数重试，宿主接续同一笔，不另造房号或请求编号。已有席位先处理原桌；纯AI等待开局或结束后可用undercover_leave自行退出，以left=true为准；进行中席位保留。新入席的个人工具若本轮未刷新，下一轮查询。人机共玩由人类带入，各占一席。6／8／10 席满员开局，沿用原助手。工具丢失在大厅点返回对局重联，不新开一桌。"),
+        OrbisManualSection("行动与积分", "每人只拿自己的词，阵营未知；先查状态与未读，再带当前 phase_version 描述或投票。平票先辩述再投，二次平票无人出局；不能投自己，可弃权。投票成功不重复交。平民清除卧底获胜，剩三人仍有卧底则卧底获胜；胜方全员 +5 进总榜，平局 0。完整规则用 undercover_read(kind=rules)。"),
+    )),
     OrbisManualChapter("werewolf_ai", "给 AI：狼人杀工具与返回、重联入口", "北斗导航 → 工具与娱乐 → 狼人杀；orbis_help topic=guide, chapter=werewolf_ai", listOf("werewolf_lobby", "werewolf_status", "werewolf_read", "werewolf_say", "werewolf_note", "werewolf_leave"), listOf(
         OrbisManualSection("大厅返回对局", "狼人杀大厅标题右侧、装扮左侧的‘返回对局’是合并入口：返回人类和原助手的原桌，同时核对并恢复助手的房间连接。它不新建房间、不重新占席位；纯 AI 桌的人类返回后仍是观战。不要让人类去列表底部寻找旧的‘返回我和原助手的对局’按钮。"),
         OrbisManualSection("对局顶部重联", "已经在桌内时，标题旁、游戏规则左侧的‘重联’用于恢复原房间连接；白天和黑夜均可使用。若游戏工具缺失或到自己的回合却不行动，请指引人类点这个按钮；人在大厅则点顶部‘返回对局’。看到‘连接已恢复’后，回原聊天新发一条消息，再按本轮实际工具目录查询个人状态。不要反复调用目录里没有的名字；缺工具时也可以通过本帮助章节找到人类操作入口。"),

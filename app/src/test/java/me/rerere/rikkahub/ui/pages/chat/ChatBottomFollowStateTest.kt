@@ -5,6 +5,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatBottomFollowStateTest {
+    @Test fun navigationRestoreKeepsBottomPinWhenTheNewLayoutIsTaller() {
+        val before = ChatBottomFollowState()
+        before.onLayout(true, true, false, false)
+        val restored = ChatBottomFollowState.restoreState(before.saveState())
+        assertTrue(restored.onLayout(true, false, false, false))
+    }
+
+    @Test fun navigationRestoreKeepsExplicitHistoryAndDisabledResampleIntent() {
+        val history = ChatBottomFollowState().also { it.followBottom(); it.stopForNavigation() }
+        val restoredHistory = ChatBottomFollowState.restoreState(history.saveState())
+        assertFalse(restoredHistory.onLayout(true, true, false, false))
+        assertFalse(restoredHistory.onLayout(true, false, false, false))
+        val disabled = ChatBottomFollowState().also { it.followBottom(); it.forgetPosition() }
+        val restoredDisabled = ChatBottomFollowState.restoreState(disabled.saveState())
+        assertFalse(restoredDisabled.onLayout(true, false, false, false))
+        assertFalse(restoredDisabled.onLayout(true, false, false, false))
+    }
+
+    @Test fun unknownSavedStateDoesNotInventAFollowRequest() {
+        assertFalse(ChatBottomFollowState.restoreState(listOf(9)).onLayout(true, false, false, false))
+    }
     private fun ChatBottomFollowState.layout(bottom: Boolean, scrolling: Boolean = false,
         dragging: Boolean = false, hasItems: Boolean = true) = onLayout(hasItems, bottom, scrolling, dragging)
 

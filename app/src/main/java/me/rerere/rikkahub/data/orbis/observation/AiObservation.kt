@@ -16,7 +16,7 @@ internal data class ObservationFacts(
     val deleted: Long = 0, val compactions: Long = 0,
     val longestWindow: String? = null, val windowCount: Long = 0,
     val assistantCount: Int = 0, val lastActive: String? = null,
-    val tts: String, val toolModels: Map<String, String>,
+    val tts: String, val toolModels: Map<String, String>, val themeReturn: String? = null,
 )
 
 /** A compact report only. No command, advice, model-authorship claim or copied conversation text. */
@@ -33,6 +33,7 @@ internal fun observationReport(f: ObservationFacts): String = buildJsonObject {
     put("本助手最近活跃", f.lastActive ?: "尚无记录")
     put("TTS", label(f.tts))
     put("工具模型", buildJsonObject { f.toolModels.forEach { (key, value) -> put(key, label(value)) } })
+    f.themeReturn?.let { put("用户界面操作", it) }
 }.toString()
 
 internal fun observationToolModels(settings: Settings): Map<String, String> {

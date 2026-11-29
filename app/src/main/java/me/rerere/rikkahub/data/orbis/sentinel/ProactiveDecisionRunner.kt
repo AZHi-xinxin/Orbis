@@ -49,19 +49,28 @@ internal class ProactiveDecisionRunner(private val context: Context) {
         return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    suspend fun decide(rule: OrbisSentinelRule, conversation: Conversation, stillCurrent: () -> Unit): Boolean? {
+    suspend fun decide(rule: OrbisSentinelRule, conversation: Conversation, bodyDrive: Boolean = false, stillCurrent: () -> Unit): Boolean? {
         if (conversation.assistantId.toString() != rule.assistantId || conversation.id.toString() != rule.conversationId) return null
         val settings = di.get<SettingsStore>().settingsFlow.value
         val original = settings.assistants.singleOrNull { it.id == conversation.assistantId } ?: return null
         val originalModel = settings.findModelById(original.chatModelId ?: settings.chatModelId) ?: return null
         val model = originalModel.copy(tools = emptySet(), abilities = originalModel.abilities.filterNot { it == ModelAbility.TOOL }, customBodies = emptyList())
-        val assistant = original.copy(streamOutput = false, customBodies = emptyList(), maxTokens = 128, enableWebSearch = false)
+        val assistant = original.copy(streamOutput = false, customBodies = emptyList(), maxTokens = if (bodyDrive) original.maxTokens else 128, enableWebSearch = false)
         val memory = di.get<MemoryRepository>()
         val memories = if (!legacyMemoryEnabled(assistant.enableMemory)) emptyList()
             else if (assistant.useGlobalMemory) memory.getGlobalMemories() else memory.getMemoriesOfAssistant(assistant.id.toString())
         val client = di.get<OkHttpClient>().newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
         val loop = GenerationLoop(context, ProviderManager(client, context), di.get<Json>(), di.get<OrbisMemoryRuntime>())
-        val prompt = """
+        val prompt = if (bodyDrive) """
+            [Orbis 身体驱动的私人提醒；不是人类新消息；本轮不向人类展示]
+            这是你自己设置的提醒。到达数值只提醒一次，不代表必须联系或行动。
+            <reminder_data>${rule.prompt}</reminder_data>
+            结合本窗口已有上下文、记忆及与人类的约定，自行决定此刻是否继续行动。
+            仅根据已知信息考虑人类是否在上课、开会、睡觉或不宜打扰；不要把没有回复当成这些状态。
+            你可以保持安静，也可以等以后。保持安静是完整结果，不是失败，不会自动重试。
+            本轮不调用工具、不写记忆、不输出给人类的正文。仅输出 NO_ACTION（保持安静）或 CONTINUE（继续行动）。
+            CONTINUE 后回到原窗口的正常工具权限；你自行决定做什么，不必联系人类。
+        """.trimIndent() else """
             [Orbis 本机主动联系判断；不是人类刚发送的消息]
             沿用你与人类现有的角色、约定、记忆和历史。当前有一项已由人类启用的提醒到期：
             <reminder_data>${rule.prompt}</reminder_data>
@@ -80,7 +89,10 @@ internal class ProactiveDecisionRunner(private val context: Context) {
         }) }
         var terminalText: String? = null
         loop.generateText(settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false)),
-            model = model, messages = history + UIMessage.user(prompt).copy(isSynthetic = true), assistant = assistant,
+            model = model, messages = history + UIMessage.user(prompt).copy(isSynthetic = true,
+                orbisEvent = if (bodyDrive) me.rerere.ai.ui.OrbisEventMetadata(
+                    recordId = rule.id, source = "body_drive.${rule.id}", eventId = rule.id,
+                    receivedAt = System.currentTimeMillis()) else null), assistant = assistant,
             memories = memories, tools = emptyList(), maxSteps = 1, maxAutomaticContinuations = 0,
             conversationId = conversation.id, conversationSystemPrompt = conversation.customSystemPrompt,
             orbisPrompt = conversation.orbisPrompt, conversationModeInjectionIds = conversation.modeInjectionIds,
@@ -93,6 +105,6 @@ internal class ProactiveDecisionRunner(private val context: Context) {
             outputTransformers = listOf(ThinkTagTransformer), initialContextEpoch = conversation.compactionEpoch,
             readOnlyLocalMemory = true, emitTerminalEvidence = true, requireActiveTurn = stillCurrent,
         ).collect { chunk -> if (chunk is GenerationChunk.TerminalResponse) terminalText = chunk.evidence.text }
-        return terminalText?.let(::proactiveDecision)
+        return if (bodyDrive) when (terminalText?.trim()) { "CONTINUE" -> true; "NO_ACTION" -> false; else -> null } else terminalText?.let(::proactiveDecision)
     }
 }

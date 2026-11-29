@@ -108,9 +108,19 @@ class OrbisHealthDeviceTest {
         compose.setContent{MaterialTheme{HealthSyncContent(HealthSyncSettings(),listOf(server),false,null,{},
             {source,enabled->if(enabled)selected=source?.id.toString()},{error("sync must stay disabled")})}}
         compose.onNodeWithText("立即同步").assertIsNotEnabled()
-        compose.onNode(isToggleable()).performScrollTo().performClick()
+        compose.onAllNodes(isToggleable())[1].performScrollTo().performClick()
         assertEquals(server.id.toString(),selected)
         compose.onNodeWithText("手填和 AI 填写继续可用。",substring=true).assertExists()
+    }
+    @Test fun nativeMiFitnessSourceIsExplicitAndIndependentOfMcp(){
+        var selected=false
+        compose.setContent{MaterialTheme{HealthSyncContent(HealthSyncSettings(),emptyList(),false,null,{},
+            {_,_->error("MCP configuration must not be called")},{error("sync must stay disabled")},
+            onMiConfigure={selected=it})}}
+        compose.onNodeWithText("立即同步").assertIsNotEnabled()
+        compose.onNodeWithText("小米运动健康 · 本机").assertExists()
+        compose.onNode(isToggleable()).performScrollTo().performClick()
+        assertTrue(selected)
     }
     @Test fun optionalDatedCloudFixtureIsParsedLocallyWithoutSendingToAModel() {
         val path=InstrumentationRegistry.getArguments().getString("healthCloudFixturePath")

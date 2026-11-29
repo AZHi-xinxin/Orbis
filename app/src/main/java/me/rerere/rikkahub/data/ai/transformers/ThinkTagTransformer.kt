@@ -5,10 +5,12 @@ import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.LEADING_THINKING_TAG
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-private val THINKING_REGEX = Regex("\\A\\s*<think>([\\s\\S]*?)(</think>|$)")
+// Google's Chat Completions endpoint exposes requested summaries in <thought>.
+// Only a leading block is projected; literal tags later in an answer stay text.
 
 // 部分供应商不会返回reasoning parts, 所以需要这个transformer
 object ThinkTagTransformer : OutputMessageTransformer {
@@ -40,11 +42,14 @@ internal fun List<UIMessage>.transformThinkTags(
     if (message.role != MessageRole.ASSISTANT) {
         return@map message
     }
-    if (message.hasPart<UIMessagePart.Reasoning>()) {
+    val responseStartIndex = message.providerResponseStartIndex
+    if (responseStartIndex !in 0..message.parts.size) return@map message
+    val responseParts = message.parts.drop(responseStartIndex)
+    if (responseParts.any { it is UIMessagePart.Reasoning }) {
         return@map if (generationFinished) {
             message.copy(
-                parts = message.parts.map { part ->
-                    if (part is UIMessagePart.Reasoning && part.finishedAt == null) {
+                parts = message.parts.mapIndexed { index, part ->
+                    if (index >= responseStartIndex && part is UIMessagePart.Reasoning && part.finishedAt == null) {
                         part.copy(finishedAt = now)
                     } else {
                         part
@@ -56,17 +61,21 @@ internal fun List<UIMessage>.transformThinkTags(
         }
     }
 
-    val textPartIndex = message.parts.indexOfFirst { part ->
+    val responseTextIndex = responseParts.indexOfFirst { part ->
         part is UIMessagePart.Text && part.text.isNotBlank()
     }
+    if (responseTextIndex < 0) return@map message
+    val textPartIndex = responseStartIndex + responseTextIndex
     val textPart = message.parts.getOrNull(textPartIndex) as? UIMessagePart.Text
         ?: return@map message
-    val match = THINKING_REGEX.find(textPart.text) ?: return@map message
-    val hasClosingTag = match.groups[2]?.value == "</think>"
+    val match = LEADING_THINKING_TAG.find(textPart.text) ?: return@map message
+    val hasClosingTag = match.groups[3]?.value == "</${match.groupValues[1]}>"
     val reasoning = UIMessagePart.Reasoning(
-        reasoning = match.groupValues[1].trim(),
-        createdAt = message.createdAt.toInstant(timeZone = TimeZone.currentSystemDefault()),
-        finishedAt = if (generationFinished || hasClosingTag) now else null,
+        reasoning = match.groupValues[2].trim(),
+        createdAt = message.taggedReasoningTiming?.createdAt
+            ?: message.createdAt.toInstant(timeZone = TimeZone.currentSystemDefault()),
+        finishedAt = message.taggedReasoningTiming?.finishedAt
+            ?: if (generationFinished || hasClosingTag) now else null,
     )
     val strippedText = textPart.copy(text = textPart.text.removeRange(match.range))
 

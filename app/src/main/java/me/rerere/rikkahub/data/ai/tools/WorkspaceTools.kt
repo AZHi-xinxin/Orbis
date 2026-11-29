@@ -31,6 +31,7 @@ val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
     "workspace_write_file" to false,
     "workspace_edit_file" to false,
     "workspace_shell" to true,
+    "workspace_request_write_access" to true,
 )
 
 fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
@@ -53,6 +54,7 @@ suspend fun createWorkspaceTools(
         createWriteFileTool(workspaceId, ::needsApproval, workspaceRepository),
         createEditFileTool(workspaceId, ::needsApproval, workspaceRepository),
         createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd),
+        createRequestedWriteTool(workspaceId, workspaceRepository),
     ).map { tool ->
         tool.copy(hostApproval = HostToolApproval(
             stableId = "workspace:$workspaceId:${tool.name}",
@@ -71,7 +73,7 @@ suspend fun createWorkspaceTools(
                 listOf(UIMessagePart.Text(buildJsonObject {
                     put("status", "failed")
                     put("reason_code", code)
-                    put("execution_performed", JsonNull)
+                    put("execution_performed", if (code in setOf("workspace_file_not_found", "workspace_file_access_denied", "workspace_upload_read_only", "workspace_path_denied", "workspace_write_text_required", "workspace_edit_old_text_required", "workspace_edit_new_text_required")) kotlinx.serialization.json.JsonPrimitive(false) else JsonNull)
                     put("message", workspaceFailureHint(code))
                 }.toString()))
             }
@@ -81,6 +83,51 @@ suspend fun createWorkspaceTools(
 
 private val IMAGE_EXTENSIONS = setOf(
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "avif", "ico",
+)
+
+private fun createRequestedWriteTool(workspaceId: String, repository: WorkspaceRepository) = Tool(
+    name = "workspace_request_write_access",
+    description = "申请并执行本次文件修改：人类在聊天中同意后写入指定文件，包括默认只读的/upload副本。operation=write用text写入；operation=edit用old_text/new_text替换。使用真实绝对路径；技能路径可用orbis_skill_register(list)查询。此次同意不改变其他文件权限。",
+    parameters = { InputSchema.Obj(buildJsonObject {
+        putPathProperty(required = true)
+        put("operation", buildJsonObject { put("type", "string"); put("description", "write 或 edit") })
+        for (key in listOf("text", "old_text", "new_text", "reason")) {
+            put(key, buildJsonObject { put("type", "string") })
+        }
+        put("overwrite", buildJsonObject { put("type", "boolean") })
+        put("replace_all", buildJsonObject { put("type", "boolean") })
+    }, required = listOf("path", "operation")) },
+    needsApproval = { true },
+    execute = { arguments ->
+        val values = arguments.jsonObject
+        val path = values.absolutePath("path")
+        val result = when (values.string("operation")) {
+            "write" -> {
+                val text = requireNotNull(values.string("text")) { "workspace_write_text_required" }
+                val overwrite = values.string("overwrite")?.toBooleanStrictOrNull() ?: true
+                repository.writeApprovedNativeText(workspaceId, path, text, overwrite).toJson()
+            }
+            "edit" -> {
+                val old = requireNotNull(values.string("old_text")) { "workspace_edit_old_text_required" }
+                val new = requireNotNull(values.string("new_text")) { "workspace_edit_new_text_required" }
+                require(old.isNotEmpty()) { "workspace_edit_old_text_required" }
+                val all = values.string("replace_all")?.toBooleanStrictOrNull() ?: false
+                var replacements = 0
+                val changed = repository.updateApprovedNativeText(workspaceId, path) { original ->
+                    replaceText(original, old, new, all).also { replacements = it.replacements }.updated
+                }
+                buildJsonObject {
+                    put("path", path); put("replacements", replacements)
+                    put("sizeBytes", changed.stat.size); put("updatedAt", changed.stat.updatedAt)
+                }
+            }
+            else -> error("operation must be write or edit")
+        }
+        listOf(UIMessagePart.Text(buildJsonObject {
+            put("ok", true); put("permission_scope", "this_file_change")
+            put("result", result)
+        }.toString()))
+    },
 )
 
 private fun String.isImagePath(): Boolean =
@@ -176,7 +223,7 @@ private fun createWriteFileTool(
     execute = {
         val params = it.jsonObject
         val path = params.absolutePath("path")
-        val text = params.string("text") ?: error("text is required")
+        val text = params.string("text") ?: error("workspace_write_text_required")
         val overwrite = params["overwrite"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
         val entry = workspaceRepository.writeTextInRootfs(workspaceId, path, text, overwrite)
         listOf(UIMessagePart.Text(entry.toJson().toString()))
@@ -219,10 +266,10 @@ private fun createEditFileTool(
     execute = {
         val params = it.jsonObject
         val path = params.absolutePath("path")
-        val oldText = params.string("old_text") ?: error("old_text is required")
-        val newText = params.string("new_text") ?: error("new_text is required")
+        val oldText = params.string("old_text") ?: error("workspace_edit_old_text_required")
+        val newText = params.string("new_text") ?: error("workspace_edit_new_text_required")
         val replaceAll = params["replace_all"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
-        require(oldText.isNotEmpty()) { "old_text must not be empty" }
+        require(oldText.isNotEmpty()) { "workspace_edit_old_text_required" }
 
         var replacement: ReplaceTextResult? = null
         val update = workspaceRepository.updateNativeText(workspaceId, path) { original ->
@@ -330,12 +377,18 @@ private fun kotlinx.serialization.json.JsonObject.string(name: String): String? 
     this[name]?.jsonPrimitive?.contentOrNull
 
 private fun workspaceFailureHint(code: String): String = when (code) {
+    "workspace_write_text_required" -> "缺少写入内容参数 text（不是 content）；本次未执行文件写入。请按工具定义补齐参数。"
+    "workspace_edit_old_text_required" -> "缺少原文参数 old_text，或其内容为空；本次未执行文件修改。请先读取原文，再提供要替换的非空片段。"
+    "workspace_edit_new_text_required" -> "缺少替换内容参数 new_text；本次未执行文件修改。若要删除匹配片段，new_text 应显式传空字符串。"
     "workspace_shell_unavailable" -> "当前环境无法运行工作区 Linux 命令。请使用独立文件工具；不会降级到宿主 shell，不要自动重试命令。"
     "workspace_file_too_large_use_byte_chunks" -> "文件超过整文件读取上限；请用 workspace_read_file 的 offset_bytes / max_bytes 按块读取。"
     "workspace_invalid_byte_range", "workspace_invalid_offset", "workspace_invalid_chunk_size", "workspace_offset_past_eof" -> "字节范围无效。offset_bytes 必须在文件内（含EOF），max_bytes 必须为4到262144。"
     "workspace_offset_not_utf8_boundary" -> "偏移落在UTF-8字符中间；请使用上次返回的 next_offset_bytes。"
     "workspace_file_changed" -> "文件已变化，本次未获得稳定结果。先核对文件版本，不要自动重复写入。"
-    "workspace_path_denied", "workspace_upload_read_only", "workspace_target_not_regular" -> "路径不允许访问：只允许绑定工作区映射的普通文件，拒绝路径穿越、符号链接、特殊文件和上传区写入。"
+    "workspace_file_not_found" -> "文件或父目录不存在。技能文件请先用orbis_skill_register(operation=list)核对真实path，不能把/workspace目录猜成/skills。"
+    "workspace_file_access_denied" -> "系统拒绝访问该文件。可用workspace_request_write_access申请本次修改，由人类在聊天中确认；系统自身不可写的位置仍需更换目录。"
+    "workspace_upload_read_only" -> "上传区默认只读。需要修改时调用workspace_request_write_access，带上path和本次修改内容，人类在聊天里同意后即可执行。"
+    "workspace_path_denied", "workspace_target_not_regular" -> "路径不允许访问：只允许绑定工作区映射的普通文件，拒绝路径穿越、符号链接和特殊文件。"
     "workspace_file_exists" -> "文件已存在；overwrite=false 禁止覆盖。"
     "workspace_atomic_create_unavailable" -> "当前系统不支持安全的原子非覆盖创建；本次不会改用可能覆盖其他文件的方法。请保留原文件，等待兼容性修复。"
     "workspace_write_too_large" -> "一次写入或编辑最多8 MiB。原文件不会被拆分或截断。"

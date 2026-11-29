@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore
+
 import android.annotation.SuppressLint
 import android.webkit.*
 import android.net.Uri
@@ -41,7 +43,7 @@ import me.rerere.rikkahub.service.ChatService
 import org.koin.compose.koinInject
 
 private const val TABLETOP_ORIGIN="https://appassets.androidplatform.net"
-private fun tabletopMain(url:String?)=url?.substringBefore('#') in setOf("$TABLETOP_ORIGIN/index.html","$TABLETOP_ORIGIN/werewolf.html","$TABLETOP_ORIGIN/drawguess.html","$TABLETOP_ORIGIN/heartprison.html")
+private fun tabletopMain(url:String?)=url?.substringBefore('#') in setOf("$TABLETOP_ORIGIN/index.html","$TABLETOP_ORIGIN/undercover.html","$TABLETOP_ORIGIN/werewolf.html","$TABLETOP_ORIGIN/drawguess.html","$TABLETOP_ORIGIN/heartprison.html","$TABLETOP_ORIGIN/uno.html","$TABLETOP_ORIGIN/mahjong.html","$TABLETOP_ORIGIN/doudizhu.html","$TABLETOP_ORIGIN/leaderboard.html","$TABLETOP_ORIGIN/game-records.html")
 
 @Composable
 internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=null,gameKind:String="tabletop",close:()->Unit) {
@@ -96,7 +98,7 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
         OrbisInterfaceTheme {
             Surface(Modifier.fillMaxSize(), color=androidx.compose.ui.graphics.Color(when(gameKind) {
                 "drawguess" -> 0xFF241D2D; "heartprison" -> 0xFF091222
-                "werewolf" -> 0xFF20352C; else -> 0xFF1B2521
+                "undercover" -> 0xFF181725; "werewolf" -> 0xFF20352C; else -> 0xFF1B2521
             })) {
                 Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().imePadding()) {
@@ -141,12 +143,16 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
                                 connectAssistant()
                                 val personal=api.game("script_status",asAi=true)
                                 check(personal.ms("id")==api.room && host.current(assistantId)?.room==api.room) { "助手连接尚未恢复，请重试。" }
-                                if(gameKind in setOf("werewolf","drawguess","heartprison"))check(host.tools(assistantId,false).any { it.name=="${gameKind}_status" }) { "游戏工具尚未恢复，请重试。" }
+                                if(gameKind in SCOPED_TABLE_GAMES)check(host.tools(assistantId,false).any { it.name=="${gameKind}_status" }) { "游戏工具尚未恢复，请重试。" }
                                 JsonObject(result+mapOf("assistant_verified" to JsonPrimitive(true)))
                             }
                             "watch"->api.connect(args.ms("room"),watch=true).also { connectAssistant() }
                             "connect"->api.connect(args.ms("room"),aiOnly=args["ai_only"]?.jsonPrimitive?.booleanOrNull==true).also { connectAssistant() }
                             "asset"->api.asset(args.ms("name"),args.ms("observe_room"))
+                            "game_records"->withContext(Dispatchers.IO) {
+                                if(args.ms("id").isBlank())gameArchiveList(context,assistantId,repo)
+                                else TabletopArchiveStore(context).query(assistantId,args.ms("id"),args["offset"]?.jsonPrimitive?.intOrNull ?: 0,humanView=true)
+                            }
                             "retry_upload"->api.submitUpload()
                             "api"->{
                                 val path=args.ms("path");val body=args["body"] as? JsonObject
@@ -194,7 +200,7 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
     dressingPerson?.let { person -> if(api!=null) {
         me.rerere.rikkahub.ui.pages.orbis.community.PixelWardrobeDialog(
             person=(if(person=="human") api.human else api.ai)!!,
-            wardrobeScope=if(gameKind in setOf("drawguess","heartprison"))"werewolf" else gameKind,label=if(gameKind=="heartprison") "心牢装扮" else if(gameKind=="drawguess") "画桌装扮" else if(gameKind=="werewolf") "狼人杀装扮" else "剧本杀装扮",
+            wardrobeScope=if(gameKind in setOf("drawguess","heartprison","undercover"))"werewolf" else gameKind,label=if(gameKind=="undercover") "谁是卧底装扮" else if(gameKind=="heartprison") "心牢装扮" else if(gameKind=="drawguess") "画桌装扮" else if(gameKind=="werewolf") "狼人杀装扮" else "剧本杀装扮",
             load={api.wardrobe(person)},
             save={body->api.wardrobe(person,JsonObject(body+mapOf("request_id" to JsonPrimitive(java.util.UUID.randomUUID().toString()))))},
             close={dressingPerson=null},saved={})
@@ -224,7 +230,7 @@ private fun TabletopWeb(gameKind:String,hostStatus:JsonObject,audioBlocked:Boole
     if(failed || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
         Text("本机 WebView 暂时不能打开圆桌；资料没有重置。",Modifier.padding(20.dp));return
     }
-    AndroidView(modifier=Modifier.fillMaxSize(),factory={context ->
+    AndroidView(modifier=Modifier.fillMaxSize().then(if(gameKind in CARD_TABLE_GAMES || gameKind in setOf("leaderboard","game-records","undercover")) Modifier.safeDrawingPadding() else Modifier),factory={context ->
         createTabletopWebView(context,scope,{a,b->current(a,b)}, { failed=true }, {theme},gameKind,{audioActive}).also { web=it }
     },update={view -> if(tabletopMain(view.url))view.evaluateJavascript("document.documentElement.dataset.theme="+Json.encodeToString(theme)+";window.tabletopHostStatus="+hostStatus+";"+tabletopAudioScript(audioActive),null)},onRelease={view ->runCatching { view.stopLoading() };runCatching { WebViewCompat.removeWebMessageListener(view,"OrbisTabletopBridge") };runCatching { view.destroy() }})
 }
@@ -293,7 +299,7 @@ internal fun createTabletopWebView(context:android.content.Context,scope:Corouti
                     finally { active.remove(id) }
                 }
             }
-            loadUrl("$TABLETOP_ORIGIN/"+(when(gameKind){"werewolf"->"werewolf.html";"drawguess"->"drawguess.html";"heartprison"->"heartprison.html";else->"index.html"}))
+            loadUrl("$TABLETOP_ORIGIN/"+(when(gameKind){"game-records"->"game-records.html";"leaderboard"->"leaderboard.html";in CARD_TABLE_GAMES->"$gameKind.html";"undercover"->"undercover.html";"werewolf"->"werewolf.html";"drawguess"->"drawguess.html";"heartprison"->"heartprison.html";else->"index.html"}))
         }
 
 }

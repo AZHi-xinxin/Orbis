@@ -73,7 +73,7 @@ internal fun OrbisNativeToolSelectionCard(
     error: String? = null,
     onToggle: (LocalToolOption, Boolean) -> Unit,
 ) {
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+    OrbisInterfaceSurface("card", shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("给 $assistantName 的原生工具", style = MaterialTheme.typography.titleSmall)

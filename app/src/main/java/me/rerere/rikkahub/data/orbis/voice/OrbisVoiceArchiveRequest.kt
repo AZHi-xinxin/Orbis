@@ -20,6 +20,7 @@ internal data class OrbisVoiceArchiveRequest(
     val provider: ProviderSetting,
     val messages: List<UIMessage>,
     val params: TextGenerationParams,
+    val originalAssistant: Boolean = false,
 )
 
 /** Original call model when still usable; otherwise only that call owner's current chat model. */
@@ -106,7 +107,7 @@ internal fun prepareAssistantVoiceArchive(record: OrbisVoiceCallRecord, conversa
         TextGenerationParams(model = model.copy(tools = emptySet(), customBodies = emptyList(), customHeaders = emptyList()),
             temperature = assistant.temperature, topP = assistant.topP, reasoningLevel = assistant.reasoningLevel,
             maxTokens = 8192, tools = emptyList(), customBody = emptyList(), customHeaders = emptyList(),
-            sessionId = null, orbisConversationId = null, maxAutomaticContinuations = 0))
+            sessionId = null, orbisConversationId = null, maxAutomaticContinuations = 0), originalAssistant = true)
 }
 
 /** A one-shot archival request. No current chat history, tool loop, queue or implicit model fallback. */

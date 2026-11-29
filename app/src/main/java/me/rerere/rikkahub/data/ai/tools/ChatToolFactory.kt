@@ -93,13 +93,25 @@ class ChatToolFactory(
         updateConversationPrompt: (suspend ((me.rerere.rikkahub.data.model.OrbisConversationPrompt) ->
             me.rerere.rikkahub.data.model.OrbisConversationPrompt) -> me.rerere.rikkahub.data.model.OrbisConversationPrompt)? = null,
         expectedTurnEvent: me.rerere.ai.ui.OrbisEventMetadata? = null,
+        includePersonalPlugins: Boolean = true,
     ): List<Tool> = buildList {
+        // Wake records share archive storage, but remain ordinary original-window turns.
+        val liveVoiceCallId = voiceCallId.takeUnless {
+            expectedTurnEvent?.source?.let { me.rerere.rikkahub.data.orbis.isVoiceWakeEventSource(it) } == true
+        }
         if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && settingsStore != null) {
-            if(conversationId!=null && voiceCallId==null) {
+            if(conversationId!=null && liveVoiceCallId==null) {
+                val gameRecords=me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(context)
+                if(gameRecords.hasRecords(assistant.id.toString()))add(me.rerere.rikkahub.data.orbis.tabletop.gameArchiveTool(context,assistant.id.toString()))
                 val tabletop=me.rerere.rikkahub.data.orbis.tabletop.TabletopConversationHost.get(context)
                 // A human may continue with this assistant in any of its windows.
-                if(expectedTurnEvent==null) tabletop.useConversation(assistant.id.toString(),conversationId)
+                if(expectedTurnEvent==null && includePersonalPlugins) tabletop.useConversation(assistant.id.toString(),conversationId)
                 addAll(tabletop.tools(assistant.id.toString(),me.rerere.ai.provider.Modality.IMAGE in model.inputModalities))
+                if(LocalToolOption.CardTable in assistant.localTools) {
+                    add(me.rerere.rikkahub.data.orbis.tabletop.cardTableLobbyTool(context,assistant.id.toString(),conversationId) {
+                        settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.CardTable)==true
+                    })
+                }
                 if(LocalToolOption.HeartPrison in assistant.localTools) {
                     add(me.rerere.rikkahub.data.orbis.tabletop.heartPrisonLobbyTool(context,assistant.id.toString(),conversationId) {
                         settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.HeartPrison)==true
@@ -108,6 +120,11 @@ class ChatToolFactory(
                 if(LocalToolOption.DrawGuess in assistant.localTools) {
                     add(me.rerere.rikkahub.data.orbis.tabletop.drawGuessLobbyTool(context,assistant.id.toString(),conversationId) {
                         settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.DrawGuess)==true
+                    })
+                }
+                if(LocalToolOption.Undercover in assistant.localTools) {
+                    add(me.rerere.rikkahub.data.orbis.tabletop.undercoverLobbyTool(context,assistant.id.toString(),conversationId) {
+                        settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.Undercover)==true
                     })
                 }
                 if(LocalToolOption.Werewolf in assistant.localTools) {
@@ -119,6 +136,17 @@ class ChatToolFactory(
 
             if (assistant.allowHumanThought) add(humanThoughtTool(assistant.id,
                 { settingsStore.settingsFlow.value }, { transform -> settingsStore.update(transform) }))
+            add(externalWakeDisplayTool(
+                read = { settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.externalWakeDisplayRules.orEmpty() },
+                update = { transform ->
+                    check(settingsStore.update { latest ->
+                        require(latest.assistants.any { it.id == assistant.id }) { "当前 AI 已不存在。" }
+                        latest.copy(assistants = latest.assistants.map {
+                            if (it.id == assistant.id) it.copy(externalWakeDisplayRules = transform(it.externalWakeDisplayRules)) else it
+                        })
+                    }) { "显示规则保存失败，请重试。" }
+                },
+            ))
             if (settings.aiGlobalObservation) add(observationWindowsTool(
                 enabled = { settingsStore.settingsFlow.value.aiGlobalObservation &&
                     settingsStore.settingsFlow.value.getAssistantById(assistant.id) != null },
@@ -143,6 +171,16 @@ class ChatToolFactory(
                 if (conversationId != null) add(me.rerere.rikkahub.data.orbis.agentwork.taskTool(
                     me.rerere.rikkahub.data.orbis.agentwork.agentTasks(context, assistant.id.toString()), conversationId,
                     enabled = { settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.AgentWork) == true }))
+            }
+            if (LocalToolOption.Root in assistant.localTools) {
+                add(me.rerere.rikkahub.data.orbis.root.rootTool(context) {
+                    settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.Root) == true
+                })
+            }
+            if (LocalToolOption.Shizuku in assistant.localTools) {
+                add(me.rerere.rikkahub.data.orbis.shizuku.shizukuTool(context) {
+                    settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.Shizuku) == true
+                })
             }
             if (LocalToolOption.PhoneControl in assistant.localTools && conversationId != null) {
                 add(me.rerere.rikkahub.data.orbis.agentwork.PhoneControlHost(context, assistant.id.toString(), conversationId, settingsStore).tool())
@@ -241,8 +279,18 @@ class ChatToolFactory(
         if (shouldUseExternalWebSearch(assistant, model)) {
             addAll(createSearchTools(settings))
         }
+        val wakeId = expectedTurnEvent?.source?.takeIf { me.rerere.rikkahub.data.orbis.isVoiceWakeEventSource(it) }
+            ?.removePrefix("voice_wake.")
         addAll(withContext(Dispatchers.IO) { localTools.getTools(assistant.localTools,
-            conversationId?.let { OrbisNotificationSpeechScope(assistant.id.toString(), it) }) })
+            conversationId?.let { OrbisNotificationSpeechScope(assistant.id.toString(), it) }) }
+            .filterNot { wakeId != null && it.name == "text_to_speech" })
+        if (wakeId != null && conversationId != null) {
+            // The explicit human wake switch grants this tool for this bound turn only.
+            val runtime = me.rerere.rikkahub.service.VoiceWakeRuntime.get(context)
+            if (runtime.accepts(wakeId, assistant.id.toString(), conversationId)) add(localTools.wakeTtsTool {
+                runtime.speak(wakeId, assistant.id.toString(), conversationId, it)
+            })
+        }
         if (assistant.enableRecentChatsReference) {
             addAll(createConversationTools(conversationRepository, assistant.id,
                 allAssistants = assistant.orbisHistoryAcrossAssistants,
@@ -270,7 +318,7 @@ class ChatToolFactory(
             }
         }
         if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && settingsStore != null &&
-            LocalToolOption.TabletopSubmission in assistant.localTools && voiceCallId == null) {
+            LocalToolOption.TabletopSubmission in assistant.localTools && liveVoiceCallId == null) {
             assistant.workspaceId?.toString()?.let { workspace ->
                 add(me.rerere.rikkahub.data.orbis.tabletop.tabletopSubmissionTool(context,assistant.id.toString(),workspace,workspaceRepository) {
                     settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.let { live ->
@@ -341,6 +389,10 @@ class ChatToolFactory(
                 })
             }
         }
+        if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && conversationId != null && liveVoiceCallId == null &&
+            LocalToolOption.Topics in assistant.localTools) {
+            add(me.rerere.rikkahub.data.orbis.market.topicsTool(context,assistant.id.toString(),conversationId))
+        }
         val presentChatImage: suspend (me.rerere.ai.ui.UIMessagePart.Image) -> List<me.rerere.ai.ui.UIMessagePart> = { image ->
             val ctx = me.rerere.rikkahub.data.ai.transformers.TransformerContext(context, model, assistant, settings)
             val message = me.rerere.ai.ui.UIMessage.user("").copy(parts = listOf(image))
@@ -350,7 +402,7 @@ class ChatToolFactory(
             else listOf(me.rerere.ai.ui.UIMessagePart.Text("当前模型不支持直接看图，且此图片无法使用本地识别；不要假定已看到。"))
         }
         if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && settingsStore != null &&
-            LocalToolOption.Community in assistant.localTools && conversationId != null && voiceCallId == null) {
+            LocalToolOption.Community in assistant.localTools && conversationId != null && liveVoiceCallId == null) {
             val allowed = { settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.Community)==true }
             val images = readBoundConversation()?.let { current ->
                 me.rerere.rikkahub.data.orbis.community.CommunityChatImages.capture(current,readBoundConversation) {
@@ -457,7 +509,7 @@ class ChatToolFactory(
         if (BuildConfig.ORBIS_ENABLED) {
             if (!consultationReferenceOnly) {
                 fun liveOwner() = (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistant.id)
-                if (LocalToolOption.PersonalPlugins in assistant.localTools && settingsStore != null) {
+                if (includePersonalPlugins && LocalToolOption.PersonalPlugins in assistant.localTools && settingsStore != null) {
                     addAll(me.rerere.rikkahub.data.orbis.plugins.personalPluginTools(
                         me.rerere.rikkahub.data.orbis.plugins.PluginHost(context, assistant.id.toString(), settingsStore, workspaceRepository, conversationId)))
                 }
@@ -479,22 +531,43 @@ class ChatToolFactory(
                     add(me.rerere.rikkahub.data.orbis.music.musicTool(context, assistant.id.toString(), assistant.name.ifBlank { "AI" },
                         { liveOwner()?.localTools?.contains(LocalToolOption.LocalMusic) == true }))
                 }
+                if (LocalToolOption.CreationMarket in assistant.localTools) {
+                    add(me.rerere.rikkahub.data.orbis.market.creationMarketTool(context, assistant.id.toString(),
+                        { liveOwner()?.localTools?.contains(LocalToolOption.CreationMarket) == true },
+                        me.rerere.ai.provider.Modality.IMAGE in model.inputModalities))
+                }
                 if (LocalToolOption.ThemeDesign in assistant.localTools) {
                     add(me.rerere.rikkahub.data.orbis.theme.themeTool(
                         { me.rerere.rikkahub.data.orbis.theme.openThemes(context, assistant.id.toString()) },
                         { liveOwner()?.localTools?.contains(LocalToolOption.ThemeDesign) == true },
+                        publicAssets = me.rerere.rikkahub.data.orbis.theme.createThemePublicAssetAccess(context,
+                            { me.rerere.rikkahub.data.orbis.theme.openThemes(context, assistant.id.toString()) },
+                            { liveOwner()?.localTools?.contains(LocalToolOption.ThemeDesign) == true },
+                            me.rerere.ai.provider.Modality.IMAGE in model.inputModalities, owner = assistant.id.toString()),
+                        bodySample = { conversationId?.let { chat ->
+                            val allowed = liveOwner()?.orbisBodyEnabled == true
+                            // A failed body read must not break existing manual expression tools.
+                            val body = if (allowed) try { me.rerere.rikkahub.data.orbis.body.OrbisBody
+                                .open(context, assistant.id.toString()).viewSnapshot() } catch (_: Exception) { null } else null
+                            me.rerere.rikkahub.data.orbis.theme.bodyThemeSample(chat, body, allowed)
+                        } },
                         readWorkspaceImage = { path ->
                             val workspace = liveOwner()?.workspaceId?.toString() ?: error("theme_workspace_unavailable")
                             val bytes = org.koin.core.context.GlobalContext.get().get<me.rerere.rikkahub.data.repository.WorkspaceRepository>()
                                 .readNativeBytes(workspace, path)
                             check(liveOwner()?.workspaceId?.toString() == workspace) { "theme_workspace_changed" }
                             bytes
+                        }, nativeLibrary = { args ->
+                            me.rerere.rikkahub.data.orbis.theme.executeNativeThemeTool(
+                                checkNotNull(settingsStore) { "theme_native_unavailable" }, assistant.id.toString(), args)
                         }))
                 }
                 if (assistant.orbisBodyEnabled && conversationId != null) {
                     // Registering tools must never reinterpret historical human text as a new
                     // event after enable/retry. Only ChatService's accepted-input hooks record it.
-                    add(bodyTool(conversationId, { liveOwner()?.orbisBodyEnabled == true }) {
+                    add(bodyTool(conversationId, { liveOwner()?.orbisBodyEnabled == true },
+                        drive = { action, args, key -> me.rerere.rikkahub.data.orbis.body.BodyDriveHost.get(context).tool(assistant.id.toString(), conversationId, action, args, key) },
+                        changed = { me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context).reschedule() }) {
                         me.rerere.rikkahub.data.orbis.body.OrbisBody.open(context, assistant.id.toString())
                     })
                 }
@@ -522,8 +595,6 @@ class ChatToolFactory(
             }
             if (!consultationReferenceOnly && conversationId != null && imageSourceMessageIds != null) {
                 val zipConversationId = kotlin.uuid.Uuid.parse(conversationId)
-                val zipLastUserId = readBoundConversation()
-                    ?.currentMessages?.lastOrNull { it.role == me.rerere.ai.core.MessageRole.USER }?.id
                 addAll(createOrbisZipAttachmentTools(
                     assistantId = assistant.id,
                     conversationId = zipConversationId,
@@ -538,8 +609,7 @@ class ChatToolFactory(
                         val ownerExists = (settingsStore?.settingsFlow?.value ?: settings)
                             .getAssistantById(assistant.id) != null
                         val live = readBoundConversation()
-                        ownerExists && isZipCreationScopeCurrent(assistant.id, zipConversationId,
-                            zipLastUserId, imageSourceMessageIds, live)
+                        ownerExists && isZipCreationScopeCurrent(assistant.id, zipConversationId, live)
                     }))
             }
             val privateRoomTools = me.rerere.rikkahub.data.orbis.privateroom.buildPrivateRoomAssistantTools(
@@ -605,7 +675,7 @@ class ChatToolFactory(
                 },
             ))
             if (conversationId != null) addAll(createOrbisIncomingCallTools(context, assistant.id.toString(), conversationId,
-                voiceCallId, allowAmbientCallBinding))
+                liveVoiceCallId, allowAmbientCallBinding))
             if (conversationId != null) runCatching {
                 me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context)
             }.getOrNull()?.let { controller ->
@@ -623,13 +693,13 @@ class ChatToolFactory(
                     chatImages = if (imageSourceMessageIds == null) null else readBoundConversation()?.let { ChatImageReadScope.capture(it, imageSourceMessageIds) },
                     readChat = readBoundConversation, presentImage = presentChatImage))
                 addAll(createOrbisCompanionSpaceTools(context, assistant.id.toString(),
-                    chatImages = if (conversationId == null || voiceCallId != null) null else readBoundConversation()?.let { current ->
+                    chatImages = if (conversationId == null || liveVoiceCallId != null) null else readBoundConversation()?.let { current ->
                         PhotoWallChatImages.capture(current, readBoundConversation,
                             load = { image -> loadPhotoWallChatImage(context, image) }, present = presentChatImage)
                     }))
                 if (conversationId != null) addAll(createOrbisScreenShareTools(context, assistant.id.toString(), conversationId))
                 if (conversationId != null) addAll(createOrbisVideoCallTools(context, assistant.id.toString(),
-                    conversationId, voiceCallId, allowAmbientCallBinding))
+                    conversationId, liveVoiceCallId, allowAmbientCallBinding))
             }
             // Independent JSON API, explicitly opted in per current assistant; not MCP wrapping.
             addAll(cloudTools?.createTools(assistant.id).orEmpty())
@@ -730,7 +800,13 @@ class ChatToolFactory(
             })
             // Derive approval identity from the original definition, before shortening its wire description.
             val bound = bindToolApproval(guarded, assistant.id.toString(), ToolApprovalStore.get(context))
-            val approved = if (compactDescriptions) compactOrbisToolDescription(bound) else bound
+            val visual = if (!BuildConfig.ORBIS_ENABLED || consultationReferenceOnly) bound else
+                me.rerere.rikkahub.data.orbis.visual.withVisualPreview(bound, me.rerere.ai.provider.Modality.IMAGE in model.inputModalities) { request ->
+                    val live = settingsStore?.settingsFlow?.value ?: settings
+                    val owner = live.getAssistantById(assistant.id) ?: error("visual_owner_unavailable")
+                    me.rerere.rikkahub.data.orbis.visual.renderVisualPreview(context, owner, live, request)
+                }
+            val approved = if (compactDescriptions) compactOrbisToolDescription(visual) else visual
             if (!BuildConfig.ORBIS_ENABLED || consultationReferenceOnly || tool.name == "orbis_self_check") approved else approved.copy(execute = { args ->
                 val result = approved.execute(args)
                 runCatching {

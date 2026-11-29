@@ -44,7 +44,10 @@
     android:name="android.hardware.camera.autofocus"
     android:required="false" />
 
+  <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
   <queries>
+    <package android:name="moe.shizuku.privileged.api" />
     <intent>
       <action android:name="android.intent.action.TTS_SERVICE" />
     </intent>
@@ -74,6 +77,11 @@
     android:theme="@style/Theme.Rikkahub"
     android:usesCleartextTraffic="true"
     tools:targetApi="33">
+    <provider android:name="rikka.shizuku.ShizukuProvider"
+      android:authorities="${applicationId}.shizuku"
+      android:enabled="true" android:exported="true" android:multiprocess="false"
+      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
     <!-- FloatingX belongs to the normal UI process, never the independent rescue process. -->
     <provider
       android:name="com.petterp.floatingx.assist.FxContentProvider"
@@ -156,6 +164,7 @@
       android:name="me.rerere.rikkahub.data.orbis.consultation.ConsultationStandbyService"
       android:exported="false"
       android:foregroundServiceType="dataSync" />
+    <service android:name=".service.VoiceWakeService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback" />
     <service
       android:name=".service.OrbisVoiceCallForegroundService"
       android:exported="false"
@@ -164,6 +173,17 @@
       android:name=".service.ChatGenerationForegroundService"
       android:exported="false"
       android:foregroundServiceType="dataSync" />
+    <service android:name=".data.orbis.plugins.PluginBackgroundService" android:exported="false"
+      android:stopWithTask="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="User-enabled extension plugins handling authorized device events and timers with a visible stop control" />
+    </service>
+    <receiver android:name=".data.orbis.plugins.PluginBackgroundReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
     <service android:name=".service.OrbisStRuntimeService" android:exported="false"
       android:stopWithTask="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

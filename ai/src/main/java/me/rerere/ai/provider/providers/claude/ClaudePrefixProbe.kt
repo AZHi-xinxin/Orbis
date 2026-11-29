@@ -114,6 +114,8 @@ internal class ClaudePrefixProbe {
 
 private fun nativeTextSources(messages: List<UIMessage>): Map<String, List<String>> {
     val known = mapOf("orbis_user_message_time" to "message_time", "orbis_model_continuity" to "model_continuity",
+        "orbis_model_timeline" to "model_timeline",
+        "orbis_tool_initiative" to "tool_initiative",
         "orbis_local_memory" to "local_memory", "orbis_body_status" to "body_status",
         "orbis_community_hint" to "community", "orbis_observation" to "observation", "orbis_host" to "host_notice")
     val allowed = setOf("system_prompt", "worldbook", "mode_injection")

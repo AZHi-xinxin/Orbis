@@ -4,9 +4,13 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.withCommittedMessageRecalls
 
 /** A failed Room write must not become the next lane's supposedly durable baseline. */
-internal suspend fun commitConversationBeforePublish(commit: suspend () -> Unit, publish: () -> Unit) {
+internal suspend fun commitConversationBeforePublish(
+    commit: suspend () -> Unit,
+    publish: () -> Unit,
+    mayPublish: () -> Boolean = { true },
+) {
     commit()
-    publish()
+    if (mayPublish()) publish()
 }
 
 /** The displayed baseline can include a streamed tail which has not reached Room yet.

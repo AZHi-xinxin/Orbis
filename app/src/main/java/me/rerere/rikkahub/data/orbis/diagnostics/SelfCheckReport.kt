@@ -29,7 +29,7 @@ internal data class DiagnosticEvent(val at: Long, val source: String, val code: 
 
 internal val selfCheckFocus = listOf("overview", "tools", "model", "theme", "mcp", "workspace", "stickers", "permissions")
 private val localCapacityCodes = setOf(
-    "message_node_capacity", "generation_chunk_capacity", "generation_working_capacity",
+    "message_node_capacity", "message_node_storage_limit", "generation_chunk_capacity", "generation_working_capacity",
     "generation_tail_capacity", "generation_recovery_capacity", "legacy_message_node_comparison_limit",
     "legacy_message_node_changed", "legacy_history_cache_limit",
 )

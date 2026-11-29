@@ -15,7 +15,8 @@ internal data class MarketListRequest(
     val mineWishes: Boolean,
     val revision: Int,
 ) {
-    val loadsRows: Boolean get() = page in setOf("discover", "favorites", "mine", "wishes", "messages")
+    val loadsRows: Boolean get() = page in setOf("discover", "favorites", "mine", "wishes", "messages") &&
+        !(category in setOf("topic", "design", "plugin") && page in setOf("discover","favorites","mine"))
 
     fun path(offset: Int): String = when (page) {
         "wishes" -> "/wishes?offset=$offset" + if (mineWishes) "&mode=mine" else ""

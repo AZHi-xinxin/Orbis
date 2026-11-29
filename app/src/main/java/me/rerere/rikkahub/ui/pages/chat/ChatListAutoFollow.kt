@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 
 private data class BottomFollowLayout(
@@ -14,6 +16,15 @@ private data class BottomFollowLayout(
     val atBottom: Boolean,
     val scrolling: Boolean,
     val dragging: Boolean,
+)
+
+@Composable
+internal fun rememberChatBottomFollowState(state: LazyListState, conversationKey: String): ChatBottomFollowState =
+    rememberSaveable(state, conversationKey, saver = ChatBottomFollowSaver) { ChatBottomFollowState() }
+
+private val ChatBottomFollowSaver = listSaver<ChatBottomFollowState, Int>(
+    save = { it.saveState() },
+    restore = { ChatBottomFollowState.restoreState(it) },
 )
 
 /** Follow actual remeasurements, including deferred bubble parsing and decoded image height. */

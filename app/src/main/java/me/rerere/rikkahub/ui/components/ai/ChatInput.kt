@@ -555,33 +555,25 @@ fun ChatInput(
                     }
                     if (orbis && composerExpanded) {
                         OrbisComposerControls {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                OrbisComposerPanel.entries.forEach { panel ->
-                                    OrbisComposerTab(panel.title, panel == composerPanel) {
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
-                                        val next = toggleOrbisComposerPanel(composerPanel, panel)
-                                        if (next != OrbisComposerPanel.VOICE) closeManualDictation()
-                                        composerPanel = next
-                                    }
-                                }
-                                if (onOrbisPromptClick != null) {
-                                OrbisComposerTab("对话设置", selected = orbisPromptActive) {
-                                        closeManualDictation()
-                                        focusManager.clearFocus(force = true)
-                                        keyboardController?.hide()
-                                        composerPanel = null
-                                        onOrbisPromptClick()
-                                    }
-                                }
-                            }
-                            OrbisComposerTab("后台设置", selected = true) {
+                        OrbisComposerTabs(composerPanel, orbisPromptActive,
+                            onPanel = { panel ->
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                val next = toggleOrbisComposerPanel(composerPanel, panel)
+                                if (next != OrbisComposerPanel.VOICE) closeManualDictation()
+                                composerPanel = next
+                            },
+                            onPrompt = onOrbisPromptClick?.let { open -> {
+                                closeManualDictation()
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                composerPanel = null
+                                open()
+                            } },
+                            onSettings = {
                                 closeManualDictation()
                                 navController.navigate(Screen.OrbisPhone) { launchSingleTop = true }
-                            }
-                        }
+                            })
                         when (composerPanel) {
                             OrbisComposerPanel.CAPABILITIES -> OrbisCapabilityPanel { action ->
                                 composerPanel = orbisComposerPanelAfterCapability(composerPanel, action)
@@ -689,7 +681,9 @@ internal fun SendButton(
                 onLongClick = onLongClick,
             )
     ) {
-        Surface(
+        me.rerere.rikkahub.ui.components.message.ThemeChromeSurface(
+            role = "send", radius = 14, contentColor = contentColor,
+            enabled = BuildConfig.ORBIS_ENABLED && !showStop,
             // Keep the outer 48dp hit target while matching the prototype's
             // compact 40dp send surface. Semantics/cancel behavior stay real.
             modifier = if (BuildConfig.ORBIS_ENABLED) Modifier.size(40.dp) else Modifier.fillMaxSize(),

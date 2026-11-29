@@ -49,7 +49,7 @@ internal class MusicImporter(private val context: Context, private val store: Mu
         walk(DocumentsContract.getTreeDocumentId(tree), 0)
         result.map { job.ensureActive(); inspect(it) }
     }
-    suspend fun import(files: List<MusicImportFile>, progress: (Int, Int) -> Unit): MusicImportResult = withContext(Dispatchers.IO) {
+    suspend fun import(files: List<MusicImportFile>, stillAllowed: ()->Unit = {}, progress: (Int, Int) -> Unit): MusicImportResult = withContext(Dispatchers.IO) {
         var added = 0; var duplicates = 0; val failed = mutableListOf<String>(); val ids = mutableListOf<String>()
         val lyrics = files.filter { it.name.endsWith(".lrc", true) }.groupBy { it.name.substringBeforeLast('.').lowercase() }
         val artFiles = files.filter { it.name.substringAfterLast('.').lowercase() in setOf("jpg", "png", "webp") }
@@ -64,6 +64,7 @@ internal class MusicImporter(private val context: Context, private val store: Mu
                     val buffer = ByteArray(65536)
                     while(true) {
                         currentCoroutineContext().ensureActive()
+                        stillAllowed()
                         val n = input.read(buffer); if(n < 0) break
                         total += n; check(total <= 512L * 1024 * 1024) { "单曲超过 512 MB" }
                         hash.update(buffer, 0, n); out.write(buffer, 0, n)
@@ -71,29 +72,32 @@ internal class MusicImporter(private val context: Context, private val store: Mu
                 } }
                 check(total > 0) { "文件为空" }
                 val id = hash.digest().joinToString("") { "%02x".format(it) }
-                if(store.state.value.tracks.any { it.id == id }) { duplicates++; ids += id }
-                else {
-                    val retriever = MediaMetadataRetriever()
-                    val track = try {
-                        retriever.setDataSource(temp.path)
-                        val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
-                        check(duration > 0) { "无法识别音频时长" }
-                        val externalArt = artFiles.filter { it.name.substringBeforeLast('.').equals(source.name.substringBeforeLast('.'), true) }.singleOrNull()
-                        val art = retriever.embeddedPicture?.takeIf { it.size <= 4 * 1024 * 1024 } ?: externalArt?.let { runCatching { imageBytes(it.uri) }.getOrNull() }
-                        val extension = source.name.substringAfterLast('.', "audio").lowercase().takeIf { it in extensions } ?: "audio"
-                        val lyricFile = lyrics[source.name.substringBeforeLast('.').lowercase()]?.singleOrNull()
-                        val lyric = lyricFile?.let { readLyrics(it.uri) } ?: ""
-                        MusicTrack(id, retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.take(300)?.ifBlank { null }
-                            ?: source.name.substringBeforeLast('.').take(300),
-                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.take(300) ?: "未知歌手",
-                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.take(300) ?: "", duration, extension, art != null, lyric).also {
-                            if(art != null) { val dest = store.cover(it); dest.parentFile!!.mkdirs(); dest.writeBytes(art) }
-                        }
-                    } finally { retriever.release() }
-                    val dest = store.audio(track); dest.parentFile!!.mkdirs()
-                    check(temp.renameTo(dest)) { "无法保存音频" }
-                    try { if(store.add(track)) added++ else duplicates++; ids += id }
-                    catch(e: Exception) { dest.delete(); store.cover(track).delete(); throw e }
+                synchronized(store) {
+                    stillAllowed()
+                    if(store.state.value.tracks.any { it.id == id }) { duplicates++; ids += id }
+                    else {
+                        val retriever = MediaMetadataRetriever()
+                        val track = try {
+                            retriever.setDataSource(temp.path)
+                            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                            check(duration > 0) { "无法识别音频时长" }
+                            val externalArt = artFiles.filter { it.name.substringBeforeLast('.').equals(source.name.substringBeforeLast('.'), true) }.singleOrNull()
+                            val art = retriever.embeddedPicture?.takeIf { it.size <= 4 * 1024 * 1024 } ?: externalArt?.let { runCatching { imageBytes(it.uri) }.getOrNull() }
+                            val extension = source.name.substringAfterLast('.', "audio").lowercase().takeIf { it in extensions } ?: "audio"
+                            val lyricFile = lyrics[source.name.substringBeforeLast('.').lowercase()]?.singleOrNull()
+                            val lyric = lyricFile?.let { readLyrics(it.uri) } ?: ""
+                            MusicTrack(id, source.title.take(300).ifBlank { null } ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.take(300)?.ifBlank { null }
+                                ?: source.name.substringBeforeLast('.').take(300),
+                                source.artist.take(300).ifBlank { null } ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.take(300) ?: "未知歌手",
+                                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.take(300) ?: "", duration, extension, art != null, lyric).also {
+                                if(art != null) { val dest = store.cover(it); dest.parentFile!!.mkdirs(); dest.writeBytes(art) }
+                            }
+                        } finally { retriever.release() }
+                        val dest = store.audio(track); dest.parentFile!!.mkdirs()
+                        check(temp.renameTo(dest)) { "无法保存音频" }
+                        try { if(store.add(track)) added++ else duplicates++; ids += id }
+                        catch(e: Exception) { dest.delete(); store.cover(track).delete(); throw e }
+                    }
                 }
             } catch(e: kotlinx.coroutines.CancellationException) { throw e }
             catch(e: Exception) { failed += "${source.name.take(120)}：${e.message?.take(100) ?: "导入失败"}" }

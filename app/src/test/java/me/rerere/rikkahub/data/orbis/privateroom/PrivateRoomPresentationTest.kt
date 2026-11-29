@@ -25,6 +25,25 @@ import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
 class PrivateRoomPresentationTest {
+    @Test fun bodyDriveInputHasNoHumanOrWebBodyButKeepsOriginalForModel() {
+        val event=me.rerere.ai.ui.OrbisEventMetadata("record", "body_drive.11111111-1111-4111-8111-111111111111","event",1000)
+        val input=UIMessage.user("PRIVATE_DRIVE_SECRET").copy(orbisEvent=event)
+        assertEquals("PRIVATE_DRIVE_SECRET",input.toText())
+        assertTrue(input.privateRoomSafePresentation().parts.isEmpty())
+        assertTrue(input.toMessageNode().privateRoomSafePresentation().currentMessage.parts.isEmpty())
+        assertTrue(input.toDto().orbisHidden); assertTrue(input.toDto().parts.isEmpty())
+        assertNull(input.toDto().orbisEvent)
+        val plain=UIMessage.user("body_drive.11111111-1111-4111-8111-111111111111")
+        assertFalse(plain.toDto().orbisHidden)
+    }
+    @Test fun driveReplyHidesReasoningButKeepsVoluntaryPublicReply() {
+        val reply=UIMessage.assistant("PUBLIC").copy(orbisBodyDriveReply=true, parts=listOf(
+            UIMessagePart.Reasoning("PRIVATE_THRESHOLD"), UIMessagePart.Text("PUBLIC")))
+        assertEquals("PUBLIC",reply.privateRoomSafePresentation().toText())
+        assertFalse(reply.toDto().toString().contains("PRIVATE_THRESHOLD"))
+        assertTrue(reply.toDto().toString().contains("PUBLIC"))
+    }
+
     private val secret = "SYNTHETIC_PRIVATE_BODY_NEVER_DISPLAY"
     private val publicReply = "已完成操作；如果需要恢复，请打开设置。"
     // UIMessage has clock-derived defaults; always encode them for stable before/after comparisons.

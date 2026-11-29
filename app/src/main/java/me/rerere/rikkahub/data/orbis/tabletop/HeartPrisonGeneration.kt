@@ -58,7 +58,10 @@ internal class HeartPrisonEndingApi(override val assistantId:String,override val
 }
 
 internal fun savedTabletopEndingApi(assistant:String,room:String,status:JsonObject):TabletopGameApi = when(status.ms("game_kind")) {
+    in CARD_TABLE_GAMES->CardTableEndingApi(assistant,room,status)
     "heartprison"->HeartPrisonEndingApi(assistant,room,status)
     "drawguess"->DrawGuessEndingApi(assistant,room,status)
-    else->WerewolfEndingApi(assistant,room,status)
+    "undercover"->UndercoverEndingApi(assistant,room,status)
+    "werewolf"->WerewolfEndingApi(assistant,room,status)
+    else->ScriptEndingApi(assistant,room,status)
 }

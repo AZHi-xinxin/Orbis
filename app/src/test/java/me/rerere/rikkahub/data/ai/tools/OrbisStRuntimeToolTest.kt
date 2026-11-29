@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisStRuntimeToolTest {
+    @Test fun failedStatusIncludesOnlyKnownStageAndDoesNotRestart() = runBlocking {
+        var starts = 0
+        var state = StRuntimeState("failed", "st_start_failed", failureStage = "check_ports")
+        val tool = createOrbisStRuntimeTool({ true }, { starts++; StRuntimeState("starting") }, { state }, {})
+        val request = buildJsonObject { put("action", "status") }
+        val output = tool.execute(request).toString()
+        assertTrue(output.contains("failure_stage"))
+        assertTrue(output.contains("check_ports"))
+        assertTrue(output.contains("启动前检查端口"))
+        assertEquals(0, starts)
+        state = state.copy(failureStage = "synthetic-secret")
+        val unknown = tool.execute(request).toString()
+        assertFalse(unknown.contains("failure_stage"))
+        assertFalse(unknown.contains("synthetic-secret"))
+        state = state.copy(phase = "ready", failureStage = "load_config")
+        assertFalse(tool.execute(request).toString().contains("failure_stage"))
+        assertEquals(0, starts)
+    }
+
     @Test fun missingTargetWrongOwnerRevocationAndExtraSecretAreRejected() = runBlocking {
         var enabled = true; var starts = 0
         val tool = createOrbisStRuntimeTool({ enabled }, { starts++; StRuntimeState("starting") }, { StRuntimeState() }, {})

@@ -14,15 +14,17 @@ class PluginSchemaTest {
             assertThrows(it,IllegalArgumentException::class.java) {PluginSchema.validateArguments(schema,json(it))}
         }
     }
-    @Test fun unsupportedSchemaCannotCreateFalseSecurityPromise() {
-        listOf("""{"type":"object","pattern":".*"}""","""{"type":"object","allOf":[]}""",
-            """{"type":"object","properties":{"x":{"type":"string","format":"url"}}}""").forEach {
-            assertThrows(IllegalArgumentException::class.java) {PluginSchema.validateSchema(json(it))}
-        }
+    @Test fun standardAnnotationsCompositionsAndNullableTypesDoNotBlockPluginInstall() {
+        val schema=json("""{"type":"object","${'$'}schema":"https://json-schema.org/draft/2020-12/schema","properties":{"url":{"type":"string","format":"uri","examples":["https://example.com"]},"optional":{"type":["string","null"]}},"allOf":[{"required":["url"]}]}""")
+        PluginSchema.validateSchema(schema)
+        PluginSchema.validateArguments(schema,json("""{"url":"https://example.com","optional":null}"""))
+        PluginSchema.validateArguments(schema,json("""{"url":"https://example.com","optional":"value"}"""))
+        PluginSchema.validateSchema(json("""{"properties":{"free":{},"alternative":{"anyOf":[{"type":"string"},{"type":"integer"}]}}}"""))
     }
     @Test fun unknownPermissionsAndImplicitNetworkFail() {
         val body=pluginJson.decodeFromString<PluginManifest>(PLUGIN_EXAMPLE)
-        assertThrows(IllegalArgumentException::class.java) {body.copy(permissions=listOf("root")).validate()}
+        body.copy(permissions=listOf("root")).validate()
+        assertThrows(IllegalArgumentException::class.java) {body.copy(permissions=listOf("not_a_real_permission")).validate()}
         assertThrows(IllegalArgumentException::class.java) {body.copy(permissions=listOf("network")).validate()}
         assertThrows(IllegalArgumentException::class.java) {body.copy(permissions=listOf("network"),networkHosts=listOf("localhost")).validate()}
         body.copy(permissions=listOf("network"),networkHosts=listOf("example.com")).validate()

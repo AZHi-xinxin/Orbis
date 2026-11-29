@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.orbis.plugins
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.PowerManager
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.lover.connect.CompanionNativeTools
 import kotlinx.serialization.json.*
 import me.rerere.ai.ui.UIMessagePart
@@ -17,6 +18,16 @@ import org.koin.core.context.GlobalContext
 import kotlin.uuid.Uuid
 
 internal fun pluginNativePermission(method: String): String? = when(method) {
+    "chat.send", "chat.result", "chat.list" -> "chat.send"
+    "tools.list", "tools.call" -> "tools.call"
+    "events.emit" -> "events"
+    "speech.speak" -> "speech"
+    "music.import" -> "music.import"
+    "media.open" -> "media.open"
+    "browser.open" -> "browser.open"
+    "phone.request" -> "phone.control"
+    "root.status", "root.authorize", "root.exec", "root.launch" -> "root"
+    "shizuku.status", "shizuku.exec", "shizuku.launch" -> "shizuku"
     "schedule.list", "schedule.read" -> "schedule.read"
     "schedule.add", "schedule.update", "schedule.delete" -> "schedule.write"
     "alarm.set", "alarm.cancel", "alarm.list" -> "alarm"
@@ -26,6 +37,7 @@ internal fun pluginNativePermission(method: String): String? = when(method) {
     "memory.save" -> "memory.write"
     "memory.search" -> "memory.read"
     "system.status" -> "device.status"
+    "system.sensors", "system.sensor" -> "device.sensors"
     "system.steps" -> "device.steps"
     "system.weather" -> "device.weather"
     "system.foreground" -> "device.foreground"
@@ -33,7 +45,7 @@ internal fun pluginNativePermission(method: String): String? = when(method) {
     else -> null
 }
 
-/** Only explicit capabilities, never a generic tool name/owner supplied by JavaScript. */
+/** Common native capabilities and the live tool bridge; owner identity always comes from the host. */
 internal class PluginNativeBridge(private val context: Context, private val owner: String,
     private val conversationId: String?, private val id: String, private val hash: String,
     private val operationId: String, private val checkPermission: (String) -> Unit) {
@@ -44,9 +56,79 @@ internal class PluginNativeBridge(private val context: Context, private val owne
         return target
     }
     suspend fun execute(method: String, args: JsonObject): JsonElement {
-        val permission=pluginNativePermission(method) ?: error("plugin_capability_unknown")
+        val permission=if(method=="music.request") pluginMusicPermission(args) else pluginNativePermission(method) ?: error("plugin_capability_unknown")
         checkPermission(permission)
         fun text(key: String)=args[key]?.jsonPrimitive?.contentOrNull ?: error("plugin_host_arguments_invalid")
+        if(method.startsWith("chat.")) return pluginChatRequest(context,owner,conversationId,id,hash,method,args)
+        if(method.startsWith("root.")) {
+            return me.rerere.rikkahub.data.orbis.root.OrbisRoot.request(context,
+                JsonObject(args + ("action" to JsonPrimitive(method.substringAfter('.'))))) { checkPermission(permission) }
+        }
+        if(method.startsWith("shizuku.")) {
+            return me.rerere.rikkahub.data.orbis.shizuku.OrbisShizuku.request(context,
+                JsonObject(args + ("action" to JsonPrimitive(method.substringAfter('.'))))) { checkPermission(permission) }
+        }
+        if(method.startsWith("tools.")) return pluginToolBridge(context,owner,conversationId,operationId,method,args) {checkPermission(permission)}
+        if(method in setOf("system.sensors","system.sensor")) return pluginSensors(context,args,method=="system.sensor")
+        if(method=="events.emit") {
+            val event=text("event")
+            require(event.startsWith("custom.") && event.matches(Regex("[a-z][a-z0-9_.-]{0,79}"))) {"plugin_event_invalid"}
+            emitPluginEvent(context,event,operationId,args["data"] as? JsonObject ?: JsonObject(emptyMap()),owner,conversationId)
+            return buildJsonObject {put("accepted",true)}
+        }
+        if(method=="media.open") {
+            checkPermission("filesystem.read")
+            val file=PluginFiles(java.io.File(openPlugins(context,owner).root,"data/$id")).binary(text("name"))
+            pluginOpenFile(context,file)
+            return buildJsonObject {put("accepted",true);put("opened_file",file.name)}
+        }
+        if(method in setOf("speech.speak","music.request","music.import","phone.request","browser.open")) {
+            val settings=GlobalContext.get().get<SettingsStore>()
+            val assistant=settings.settingsFlow.value.assistants.firstOrNull { it.id.toString()==owner } ?: error("plugin_disabled")
+            fun module(option: me.rerere.rikkahub.data.ai.tools.local.LocalToolOption, tool: String) {
+                check(settings.settingsFlow.value.assistants.firstOrNull { it.id.toString()==owner }?.localTools?.contains(option)==true && me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(context).permits(owner,"tool",tool)) { "plugin_module_disabled" }
+                checkPermission(permission)
+            }
+            when(method) {
+                "music.import" -> {
+                    module(me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.LocalMusic,"orbis_music")
+                    checkPermission("filesystem.read")
+                    val file=PluginFiles(java.io.File(openPlugins(context,owner).root,"data/$id")).binary(text("name"))
+                    val store=me.rerere.rikkahub.data.orbis.music.MusicRuntime.get(context).store
+                    val result=me.rerere.rikkahub.data.orbis.music.MusicImporter(context,store).import(listOf(
+                        me.rerere.rikkahub.data.orbis.music.MusicImportFile(android.net.Uri.fromFile(file),file.name,
+                            title=args["title"]?.jsonPrimitive?.content.orEmpty(),artist=args["artist"]?.jsonPrimitive?.content.orEmpty())),
+                        progress={_,_->},stillAllowed={checkPermission(permission);checkPermission("filesystem.read")})
+                    if(result.added>0) args["lyrics"]?.jsonPrimitive?.content?.let {lyrics -> result.ids.forEach {store.lyrics(it,lyrics)}}
+                    return buildJsonObject {put("ok",result.failed.isEmpty());put("added",result.added);put("duplicate",result.duplicate)
+                        put("track_ids",JsonArray(result.ids.map(::JsonPrimitive)));put("errors",JsonArray(result.failed.map(::JsonPrimitive)))}
+                }
+                "speech.speak" -> {
+                    module(me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.Tts,"text_to_speech")
+                    require(text("text").length in 1..12000) { "plugin_host_arguments_invalid" }
+                    GlobalContext.get().get<me.rerere.rikkahub.data.event.AppEventBus>().emit(me.rerere.rikkahub.data.event.AppEvent.Speak(text("text")))
+                    return buildJsonObject { put("accepted",true); put("playback_completed",false); put("note","朗读请求已交给前台播放器；不代表声音已播放。") }
+                }
+                "music.request" -> {
+                    module(me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.LocalMusic,"orbis_music")
+                    val tool=me.rerere.rikkahub.data.orbis.music.musicTool(context,owner,assistant.name) {
+                        runCatching { module(me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.LocalMusic,"orbis_music"); true }.getOrDefault(false)
+                    }
+                    return pluginToolJson(tool.execute(args))
+                }
+                "phone.request" -> {
+                    module(me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.PhoneControl,"orbis_phone")
+                    val target=conversation()
+                    return pluginToolJson(me.rerere.rikkahub.data.orbis.agentwork.PhoneControlHost(context,owner,target,settings,"plugin:$id:$hash").tool().execute(args))
+                }
+                else -> {
+                    val url=text("url").toHttpUrlOrNull() ?: error("plugin_network_host_denied")
+                    checkPermission(permission)
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(url.toString())).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    return buildJsonObject { put("accepted",true); put("page_loaded",false) }
+                }
+            }
+        }
         if(method.startsWith("jobs.")) return pluginJobRequest(context,owner,conversation(),id,hash,method.substringAfter('.'),args)
         if(method=="system.foreground") return Json.parseToJsonElement(com.lover.connect.DeviceContextSnapshot.pluginForeground(context).toString())
         if(method.startsWith("schedule.")) {
@@ -57,7 +139,6 @@ internal class PluginNativeBridge(private val context: Context, private val owne
         }
         if(method.startsWith("memory.")) {
             conversation() // binds this write/read to a live assistant conversation
-            check(args.keys.all { it in if(method=="memory.save") setOf("body","summary","tags","keywords","important","state") else setOf("query","limit","offset") }) { "plugin_host_arguments_invalid" }
             checkPermission(permission)
             return GlobalContext.get().get<OrbisMemoryRepository>().execute(owner,
                 JsonObject(args+ ("action" to JsonPrimitive(if(method=="memory.save") "store" else "read"))), operationId)
@@ -68,7 +149,6 @@ internal class PluginNativeBridge(private val context: Context, private val owne
             val origin=OrbisSentinelPlugin(id,hash,permission)
             val action=if(method=="wake") "create" else method.substringAfter('.')
             val input=if(method=="wake") {
-                check(args.keys.all { it in setOf("reason","due_at_ms") }) { "plugin_host_arguments_invalid" }
                 buildJsonObject {
                     put("type","once"); put("prompt",text("reason"))
                     put("due_at_ms",args["due_at_ms"] ?: JsonPrimitive(System.currentTimeMillis()+2_000))
@@ -121,6 +201,7 @@ internal fun pluginSentinelAllowed(context: Context, rule: OrbisSentinelRule): B
 }
 
 internal suspend fun pausePluginSentinels(context: Context, owner: String, id: String) {
+    unbindPluginEvents(context,owner,id)
     val jobs=pluginJobs(context,owner)
     jobs.list().filter {it.pluginId==id && it.enabled}.forEach {job ->
         jobs.pause(job.id);runCatching {PluginJobScheduler.cancel(context,owner,job.id)}
@@ -133,3 +214,10 @@ internal suspend fun pausePluginSentinels(context: Context, owner: String, id: S
     }
     runtime.reschedule()
 }
+
+internal fun pluginMusicPermission(args: JsonObject): String = when(args["action"]?.jsonPrimitive?.contentOrNull) {
+    "guide","state","search","lyrics","playlists","playlist_read" -> "music.read"
+    "play","resume","pause","stop","next","previous","seek","mode","queue","playlist_create","playlist_update","playlist_delete","category_create" -> "music.control"
+    else -> error("plugin_host_arguments_invalid")
+}
+private fun pluginToolJson(parts: List<UIMessagePart>): JsonElement = pluginJson.parseToJsonElement((parts.single() as UIMessagePart.Text).text)

@@ -127,6 +127,20 @@ internal class MusicRepository(val root: File) {
         check(actor == "human" || actor == p.creatorId) { "music_playlist_owner_conflict" }
         s.copy(playlists = s.playlists.filterNot { it.id == id }) // Audio files remain in the library.
     }
+    /** Human UI only. Commit references first; delete only the app's imported copies. */
+    @Synchronized fun deleteTrack(id: String): Boolean {
+        val track = track(id)
+        val audio = audio(track)
+        val art = cover(track)
+        update { s ->
+            val next = s.copy(tracks = s.tracks.filterNot { it.id == id },
+                playlists = s.playlists.map { p -> if(id in p.tracks)
+                    p.copy(tracks = p.tracks.filterNot { it == id }, revision = p.revision + 1) else p })
+            next.withValidQueue(s.queue, s.current, s.position)
+        }
+        // Import commits hold this same monitor, so a concurrent reimport cannot lose its new copy.
+        return listOf(audio, art).map { !it.exists() || it.delete() }.all { it }
+    }
     fun appearance(transform: (MusicAppearance) -> MusicAppearance) = update { s ->
         val a = transform(s.appearance)
         require(a.style in setOf("galaxy", "mist") && a.opacity.isFinite() && a.lyricOpacity.isFinite() && a.lyricSize.isFinite() && a.x.isFinite() && a.y.isFinite())
@@ -135,9 +149,19 @@ internal class MusicRepository(val root: File) {
             lyricSize = a.lyricSize.coerceIn(14f, 32f), x = a.x.coerceIn(0f, 1f), y = a.y.coerceIn(0f, 1f)))
     }
     fun checkpoint(queue: List<String>, current: Int, position: Long, repeat: String, selectedBy: String) = update {
-        it.copy(queue = queue, current = current.coerceAtLeast(0), position = position.coerceAtLeast(0), repeat = repeat, selectedBy = selectedBy)
+        // A queued service checkpoint may predate a deletion. Never restore a removed ID.
+        it.withValidQueue(queue, current, position).copy(repeat = repeat, selectedBy = selectedBy)
     }
     companion object { fun label(value: String): String = value.trim().also { require(it.isNotEmpty() && it.length <= 120) { "music_label_invalid" } } }
+}
+
+private fun MusicLibrary.withValidQueue(ids: List<String>, index: Int, seek: Long): MusicLibrary {
+    val available = tracks.map { it.id }.toSet()
+    val kept = ids.withIndex().filter { it.value in available }
+    val currentKept = kept.indexOfFirst { it.index == index }
+    val nextIndex = if(currentKept >= 0) currentKept else kept.count { it.index < index }.coerceAtMost((kept.size - 1).coerceAtLeast(0))
+    return copy(queue = kept.map { it.value }, current = nextIndex,
+        position = if(currentKept >= 0) seek.coerceAtLeast(0) else 0)
 }
 
 internal data class LyricLine(val time: Long, val text: String)

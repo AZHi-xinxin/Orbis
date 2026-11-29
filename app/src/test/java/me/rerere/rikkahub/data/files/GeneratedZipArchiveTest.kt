@@ -19,6 +19,16 @@ class GeneratedZipArchiveTest {
         ZipFile(file).use { archive -> archive.entries().asSequence().forEach { assertEquals(0, it.method) } }
     }
 
+
+    @Test fun omittedZipSuffixAndChineseFeedbackNameRoundTrip() {
+        for (name in listOf("Orbis-3.0.3-rc.8-反馈", "report.txt", "a", "已经.ZIP")) {
+            val result = GeneratedZipArchive.create(name, listOf(entry("Orbis-3.0.3-rc.8-反馈.md", "# 反馈\n中文与英文 UTF-8")))
+            assertEquals(if (name.endsWith(".zip", true)) name else "$name.zip", result.name)
+            val file = temp.newFile().apply { writeBytes(result.bytes) }
+            assertEquals("# 反馈\n中文与英文 UTF-8", ZipAttachmentArchive.readText(file, "Orbis-3.0.3-rc.8-反馈.md").text)
+        }
+    }
+
     @Test fun repetitiveLargeTextCannotTripOurInputCompressionBombGuard() {
         val text = "a".repeat(1024 * 1024 + 1)
         val zip = GeneratedZipArchive.create("large.zip", listOf(entry(text = text)))
@@ -28,7 +38,7 @@ class GeneratedZipArchiveTest {
     }
 
     @Test fun unsafeNamesAndPathsNeverCreateArchives() {
-        listOf("../out.zip", "/out.zip", "C:/out.zip", "out.txt", "folder/out.zip").forEach { name ->
+        listOf("../out.zip", "/out.zip", "C:/out.zip", "folder/out.zip").forEach { name ->
             assertThrows(IllegalArgumentException::class.java) { GeneratedZipArchive.create(name, listOf(entry())) }
         }
         listOf("../x.txt", "/x.txt", "a/../x.txt", "C:\\x.txt", "a//x.txt", "a.txt/", "payload.zip", "photo.png", "x\u0000.txt").forEach { path ->

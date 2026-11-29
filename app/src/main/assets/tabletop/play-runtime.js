@@ -1,3 +1,4 @@
+import {mechanicsPane} from './host-mechanics.js';
 /* All authored HTML runs in an opaque frame. Only two explicit messages cross it. */
 export async function interactionPane(ctx,pane) {
  const {api,act,el,append,btn,notice,assetView,state,guard}=ctx;
@@ -6,6 +7,7 @@ export async function interactionPane(ctx,pane) {
  const submit=async(action,data,key)=>{if(state.status.phase_version!==version||state.status.self!==self)throw Error('幕次已变化，旧草稿已保留；请返回当前任务核对。');const result=await act(action,data);if(result.correct!==false&&result.response_source!=='unrecognized'&&key)localStorage.removeItem(key);if(result.message)ctx.toast?.(result.message);return result;};
  const tasks=await api('script_read',{query:{room:state.room,kind:'tasks'}});
  if(!pane.isConnected||state.status.phase_version!==version)return;
+ mechanicsPane(ctx,pane,tasks,submit);
  append(pane,notice(tasks.instructions),el('small','',`搭档共有资源 ${tasks.team_resources}`));
  if(tasks.memory_recall_available){const recall=el('details'),word=el('input');word.maxLength=200;word.placeholder='刚刚想起的名字、物品或关键词';append(recall,el('summary','','尝试唤起自己的记忆'),word,btn('回想',()=>submit('recall',{text:word.value})));pane.append(recall);}
  if(kind==='questions'){
@@ -26,7 +28,7 @@ export async function interactionPane(ctx,pane) {
   else {const input=el('textarea');input.placeholder='输入简明答案';input.maxLength=1000;const key=draft(input,'answer:'+question.id);append(card,input,btn('核对答案',()=>submit('answer',{question:question.id,text:input.value},key)));}
   pane.append(card);
  }
- if(kind==='answers'&&!(tasks.questions||[]).length){const answer=el('textarea');answer.maxLength=4000;answer.placeholder='按本幕任务写下完整解答，也可交给AI提交';const key=draft(answer,'free-answer');if(tasks.own_answer)append(pane,notice('你已提交本幕解答，可回看或修改。'),el('p','reader',tasks.own_answer));append(pane,notice(tasks.answer_scope==='table'?'任意一席提交后向全桌公布，其他人只需阅读；自由解答不自动判定真伪。':'本幕为自由解答，无需填写题号。'),answer,btn(tasks.answer_scope==='table'?'提交共同还原':'提交本人的解答',()=>submit('answer',{text:answer.value},key)));}
+ if(kind==='answers'&&!(tasks.questions||[]).length&&!(tasks.mechanics||[]).length){const answer=el('textarea');answer.maxLength=4000;answer.placeholder='按本幕任务写下完整解答，也可交给AI提交';const key=draft(answer,'free-answer');if(tasks.own_answer)append(pane,notice('你已提交本幕解答，可回看或修改。'),el('p','reader',tasks.own_answer));append(pane,notice(tasks.answer_scope==='table'?'任意一席提交后向全桌公布，其他人只需阅读；自由解答不自动判定真伪。':'本幕为自由解答，无需填写题号。'),answer,btn(tasks.answer_scope==='table'?'提交共同还原':'提交本人的解答',()=>submit('answer',{text:answer.value},key)));}
  if(kind==='debrief')append(pane,btn('复盘结束',()=>act('finish')));
  if(!['performance','game','answers'].includes(kind))return;
  const result=await api('script_read',{query:{room:state.room,kind:kind==='game'?'games':'performances'}});

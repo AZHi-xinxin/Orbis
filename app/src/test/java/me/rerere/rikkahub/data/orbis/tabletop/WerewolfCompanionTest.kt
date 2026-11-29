@@ -96,7 +96,9 @@ class WerewolfCompanionTest {
             TabletopCompanionLoop(api,{true},{false},{busy},{"queued"},{id,_,_->ids.add(id);"event"},{},
                 pollMs=100,saveEnding={snapshot=it}).run()
         }
-        runCurrent();assertNotNull(snapshot);assertTrue(ids.isEmpty())
+        // A terminal receipt is durably queued even while another reply is running.
+        // The inbox dispatcher still decides when generation may begin.
+        runCurrent();assertNotNull(snapshot);assertEquals(1,ids.size)
         api.offline=true;busy=false;advanceTimeBy(500);runCurrent()
         assertEquals(1,ids.size);assertEquals(listOf("script_status"),api.calls)
         job.cancel()

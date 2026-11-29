@@ -79,7 +79,7 @@ class ConversationToolSetTest {
         val tools = conversationToolSet(active.currentMessages, compact(active.currentMessages)) { ids ->
             createOrbisZipAttachmentTools(active.assistantId, active.id, ids, { active }, { error("list does not read archive") }) +
                 createOrbisZipCreateTool(active.assistantId.toString(), active.id.toString(),
-                    { isZipCreationScopeCurrent(active.assistantId, active.id, input.id, ids, active) },
+                    { isZipCreationScopeCurrent(active.assistantId, active.id, active) },
                     { result -> bytes = result.bytes; SavedGeneratedZip(1, document) }, { error("must retain file") })
         }
         val listed = tools.single { it.name == "orbis_zip_read" }.execute(Json.parseToJsonElement("""{"action":"list_archives"}"""))

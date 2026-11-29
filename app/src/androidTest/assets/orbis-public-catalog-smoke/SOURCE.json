@@ -1,0 +1,30 @@
+{
+  "purpose": "Isolated native test only: exactly one public page, SB001 raster and SB075 native vector; no private art or production network fetch.",
+  "repository": "AZHi-xinxin/Orbis",
+  "fixtures": [
+    {
+      "file": "contact-sheet-00.jpg",
+      "source_path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-00.jpg",
+      "revision": "dbf7a4a18434a8c6d16df53dba403913a9be3c38",
+      "sha256": "74ff21e04f3fe85da38da4c4eeac778038600f9f4cc8bbe58877531ebf92b540",
+      "bytes": 1647974,
+      "license": "CC0-1.0 and MIT source-art thumbnails"
+    },
+    {
+      "file": "autumn-courtyard--paper.png",
+      "source_path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--paper.png",
+      "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+      "sha256": "59b26e7596c1ba1da7f50ee2f99da905b62c7671f380446882cb6bd5564a5948",
+      "bytes": 1651458,
+      "license": "CC0-1.0"
+    },
+    {
+      "file": "line-cat-sticker.json",
+      "source_path": "optional-assets/scrapbook/volume-01/vectors/line-cat-sticker.json",
+      "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+      "sha256": "bee74f5e0a6d3468c61d2b5abf31536c09a50b665c0049d15a40596d5edb9234",
+      "bytes": 3290,
+      "license": "MIT"
+    }
+  ]
+}

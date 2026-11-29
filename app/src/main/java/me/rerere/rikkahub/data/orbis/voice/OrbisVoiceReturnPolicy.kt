@@ -17,6 +17,8 @@ fun orbisVoiceReturnPhase(
     loadFailed: Boolean,
     summaryVisible: Boolean,
 ): OrbisVoiceReturnPhase = when {
+    !loadFailed && record?.archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED && summaryVisible ->
+        OrbisVoiceReturnPhase.COMPLETE
     loadFailed || record?.archiveStatus == OrbisVoiceArchiveStatus.FAILED -> OrbisVoiceReturnPhase.FAILED
     record?.archiveStatus == OrbisVoiceArchiveStatus.PENDING && record.archiveFailureCode == "archive_source_changed" ->
         OrbisVoiceReturnPhase.FAILED

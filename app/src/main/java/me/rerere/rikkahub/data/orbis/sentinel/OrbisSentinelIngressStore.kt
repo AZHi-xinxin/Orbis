@@ -15,6 +15,8 @@ data class SentinelIngressReceipt(
     /** A crash-left processing record is uncertain, not permission to dispatch again. */
     val status: String = "processing",
     val delivered: Int = 0,
+    /** Static first-attempt diagnosis, never inferred from today's rules for an old receipt. */
+    val reason: String? = null,
 )
 
 @Serializable
@@ -47,12 +49,19 @@ class OrbisSentinelIngressStore(private val read: () -> String?, private val wri
         return entry to false
     }
 
-    @Synchronized fun finish(source: String, id: String, status: String, delivered: Int = 0): SentinelIngressReceipt {
+    @Synchronized fun finish(source: String, id: String, status: String, delivered: Int = 0,
+        reason: String? = null): SentinelIngressReceipt {
         require(status in setOf("accepted", "suppressed", "no_rules", "unknown", "rejected") && delivered >= 0)
+        require(reason == null || (source == "touch" && when (reason) {
+            "event_clock_invalid" -> status == "rejected"
+            "human_master_paused", "event_before_human_resume" -> status == "suppressed"
+            "no_enabled_touch_rules", "event_before_rule_activation" -> status == "no_rules"
+            else -> false
+        })) { "invalid_touch_receipt_reason" }
         val before = load()
         val entry = checkNotNull(before.receipts.firstOrNull { it.source == source && it.eventId == id })
         if (entry.status != "processing") return entry
-        val result = entry.copy(status = status, delivered = delivered)
+        val result = entry.copy(status = status, delivered = delivered, reason = reason)
         save(before.copy(receipts = before.receipts.map { if (it.source == source && it.eventId == id) result else it }))
         return result
     }

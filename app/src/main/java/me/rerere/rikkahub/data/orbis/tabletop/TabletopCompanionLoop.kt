@@ -24,6 +24,8 @@ internal class TabletopCompanionLoop(
     private val restoreWake:(String)->String?={null},
     private val quoteReceipt:(Int)->OrbisInboxEvent?={null},
     private val closed:()->Unit=finished,
+    private val archiveFinished:suspend (String)->Boolean={true},
+    private val restoreEnding:(JsonObject)->Pair<String,Int>?={null},
 ) {
     suspend fun run() {
         var phase="";var cursor=0;var record:String?=null;var heartbeatAt=Long.MIN_VALUE
@@ -40,11 +42,12 @@ internal class TabletopCompanionLoop(
                 // A failed request is reconciled with its original id before any new write.
                 val current=ending ?: run {
                     api.reconcilePending()
-                    api.game("script_status",asAi=true).also { status ->
-                        if(api.gameKind in setOf("werewolf","drawguess","heartprison") && status.ms("stage")=="ended") {
-                            val snapshot=if(api.gameKind=="heartprison")heartPrisonEndingSnapshot(status) else if(api.gameKind=="drawguess")drawGuessEndingSnapshot(status) else werewolfEndingSnapshot(status)
+                    api.game("script_status",asAi=true).let { status ->
+                        if(status.ms("stage")=="ended") {
+                            val snapshot=if(api.gameKind in CARD_TABLE_GAMES)cardTableEndingWithRecap(api,status) else if(api.gameKind=="heartprison")heartPrisonEndingSnapshot(status) else if(api.gameKind=="drawguess")drawGuessEndingSnapshot(status) else if(api.gameKind=="undercover")undercoverEndingSnapshot(status) else if(api.gameKind=="werewolf")werewolfEndingSnapshot(status) else scriptEndingSnapshot(status)
                             saveEnding(snapshot);ending=snapshot
-                        }
+                            snapshot
+                        } else status
                     }
                 }
                 if(!enabled())break
@@ -52,6 +55,14 @@ internal class TabletopCompanionLoop(
                     try { api.acknowledgeEnding();endingAcknowledged=true }
                     catch(cancel:CancellationException){throw cancel}
                     catch(_:Exception){ /* A saved ending must still be delivered while offline. */ }
+                }
+                // A terminal result is an independent durable notification. An obsolete turn
+                // receipt must not prevent it from entering the normal, non-preempting inbox.
+                if(current.ms("stage")=="ended" && !recordIsEnding) {
+                    val saved=restoreEnding(current)
+                    record=saved?.first;endingAttempt=saved?.second ?: 0
+                    recordIsEnding=record!=null;recordIsQuote=false;pendingQuote=null
+                    retry=false;retryAt=0
                 }
                 if(current.ms("stage")!="ended" && (heartbeatAt==Long.MIN_VALUE || now()-heartbeatAt>=30000)) {
                     api.game("script_pass",buildJsonObject {
@@ -62,7 +73,7 @@ internal class TabletopCompanionLoop(
                 }
                 // Reuse the durable receipt, including receipts written by older app versions.
                 // A listener's random cycle is not a new game event after process recreation.
-                if(api.gameKind=="heartprison" && current.ms("stage")!="ended" &&
+                if((api.gameKind=="heartprison" || api.gameKind in CARD_TABLE_GAMES) && current.ms("stage")!="ended" &&
                     record==null && !retry && current.ms("wake_key")!=phase) {
                     restoreWake(current.ms("wake_key"))?.let {
                         phase=current.ms("wake_key");record=it;recordIsEnding=false
@@ -83,26 +94,33 @@ internal class TabletopCompanionLoop(
                         pendingQuote=null;recordIsQuote=false
                     }
                     if(recordIsEnding && prior=="replied") {
+                        val archived=try { archiveFinished(record) }
+                        catch(cancel:CancellationException){throw cancel}
+                        catch(_:Exception){false}
+                        if(!archived) {
+                            report("总结已完成，归档尚未确认；原文保留，稍后重试保存，不重复生成总结。")
+                            delay(retryMs);continue
+                        }
                         report("本局已结束，自动监听已收起。");finished();return
                     }
                     record=null;failures=0
                 }
-                if(busy()) { report("原聊天正在回复，圆桌提醒等待空闲。");delay(pollMs);continue }
+                if(busy() && current.ms("stage")!="ended") { report("原聊天正在回复，圆桌提醒等待空闲。");delay(pollMs);continue }
                 if(now()<retryAt) { delay(pollMs);continue }
-                if(current.ms("stage") !in setOf("playing","ended") && !(api.gameKind=="heartprison" && current.ms("stage")=="lobby")) {
+                if(current.ms("stage") !in setOf("playing","ended") && !((api.gameKind=="heartprison" || api.gameKind in CARD_TABLE_GAMES) && current.ms("stage")=="lobby")) {
                     report("等待开局，工具已接到原助手，不自动唤醒。");delay(pollMs);continue
                 }
                 if(current.ms("paused").let { it.isNotBlank() && it!="null" }) {
                     report("本局暂停中，连接保持在线。");delay(pollMs);continue
                 }
-                if(api.gameKind in setOf("werewolf","drawguess","heartprison")) {
-                    if(current.ms("stage")=="ended") {
+                if(current.ms("stage")=="ended") {
                         record=deliver("${api.room}:ended:${current.mi("phase_version")}:$endingAttempt",current,0)
                         recordIsEnding=true;retry=false
-                        report(if(api.gameKind=="drawguess")"本局结果已送到原聊天。" else "本局结局和全员身份已送到原聊天。")
+                        report("本局结果已送到原聊天。")
                         delay(pollMs);continue
-                    }
-                    val wake=when(api.gameKind) {"heartprison"->heartPrisonCanWake(current);"drawguess"->drawGuessCanWake(current);else->werewolfCanWake(current)}
+                }
+                if(api.gameKind in SCOPED_TABLE_GAMES) {
+                    val wake=when(api.gameKind) {in CARD_TABLE_GAMES->cardTableCanWake(current);"heartprison"->heartPrisonCanWake(current);"drawguess"->drawGuessCanWake(current);else->werewolfCanWake(current)}
                     val key=current.ms("wake_key")
                     if(wake && (key!=phase || retry)) {
                         if(!enabled())break
@@ -153,7 +171,8 @@ internal class TabletopCompanionLoop(
                 if(error is MarketProblem && error.status in setOf(404,410)) {
                     report("房间已关闭，本局自动监听已收起。");closed();return
                 }
-                report("圆桌连接中断，正在自动重联；本局 AI 保持开启。")
+                report(if(error is MarketProblem)"牌桌接口 HTTP ${error.status}；稍后自动核对原回执并重联，本局 AI 保持开启。"
+                    else "牌桌连接未完成，稍后自动核对原回执并重联；本局 AI 保持开启。")
                 if(error is MarketProblem && error.status in setOf(401,403)) {
                     try { api.restoreConnection() }
                     catch(cancel:CancellationException){throw cancel}

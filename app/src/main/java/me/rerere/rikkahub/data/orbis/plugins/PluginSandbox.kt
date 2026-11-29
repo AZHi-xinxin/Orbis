@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal object PluginSandbox {
     private val execution=Mutex()
-    suspend fun run(context: Context, code: String, arguments: JsonElement, host: (String)->String): JsonObject {
+    suspend fun run(context: Context, code: String, arguments: JsonElement, timeoutMs: Long = PLUGIN_TIMEOUT_MS, modules: Map<String,String> = emptyMap(), host: (String)->String): JsonObject {
         check(execution.tryLock()) { "plugin_busy" }
         val ready=CompletableDeferred<IBinder>()
         val result=CompletableDeferred<JsonObject>()
@@ -42,7 +42,7 @@ internal object PluginSandbox {
                     check(uid==workerUid) { "plugin_worker_identity" }
                 }
                 val payload=data.readString().orEmpty()
-                check(payload.toByteArray().size<=96*1024) { "plugin_request_size" }
+                check(payload.toByteArray().size<=PLUGIN_OUTPUT_BYTES+8192) { "plugin_request_size" }
                 val identity=clearCallingIdentity()
                 val answer=try {
                     when(op) {
@@ -60,15 +60,15 @@ internal object PluginSandbox {
         var bound=false
         try {
             val started=SystemClock.elapsedRealtime()
-            return withTimeout(8_000) {
+            return withTimeout(timeoutMs+3_000) {
                 bound=context.bindService(Intent(context,PluginSandboxService::class.java),connection,Context.BIND_AUTO_CREATE)
                 check(bound) { "plugin_worker_unavailable" }
                 val binder=ready.await()
                 withContext(Dispatchers.IO) { PluginWire.call(binder,PluginWire.RUN,buildJsonObject {
-                    put("code",code); put("arguments",arguments)
+                    put("code",code); put("arguments",arguments); put("timeout_ms",timeoutMs); put("modules",JsonObject(modules.mapValues { JsonPrimitive(it.value) }))
                 }.toString(),callback) }
                 try { result.await() } catch (e: IllegalStateException) {
-                    if(SystemClock.elapsedRealtime()-started>=PLUGIN_TIMEOUT_MS) error("plugin_timeout") else throw e
+                    if(SystemClock.elapsedRealtime()-started>=timeoutMs) error("plugin_timeout") else throw e
                 }
             }
         } catch (_: TimeoutCancellationException) { error("plugin_timeout") }

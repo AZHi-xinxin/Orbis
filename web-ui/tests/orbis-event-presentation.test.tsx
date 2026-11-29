@@ -125,3 +125,9 @@ test("expanded event preserves plain text, safe escaping and optional attachment
   assert.match(html, /<img/);
   assert.doesNotMatch(html, /<script|<a /);
 });
+
+
+test("configured external wake keeps the source label as text", () => {
+  assert.equal(orbisEventSourceLabel("display_rule:Leto"), "外部唤醒 · Leto");
+  assert.equal(orbisEventSourceLabel("display_rule:Garden", "en-US"), "External wake · Garden");
+});

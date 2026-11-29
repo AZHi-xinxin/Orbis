@@ -70,6 +70,7 @@ fun OrbisSettingsPage(
     var saving by remember { mutableStateOf(false) }
     var dmOpen by remember { mutableStateOf(false) }
     var updateOpen by remember { mutableStateOf(false) }
+    var translationOpen by remember { mutableStateOf(false) }
     var connectionExpanded by rememberSaveable { mutableStateOf(true) }
     var mcpExpanded by rememberSaveable { mutableStateOf(startAtMcp) }
     var displayExpanded by rememberSaveable { mutableStateOf(false) }
@@ -94,6 +95,7 @@ fun OrbisSettingsPage(
     val provider = model?.findProvider(settings.providers)
     val ttsProvider = if (settings.init) null else settings.ttsProviders.find { it.id == settings.selectedTTSProviderId }
     val canSave = !settings.init && !saving
+    var voiceWakeOpen by rememberSaveable { mutableStateOf(false) }
 
     // Read the latest store state when the user acts; do not overwrite it from a rendered snapshot.
     fun savePreference(transform: (Settings) -> Settings) {
@@ -240,11 +242,15 @@ fun OrbisSettingsPage(
                         displayExpanded, { displayExpanded = !displayExpanded }) {
                         OrbisSettingsLink("打开聊天偏好", "宫格管理发送、滚动、用量与阅读方式",
                             { navigator.navigate(Screen.SettingPreferencesGeneral) })
+                        OrbisSettingsLink("思考翻译", if (settings.displaySetting.reasoningTranslationEnabled)
+                            "小图标、目标语言与自动翻译" else "已关闭 · 图标和自动翻译均隐藏",
+                            { translationOpen = true })
                     }
                 }
                 item("speech") {
                     OrbisSettingsSection("语音与朗读", "声音与自动朗读规则", "◖",
                         speechExpanded, { speechExpanded = !speechExpanded }) {
+                        OrbisSettingsLink("语音唤醒", "最多三个唤醒词 · 可绑定同一窗口 · 支持后台与锁屏", { voiceWakeOpen = true })
                         OrbisSettingsNote("本 App 全局，影响所有会话")
                         OrbisSettingsFact("朗读服务", if (settings.init) "正在读取" else
                             ttsProvider?.let { orbisSettingsLabel(it.name, "已配置服务（名称已隐藏）") }
@@ -298,6 +304,18 @@ fun OrbisSettingsPage(
             }
         }
     }
+    if (voiceWakeOpen) VoiceWakeSettingsDialog(onDismiss = { voiceWakeOpen = false })
     if (dmOpen) OrbisSoupDmSettingsDialog(onDismiss = { dmOpen = false })
     if (updateOpen) OrbisUpdateDialog(onDismiss = { updateOpen = false })
+    if (translationOpen) me.rerere.rikkahub.ui.components.message.ReasoningTranslationSettingsDialog(
+        settings = settings,
+        onDismiss = { translationOpen = false },
+        onSave = { enabled, auto, tag ->
+            savePreference { current -> current.copy(displaySetting = current.displaySetting.copy(
+                reasoningTranslationEnabled = enabled, autoTranslateReasoning = auto,
+                reasoningTranslationLanguage = tag)) }
+            translationOpen = false
+        },
+        onModel = { id -> savePreference { it.copy(translateModeId = id) } },
+    )
 }

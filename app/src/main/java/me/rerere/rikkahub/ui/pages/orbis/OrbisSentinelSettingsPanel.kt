@@ -52,6 +52,8 @@ internal fun OrbisSentinelSettingsPanel() {
     var conversationNames by remember { mutableStateOf(emptyMap<String, String>()) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var addressSaving by remember { mutableStateOf(false) }
+    var addressNotice by remember { mutableStateOf<String?>(null) }
     var recoveryConversationIds by remember { mutableStateOf(emptySet<String>()) }
     var recoveryNotices by remember { mutableStateOf(emptyMap<String, String>()) }
     var recoveringConversationId by remember { mutableStateOf<String?>(null) }
@@ -75,8 +77,25 @@ internal fun OrbisSentinelSettingsPanel() {
             }.toMap()
         }
     }
+    ExternalWakeDisplayPanel()
     OrbisSentinelPanel(
         state = state,
+        addressSaving = addressSaving,
+        addressNotice = addressNotice,
+        onSaveAddress = { enabled, name ->
+            if (!addressSaving) {
+                addressSaving = true
+                addressNotice = null
+                scope.launch {
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) { sentinels.rules.setHumanAddress(enabled, name) }
+                        addressNotice = if (enabled) "已保存，后续通知使用新称呼。" else "已恢复默认；AI 的单条称呼设置仍保留。"
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { addressNotice = "保存未确认，请重新打开核对；未重置规则。" }
+                    finally { addressSaving = false }
+                }
+            }
+        },
         assistantNames = settings.assistants.associate { it.id.toString() to it.name.ifBlank { "未命名 AI" } },
         conversationNames = conversationNames,
         inbox = inbox,

@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisSentinelIngressStoreTest {
+    @Test fun diagnosisAndFirstTimestampSurviveRestartAndDuplicateWithoutRewrite() {
+        var disk: String? = null
+        val store = OrbisSentinelIngressStore({ disk }, { disk = it })
+        store.begin("touch", "event-1", "1000", 1000, 2000)
+        store.finish("touch", "event-1", "no_rules", reason = "event_before_rule_activation")
+        val restarted = OrbisSentinelIngressStore({ disk }, { disk = it })
+        val (receipt, duplicate) = restarted.begin("touch", "event-1", "1000", 1000, 5000)
+        assertTrue(duplicate)
+        assertEquals(2000L, receipt.receivedAtMs)
+        assertEquals("event_before_rule_activation", receipt.reason)
+        assertEquals(receipt, restarted.finish("touch", "event-1", "no_rules", reason = "no_enabled_touch_rules"))
+    }
+
+    @Test fun oldReceiptHasNoInventedDiagnosisAndUnknownReasonCannotBeWritten() {
+        var disk: String? = """{"version":1,"receipts":[{"source":"touch","eventId":"old","payloadHash":"hash","occurredAtMs":1000,"receivedAtMs":2000,"status":"no_rules","delivered":0}]}"""
+        val store = OrbisSentinelIngressStore({ disk }, { disk = it })
+        assertNull(store.receipt("touch", "old")!!.reason)
+        store.begin("touch", "new", "1000", 1000, 2000)
+        assertThrows(IllegalArgumentException::class.java) {
+            store.finish("touch", "new", "no_rules", reason = "arbitrary private text")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            store.finish("touch", "new", "accepted", reason = "event_before_rule_activation")
+        }
+        assertEquals("processing", store.receipt("touch", "new")!!.status)
+    }
+
     @Test fun duplicateIncludingCrashLeftProcessingNeverAuthorizesDispatch() {
         var disk: String? = null
         fun store() = OrbisSentinelIngressStore({ disk }, { disk = it })

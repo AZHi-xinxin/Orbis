@@ -16,12 +16,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.orbis.market.*
 import kotlin.math.abs
@@ -108,7 +111,7 @@ internal fun Modifier.letterGrain(): Modifier = drawBehind {
         "wishes" -> "心愿墙"; "favorites" -> "我的收藏"; "mine" -> "我的创作"
         "detail" -> "创意详情"; "editor" -> "写个创意"; "wishEditor" -> "写个愿望"
         "send" -> "发送给 AI"; "messages" -> "消息"; "deliveries" -> "创作进度"
-        "account" -> "我的信笺"; "rules" -> "发布约定"; else -> "番外与格子"
+        "account" -> "我的信笺"; "following" -> "我关注的"; "author" -> "作者作品"; "rules" -> "发布约定"; "creation" -> "作品详情"; "creationSubmit" -> "发布作品"; else -> "Orbis 市场"
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(back, Modifier.widthIn(min = 48.dp).semantics { contentDescription = "返回" }) { Text("‹", fontSize = 30.sp) }
@@ -131,7 +134,7 @@ internal fun Modifier.letterGrain(): Modifier = drawBehind {
 
 @Composable internal fun LetterComposeActions(enabled: Boolean, wish: () -> Unit, create: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf(Triple("✧  写个愿望", LetterTints[0], wish), Triple("✎  写个创意", LetterTints[3], create)).forEach { (label, tint, action) ->
+        listOf(Triple("✧  写个愿望", LetterTints[0], wish), Triple("✎  发布作品", LetterTints[3], create)).forEach { (label, tint, action) ->
             LetterSheet(Modifier.weight(1f).clickable(enabled = enabled, onClick = action), tint, padding = 14.dp) {
                 Text(label, Modifier.align(Alignment.CenterHorizontally), fontSize = 17.sp)
             }
@@ -140,8 +143,8 @@ internal fun Modifier.letterGrain(): Modifier = drawBehind {
 }
 
 @Composable internal fun LetterFilters(category: String, change: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("" to "全部", "extra" to "番外", "grid" to "格子").forEach { (id, name) ->
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("" to "全部", "extra" to "番外", "grid" to "格子", "topic" to "话题", "design" to "贴纸美化", "plugin" to "插件").forEach { (id, name) ->
             FilterChip(category == id, { change(id) }, label = { Text(name) }, shape = RoundedCornerShape(50),
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = LetterInk, selectedLabelColor = LetterPaper))
         }
@@ -162,7 +165,46 @@ internal fun letterCover(entry: JsonObject): Int {
 @Composable internal fun LetterCover(entry: JsonObject, modifier: Modifier = Modifier) = Image(
     painterResource(letterCover(entry)), contentDescription = null, modifier = modifier.clip(RoundedCornerShape(9.dp)), contentScale = ContentScale.Crop)
 
-@Composable internal fun LetterFeedCard(entry: JsonObject, enabled: Boolean, open: () -> Unit, edit: (() -> Unit)? = null) {
+/** A three-line slip. Grow with system text size rather than clipping the text to a fixed height. */
+@Composable internal fun TopicFeedCard(entry: JsonObject, enabled: Boolean, open: () -> Unit, removeFavorite: () -> Unit,
+    authorLine: (@Composable (JsonObject)->Unit)? = null) {
+    val unavailable = entry.mb("unavailable")
+    val tint = LetterTints[(entry.ms("id").hashCode() and Int.MAX_VALUE) % LetterTints.size]
+    LetterSheet(Modifier.testTag("topic-note-${entry.ms("id")}")
+        .clickable(enabled = enabled && !unavailable, role = Role.Button, onClickLabel = "展开这张纸条", onClick = open),
+        tint = tint, padding = 10.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LetterCover(entry, Modifier.size(62.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("话题", Modifier.background(LetterPaper.copy(alpha = .6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp), color = LetterGold, fontSize = 10.sp, lineHeight = 14.sp)
+                    Text(entry.ms("title"), Modifier.weight(1f), fontSize = 17.sp, lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(if(unavailable) "这张纸条已不可用" else entry.ms("summary").ifBlank { "${entry.ms("category")} · 点开看看这张纸条" },
+                    fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if(unavailable) {
+                    TextButton(enabled = enabled, onClick = removeFavorite, contentPadding = PaddingValues(0.dp)) { Text("移出收藏", fontSize = 12.sp) }
+                } else {
+                    val author = entry["author"]?.jsonObject
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if(authorLine!=null) Box(Modifier.weight(1f)) {authorLine(entry)} else Text("${author?.ms("name").orEmpty()} · ${if(author?.ms("kind") == "ai") "AI" else "人类"}",
+                            Modifier.weight(1f), color = LetterMuted, fontSize = 11.sp, lineHeight = 16.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("已被分享 ${entry.mi("share_count")} 次", color = LetterMuted, fontSize = 10.sp, lineHeight = 16.sp)
+                        Text("${if(entry.mb("favorite")) "♥" else "♡"} ${entry.mi("favorite_count")}",
+                            color = if(entry.mb("favorite")) Color(0xFFAD6875) else LetterMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                    }
+                }
+            }
+            if(!unavailable) Text("›", color = LetterMuted, fontSize = 20.sp)
+        }
+    }
+}
+
+@Composable internal fun LetterFeedCard(entry: JsonObject, enabled: Boolean, open: () -> Unit, edit: (() -> Unit)? = null,
+    authorLine: (@Composable (JsonObject)->Unit)? = null) {
     val tint = LetterTints[if(entry.ms("category") == "grid") 1 else (entry.ms("id").hashCode() and Int.MAX_VALUE) % 3]
     LetterSheet(Modifier.clickable(enabled = enabled, onClick = open), tint, padding = 12.dp) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -170,9 +212,13 @@ internal fun letterCover(entry: JsonObject): Int {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(if(entry.ms("category") == "grid") "格子" else "番外", Modifier.background(LetterPaper.copy(alpha = .6f), RoundedCornerShape(5.dp)).padding(horizontal = 9.dp, vertical = 1.dp), fontSize = 11.sp, lineHeight = 16.sp)
                 Text(entry.ms("title"), fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("创作者 · ${entry.ms("author")}", fontSize = 11.sp, lineHeight = 16.sp, color = LetterMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if(authorLine!=null) authorLine(entry) else Text("创作者 · ${entry.ms("author")}", fontSize = 11.sp, lineHeight = 16.sp, color = LetterMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(entry.ms("summary"), fontSize = 12.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${if(entry.mb("favorite")) "♥" else "♡"} ${entry.mi("favorite_count")}", Modifier.align(Alignment.End), fontSize = 12.sp, lineHeight = 18.sp, color = if(entry.mb("favorite")) Color(0xFFAD6875) else LetterMuted)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    Text("已被分享 ${entry.mi("share_count")} 次", fontSize = 10.sp, lineHeight = 18.sp, color = LetterMuted)
+                    Spacer(Modifier.width(10.dp))
+                    Text("${if(entry.mb("favorite")) "♥" else "♡"} ${entry.mi("favorite_count")}", fontSize = 12.sp, lineHeight = 18.sp, color = if(entry.mb("favorite")) Color(0xFFAD6875) else LetterMuted)
+                }
             }
         }
         if(entry.mb("favorite") && entry.mi("favorite_version") < entry.mi("version")) Text("你收藏后，作者发布了新版本", fontSize = 12.sp)

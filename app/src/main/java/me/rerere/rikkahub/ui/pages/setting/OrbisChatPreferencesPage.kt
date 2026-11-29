@@ -83,6 +83,8 @@ internal fun OrbisChatPreferencesPage(vm: SettingVM) {
             onSuggestionsChange = { checked -> updateSettings { it.copy(enableSuggestion = checked) } },
             observationEnabled = settings.aiGlobalObservation,
             onObservationChange = { checked -> updateSettings { it.copy(aiGlobalObservation = checked) } },
+            modelTimelineAwareness = settings.aiModelTimelineAwareness,
+            onModelTimelineAwarenessChange = { checked -> updateSettings { it.copy(aiModelTimelineAwareness = checked) } },
             modifier = Modifier.fillMaxSize().padding(padding),
         )
     }
@@ -103,6 +105,8 @@ internal fun OrbisChatPreferencesGrid(
     modifier: Modifier = Modifier,
     observationEnabled: Boolean = false,
     onObservationChange: (Boolean) -> Unit = {},
+    modelTimelineAwareness: Boolean = false,
+    onModelTimelineAwarenessChange: (Boolean) -> Unit = {},
 ) {
     val colors = OrbisTheme.colors
     BoxWithConstraints(modifier) {
@@ -129,9 +133,16 @@ internal fun OrbisChatPreferencesGrid(
                     suggestionsEnabled, enabled, onSuggestionsChange,
                     Modifier.testTag("chat-preference-suggestions"))
             }
-            item("ai-observation") {
-                OrbisPreferenceTile("开启 AI 全局观测", "每轮告知窗口、助手、模型与使用情况。开启期间记录重刷、删除数量和窗口使用时长。",
-                    observationEnabled, enabled, onObservationChange, Modifier.testTag("chat-preference-observation"))
+            item("ai-observation", span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OrbisPreferenceTile("开启 AI 全局观测", "每轮告知窗口、助手、模型与使用情况。开启期间记录重刷、删除数量和窗口使用时长。",
+                        observationEnabled, enabled, onObservationChange,
+                        Modifier.testTag("chat-preference-observation"), compact = true)
+                    OrbisPreferenceTile("AI知晓时间线",
+                        "每轮告知本窗口可见上下文的模型使用区间；不含压缩前历史。关闭后仍可在全局观测开启时按需查询。",
+                        modelTimelineAwareness, enabled && observationEnabled, onModelTimelineAwarenessChange,
+                        Modifier.testTag("chat-preference-model-timeline"), compact = true)
+                }
             }
             items(OrbisChatPreference.entries.filter {
                 it != OrbisChatPreference.JUMPER_LEFT || display.showMessageJumper
@@ -162,7 +173,7 @@ internal fun OrbisChatPreferencesGrid(
 @Composable
 private fun OrbisPreferenceTile(
     title: String, description: String, checked: Boolean, enabled: Boolean,
-    onChange: (Boolean) -> Unit, modifier: Modifier = Modifier,
+    onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false,
 ) {
     val colors = OrbisTheme.colors
     Surface(
@@ -171,7 +182,7 @@ private fun OrbisPreferenceTile(
         shape = RoundedCornerShape(22.dp), color = if (checked) colors.sand.copy(alpha = .32f) else colors.panel,
         border = BorderStroke(1.dp, if (checked) colors.onSand.copy(alpha = .4f) else colors.border),
     ) {
-        Column(Modifier.heightIn(min = 190.dp).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        Column(Modifier.heightIn(min = if (compact) 0.dp else 190.dp).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 21.sp, color = colors.ink)
             Text(description, fontSize = 12.sp, lineHeight = 18.sp, color = colors.mutedInk,

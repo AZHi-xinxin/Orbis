@@ -140,6 +140,13 @@ class OrbisCompanionSpacesStore internal constructor(
         commit(state.copy(stories = state.stories.filterNot { it.id == id }))
     }
 
+    /** Only the story body is eligible; the human premise is never searched or changed. */
+    fun patchStoryBody(id: String, expectedRevision: Int, oldText: String, newText: String): SpaceStory = synchronized(lock) {
+        val old = ownedStory(read(), id, expectedRevision)
+        val body = me.rerere.rikkahub.data.orbis.text.replaceUniqueText(old.body, oldText, newText)
+        writeStoryBody(id, body, expectedRevision)
+    }
+
     /** Human shelf preference; a concurrently open body editor keeps its content revision. */
     fun setStoryPinned(id: String, pinned: Boolean) = synchronized(lock) {
         val state = read()
@@ -362,7 +369,7 @@ fun validateCompanionSpaceBackup(root: File) {
     }
 }
 
-fun companionSpaceError(failure: Exception): String = when (failure.message) {
+fun companionSpaceError(failure: Exception): String = me.rerere.rikkahub.data.orbis.text.exactTextEditError(failure) ?: when (failure.message) {
     "space_chat_unavailable" -> "当前没有可用的聊天图片来源，请在所属助手的普通对话里使用。"
     "space_chat_image_unknown" -> "这不是当前对话可收藏的图片码，请用 chat_images 重新选图；视频帧仍请用视频保留工具。"
     "chat_image_scope_changed", "chat_image_source_changed", "chat_image_code_unknown" -> "对话分支或原图已变化，请在当前对话重新用 chat_images 选图。"

@@ -653,7 +653,9 @@ class ChatVM(
 
     fun saveConversationAsync() {
         viewModelScope.launch {
-            chatService.saveConversation(_conversationId, conversation.value)
+            try { chatService.saveConversation(_conversationId, conversation.value) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { chatService.addError(failure, _conversationId) }
         }
     }
 
@@ -694,18 +696,11 @@ class ChatVM(
 
     fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
         viewModelScope.launch {
-            val conversationFull = conversationRepo.getConversationById(conversation.id) ?: return@launch
-            // 文件夹是助手内分组，切换助手后原文件夹在新助手下不可见，需清空归属避免会话丢失
-            val updatedConversation = conversationFull.copy(
-                assistantId = targetAssistantId,
-                folderId = null,
-            )
-            if (conversation.id == _conversationId) {
-                chatService.saveConversation(_conversationId, updatedConversation)
-                settingsStore.updateAssistant(targetAssistantId)
-            } else {
-                conversationRepo.updateConversation(updatedConversation)
-            }
+            try {
+                chatService.moveConversationToAssistant(conversation.id, conversation.assistantId, targetAssistantId)
+                if (conversation.id == _conversationId) settingsStore.updateAssistant(targetAssistantId)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { chatService.addError(failure, _conversationId) }
         }
     }
 

@@ -21,6 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,6 +52,8 @@ import java.security.MessageDigest
 /** One playback at a time, no auto-play, and no remote URL fetching during rendering. */
 private object VoiceNotePlayback {
     val active = MutableStateFlow<String?>(null)
+    val level = mutableFloatStateOf(0f)
+    private var meterJob: kotlinx.coroutines.Job? = null
     private var player: AudioPlayer? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -63,6 +66,7 @@ private object VoiceNotePlayback {
         playbackJob = null
         player = null
         active.value = null
+        meterJob?.cancel(); meterJob = null; level.floatValue = 0f
         val manager = audioManager
         val focus = focusRequest
         audioManager = null
@@ -79,7 +83,7 @@ private object VoiceNotePlayback {
             val file = File(uri.path ?: "").canonicalFile
             val root = File(context.filesDir, "upload").canonicalFile
             if (!file.toPath().startsWith(root.toPath()) || !file.isFile) { failed(); return }
-            val next = AudioPlayer(context)
+            val next = AudioPlayer(context, observeAmplitude = true)
             player = next
             active.value = key
             val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -93,6 +97,7 @@ private object VoiceNotePlayback {
             focusRequest = focus
             check(manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             if (player !== next) return
+            meterJob = scope.launch { next.audioLevel.collect { if (player === next) level.floatValue = it } }
             val nextJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     next.playFile(file) { if (player === next) started() }
@@ -138,7 +143,7 @@ internal fun OrbisVoiceNoteRows(
                 is OrbisVoiceNoteDisplayItem.Voice -> key("voice-note", row.occurrenceKey) {
                     val voiceContent = @Composable {
                         OrbisVoiceNoteBubble(row.audio, message.id.toString(), row.occurrenceKey, row.details,
-                            onPlayed = onPlayed?.let { callback -> { callback(row) } })
+                            user = message.role == me.rerere.ai.core.MessageRole.USER, onPlayed = onPlayed?.let { callback -> { callback(row) } })
                     }
                     Column(Modifier.testTag("orbis-voice-independent-row")) {
                         if (BuildConfig.ORBIS_ENABLED) {
@@ -160,6 +165,7 @@ internal fun OrbisVoiceNoteBubble(
     occurrenceKey: String = "",
     details: List<UIMessagePart> = emptyList(),
     onPlayed: (() -> Unit)? = null,
+    user: Boolean = false,
 ) {
     val context = LocalContext.current.applicationContext
     val key = remember(audio.metadata, messageKey, occurrenceKey) { audio.voiceNotePlaybackKey(messageKey, occurrenceKey) }
@@ -197,6 +203,8 @@ internal fun OrbisVoiceNoteBubble(
         } else exporting = false
     }
     val active by VoiceNotePlayback.active.collectAsState()
+    val motionEnabled = LocalThemeMotionAllowed.current && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
+        android.animation.ValueAnimator.areAnimatorsEnabled()
     val duration = audio.voiceNoteDurationMs()
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(key) { onDispose { VoiceNotePlayback.stop(key) } }
@@ -209,8 +217,9 @@ internal fun OrbisVoiceNoteBubble(
     }
     Column(Modifier.testTag("orbis-voice-note"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box {
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                Row(Modifier.widthIn(min = 128.dp, max = 280.dp).combinedClickable(
+          CompositionLocalProvider(LocalThemeAudioLevel provides if(active == key && motionEnabled) VoiceNotePlayback.level else null) {
+            OrbisVoiceNoteSurface(user) {
+                OrbisVoiceNoteVisual(user, duration, active == key, heard, Modifier.combinedClickable(
                     onClick = {
                         if (active == key) VoiceNotePlayback.stop(key) else {
                             error = null
@@ -225,15 +234,9 @@ internal fun OrbisVoiceNoteBubble(
                     }, onLongClick = { menu = true },
                     onClickLabel = if (active == key) "停止语音条" else "播放语音条",
                     onLongClickLabel = "语音条菜单",
-                ).padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (active == key) "Ⅱ" else "▷", style = MaterialTheme.typography.titleLarge)
-                    Text(if (active == key) "播放中" else "▂ ▄ ▆ ▃ ▅", style = MaterialTheme.typography.bodyMedium)
-                    Text(if (duration > 0) "${(duration + 999) / 1000}″" else "语音")
-                    if (!heard) Text("●", Modifier.testTag("orbis-voice-note-unheard"),
-                        color = Color(0xffd84c55), style = MaterialTheme.typography.labelSmall)
-                }
+                ))
             }
+          }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(if (exporting) "正在准备 MP3…" else "保存为 MP3") }, enabled = !exporting,
                     onClick = {
@@ -258,8 +261,8 @@ internal fun OrbisVoiceNoteBubble(
         }
         if (exporting) Text("正在准备并保存原语音…", style = MaterialTheme.typography.bodySmall)
         if (saved) Text("MP3 已保存到你选择的位置", style = MaterialTheme.typography.bodySmall)
-        if (transcriptVisible) Text(audio.voiceNoteTranscript().ifBlank { "这条语音没有保存转写文字。" },
-            style = MaterialTheme.typography.bodyMedium)
+        if (transcriptVisible) OrbisVoiceNoteTranscript(
+            audio.voiceNoteTranscript().ifBlank { "这条语音没有保存转写文字。" }, user)
         error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
     if (detailsVisible) {
@@ -276,5 +279,49 @@ internal fun OrbisVoiceNoteBubble(
             },
             confirmButton = { TextButton(onClick = { detailsVisible = false }) { Text("关闭") } },
         )
+    }
+}
+
+/** Rendering only: playback, export and original metadata stay with the caller. */
+@Composable internal fun OrbisVoiceNoteTranscript(text: String, user: Boolean) {
+    val theme=me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
+    val bubbles=theme?.body?.bubbles
+    val voice=if(user) bubbles?.voiceUser else bubbles?.voiceAssistant
+    val prose=if(user) bubbles?.user else bubbles?.assistant
+    val type=voice?.typography ?: prose?.typography ?: theme?.body?.typography
+    val style=type?.let { me.rerere.rikkahub.ui.pages.orbis.themePreviewTextStyle(it).copy(
+        fontFamily=if(theme?.followHumanFont != false) me.rerere.rikkahub.ui.theme.LocalChatFontFamily.current
+            else me.rerere.rikkahub.ui.pages.orbis.themeFont(it.fontFamily)) } ?: MaterialTheme.typography.bodyMedium
+    val color=(voice?.text ?: prose?.text)?.let {Color(me.rerere.rikkahub.data.orbis.theme.themeArgb(it))}
+        ?: LocalOrbisChatTextColor.current ?: androidx.compose.material3.LocalContentColor.current
+    Text(text,modifier=Modifier.testTag("orbis-voice-note-transcript"),style=style,color=color)
+}
+
+@Composable internal fun OrbisVoiceNoteSurface(user: Boolean, content: @Composable () -> Unit) {
+    val bubbles = me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current?.body?.bubbles
+    val custom = if (user) bubbles?.voiceUser else bubbles?.voiceAssistant
+    if (custom == null) Surface(shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer, content = content)
+    else OrbisThemedBubble(user, custom, Modifier, contentPadding = 0) { content() }
+}
+
+
+/** Shared idle/playback layout, also used by artwork preview without creating a player or reading messages. */
+@Composable internal fun OrbisVoiceNoteVisual(user: Boolean, duration: Long, playing: Boolean, heard: Boolean,
+    modifier: Modifier = Modifier) {
+    val voiceTheme = me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
+    val voiceBubble = if (user) voiceTheme?.body?.bubbles?.voiceUser else voiceTheme?.body?.bubbles?.voiceAssistant
+    val voiceType = voiceBubble?.typography
+    val voiceStyle = voiceType?.let { me.rerere.rikkahub.ui.pages.orbis.themePreviewTextStyle(it).copy(
+        fontFamily = if (voiceTheme?.followHumanFont != false) me.rerere.rikkahub.ui.theme.LocalChatFontFamily.current
+            else me.rerere.rikkahub.ui.pages.orbis.themeFont(it.fontFamily)) } ?: MaterialTheme.typography.bodyMedium
+    Row(Modifier.widthIn(min = 128.dp, max = 280.dp).then(modifier)
+        .padding(horizontal = ((voiceBubble?.padding ?: 12) + 6).dp, vertical = ((voiceBubble?.padding ?: 12) + 2).dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if (playing) "Ⅱ" else "▷", style = voiceStyle.copy(fontSize = voiceStyle.fontSize * 1.3f))
+        Text(if (playing) "播放中" else "▂ ▄ ▆ ▃ ▅", style = voiceStyle)
+        Text(if (duration > 0) "${(duration + 999) / 1000}″" else "语音", style = voiceStyle)
+        if (!heard) Text("●", Modifier.testTag("orbis-voice-note-unheard"),
+            color = Color(0xffd84c55), style = MaterialTheme.typography.labelSmall)
     }
 }

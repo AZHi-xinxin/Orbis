@@ -480,6 +480,16 @@ fun OrbisChatBackdrop(
     onImageSettled: (() -> Unit)? = null,
 ) {
     if (!BuildConfig.ORBIS_ENABLED) return
+    Box(modifier.then(me.rerere.rikkahub.ui.components.message.themeVisualTransitionModifier())) {
+        OrbisChatBackdropContents(appearance, Modifier.matchParentSize(), isVisible, drawBackground, onImageSettled)
+        ThemeEmotionScene("viewport", "back", Modifier.matchParentSize())
+    }
+}
+
+@Composable private fun OrbisChatBackdropContents(
+    appearance: OrbisAppearance, modifier: Modifier, isVisible: Boolean, drawBackground: Boolean,
+    onImageSettled: (() -> Unit)?,
+) {
     val customTheme = LocalChatTheme.current
     if (customTheme != null) {
         val body = customTheme.body
@@ -487,10 +497,12 @@ fun OrbisChatBackdrop(
             if (customTheme.image != null) {
                 val context = LocalContext.current
                 val request = remember(context, customTheme.image) { ImageRequest.Builder(context).data(customTheme.image).size(1440, 2560).build() }
+                val ready = me.rerere.rikkahub.ui.components.message.rememberThemeImageReady(request)
                 AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
-                    onSuccess = { onImageSettled?.invoke() }, onError = { customTheme.onImageError?.invoke(); onImageSettled?.invoke() })
+                    onSuccess = { ready(); onImageSettled?.invoke() }, onError = { customTheme.onImageError?.invoke(); onImageSettled?.invoke() })
                 Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = body.background.dim)))
             }
+            ThemeMoodBackdrop(Modifier.matchParentSize())
         }
         return
     }

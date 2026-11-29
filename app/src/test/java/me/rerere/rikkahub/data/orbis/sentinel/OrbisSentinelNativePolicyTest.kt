@@ -266,7 +266,8 @@ class OrbisSentinelNativePolicyTest {
             if (type in SENTINEL_SYSTEM_TYPES) assertTrue(runCatching { sentinelWakeText(r, emittedAtMs = origin) }.isFailure)
             val text = sentinelWakeText(r, "宿主观测原文", origin, ZoneId.of("UTC"))
             assertTrue(text.startsWith("【"))
-            assertTrue(text.contains("[系统时间：2026-09-24 00:00:00 Z [UTC]]"))
+            assertTrue(text.contains("[事件准备时间：2026-09-24 00:00:00 Z [UTC]；这是历史时刻"))
+            assertFalse(text.contains("[系统时间："))
             assertTrue(text.contains(if (type in SENTINEL_SYSTEM_TYPES) "宿主观测原文" else r.prompt))
         }
     }

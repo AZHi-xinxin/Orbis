@@ -54,14 +54,15 @@ internal class MilkyWayFrameCache(private val layout: MilkyWay.Layout) {
 
 /** No per-frame particle projection/sort/path or bitmap allocation. No independent frame clock. */
 internal fun DrawScope.drawMilkyWay(frame: MilkyWayFrame, density: Float, width: Double, height: Double,
-    selected: Int?, colors: List<Color>, edges: List<Atlas.Edge>) {
+    selected: Int?, colors: List<Color>, edges: List<Atlas.Edge>,
+    background: Color = Color(0xFF070A13), ink: Color? = null) {
     scale(density, density, pivot = Offset.Zero) {
-        drawRect(Color(0xFF070A13), size = Size(width.toFloat(), height.toFloat()))
-        drawPoints(frame.sky, PointMode.Points, Color(0x55818BAA), strokeWidth = .7f, cap = StrokeCap.Round)
+        drawRect(background, size = Size(width.toFloat(), height.toFloat()))
+        drawPoints(frame.sky, PointMode.Points, ink?.copy(alpha = .25f) ?: Color(0x55818BAA), strokeWidth = .7f, cap = StrokeCap.Round)
         frame.haze.forEach { drawCircle(it.brush, it.radius, it.centre) }
         frame.core?.let { drawCircle(it.brush, it.radius, it.centre) }
         frame.groups.forEachIndexed { index, points ->
-            drawPoints(points, PointMode.Points, DustColors[index], strokeWidth = if (index == 7) .85f else .5f, cap = StrokeCap.Round)
+            drawPoints(points, PointMode.Points, ink?.copy(alpha = .25f) ?: DustColors[index], strokeWidth = if (index == 7) .85f else .5f, cap = StrokeCap.Round)
         }
         if (selected != null) edges.forEach { edge ->
             if (edge.a == selected || edge.b == selected) {
@@ -76,7 +77,7 @@ internal fun DrawScope.drawMilkyWay(frame: MilkyWayFrame, density: Float, width:
             val radius = if (p.index == selected) 3.2f else 1.25f
             drawCircle(color.copy(alpha = .13f), radius * 3.5f, centre)
             drawCircle(color.copy(alpha = .30f), radius * 1.9f, centre)
-            drawCircle(Color(0xFFF1EDF6), radius, centre)
+            drawCircle(if (ink != null) color else Color(0xFFF1EDF6), radius, centre)
             if (p.index % 5 == 0 || p.index == selected) {
                 drawLine(color.copy(alpha = .55f), centre - Offset(3.4f, 0f), centre + Offset(3.4f, 0f), .45f)
                 drawLine(color.copy(alpha = .55f), centre - Offset(0f, 3.4f), centre + Offset(0f, 3.4f), .45f)

@@ -100,7 +100,7 @@ private data class HealthEditing(val day:HealthDay,val proposal:HealthProposal?=
 
 private val periodLabels=linkedMapOf("" to "未记录","none" to "非经期","active" to "经期中","pre" to "经前","post" to "经后")
 internal fun healthDisplay(key:String,value:JsonPrimitive)=if(key=="periodStatus") periodLabels[value.content]?:value.content else value.content
-internal fun healthSource(source:String)=when(source){"manual"->"手动";"screenshot"->"截图校对";"mcp"->"设备或服务";else->"对话事实"}
+internal fun healthSource(source:String)=when(source){"manual"->"手动";"screenshot"->"截图校对";"mcp"->"设备或服务";"device"->"小米本机";else->"对话事实"}
 @Composable private fun HealthEditor(edit:HealthEditing,saving:Boolean,saveError:String?,onDismiss:()->Unit,onSave:(Map<String,JsonPrimitive>)->Unit){
     val base=edit.day.fields.mapValues{it.value.value}
     val seed=base+edit.proposal?.fields.orEmpty()+edit.imported.orEmpty()

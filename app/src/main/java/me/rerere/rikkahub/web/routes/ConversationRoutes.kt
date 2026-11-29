@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.web.routes
 
+import kotlinx.serialization.json.*
+import me.rerere.rikkahub.data.orbis.voice.*
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.request.receive
 import io.ktor.server.application.createRouteScopedPlugin
@@ -155,6 +157,27 @@ fun Route.conversationRoutes(
         }
 
         // GET /api/conversations/{id} - Get single conversation
+        get("/{id}/voice-wakes/{callId}") {
+            val id = Uuid.parse(call.parameters["id"] ?: throw BadRequestException("Missing id"))
+            val conversation = conversationRepo.getConversationById(id) ?: throw NotFoundException("Conversation not found")
+            val record = chatService.voiceCalls.get(call.parameters["callId"] ?: throw BadRequestException("Missing record"))
+                ?.takeIf { it.isVoiceWake && it.conversationId == id.toString() && it.assistantId == conversation.assistantId.toString() }
+                ?: throw NotFoundException("Wake record not found")
+            val view = voiceCallTranscriptView(record)
+            call.respond(buildJsonObject {
+                put("id", record.id); put("startedAtMs", record.startedAtMs)
+                put("phrase", record.wakePhrase)
+                put("awaitingManual", record.awaitingManualWakeMessage)
+                put("autoSummarize", record.wakeAutoSummarize)
+                put("archiveStatus", record.archiveStatus.name)
+                val validSummary = record.archiveStatus == OrbisVoiceArchiveStatus.READY &&
+                    voiceArchiveMatchesMessages(record, conversation.currentMessages)
+                put("summary", record.summary?.takeIf { validSummary })
+                put("sourceUnavailable", view.sourceUnavailable)
+                put("entries", JsonInstant.encodeToJsonElement(view.entries))
+            })
+        }
+
         get("/{id}") {
             val uuid = call.parameters["id"].toUuid("conversation id")
             if (!conversationRepo.existsConversationById(uuid)) throw NotFoundException("Conversation not found")
@@ -162,7 +185,7 @@ fun Route.conversationRoutes(
             val conversation = chatService.getDisplayedConversationSnapshot(uuid)
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(conversation.toDto(isGenerating, chatService.boundaryHost.pause(conversation.assistantId.toString(), conversation.id.toString()), chatService.boundaryHost.state(conversation.assistantId.toString()).revision))
+            call.respond(conversation.toDto(isGenerating, chatService.boundaryHost.pause(conversation.assistantId.toString(), conversation.id.toString()), chatService.boundaryHost.state(conversation.assistantId.toString()).revision, displayRules = settingsStore.settingsFlow.value.assistants.firstOrNull { it.id == conversation.assistantId }?.externalWakeDisplayRules.orEmpty()))
         }
 
         // DELETE /api/conversations/{id} - Delete conversation
@@ -238,7 +261,7 @@ fun Route.conversationRoutes(
             chatService.saveConversation(uuid, updatedConversation)
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(HttpStatusCode.OK, updatedConversation.toDto(isGenerating, chatService.boundaryHost.pause(updatedConversation.assistantId.toString(), updatedConversation.id.toString()), chatService.boundaryHost.state(updatedConversation.assistantId.toString()).revision))
+            call.respond(HttpStatusCode.OK, updatedConversation.toDto(isGenerating, chatService.boundaryHost.pause(updatedConversation.assistantId.toString(), updatedConversation.id.toString()), chatService.boundaryHost.state(updatedConversation.assistantId.toString()).revision, displayRules = settingsStore.settingsFlow.value.assistants.firstOrNull { it.id == updatedConversation.assistantId }?.externalWakeDisplayRules.orEmpty()))
         }
 
         // POST /api/conversations/{id}/move - Move conversation to another assistant
@@ -421,8 +444,9 @@ fun Route.conversationRoutes(
                         .map { it != null }
                         .distinctUntilChanged(),
                     chatService.boundaryHost.states,
-                ) { conversation, isGenerating, _ ->
-                    ConversationStreamPayload.Conversation(conversation.toDto(isGenerating, chatService.boundaryHost.pause(conversation.assistantId.toString(), conversation.id.toString()), chatService.boundaryHost.state(conversation.assistantId.toString()).revision))
+                    settingsStore.settingsFlow.map { it.assistants.map { ai -> ai.id to ai.externalWakeDisplayRules } }.distinctUntilChanged(),
+                ) { conversation, isGenerating, _, _ ->
+                    ConversationStreamPayload.Conversation(conversation.toDto(isGenerating, chatService.boundaryHost.pause(conversation.assistantId.toString(), conversation.id.toString()), chatService.boundaryHost.state(conversation.assistantId.toString()).revision, displayRules = settingsStore.settingsFlow.value.assistants.firstOrNull { it.id == conversation.assistantId }?.externalWakeDisplayRules.orEmpty()))
                 }
 
                 val errorEvents = chatService.errors.map { errors ->

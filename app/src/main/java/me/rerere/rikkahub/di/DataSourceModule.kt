@@ -154,6 +154,16 @@ val dataSourceModule = module {
     single {
         TranslationHandler(providerManager = get())
     }
+    single {
+        val handler: TranslationHandler = get()
+        me.rerere.rikkahub.data.ai.ReasoningTranslationStore(
+            java.io.File(get<Context>().cacheDir, "reasoning-translations"),
+        ) { settings, source, language ->
+            var result = ""
+            handler.translateText(settings, source, language, isolated = true).collect { result = it }
+            result
+        }
+    }
 
     single<OkHttpClient> {
         val settingsStore: SettingsStore = get()

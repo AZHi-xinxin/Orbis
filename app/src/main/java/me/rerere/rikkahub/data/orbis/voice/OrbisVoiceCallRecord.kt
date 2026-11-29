@@ -9,7 +9,7 @@ enum class OrbisVoiceCallStatus { CONNECTING, ACTIVE, ENDED, INTERRUPTED }
 
 /** Saving raw source and completing the assistant-first summary are independent. */
 @Serializable
-enum class OrbisVoiceArchiveStatus { PENDING, GENERATING, READY, FAILED }
+enum class OrbisVoiceArchiveStatus { PENDING, GENERATING, READY, FAILED, NOT_NEEDED }
 
 /** Host-written provenance, never taken from a model's response or historical text. */
 @Serializable
@@ -33,6 +33,9 @@ data class OrbisVoiceTranscriptEntry(
 )
 
 @Serializable
+data class OrbisWakeTurn(val eventId: String, val phrase: String, val locked: Boolean, val transcriptId: String)
+
+@Serializable
 data class OrbisVoiceCallRecord(
     val id: String,
     val conversationId: String,
@@ -40,6 +43,17 @@ data class OrbisVoiceCallRecord(
     val startedAtMs: Long,
     val modelId: String? = null,
     val video: Boolean = false,
+    /** Non-null identifies a microphone wake interaction, not a telephone call. Legacy calls remain null. */
+    val wakePhrase: String? = null,
+    val wakeLocked: Boolean = false,
+    val wakeEventId: String? = null,
+    /** One continuous wake exchange ends only when a genuine manual message is saved. */
+    val wakeUntilManualMessage: Boolean = false,
+    /** Human choice for this exchange; raw-retained sessions are never retroactively summarized. */
+    val wakeAutoSummarize: Boolean = true,
+    val wakeTurns: List<OrbisWakeTurn> = emptyList(),
+    val wakeBoundaryMessageId: String? = null,
+    val wakeLastFinishedAtMs: Long? = null,
     val connectedAtMs: Long? = null,
     val endedAtMs: Long? = null,
     val durationMs: Long? = null,
@@ -72,6 +86,8 @@ data class OrbisVoiceCallRecord(
     val archiveAuthor: OrbisVoiceArchiveAuthor? = null,
     /** Caller idempotency key for a local assistant submit, not a claimed provider tool_call_id. */
     val archiveReceiptId: String? = null,
+    /** Stable host wake identity; the normal conversation owns summary generation. */
+    val summaryWakeId: String? = null,
     /** Closed host code; provider response bodies and private error details do not belong here. */
     val archiveFailureCode: String? = null,
     val aiEndRequestedAtMs: Long? = null,
@@ -83,6 +99,11 @@ data class OrbisVoiceCallRecord(
     val version: Int = 1,
 )
 
+val OrbisVoiceCallRecord.isVoiceWake: Boolean get() = wakePhrase != null
+val OrbisVoiceCallRecord.awaitingManualWakeMessage: Boolean get() =
+    wakeUntilManualMessage && wakeBoundaryMessageId == null && endedAtMs == null
+val OrbisVoiceCallRecord.interactionLabel: String get() = if (isVoiceWake) "语音唤醒" else "通话"
+
 /** Old records have no typed error; do not retrospectively claim a known end cause. */
 fun OrbisVoiceCallRecord.archiveErrorForDisplay(): String? = archiveError ?: error?.takeIf {
     archiveStatus == OrbisVoiceArchiveStatus.FAILED
@@ -91,9 +112,9 @@ fun OrbisVoiceCallRecord.archiveErrorForDisplay(): String? = archiveError ?: err
 @Serializable
 data class OrbisVoiceModelArchive(val summary: String, val transcript: String)
 
-fun OrbisVoiceCallRecord.archiveAuthorLabel(): String = when (archiveAuthor) {
+fun OrbisVoiceCallRecord.archiveAuthorLabel(): String = if (archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED) "无需总结" else when (archiveAuthor) {
     OrbisVoiceArchiveAuthor.ASSISTANT -> "本助手整理"
-    OrbisVoiceArchiveAuthor.FALLBACK -> "外部模型兜底整理"
+    OrbisVoiceArchiveAuthor.FALLBACK -> if (isVoiceWake) "外部模型整理" else "外部模型兜底整理"
     OrbisVoiceArchiveAuthor.ASSISTANT_TOOL -> "本助手补写"
     null -> "旧记录未标注整理来源"
 }

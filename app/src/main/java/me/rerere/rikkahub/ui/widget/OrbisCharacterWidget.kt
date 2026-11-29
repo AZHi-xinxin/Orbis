@@ -149,46 +149,8 @@ class OrbisCharacterWidget : AppWidgetProvider() {
                     runCatching {
                         val store = openCharacterStore(context, owner)
                         val p = ensureBuiltinCharacter(context, store)
-                        views.setTextViewText(R.id.character_widget_hint, p.presentation.greeting.ifBlank { "点卡片，进入聊天" })
-                        val options = BitmapFactory.Options().apply { inSampleSize = 4 }
-                        // The full-screen portrait is deliberately not a fallback widget sprite.
-                        val layers = p.presentation.widgetLayers(System.currentTimeMillis())
-                        val asset = layers.pose
-                        if (asset != null) {
-                            val bytes = store.assetBytes(asset)
-                            thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                            layers.expression?.let { expression ->
-                                val faceBytes = store.assetBytes(expression)
-                                val face = BitmapFactory.decodeByteArray(faceBytes, 0, faceBytes.size, options)
-                                if (face != null) try {
-                                    thumb?.let { original ->
-                                        thumb = characterFaceComposite(original, face, requireNotNull(asset.faceAnchor), requireNotNull(expression.faceAnchor))
-                                        original.recycle()
-                                    }
-                                } finally { face.recycle() }
-                            }
-                            thumb?.let { original ->
-                                val colored = characterColoredSprite(original, asset, p.presentation.colors, layers.expression?.emotion ?: asset.emotion)
-                                thumb = colored
-                                if (colored !== original) original.recycle()
-                            }
-                            thumb?.let { decoded ->
-                                val framed = characterWidgetSprite(decoded, stageHeightDp, asset.trimBodyAtCardEdge)
-                                thumb = framed
-                                if (framed !== decoded) decoded.recycle()
-                            }
-                        }
-                        thumb?.let { views.setImageViewBitmap(R.id.character_widget_image, it) }
-                        p.presentation.assets.firstOrNull { it.kind == CharacterAssetKind.CARD && it.tag == p.presentation.card }?.let {
-                            val bytes = store.assetBytes(it)
-                            card = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                            views.setImageViewBitmap(R.id.character_widget_card, card)
-                        }
-                        if (card == null) {
-                            val cardName = p.presentation.card.takeIf { it in characterCardNames } ?: "cloud-blue"
-                            card = context.assets.open("orbis-character/cards/$cardName.png").use { BitmapFactory.decodeStream(it, null, options) }
-                            views.setImageViewBitmap(R.id.character_widget_card, card)
-                        }
+                        val artwork = populateCharacterWidgetArtwork(context, store, p, views, stageHeightDp)
+                        thumb = artwork.sprite; card = artwork.card
                         listOf(R.id.character_widget_head to ACTION_EXPRESSION, R.id.character_widget_hand to ACTION_POSE).forEach { (view, action) ->
                             val click = Intent(context, OrbisCharacterWidget::class.java).setAction(action)
                                 .setData(Uri.parse("orbis-internal://widget-action/$id/$action"))
@@ -205,4 +167,59 @@ class OrbisCharacterWidget : AppWidgetProvider() {
             } finally { thumb?.recycle(); card?.recycle() }
         }
     }
+}
+
+internal data class CharacterWidgetArtwork(val sprite: Bitmap?, val card: Bitmap?) {
+    fun recycle() { sprite?.recycle(); card?.recycle() }
+}
+internal fun populateCharacterWidgetArtwork(context: Context,
+    store: me.rerere.rikkahub.data.orbis.character.CharacterStore,
+    p: me.rerere.rikkahub.data.orbis.character.CharacterProfile,
+    views: RemoteViews, stageHeightDp: Int = 180): CharacterWidgetArtwork {
+    var thumb: Bitmap? = null
+    var card: Bitmap? = null
+    try {
+    views.setTextViewText(R.id.character_widget_hint, p.presentation.greeting.ifBlank { "点卡片，进入聊天" })
+    val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+    // The full-screen portrait is deliberately not a fallback widget sprite.
+    val layers = p.presentation.widgetLayers(System.currentTimeMillis())
+    val asset = layers.pose
+    if (asset != null) {
+        val bytes = store.assetBytes(asset)
+        thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        layers.expression?.let { expression ->
+            val faceBytes = store.assetBytes(expression)
+            val face = BitmapFactory.decodeByteArray(faceBytes, 0, faceBytes.size, options)
+            if (face != null) try {
+                thumb?.let { original ->
+                    thumb = characterFaceComposite(original, face, requireNotNull(asset.faceAnchor), requireNotNull(expression.faceAnchor))
+                    original.recycle()
+                }
+            } finally { face.recycle() }
+        }
+        thumb?.let { original ->
+            val colored = characterColoredSprite(original, asset, p.presentation.colors, layers.expression?.emotion ?: asset.emotion)
+            thumb = colored
+            if (colored !== original) original.recycle()
+        }
+        thumb?.let { decoded ->
+            val framed = characterWidgetSprite(decoded, stageHeightDp, asset.trimBodyAtCardEdge)
+            thumb = framed
+            if (framed !== decoded) decoded.recycle()
+        }
+    }
+    thumb?.let { views.setImageViewBitmap(R.id.character_widget_image, it) }
+    p.presentation.assets.firstOrNull { it.kind == CharacterAssetKind.CARD && it.tag == p.presentation.card }?.let {
+        val bytes = store.assetBytes(it)
+        card = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        views.setImageViewBitmap(R.id.character_widget_card, card)
+    }
+    if (card == null) {
+        val cardName = p.presentation.card.takeIf { it in characterCardNames } ?: "cloud-blue"
+        card = context.assets.open("orbis-character/cards/$cardName.png").use { BitmapFactory.decodeStream(it, null, options) }
+        views.setImageViewBitmap(R.id.character_widget_card, card)
+    }
+
+        return CharacterWidgetArtwork(thumb, card)
+    } catch (error: Exception) { thumb?.recycle(); card?.recycle(); throw error }
 }

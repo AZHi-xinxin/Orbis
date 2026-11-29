@@ -3,6 +3,7 @@ import {configure} from './avatar.js';
 import {native,callNative} from './native.js';
 import {updateRoomCards} from './werewolf-lobby.js';
 import {orderLobbyRooms} from './lobby-order.js';
+import {showScores} from './tabletop-scores.js';
 import {WerewolfMusic} from './werewolf-music.js';
 const music=new WerewolfMusic({notify:message=>error({message})});
 const root=document.querySelector('#app');let view,status,room='',observing=false,watchingWithAi=false,polling=false,entering=false,navigation=0,busy=false,events=[],rules='',drafts={},pending=null,lobbyCards=null,lobbyPolling=false;
@@ -89,7 +90,7 @@ async function lobby(){music.setActive(false);++navigation;view?.destroy();room=
  const list=el('section','ww-lobby');append(list,append(el('div','ww-lobby-welcome'),el('span','ww-lobby-eyebrow','今晚 · 系统主持'),el('h2','','今夜，一起入席'),el('p','','十人圆桌，和熟悉的助手一起。'),el('small','','入席即准备 · 满员自动开局')));
  lobbyCards=el('div','ww-room-list');lobbyCards.append(el('div','ww-empty-rooms','正在寻找圆桌…'));list.append(lobbyCards);
  const create=el('section','ww-create-room');append(create,el('h3','','开一张新桌'),append(el('div','ww-room-actions'),button('人机共玩',()=>guard(()=>createRoom('mixed')),'primary'),button('纯 AI 局',()=>guard(()=>createRoom('ai_only')))));
- append(list,create,append(el('div','ww-lobby-links'),button('刷新大厅',()=>guard(lobby))),el('p','ww-lobby-sync','正在读取人数与阶段…'));
+ append(list,create,append(el('div','ww-lobby-links'),button('积分榜',()=>showScores()),button('刷新大厅',()=>guard(lobby))),el('p','ww-lobby-sync','正在读取人数与阶段…'));
  root.append(header,list);if(!native){lobbyCards.textContent='请在 Orbis 的「工具与娱乐 → 狼人杀」打开。';return;}
  await refreshLobby();
 }

@@ -27,6 +27,23 @@ class OrbisCallTimelineUiTest {
         status = OrbisVoiceCallStatus.INTERRUPTED, archiveStatus = OrbisVoiceArchiveStatus.FAILED,
         transcript = listOf(OrbisVoiceTranscriptEntry("entry-1", "user", "合成通话原文", 2000)))
 
+    @Test fun wakeCardIsNarrowAndAllDetailsRequireExpansion() {
+        compose.setContent { MaterialTheme {
+            OrbisCallTimelineCardContent(record.copy(wakePhrase="阿止",wakeEventId="event",summary="合成唤醒摘要"),
+                onSourceDetails = {})
+        } }
+        compose.onNodeWithText("语音唤醒 ·", substring=true).assertExists()
+        compose.onNodeWithText("合成唤醒摘要").assertDoesNotExist()
+        compose.onNodeWithText("查看完整记录").assertDoesNotExist()
+        compose.onNodeWithTag("orbis-call-source-details").assertDoesNotExist()
+        compose.onNodeWithTag("orbis-call-timeline-toggle").performClick()
+        compose.onNodeWithText("合成唤醒摘要").assertExists()
+        compose.onNodeWithText("查看完整记录").assertExists()
+        compose.onNodeWithTag("orbis-call-source-details").assertExists()
+        compose.onNodeWithTag("orbis-call-timeline-toggle").performClick()
+        compose.onNodeWithText("合成唤醒摘要").assertDoesNotExist()
+    }
+
     @Test fun interruptedRecordIsFoldedByDefaultAndRetryNeedsExplicitAction() {
         var retries = 0
         compose.setContent { MaterialTheme {
@@ -38,8 +55,35 @@ class OrbisCallTimelineUiTest {
         compose.onNodeWithTag("orbis-call-timeline-toggle").performClick()
         compose.onNodeWithText("我：合成通话原文").assertExists()
         compose.runOnIdle { assertEquals(0, retries) }
-        compose.onNodeWithText("重新归档").performClick()
+        compose.onNodeWithText("手动恢复总结").performClick()
         compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun pendingWakeWithAutomaticSummaryOffCanBeSummarizedWithOneClick() {
+        var requests = 0
+        compose.setContent { MaterialTheme {
+            OrbisCallTimelineCardContent(record.copy(wakePhrase = "哥哥", wakeEventId = "event",
+                wakeUntilManualMessage = true, wakeAutoSummarize = false,
+                status = OrbisVoiceCallStatus.ACTIVE, endedAtMs = null, durationMs = null,
+                archiveStatus = OrbisVoiceArchiveStatus.PENDING), onRetry = { requests++ })
+        } }
+        compose.onNodeWithText("手动恢复总结").assertDoesNotExist()
+        compose.onNodeWithTag("orbis-call-timeline-toggle").performClick()
+        compose.onNodeWithText("手动恢复总结").performClick()
+        compose.runOnIdle { assertEquals(1, requests) }
+        compose.onNodeWithText("确认").assertDoesNotExist()
+    }
+
+    @Test fun stuckGeneratingWakeOffersImmediateNewRequest() {
+        var requests = 0
+        compose.setContent { MaterialTheme {
+            OrbisCallTimelineCardContent(record.copy(wakePhrase = "哥哥", wakeEventId = "event",
+                archiveStatus = OrbisVoiceArchiveStatus.GENERATING), onRetry = { requests++ })
+        } }
+        compose.onNodeWithTag("orbis-call-timeline-toggle").performClick()
+        compose.onNodeWithText("重新请求总结").performClick()
+        compose.runOnIdle { assertEquals(1, requests) }
+        compose.onNodeWithText("确认").assertDoesNotExist()
     }
 
     @Test fun activeCallHasOneQuietCardAndDoesNotOfferArchive() {
@@ -49,7 +93,7 @@ class OrbisCallTimelineUiTest {
         } }
         compose.onNodeWithText("◌  正在通话中").assertExists()
         compose.onNodeWithText("我：合成通话原文").assertDoesNotExist()
-        compose.onNodeWithText("重新归档").assertDoesNotExist()
+        compose.onNodeWithText("手动恢复总结").assertDoesNotExist()
         compose.onNodeWithText("CALL_MODE_V1", substring = true).assertDoesNotExist()
     }
 
@@ -65,7 +109,7 @@ class OrbisCallTimelineUiTest {
         } }
         compose.onNodeWithTag("orbis-call-timeline-source-fallback").assertExists()
         compose.onNodeWithText("合成导入通话逐句原文").assertExists()
-        compose.onNodeWithText("重新归档").assertDoesNotExist()
+        compose.onNodeWithText("手动恢复总结").assertDoesNotExist()
         compose.onNodeWithText("合成原消息操作").performClick()
         compose.runOnIdle {
             assertEquals(1, sourceActions)
@@ -111,4 +155,32 @@ class OrbisCallTimelineUiTest {
         compose.onNodeWithTag("orbis-call-source-details").performClick()
         compose.runOnIdle { assertEquals(1, opens) }
     }
+    @Test fun emptyEndedRecordShowsNoSummaryNeededAndKeepsRecordDetails() {
+        val empty = record.copy(transcript = emptyList(), archiveStatus = OrbisVoiceArchiveStatus.NOT_NEEDED)
+        compose.setContent { MaterialTheme { OrbisCallTimelineCardContent(empty) } }
+        compose.onNodeWithText("无可整理内容 · 无需总结").assertExists()
+        compose.onNodeWithText("手动恢复总结").assertDoesNotExist()
+        compose.onNodeWithText("查看完整记录").assertExists()
+        compose.onNodeWithTag("orbis-call-timeline-toggle").performClick()
+        compose.onNodeWithText("本次没有语音文字，通话时间和结束信息已保留。").assertExists()
+    }
+
+    @Test fun historySheetReadsLegacyEmptyPendingRecordAsNoSummaryNeeded() {
+        val storage = object : me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallStorage {
+            override val lockKey = java.util.UUID.randomUUID().toString()
+            val empty = record.copy(transcript = emptyList(), archiveStatus = OrbisVoiceArchiveStatus.PENDING)
+            override fun ids() = listOf(empty.id)
+            override fun read(id: String) = me.rerere.rikkahub.utils.JsonInstant.encodeToString(empty)
+            override fun write(id: String, value: String) { error("browsing must not rewrite") }
+        }
+        val repository = me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(storage)
+        compose.setContent { MaterialTheme {
+            OrbisVoiceCallHistorySheet(repository, initialCallId = record.id, onRetry = { error("empty record needs no model") }, onDismiss = {})
+        } }
+        compose.waitForIdle()
+        compose.onNodeWithText("无可整理内容 · 无需总结").assertExists()
+        compose.onNodeWithText("等待 AI 整理").assertDoesNotExist()
+        compose.onNodeWithText("手动恢复总结").assertDoesNotExist()
+    }
+
 }

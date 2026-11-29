@@ -1,0 +1,2840 @@
+{
+  "schema_version": 1,
+  "catalog_version": "scrapbook-20261128-numbered-v1",
+  "title": "Orbis 原创手帐素材 · 第一辑编号概览",
+  "source_revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+  "source_repository": "AZHi-xinxin/Orbis",
+  "source_root": "optional-assets/scrapbook/volume-01",
+  "page_index_base": 0,
+  "page_size": 24,
+  "page_count": 4,
+  "asset_count": 79,
+  "numbering_policy": "Append-only display numbers; never rename/reuse an existing number. Canonical asset_id and original source bytes remain unchanged.",
+  "scope": "Only 79 original public assets from source_revision: 72 series PNGs, 2 textures, 5 native vector JSON definitions. Existing composite previews and metadata are not downloadable art assets.",
+  "source_integrity": "Every source_url is pinned to source_revision; validate bytes and SHA-256 before use. Contact-sheet URLs are formed from these repo-relative paths plus the catalog publication commit pinned by the client.",
+  "pages": [
+    {
+      "page": 0,
+      "title": "原创手帐素材 · 编号概览",
+      "display_range": "SB001 — SB024",
+      "item_count": 24,
+      "display_numbers": [
+        "SB001",
+        "SB002",
+        "SB003",
+        "SB004",
+        "SB005",
+        "SB006",
+        "SB007",
+        "SB008",
+        "SB009",
+        "SB010",
+        "SB011",
+        "SB012",
+        "SB013",
+        "SB014",
+        "SB015",
+        "SB016",
+        "SB017",
+        "SB018",
+        "SB019",
+        "SB020",
+        "SB021",
+        "SB022",
+        "SB023",
+        "SB024"
+      ],
+      "path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-00.jpg",
+      "relative_path": "pages/contact-sheet-00.jpg",
+      "html_path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-00.html",
+      "sha256": "74ff21e04f3fe85da38da4c4eeac778038600f9f4cc8bbe58877531ebf92b540",
+      "bytes": 1647974,
+      "media_type": "image/jpeg",
+      "width": 2000,
+      "height": 2896
+    },
+    {
+      "page": 1,
+      "title": "原创手帐素材 · 编号概览",
+      "display_range": "SB025 — SB048",
+      "item_count": 24,
+      "display_numbers": [
+        "SB025",
+        "SB026",
+        "SB027",
+        "SB028",
+        "SB029",
+        "SB030",
+        "SB031",
+        "SB032",
+        "SB033",
+        "SB034",
+        "SB035",
+        "SB036",
+        "SB037",
+        "SB038",
+        "SB039",
+        "SB040",
+        "SB041",
+        "SB042",
+        "SB043",
+        "SB044",
+        "SB045",
+        "SB046",
+        "SB047",
+        "SB048"
+      ],
+      "path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-01.jpg",
+      "relative_path": "pages/contact-sheet-01.jpg",
+      "html_path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-01.html",
+      "sha256": "fe4444a6df4bfaa4105b30267ae307ed0350c103ce08f9cc8969d2cbbe2dd716",
+      "bytes": 1632866,
+      "media_type": "image/jpeg",
+      "width": 2000,
+      "height": 2896
+    },
+    {
+      "page": 2,
+      "title": "原创手帐素材 · 编号概览",
+      "display_range": "SB049 — SB072",
+      "item_count": 24,
+      "display_numbers": [
+        "SB049",
+        "SB050",
+        "SB051",
+        "SB052",
+        "SB053",
+        "SB054",
+        "SB055",
+        "SB056",
+        "SB057",
+        "SB058",
+        "SB059",
+        "SB060",
+        "SB061",
+        "SB062",
+        "SB063",
+        "SB064",
+        "SB065",
+        "SB066",
+        "SB067",
+        "SB068",
+        "SB069",
+        "SB070",
+        "SB071",
+        "SB072"
+      ],
+      "path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-02.jpg",
+      "relative_path": "pages/contact-sheet-02.jpg",
+      "html_path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-02.html",
+      "sha256": "908e66958dedfa1cb052f9c77ee8070116a3cebb26f319745fcad12c08f06576",
+      "bytes": 1589028,
+      "media_type": "image/jpeg",
+      "width": 2000,
+      "height": 2896
+    },
+    {
+      "page": 3,
+      "title": "底纹与原生矢量 · 编号概览",
+      "display_range": "SB073 — SB079",
+      "item_count": 7,
+      "display_numbers": [
+        "SB073",
+        "SB074",
+        "SB075",
+        "SB076",
+        "SB077",
+        "SB078",
+        "SB079"
+      ],
+      "path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-03.jpg",
+      "relative_path": "pages/contact-sheet-03.jpg",
+      "html_path": "optional-assets/scrapbook/volume-01/numbered/pages/contact-sheet-03.html",
+      "sha256": "88d025be284d3c60919a433f9a6ddea1923ce9737db828a00ae5a725e5cb4bdb",
+      "bytes": 534281,
+      "media_type": "image/jpeg",
+      "width": 2000,
+      "height": 1168
+    }
+  ],
+  "items": [
+    {
+      "display_number": "SB001",
+      "number": 1,
+      "asset_id": "png/autumn-courtyard--paper.png",
+      "original_id": "autumn-courtyard--paper.png",
+      "family_id": "autumn-courtyard",
+      "name": "秋日猫院",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "botanical",
+        "cute",
+        "vintage"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/autumn-courtyard--paper.png",
+      "sha256": "59b26e7596c1ba1da7f50ee2f99da905b62c7671f380446882cb6bd5564a5948",
+      "bytes": 1651458,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB002",
+      "number": 2,
+      "asset_id": "png/autumn-courtyard--frame.png",
+      "original_id": "autumn-courtyard--frame.png",
+      "family_id": "autumn-courtyard",
+      "name": "秋日猫院",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "botanical",
+        "cute",
+        "vintage"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/autumn-courtyard--frame.png",
+      "sha256": "0296db19aee3e5682a160949c9225875fdc8307ca1ad8942e8773a367edde70f",
+      "bytes": 1335813,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB003",
+      "number": 3,
+      "asset_id": "png/autumn-courtyard--ornament.png",
+      "original_id": "autumn-courtyard--ornament.png",
+      "family_id": "autumn-courtyard",
+      "name": "秋日猫院",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "botanical",
+        "cute",
+        "vintage"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/autumn-courtyard--ornament.png",
+      "sha256": "40a08aef3a42b7bdb0e54a79a9c7e3371525be88967c556cdbdf8c689ea7f776",
+      "bytes": 1587428,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB004",
+      "number": 4,
+      "asset_id": "png/autumn-courtyard--tape.png",
+      "original_id": "autumn-courtyard--tape.png",
+      "family_id": "autumn-courtyard",
+      "name": "秋日猫院",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "botanical",
+        "cute",
+        "vintage"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/autumn-courtyard--tape.png",
+      "sha256": "d4bedfc84928b064e05a216b2e91d9426e1ff07629922999ea7bfbec8610ffdd",
+      "bytes": 910208,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/autumn-courtyard--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB005",
+      "number": 5,
+      "asset_id": "png/ink-garden--paper.png",
+      "original_id": "ink-garden--paper.png",
+      "family_id": "ink-garden",
+      "name": "水墨小园",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "ink",
+        "nature"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/ink-garden--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/ink-garden--paper.png",
+      "sha256": "275862ab102380e5d5e4a7ab5545a73d4628f359d21be7d186d7612f7da232db",
+      "bytes": 1535192,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/ink-garden--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB006",
+      "number": 6,
+      "asset_id": "png/ink-garden--frame.png",
+      "original_id": "ink-garden--frame.png",
+      "family_id": "ink-garden",
+      "name": "水墨小园",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "ink",
+        "nature"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/ink-garden--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/ink-garden--frame.png",
+      "sha256": "19d04196bd69b912688cc3943e725a771ac6ebdb7ccbffe7e8f5123443d7d598",
+      "bytes": 1253732,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/ink-garden--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB007",
+      "number": 7,
+      "asset_id": "png/ink-garden--ornament.png",
+      "original_id": "ink-garden--ornament.png",
+      "family_id": "ink-garden",
+      "name": "水墨小园",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "ink",
+        "nature"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/ink-garden--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/ink-garden--ornament.png",
+      "sha256": "ed4ff0205fd3ee908007e94589888b5758b4aa49ce5be23b3c101ccc04fd9403",
+      "bytes": 1494362,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/ink-garden--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB008",
+      "number": 8,
+      "asset_id": "png/ink-garden--tape.png",
+      "original_id": "ink-garden--tape.png",
+      "family_id": "ink-garden",
+      "name": "水墨小园",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "ink",
+        "nature"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/ink-garden--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/ink-garden--tape.png",
+      "sha256": "99627c4fbe21e0df95d15e2f5f01d110c5c5031a6a1325f5d4d9e497b0735560",
+      "bytes": 803872,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/ink-garden--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB009",
+      "number": 9,
+      "asset_id": "png/blue-porcelain--paper.png",
+      "original_id": "blue-porcelain--paper.png",
+      "family_id": "blue-porcelain",
+      "name": "青花来信",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "porcelain",
+        "botanical"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/blue-porcelain--paper.png",
+      "sha256": "a7f2854fcda8e151672be47372e709b4286bbbb289acab5819677ec9ff98f14d",
+      "bytes": 1481163,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB010",
+      "number": 10,
+      "asset_id": "png/blue-porcelain--frame.png",
+      "original_id": "blue-porcelain--frame.png",
+      "family_id": "blue-porcelain",
+      "name": "青花来信",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "porcelain",
+        "botanical"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/blue-porcelain--frame.png",
+      "sha256": "7fa016e630e8e70f727d15db9644bd789ab856da3d36c145e485b2bf6aa2e302",
+      "bytes": 1160318,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB011",
+      "number": 11,
+      "asset_id": "png/blue-porcelain--ornament.png",
+      "original_id": "blue-porcelain--ornament.png",
+      "family_id": "blue-porcelain",
+      "name": "青花来信",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "porcelain",
+        "botanical"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/blue-porcelain--ornament.png",
+      "sha256": "6c93ffc9795500df8d1016e88cac36e073a1395ab30a1e10b399d27656507209",
+      "bytes": 1522948,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB012",
+      "number": 12,
+      "asset_id": "png/blue-porcelain--tape.png",
+      "original_id": "blue-porcelain--tape.png",
+      "family_id": "blue-porcelain",
+      "name": "青花来信",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "porcelain",
+        "botanical"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/blue-porcelain--tape.png",
+      "sha256": "1ea22c87126052efd7289c1a400b742a09143f16ec2499733bff4d8bb387a173",
+      "bytes": 820808,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/blue-porcelain--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB013",
+      "number": 13,
+      "asset_id": "png/vermilion-paper--paper.png",
+      "original_id": "vermilion-paper--paper.png",
+      "family_id": "vermilion-paper",
+      "name": "朱砂剪纸",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "papercut",
+        "festival"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/vermilion-paper--paper.png",
+      "sha256": "3f4da8d356fb16f15bec0ccc5b84295efffa009586c10382a35a3cf2c1d598ad",
+      "bytes": 1550785,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB014",
+      "number": 14,
+      "asset_id": "png/vermilion-paper--frame.png",
+      "original_id": "vermilion-paper--frame.png",
+      "family_id": "vermilion-paper",
+      "name": "朱砂剪纸",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "papercut",
+        "festival"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/vermilion-paper--frame.png",
+      "sha256": "b695ce2e604e9f854964cc708d356109541f4e4d92c63b16da91b6ce657f62da",
+      "bytes": 1140684,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB015",
+      "number": 15,
+      "asset_id": "png/vermilion-paper--ornament.png",
+      "original_id": "vermilion-paper--ornament.png",
+      "family_id": "vermilion-paper",
+      "name": "朱砂剪纸",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "papercut",
+        "festival"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/vermilion-paper--ornament.png",
+      "sha256": "8d45f1b9caab14873dc2c1307a70d0eee7ce2aba53e96488f35bb25db0f1d000",
+      "bytes": 1469915,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB016",
+      "number": 16,
+      "asset_id": "png/vermilion-paper--tape.png",
+      "original_id": "vermilion-paper--tape.png",
+      "family_id": "vermilion-paper",
+      "name": "朱砂剪纸",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "papercut",
+        "festival"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/vermilion-paper--tape.png",
+      "sha256": "abfecd34a811814eaf9f13c3c163eff8268c4eb02a3d28a11c2f700f85c5de71",
+      "bytes": 833148,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/vermilion-paper--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB017",
+      "number": 17,
+      "asset_id": "png/jade-silk--paper.png",
+      "original_id": "jade-silk--paper.png",
+      "family_id": "jade-silk",
+      "name": "玉色绢笺",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "jade",
+        "elegant"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/jade-silk--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/jade-silk--paper.png",
+      "sha256": "c03ab51fcc4299071a8259d57da1a5e86df0eafe7f00fb7645b8c7d1aece0a87",
+      "bytes": 1475429,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/jade-silk--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB018",
+      "number": 18,
+      "asset_id": "png/jade-silk--frame.png",
+      "original_id": "jade-silk--frame.png",
+      "family_id": "jade-silk",
+      "name": "玉色绢笺",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "jade",
+        "elegant"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/jade-silk--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/jade-silk--frame.png",
+      "sha256": "a58e831e7a2193fcbc3866a214c9a38b6155364484a02face0dcf480a28a9a7b",
+      "bytes": 1078398,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/jade-silk--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB019",
+      "number": 19,
+      "asset_id": "png/jade-silk--ornament.png",
+      "original_id": "jade-silk--ornament.png",
+      "family_id": "jade-silk",
+      "name": "玉色绢笺",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "jade",
+        "elegant"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/jade-silk--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/jade-silk--ornament.png",
+      "sha256": "e24074e389ebd6a98a2c64d49c278c1e90da6d9a74f39df2bebe998170378d6e",
+      "bytes": 1362208,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/jade-silk--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB020",
+      "number": 20,
+      "asset_id": "png/jade-silk--tape.png",
+      "original_id": "jade-silk--tape.png",
+      "family_id": "jade-silk",
+      "name": "玉色绢笺",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "chinese",
+        "jade",
+        "elegant"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/jade-silk--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/jade-silk--tape.png",
+      "sha256": "16fd0aff056bc25ad3a27ee484de6f917fed4abfb444482b6723c7ed37559b00",
+      "bytes": 848923,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/jade-silk--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB021",
+      "number": 21,
+      "asset_id": "png/wabi-studio--paper.png",
+      "original_id": "wabi-studio--paper.png",
+      "family_id": "wabi-studio",
+      "name": "侘寂纸室",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "japanese",
+        "minimal",
+        "paper"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/wabi-studio--paper.png",
+      "sha256": "69169af99376dd8f1fc4965fd3db98b46bf56e06789805a5449e8a359196d05d",
+      "bytes": 1539551,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB022",
+      "number": 22,
+      "asset_id": "png/wabi-studio--frame.png",
+      "original_id": "wabi-studio--frame.png",
+      "family_id": "wabi-studio",
+      "name": "侘寂纸室",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "japanese",
+        "minimal",
+        "paper"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/wabi-studio--frame.png",
+      "sha256": "1e63e4e687ac47aa27f31844be2bcbe60596b2a9d60e033edc647423854e23f5",
+      "bytes": 1090759,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB023",
+      "number": 23,
+      "asset_id": "png/wabi-studio--ornament.png",
+      "original_id": "wabi-studio--ornament.png",
+      "family_id": "wabi-studio",
+      "name": "侘寂纸室",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "japanese",
+        "minimal",
+        "paper"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/wabi-studio--ornament.png",
+      "sha256": "2e575e4b95e159303a60874898f9fdbd075e072d0bef6437089612bef1869560",
+      "bytes": 1486323,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB024",
+      "number": 24,
+      "asset_id": "png/wabi-studio--tape.png",
+      "original_id": "wabi-studio--tape.png",
+      "family_id": "wabi-studio",
+      "name": "侘寂纸室",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "japanese",
+        "minimal",
+        "paper"
+      ],
+      "page": 0,
+      "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/wabi-studio--tape.png",
+      "sha256": "e9ef847a4aa99159310d0b876c6a87e660dae9b0709ef8ee0404c554b1a734a4",
+      "bytes": 808542,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/wabi-studio--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB025",
+      "number": 25,
+      "asset_id": "png/botanical-herbarium--paper.png",
+      "original_id": "botanical-herbarium--paper.png",
+      "family_id": "botanical-herbarium",
+      "name": "森林标本",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "western",
+        "botanical",
+        "vintage"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/botanical-herbarium--paper.png",
+      "sha256": "639ecf3e9a1d470de002b8fc5c34de7da6afa6a68c618076d7ddb778f10aea58",
+      "bytes": 1515690,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB026",
+      "number": 26,
+      "asset_id": "png/botanical-herbarium--frame.png",
+      "original_id": "botanical-herbarium--frame.png",
+      "family_id": "botanical-herbarium",
+      "name": "森林标本",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "western",
+        "botanical",
+        "vintage"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/botanical-herbarium--frame.png",
+      "sha256": "4f981a74952f19c09e1513931a9173843d3d61b505cfcf7e857ca516839ec41a",
+      "bytes": 1338635,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB027",
+      "number": 27,
+      "asset_id": "png/botanical-herbarium--ornament.png",
+      "original_id": "botanical-herbarium--ornament.png",
+      "family_id": "botanical-herbarium",
+      "name": "森林标本",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "western",
+        "botanical",
+        "vintage"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/botanical-herbarium--ornament.png",
+      "sha256": "fe335d10dbb5bc65909808ada56c828b7956d236c40ff1b1fb06ffd62e87ea74",
+      "bytes": 1468119,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB028",
+      "number": 28,
+      "asset_id": "png/botanical-herbarium--tape.png",
+      "original_id": "botanical-herbarium--tape.png",
+      "family_id": "botanical-herbarium",
+      "name": "森林标本",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "western",
+        "botanical",
+        "vintage"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/botanical-herbarium--tape.png",
+      "sha256": "62414b0ceef9e01c38816993c5aea51087ebd0181e183b414feaf3954c37408b",
+      "bytes": 891584,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/botanical-herbarium--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB029",
+      "number": 29,
+      "asset_id": "png/rose-letter--paper.png",
+      "original_id": "rose-letter--paper.png",
+      "family_id": "rose-letter",
+      "name": "玫瑰信笺",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "western",
+        "romantic",
+        "floral"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/rose-letter--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/rose-letter--paper.png",
+      "sha256": "eb9f2295f4a32efffcdcf70c67072e71b5757ebe9d05eddaf0a76e7ee6124d47",
+      "bytes": 1505551,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/rose-letter--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB030",
+      "number": 30,
+      "asset_id": "png/rose-letter--frame.png",
+      "original_id": "rose-letter--frame.png",
+      "family_id": "rose-letter",
+      "name": "玫瑰信笺",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "western",
+        "romantic",
+        "floral"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/rose-letter--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/rose-letter--frame.png",
+      "sha256": "f76c80d39f1666cd9dfe31f668ff426fa1b9d79aa3b2d682bb94f157bb7a9b2f",
+      "bytes": 1141444,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/rose-letter--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB031",
+      "number": 31,
+      "asset_id": "png/rose-letter--ornament.png",
+      "original_id": "rose-letter--ornament.png",
+      "family_id": "rose-letter",
+      "name": "玫瑰信笺",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "western",
+        "romantic",
+        "floral"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/rose-letter--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/rose-letter--ornament.png",
+      "sha256": "89021336a7a18a70ed41ec7531798919dbc4de1feda37340e0bba81965928202",
+      "bytes": 1624961,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/rose-letter--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB032",
+      "number": 32,
+      "asset_id": "png/rose-letter--tape.png",
+      "original_id": "rose-letter--tape.png",
+      "family_id": "rose-letter",
+      "name": "玫瑰信笺",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "western",
+        "romantic",
+        "floral"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/rose-letter--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/rose-letter--tape.png",
+      "sha256": "96893c3cd7acc3331de97b7925157160c64cc41e5fc76051fb167741e2ae91d2",
+      "bytes": 879239,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/rose-letter--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB033",
+      "number": 33,
+      "asset_id": "png/antique-archive--paper.png",
+      "original_id": "antique-archive--paper.png",
+      "family_id": "antique-archive",
+      "name": "旧物档案",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "western",
+        "vintage",
+        "archive"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/antique-archive--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/antique-archive--paper.png",
+      "sha256": "82c6af7748dbfcd3732370045bbca2e3da23e7c1c4e50504b8e6a6e47ae29749",
+      "bytes": 1559018,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/antique-archive--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB034",
+      "number": 34,
+      "asset_id": "png/antique-archive--frame.png",
+      "original_id": "antique-archive--frame.png",
+      "family_id": "antique-archive",
+      "name": "旧物档案",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "western",
+        "vintage",
+        "archive"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/antique-archive--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/antique-archive--frame.png",
+      "sha256": "b0d1c8a5084fda73ffee142c8c97472022094cdde86edc1e8c27a1aaa30aba89",
+      "bytes": 1029170,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/antique-archive--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB035",
+      "number": 35,
+      "asset_id": "png/antique-archive--ornament.png",
+      "original_id": "antique-archive--ornament.png",
+      "family_id": "antique-archive",
+      "name": "旧物档案",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "western",
+        "vintage",
+        "archive"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/antique-archive--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/antique-archive--ornament.png",
+      "sha256": "2ea3232443d65f38aab8471d276734db7265a95c796059f4e1dd31a72cc6a174",
+      "bytes": 1551250,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/antique-archive--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB036",
+      "number": 36,
+      "asset_id": "png/antique-archive--tape.png",
+      "original_id": "antique-archive--tape.png",
+      "family_id": "antique-archive",
+      "name": "旧物档案",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "western",
+        "vintage",
+        "archive"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/antique-archive--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/antique-archive--tape.png",
+      "sha256": "a4267e68f59506ce902e3e3fc7759bc8ef5b9c80db94e2fa1ccb86db27324bca",
+      "bytes": 883965,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/antique-archive--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB037",
+      "number": 37,
+      "asset_id": "png/winter-moon--paper.png",
+      "original_id": "winter-moon--paper.png",
+      "family_id": "winter-moon",
+      "name": "月白冬笺",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "winter",
+        "celestial",
+        "elegant"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/winter-moon--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/winter-moon--paper.png",
+      "sha256": "07ff7c94e1172b97e8464dbb64d0e98798f17f5ba31f676028def58f3069f311",
+      "bytes": 1591539,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/winter-moon--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB038",
+      "number": 38,
+      "asset_id": "png/winter-moon--frame.png",
+      "original_id": "winter-moon--frame.png",
+      "family_id": "winter-moon",
+      "name": "月白冬笺",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "winter",
+        "celestial",
+        "elegant"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/winter-moon--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/winter-moon--frame.png",
+      "sha256": "4819a4f29066ccff1943b92af897ca19719ae51eeefaf73a2f4b875894183c8f",
+      "bytes": 1269062,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/winter-moon--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB039",
+      "number": 39,
+      "asset_id": "png/winter-moon--ornament.png",
+      "original_id": "winter-moon--ornament.png",
+      "family_id": "winter-moon",
+      "name": "月白冬笺",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "winter",
+        "celestial",
+        "elegant"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/winter-moon--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/winter-moon--ornament.png",
+      "sha256": "816c9d7bc0999bad48e56dcc6fe98e2cffc50286bad5f81e26a9433a99d10227",
+      "bytes": 1511047,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/winter-moon--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB040",
+      "number": 40,
+      "asset_id": "png/winter-moon--tape.png",
+      "original_id": "winter-moon--tape.png",
+      "family_id": "winter-moon",
+      "name": "月白冬笺",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "winter",
+        "celestial",
+        "elegant"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/winter-moon--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/winter-moon--tape.png",
+      "sha256": "29f3c3141f5f86633a54f715b98193021f42a516292bab86b394029a0cfc6035",
+      "bytes": 888481,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/winter-moon--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB041",
+      "number": 41,
+      "asset_id": "png/starlit-observatory--paper.png",
+      "original_id": "starlit-observatory--paper.png",
+      "family_id": "starlit-observatory",
+      "name": "星野观测",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "celestial",
+        "western",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/starlit-observatory--paper.png",
+      "sha256": "134aed2b385d0c4fc0d9d472230969613b613db5d818cea054d33f9cdb8c0278",
+      "bytes": 1604424,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB042",
+      "number": 42,
+      "asset_id": "png/starlit-observatory--frame.png",
+      "original_id": "starlit-observatory--frame.png",
+      "family_id": "starlit-observatory",
+      "name": "星野观测",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "celestial",
+        "western",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/starlit-observatory--frame.png",
+      "sha256": "0b3295da62929d66020ca61a3a23d9f637fef5b675e943bd8c589dca535a021e",
+      "bytes": 1150716,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB043",
+      "number": 43,
+      "asset_id": "png/starlit-observatory--ornament.png",
+      "original_id": "starlit-observatory--ornament.png",
+      "family_id": "starlit-observatory",
+      "name": "星野观测",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "celestial",
+        "western",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/starlit-observatory--ornament.png",
+      "sha256": "75d111cf75b64091e0466bcf9b19b887c97b4683486169574588abd0ecc91a1a",
+      "bytes": 1440897,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB044",
+      "number": 44,
+      "asset_id": "png/starlit-observatory--tape.png",
+      "original_id": "starlit-observatory--tape.png",
+      "family_id": "starlit-observatory",
+      "name": "星野观测",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "celestial",
+        "western",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/starlit-observatory--tape.png",
+      "sha256": "5be6924f2890fbdf71661fefa3e2b3adde9230b9d1af940671d24415df170c34",
+      "bytes": 841203,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/starlit-observatory--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB045",
+      "number": 45,
+      "asset_id": "png/gothic-rose--paper.png",
+      "original_id": "gothic-rose--paper.png",
+      "family_id": "gothic-rose",
+      "name": "夜蔷薇",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "gothic",
+        "cool",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/gothic-rose--paper.png",
+      "sha256": "ba945227f2cd9f55b178e72af7b1fd88c8d4a768cc61e9f7ad6e79da2ddfc389",
+      "bytes": 1651840,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB046",
+      "number": 46,
+      "asset_id": "png/gothic-rose--frame.png",
+      "original_id": "gothic-rose--frame.png",
+      "family_id": "gothic-rose",
+      "name": "夜蔷薇",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "gothic",
+        "cool",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/gothic-rose--frame.png",
+      "sha256": "0f7a42738680ec5b25f174041a411e2ad72972345795f4fc7f8c524b33247e5e",
+      "bytes": 1273369,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB047",
+      "number": 47,
+      "asset_id": "png/gothic-rose--ornament.png",
+      "original_id": "gothic-rose--ornament.png",
+      "family_id": "gothic-rose",
+      "name": "夜蔷薇",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "gothic",
+        "cool",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/gothic-rose--ornament.png",
+      "sha256": "158c7bde40ef72b84eccf813956f33aad4d23b5c87f62403544bb6858ea1ec5f",
+      "bytes": 1117800,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB048",
+      "number": 48,
+      "asset_id": "png/gothic-rose--tape.png",
+      "original_id": "gothic-rose--tape.png",
+      "family_id": "gothic-rose",
+      "name": "夜蔷薇",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "gothic",
+        "cool",
+        "dark"
+      ],
+      "page": 1,
+      "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/gothic-rose--tape.png",
+      "sha256": "fc1041166a0a3f804b250ee1dec4ca638478e2226ef0e475b850f093ccec67cd",
+      "bytes": 876739,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/gothic-rose--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB049",
+      "number": 49,
+      "asset_id": "png/cherry-picnic--paper.png",
+      "original_id": "cherry-picnic--paper.png",
+      "family_id": "cherry-picnic",
+      "name": "樱桃野餐",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "food",
+        "gingham"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cherry-picnic--paper.png",
+      "sha256": "e0108efeaa66cb22103b0ea596ed87e8ada6d00f38385bc5dc06bc32e838aa0a",
+      "bytes": 1430590,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB050",
+      "number": 50,
+      "asset_id": "png/cherry-picnic--frame.png",
+      "original_id": "cherry-picnic--frame.png",
+      "family_id": "cherry-picnic",
+      "name": "樱桃野餐",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "food",
+        "gingham"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cherry-picnic--frame.png",
+      "sha256": "905684e7ed4daaeec7d18759147cb5ff943982162546e803aed649e293f9ca9a",
+      "bytes": 1278850,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB051",
+      "number": 51,
+      "asset_id": "png/cherry-picnic--ornament.png",
+      "original_id": "cherry-picnic--ornament.png",
+      "family_id": "cherry-picnic",
+      "name": "樱桃野餐",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "food",
+        "gingham"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cherry-picnic--ornament.png",
+      "sha256": "afc8cea1ca6684fa8c1ec44cdb0cd2d72d294958e503f9f936a0f395c4390ae4",
+      "bytes": 1621756,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB052",
+      "number": 52,
+      "asset_id": "png/cherry-picnic--tape.png",
+      "original_id": "cherry-picnic--tape.png",
+      "family_id": "cherry-picnic",
+      "name": "樱桃野餐",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "food",
+        "gingham"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cherry-picnic--tape.png",
+      "sha256": "fa9bc1781002c263a7b10ba93e1f720c207306a9aa21d2dd481dc9bf7e6f525e",
+      "bytes": 791200,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cherry-picnic--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB053",
+      "number": 53,
+      "asset_id": "png/cloud-candy--paper.png",
+      "original_id": "cloud-candy--paper.png",
+      "family_id": "cloud-candy",
+      "name": "云朵奶糖",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "pastel",
+        "kawaii"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cloud-candy--paper.png",
+      "sha256": "643d63431bdca47a34acff3f48d53e10930a07b0e682edb0d0614b0939ebe92a",
+      "bytes": 1317894,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB054",
+      "number": 54,
+      "asset_id": "png/cloud-candy--frame.png",
+      "original_id": "cloud-candy--frame.png",
+      "family_id": "cloud-candy",
+      "name": "云朵奶糖",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "pastel",
+        "kawaii"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cloud-candy--frame.png",
+      "sha256": "e5db41c284b512524c4d8c5e55d3aa8ebdfbe1e0795e3d4c8f5fa3b406c6d7db",
+      "bytes": 1143313,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB055",
+      "number": 55,
+      "asset_id": "png/cloud-candy--ornament.png",
+      "original_id": "cloud-candy--ornament.png",
+      "family_id": "cloud-candy",
+      "name": "云朵奶糖",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "pastel",
+        "kawaii"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cloud-candy--ornament.png",
+      "sha256": "8f411e74b01b9f1c10bc5c2b7960a8f8200c4886636a3ed048db765f4b4cb054",
+      "bytes": 1246407,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB056",
+      "number": 56,
+      "asset_id": "png/cloud-candy--tape.png",
+      "original_id": "cloud-candy--tape.png",
+      "family_id": "cloud-candy",
+      "name": "云朵奶糖",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "pastel",
+        "kawaii"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/cloud-candy--tape.png",
+      "sha256": "d6d27e6aa854d3db9679b3998dd526383b3cd9f025e6cb9e279e6850a3bfd9af",
+      "bytes": 733446,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/cloud-candy--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB057",
+      "number": 57,
+      "asset_id": "png/sweet-punk--paper.png",
+      "original_id": "sweet-punk--paper.png",
+      "family_id": "sweet-punk",
+      "name": "甜酷黑粉",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "cool",
+        "punk"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sweet-punk--paper.png",
+      "sha256": "4edb30342d63bad182ce1996ddd173a3eff9b36419dfb1cf16c99ad580d495f4",
+      "bytes": 1543484,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB058",
+      "number": 58,
+      "asset_id": "png/sweet-punk--frame.png",
+      "original_id": "sweet-punk--frame.png",
+      "family_id": "sweet-punk",
+      "name": "甜酷黑粉",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "cool",
+        "punk"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sweet-punk--frame.png",
+      "sha256": "a9580e281bef7a12b5498790dc25f90ca6c31eb29c2b746158478f9759a5af89",
+      "bytes": 1289272,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB059",
+      "number": 59,
+      "asset_id": "png/sweet-punk--ornament.png",
+      "original_id": "sweet-punk--ornament.png",
+      "family_id": "sweet-punk",
+      "name": "甜酷黑粉",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "cool",
+        "punk"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sweet-punk--ornament.png",
+      "sha256": "48e28aa60b7d0c90b5a223f550ebd885d00eb2d1f57952afa5525e0deaf02011",
+      "bytes": 1631443,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB060",
+      "number": 60,
+      "asset_id": "png/sweet-punk--tape.png",
+      "original_id": "sweet-punk--tape.png",
+      "family_id": "sweet-punk",
+      "name": "甜酷黑粉",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "cute",
+        "cool",
+        "punk"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sweet-punk--tape.png",
+      "sha256": "1e18104abc92f961467475f82a83de9af356e7a9235f3f54d901bc6e98de0c1d",
+      "bytes": 814144,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sweet-punk--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB061",
+      "number": 61,
+      "asset_id": "png/chrome-signal--paper.png",
+      "original_id": "chrome-signal--paper.png",
+      "family_id": "chrome-signal",
+      "name": "银色讯号",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "y2k",
+        "cool",
+        "metal"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/chrome-signal--paper.png",
+      "sha256": "dedb4a5db969365f6c063462db6d55d8a424ae0856800e2d03fa934fb940e505",
+      "bytes": 1407144,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB062",
+      "number": 62,
+      "asset_id": "png/chrome-signal--frame.png",
+      "original_id": "chrome-signal--frame.png",
+      "family_id": "chrome-signal",
+      "name": "银色讯号",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "y2k",
+        "cool",
+        "metal"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/chrome-signal--frame.png",
+      "sha256": "8eccf3b918a507de8729506ffc0b31e2613ad96195297bc7ae2e43bfd7a2b925",
+      "bytes": 974755,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB063",
+      "number": 63,
+      "asset_id": "png/chrome-signal--ornament.png",
+      "original_id": "chrome-signal--ornament.png",
+      "family_id": "chrome-signal",
+      "name": "银色讯号",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "y2k",
+        "cool",
+        "metal"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/chrome-signal--ornament.png",
+      "sha256": "f8ffd192d4560fdaec9e4ce16ac781f73264f437cb790cae11ae7010459e1949",
+      "bytes": 1200666,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB064",
+      "number": 64,
+      "asset_id": "png/chrome-signal--tape.png",
+      "original_id": "chrome-signal--tape.png",
+      "family_id": "chrome-signal",
+      "name": "银色讯号",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "y2k",
+        "cool",
+        "metal"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/chrome-signal--tape.png",
+      "sha256": "c54dd5e8d8c3016da3c40cfc42b08b2910e2577f09bec6df95b168b48cb58120",
+      "bytes": 781359,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/chrome-signal--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB065",
+      "number": 65,
+      "asset_id": "png/urban-collage--paper.png",
+      "original_id": "urban-collage--paper.png",
+      "family_id": "urban-collage",
+      "name": "都市拼贴",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "urban",
+        "cool",
+        "collage"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/urban-collage--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/urban-collage--paper.png",
+      "sha256": "30a9cb19dd012e5ce86aee20c120593e61d53d90518898c2ff309fe8a9971a8f",
+      "bytes": 1537958,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/urban-collage--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB066",
+      "number": 66,
+      "asset_id": "png/urban-collage--frame.png",
+      "original_id": "urban-collage--frame.png",
+      "family_id": "urban-collage",
+      "name": "都市拼贴",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "urban",
+        "cool",
+        "collage"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/urban-collage--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/urban-collage--frame.png",
+      "sha256": "7a0580934db246c1da3ce9b9c7957e606059b49ce388d6516a575accd950c255",
+      "bytes": 1142489,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/urban-collage--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB067",
+      "number": 67,
+      "asset_id": "png/urban-collage--ornament.png",
+      "original_id": "urban-collage--ornament.png",
+      "family_id": "urban-collage",
+      "name": "都市拼贴",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "urban",
+        "cool",
+        "collage"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/urban-collage--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/urban-collage--ornament.png",
+      "sha256": "c8bd8f8ec46bc6f0ee54e9a948374394c2a7d4aba4670191734c0d70bfce43ee",
+      "bytes": 1485326,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/urban-collage--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB068",
+      "number": 68,
+      "asset_id": "png/urban-collage--tape.png",
+      "original_id": "urban-collage--tape.png",
+      "family_id": "urban-collage",
+      "name": "都市拼贴",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "urban",
+        "cool",
+        "collage"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/urban-collage--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/urban-collage--tape.png",
+      "sha256": "6584c0ad1f54eb7b608fb22648ba5e4d527dd7134cab322367c6332be38f4c3d",
+      "bytes": 829615,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/urban-collage--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB069",
+      "number": 69,
+      "asset_id": "png/sea-breeze--paper.png",
+      "original_id": "sea-breeze--paper.png",
+      "family_id": "sea-breeze",
+      "name": "海盐夏信",
+      "category": "paper",
+      "kind": "image",
+      "tags": [
+        "summer",
+        "marine",
+        "nature"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sea-breeze--paper.png",
+      "sha256": "574bd0e47ad6ac911156f68501a5e31d66d215fbfdc2c007cae94fc4cc16ee1c",
+      "bytes": 1527869,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB070",
+      "number": 70,
+      "asset_id": "png/sea-breeze--frame.png",
+      "original_id": "sea-breeze--frame.png",
+      "family_id": "sea-breeze",
+      "name": "海盐夏信",
+      "category": "frame",
+      "kind": "image",
+      "tags": [
+        "summer",
+        "marine",
+        "nature"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--frame.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sea-breeze--frame.png",
+      "sha256": "23f60bd101a2213c4bf3a1d213e030f9a53c74619d42773cfc7f8302bb6950da",
+      "bytes": 1214430,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--frame.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB071",
+      "number": 71,
+      "asset_id": "png/sea-breeze--ornament.png",
+      "original_id": "sea-breeze--ornament.png",
+      "family_id": "sea-breeze",
+      "name": "海盐夏信",
+      "category": "ornament",
+      "kind": "image",
+      "tags": [
+        "summer",
+        "marine",
+        "nature"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--ornament.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sea-breeze--ornament.png",
+      "sha256": "f4ec0c7798a4927a593a07381ba54d28bf2f6ce108bee1a7accf5fd9288d4301",
+      "bytes": 1458238,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--ornament.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB072",
+      "number": 72,
+      "asset_id": "png/sea-breeze--tape.png",
+      "original_id": "sea-breeze--tape.png",
+      "family_id": "sea-breeze",
+      "name": "海盐夏信",
+      "category": "tape",
+      "kind": "image",
+      "tags": [
+        "summer",
+        "marine",
+        "nature"
+      ],
+      "page": 2,
+      "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--tape.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/png/sea-breeze--tape.png",
+      "sha256": "4881802f9d600c880284176b9d4ad845b9f04f903aa9f8f1ee8effd325252d16",
+      "bytes": 887076,
+      "media_type": "image/png",
+      "width": 1024,
+      "height": 1024,
+      "has_alpha": true,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/png/sea-breeze--tape.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB073",
+      "number": 73,
+      "asset_id": "textures/ivory-rag-paper.png",
+      "original_id": "ivory-rag-paper.png",
+      "family_id": "extras",
+      "name": "象牙白棉纸",
+      "category": "texture",
+      "kind": "image",
+      "tags": [
+        "paper",
+        "tile"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/textures/ivory-rag-paper.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/textures/ivory-rag-paper.png",
+      "sha256": "6ab64c408f9ab3b25ccb795a82212740cac390b89a7159f3d1a3dc84420da479",
+      "bytes": 2753359,
+      "media_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "has_alpha": false,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/textures/ivory-rag-paper.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB074",
+      "number": 74,
+      "asset_id": "textures/weathered-oak.png",
+      "original_id": "weathered-oak.png",
+      "family_id": "extras",
+      "name": "旧橡木纹",
+      "category": "texture",
+      "kind": "image",
+      "tags": [
+        "wood",
+        "tile"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/textures/weathered-oak.png",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/textures/weathered-oak.png",
+      "sha256": "c5c4b5096f740a25e3a44785bd7acb9f9ae9b4e0ac117882ab2d0da904676d4e",
+      "bytes": 2708041,
+      "media_type": "image/png",
+      "width": 1254,
+      "height": 1254,
+      "has_alpha": false,
+      "license": "CC0-1.0",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/textures/weathered-oak.png"
+      },
+      "preview": {
+        "mode": "original-image",
+        "time_ms": null
+      }
+    },
+    {
+      "display_number": "SB075",
+      "number": 75,
+      "asset_id": "vectors/line-cat-sticker.json",
+      "original_id": "line-cat-sticker.json",
+      "family_id": "extras",
+      "name": "行走线条猫",
+      "category": "vector",
+      "kind": "vector",
+      "tags": [
+        "cat",
+        "animated"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/vectors/line-cat-sticker.json",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/vectors/line-cat-sticker.json",
+      "sha256": "bee74f5e0a6d3468c61d2b5abf31536c09a50b665c0049d15a40596d5edb9234",
+      "bytes": 3290,
+      "media_type": "application/json",
+      "width": null,
+      "height": null,
+      "has_alpha": null,
+      "license": "MIT",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/vectors/line-cat-sticker.json"
+      },
+      "preview": {
+        "mode": "original-path-static-sample",
+        "time_ms": 1200
+      }
+    },
+    {
+      "display_number": "SB076",
+      "number": 76,
+      "asset_id": "vectors/paw-sticker.json",
+      "original_id": "paw-sticker.json",
+      "family_id": "extras",
+      "name": "渐显猫爪",
+      "category": "vector",
+      "kind": "vector",
+      "tags": [
+        "paw",
+        "animated"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/vectors/paw-sticker.json",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/vectors/paw-sticker.json",
+      "sha256": "e9d343497872e77903da77bf68269b9fd7ae43f2cb343ee98d694c15c01ebd78",
+      "bytes": 1811,
+      "media_type": "application/json",
+      "width": null,
+      "height": null,
+      "has_alpha": null,
+      "license": "MIT",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/vectors/paw-sticker.json"
+      },
+      "preview": {
+        "mode": "original-path-static-sample",
+        "time_ms": 1200
+      }
+    },
+    {
+      "display_number": "SB077",
+      "number": 77,
+      "asset_id": "vectors/daisy-sticker.json",
+      "original_id": "daisy-sticker.json",
+      "family_id": "extras",
+      "name": "小雏菊",
+      "category": "vector",
+      "kind": "vector",
+      "tags": [
+        "flower",
+        "botanical"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/vectors/daisy-sticker.json",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/vectors/daisy-sticker.json",
+      "sha256": "370687fd97214e40001cb3cc9710de47daa47308d527481b2e9f4ea6a1d6fdaf",
+      "bytes": 3497,
+      "media_type": "application/json",
+      "width": null,
+      "height": null,
+      "has_alpha": null,
+      "license": "MIT",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/vectors/daisy-sticker.json"
+      },
+      "preview": {
+        "mode": "original-path-static-sample",
+        "time_ms": 1200
+      }
+    },
+    {
+      "display_number": "SB078",
+      "number": 78,
+      "asset_id": "vectors/botanical-sticker.json",
+      "original_id": "botanical-sticker.json",
+      "family_id": "extras",
+      "name": "植物枝叶",
+      "category": "vector",
+      "kind": "vector",
+      "tags": [
+        "botanical"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/vectors/botanical-sticker.json",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/vectors/botanical-sticker.json",
+      "sha256": "94145fd53fdeadcccc4083a26dc097d3981729710b4eef0dd1523dd51d8173f7",
+      "bytes": 346,
+      "media_type": "application/json",
+      "width": null,
+      "height": null,
+      "has_alpha": null,
+      "license": "MIT",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/vectors/botanical-sticker.json"
+      },
+      "preview": {
+        "mode": "original-path-static-sample",
+        "time_ms": 1200
+      }
+    },
+    {
+      "display_number": "SB079",
+      "number": 79,
+      "asset_id": "vectors/gingham-sticker.json",
+      "original_id": "gingham-sticker.json",
+      "family_id": "extras",
+      "name": "格纹胶带",
+      "category": "vector",
+      "kind": "vector",
+      "tags": [
+        "gingham",
+        "tape"
+      ],
+      "page": 3,
+      "path": "optional-assets/scrapbook/volume-01/vectors/gingham-sticker.json",
+      "source_url": "https://raw.githubusercontent.com/AZHi-xinxin/Orbis/866d401016a27e4b263984545f1f79da0d986fd3/optional-assets/scrapbook/volume-01/vectors/gingham-sticker.json",
+      "sha256": "627896ac897149c7d24ff5ac207ed986ef162dcd6eca8a3263ec8a38068a076b",
+      "bytes": 1169,
+      "media_type": "application/json",
+      "width": null,
+      "height": null,
+      "has_alpha": null,
+      "license": "MIT",
+      "source": {
+        "repository": "AZHi-xinxin/Orbis",
+        "revision": "866d401016a27e4b263984545f1f79da0d986fd3",
+        "path": "optional-assets/scrapbook/volume-01/vectors/gingham-sticker.json"
+      },
+      "preview": {
+        "mode": "original-path-static-sample",
+        "time_ms": 1200
+      }
+    }
+  ]
+}

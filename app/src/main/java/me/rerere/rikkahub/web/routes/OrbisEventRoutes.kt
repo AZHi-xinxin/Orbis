@@ -20,6 +20,7 @@ import me.rerere.rikkahub.data.orbis.ORBIS_EVENT_SOURCES
 import me.rerere.rikkahub.data.orbis.OrbisIncomingEvent
 import me.rerere.rikkahub.data.orbis.OrbisInboxEvent
 import me.rerere.rikkahub.data.orbis.sentinel.parseOrbisTouchInput
+import me.rerere.rikkahub.data.orbis.sentinel.SentinelIngressReceipt
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.web.dto.ConversationDto
@@ -46,9 +47,15 @@ private data class EventTargetDto(val source: String, val bound: Boolean, val va
 private data class EventContextDto(val conversation: ConversationDto, val items: List<ConversationListDto>)
 
 @Serializable
-private data class TouchReceiptDto(val event_id: String, val state: String, val delivered: Int, val duplicate: Boolean)
+internal data class TouchReceiptDto(val event_id: String, val state: String, val delivered: Int, val duplicate: Boolean,
+    val occurred_at: Long, val received_at: Long, val reason: String? = null)
+
+internal fun SentinelIngressReceipt.touchDto(duplicate: Boolean) = TouchReceiptDto(
+    eventId, status, delivered, duplicate, occurredAtMs, receivedAtMs, reason)
+
 @Serializable
-private data class TouchStatusDto(val protocol: Int = 1, val human_enabled: Boolean, val enabled_rules: Int)
+private data class TouchStatusDto(val protocol: Int = 1, val human_enabled: Boolean, val enabled_rules: Int,
+    val server_time_ms: Long)
 
 /** Dedicated device credential, independent of whether the ordinary Web UI uses JWT.
  * A caller may only address an explicitly bound source, never choose an arbitrary AI/window.
@@ -85,13 +92,13 @@ fun Route.orbisEventRoutes(service: ChatService, conversations: ConversationRepo
     get("/orbis/sentinels/touch/status") {
         if (!call.authorized(touchOnly = true)) return@get
         val (enabled, count) = service.orbisTouchStatus()
-        call.respond(TouchStatusDto(human_enabled = enabled, enabled_rules = count))
+        call.respond(TouchStatusDto(human_enabled = enabled, enabled_rules = count, server_time_ms = System.currentTimeMillis()))
     }
     get("/orbis/sentinels/touch/receipt") {
         if (!call.authorized(touchOnly = true)) return@get
         val receipt = service.orbisTouchReceipt(call.request.queryParameters["event_id"].orEmpty())
         if (receipt == null) call.respond(HttpStatusCode.NotFound, ErrorResponse("event_not_found", 404))
-        else call.respond(TouchReceiptDto(receipt.eventId, receipt.status, receipt.delivered, true))
+        else call.respond(receipt.touchDto(true))
     }
     post("/orbis/sentinels/touch") {
         if (!call.authorized(touchOnly = true)) return@post
@@ -108,7 +115,7 @@ fun Route.orbisEventRoutes(service: ChatService, conversations: ConversationRepo
             val input = parseOrbisTouchInput(bytes.toString(Charsets.UTF_8.name()))
             val (receipt, duplicate) = service.acceptOrbisTouch(input.event_id, input.occurred_at)
             call.respond(if (duplicate) HttpStatusCode.OK else HttpStatusCode.Accepted,
-                TouchReceiptDto(receipt.eventId, receipt.status, receipt.delivered, duplicate))
+                receipt.touchDto(duplicate))
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             val (code, status) = orbisEventRequestFailure(error)
@@ -133,7 +140,7 @@ fun Route.orbisEventRoutes(service: ChatService, conversations: ConversationRepo
         if (!call.authorized()) return@get
         val event = service.orbisEvents.inbox.receipt(call.request.queryParameters["source"].orEmpty(),
             call.request.queryParameters["event_id"].orEmpty())
-        if (event == null) call.respond(HttpStatusCode.NotFound, ErrorResponse("event_not_found", 404))
+        if (event == null || me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(event.source)) call.respond(HttpStatusCode.NotFound, ErrorResponse("event_not_found", 404))
         else call.respond(event.receipt())
     }
     post("/orbis/events") {

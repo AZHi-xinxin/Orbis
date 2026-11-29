@@ -11,6 +11,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisCallTimelineTest {
+    @Test fun hiddenBodyInputNeverAddsBubbleButNormalReplyRemains() {
+        val input=UIMessage.user("PRIVATE_SYNTHETIC").copy(orbisEvent=me.rerere.ai.ui.OrbisEventMetadata(
+            "record","body_drive.11111111-1111-4111-8111-111111111111","event",1)).toMessageNode()
+        val answer=UIMessage.assistant("PUBLIC").toMessageNode()
+        for(enabled in listOf(false,true)) {
+            val shown=orbisCallTimeline(listOf(input,answer),enabled)
+            assertEquals(1,shown.size); assertEquals(answer,shown.single().nodes.single())
+            assertEquals(listOf(1),shown.single().sourceIndices)
+        }
+    }
+
     private fun turn(text: String, id: String = "call-1") = UIMessage.user(text)
         .copy(orbisVoiceCallId = id, orbisVoiceCallKind = "turn").toMessageNode()
 

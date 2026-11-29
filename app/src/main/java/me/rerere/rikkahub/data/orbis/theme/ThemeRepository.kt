@@ -12,7 +12,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /** Every transaction rereads disk under the owner's lock, including after a backup restore. */
-internal class ThemeRepository(private val root: File) {
+internal class ThemeRepository(private val root: File, private val availableBytes: (File) -> Long = { it.usableSpace }) {
     private val lock = locks.getOrPut(root.absolutePath) { Any() }
     val changes: StateFlow<Long> get() = signals.getOrPut(root.absolutePath) { MutableStateFlow(0) }
     init { require(root.parentFile.name == "orbis-themes" && root.name.matches(Regex("[A-Za-z0-9_-]{1,80}"))) }
@@ -23,22 +23,27 @@ internal class ThemeRepository(private val root: File) {
         return file
     }
     fun <T> withLock(block: () -> T): T = synchronized(lock, block)
+    fun cachedLauncher(): ThemeLauncherLayout? = launcherCache[root.absolutePath]
     fun snapshot(): ThemeState = synchronized(lock) {
         val f = file("themes.json")
-        if (!f.exists()) return@synchronized ThemeState()
+        if (!f.exists()) return@synchronized ThemeState().also { launcherCache[root.absolutePath] = it.launcher }
         check(f.length() <= 2 * 1024 * 1024) { "theme_store_invalid" }
         themeJson.decodeFromString<ThemeState>(f.readText()).also { state ->
             check(state.schema == 1 && state.entries.size <= 30 && state.entries.map { it.id }.distinct().size == state.entries.size) { "theme_store_invalid" }
-            check(state.materialTextColors.size <= MaterialThemePreset.entries.size) { "theme_store_invalid" }
+            state.validateExpressions()
+            state.launcher.validate()
+            check(state.materialTextColors.size <= 30) { "theme_store_invalid" }
             state.materialTextColors.forEach { (id, colors) ->
-                check(MaterialThemePreset.fromId(id) != null && state.entries.any { it.id == id && it.authorRole == "human" }) { "theme_store_invalid" }
+                check(state.entries.any { it.id == id }) { "theme_store_invalid" }
                 colors.validate()
             }
+            state.validateInterfaceBackgroundStrength()
             state.entries.forEach { e ->
                 check(e.id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && e.authorRole in setOf("ai", "human") && e.versions.size <= 20 && e.revision >= 0) { "theme_store_invalid" }
                 e.draft?.validate(); e.versions.forEach { it.body.validate() }
             }
             (listOfNotNull(state.active, state.pending) + state.previous.filterNotNull()).forEach { check(state.resolve(it) != null) { "theme_version_missing" } }
+            launcherCache[root.absolutePath] = state.launcher
         }
     }
     private fun save(next: ThemeState) {
@@ -50,6 +55,7 @@ internal class ThemeRepository(private val root: File) {
             FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { tmp.delete() }
+        launcherCache[root.absolutePath] = next.launcher
         signals.getOrPut(root.absolutePath) { MutableStateFlow(0) }.value++
     }
     fun write(text: String, id: String? = null, expected: Int = 0): ThemeEntry = synchronized(lock) {
@@ -97,7 +103,8 @@ internal class ThemeRepository(private val root: File) {
         // A small edit must not force a new theme after twenty publications. Keep the
         // active and pending versions plus recent revisions; prune only old undo refs.
         val newVersion = ThemeVersion(old.revision + 1, body)
-        val protected = listOfNotNull(state.active,state.pending).filter { it.id==id }.map { it.revision }.toSet()
+        val protected = (listOfNotNull(state.active,state.pending) + state.expressionRefs()).filter { it.id==id }.map { it.revision }.toSet()
+        check(protected.size < 20) { "theme_expression_versions_full" }
         val keep = (listOf(newVersion) + old.versions.filter { it.revision in protected } + old.versions.reversed())
             .distinctBy { it.revision }.take(20).sortedBy { it.revision }
         val next = old.copy(revision = old.revision + 1, draft = null, versions = keep)
@@ -124,6 +131,74 @@ internal class ThemeRepository(private val root: File) {
         requireAssets(body)
         save(state.copy(active = ref, pending = null, previous = if (ref == state.active) state.previous else (state.previous + state.active).takeLast(20)))
     }
+    /** Narrow human grant; never writable through package JSON or the AI tool. */
+    fun allowMoodEffects(allowed: Boolean) = synchronized(lock) {
+        val state = snapshot(); save(state.copy(allowMoodEffects = allowed))
+    }
+    /** Null restores the ordinary theme. A message target can only come from the host. */
+    fun setExpression(ref: ThemeRef?, messageId: String? = null, bodySample: ThemeBodySample? = null) = synchronized(lock) {
+        val state = snapshot()
+        check(ref == null || state.allowMoodEffects) { "theme_mood_not_allowed" }
+        ref?.let { requireAssets(state.resolve(it)?.takeIf { body -> body.expression != null }
+            ?: error("theme_expression_missing")) }
+        if (messageId != null) {
+            require(runCatching { UUID.fromString(messageId).toString() == messageId }.getOrDefault(false)) { "theme_expression_message_invalid" }
+            check(ref == null || messageId in state.messageExpressions || state.messageExpressions.size < 256) { "theme_expression_history_full" }
+            val next = if (ref == null) state.messageExpressions - messageId else state.messageExpressions + (messageId to ref)
+            if (next != state.messageExpressions) save(state.copy(messageExpressions = next))
+        } else {
+            // Native manual choices may be owner-wide. Tool choices always carry the
+            // host conversation and body revision so a later body event can take over.
+            val anchor = if (state.bodyFollow.enabled) ThemeBodyManualAnchor(
+                conversationId = bodySample?.conversationId, bodyRevision = bodySample?.revision ?: -1,
+                bindingId = state.bodyBinding(bodySample)?.id, followRevision = state.bodyFollow.revision) else null
+            if (state.expression != ref || state.bodyManualAnchor != anchor)
+                save(state.copy(expression = ref, bodyManualAnchor = anchor))
+        }
+    }
+    /** AI configuration cannot grant effects or clear a human's pause. */
+    fun configureBodyFollow(enabled: Boolean, bindings: List<ThemeBodyBinding>, expected: Int,
+                            bodySample: ThemeBodySample?): ThemeBodyFollow = synchronized(lock) {
+        val state = snapshot()
+        check(state.bodyFollow.revision == expected) { "theme_body_follow_revision_conflict" }
+        check(expected < Int.MAX_VALUE) { "theme_body_follow_revision_limit" }
+        val next = ThemeBodyFollow(expected + 1, enabled, bindings).also { it.validate() }
+        bindings.forEach { binding ->
+            requireAssets(state.resolve(binding.target)?.takeIf { it.expression != null }
+                ?: error("theme_expression_missing"))
+        }
+        if (enabled) {
+            val available = bodySample?.takeIf { it.available } ?: error("theme_body_follow_body_unavailable")
+            require(bindings.all { it.dimensionId in available.dimensions }) { "theme_body_follow_dimension_missing" }
+        }
+        save(state.copy(bodyFollow = next, bodyManualAnchor = null))
+        next
+    }
+    /** Human-only display controls. They never revoke the existing mood permission. */
+    fun humanReturnToBase() = synchronized(lock) {
+        val state = snapshot()
+        if (state.expression != null || state.messageExpressions.isNotEmpty() || !state.bodyFollowPaused || state.bodyManualAnchor != null)
+            save(state.copy(expression = null, messageExpressions = emptyMap(), bodyFollowPaused = true, bodyManualAnchor = null))
+    }
+    fun resumeBodyFollow() = synchronized(lock) {
+        val state = snapshot()
+        if (state.bodyFollowPaused || state.bodyManualAnchor != null)
+            save(state.copy(bodyFollowPaused = false, bodyManualAnchor = null))
+    }
+    fun clearMessageExpressions() = synchronized(lock) { save(snapshot().copy(messageExpressions = emptyMap())) }
+    fun saveLauncher(next: ThemeLauncherLayout, expected: Int): ThemeLauncherLayout = synchronized(lock) {
+        val state = snapshot()
+        check(state.launcher.revision == expected) { "theme_layout_revision_conflict" }
+        next.validate()
+        val saved = next.copy(revision = expected + 1)
+        save(state.copy(launcher = saved)); saved
+    }
+    fun restoreLauncher(ids: Set<String>): ThemeLauncherLayout = synchronized(lock) {
+        require(ids.isNotEmpty() && ids.all { it in themeLauncherCatalog }) { "theme_layout_invalid" }
+        val state = snapshot()
+        if (state.launcher.hidden.none { it in ids }) return@synchronized state.launcher
+        saveLauncher(state.launcher.copy(hidden = state.launcher.hidden - ids), state.launcher.revision)
+    }
     fun dismissPending() = synchronized(lock) { save(snapshot().copy(pending = null)) }
     /** Native human control only; never exposed as a tool action or accepted theme property. */
     fun followHumanFont(enabled: Boolean) = synchronized(lock) { save(snapshot().copy(followHumanFont = enabled)) }
@@ -140,14 +215,23 @@ internal class ThemeRepository(private val root: File) {
     }
     fun renderFailed(ref: ThemeRef) = synchronized(lock) {
         val state = snapshot()
-        if (state.active == ref) save(state.copy(active = null, pending = null, autoApply = state.autoApply - ref.id, allowAiApply = false))
+        if (state.active == ref || ref in state.expressionRefs()) save(state.copy(
+            active = state.active?.takeUnless { it == ref }, pending = null,
+            expression = state.expression?.takeUnless { it == ref },
+            messageExpressions = state.messageExpressions.filterValues { it != ref },
+            bodyFollow = state.bodyFollow.withoutTargets { it == ref }, bodyManualAnchor = null,
+            autoApply = state.autoApply - ref.id, allowAiApply = false))
     }
     fun useOriginal() = synchronized(lock) {
         val state = snapshot(); save(state.copy(active = null, pending = null, previous = if (state.active != null) (state.previous + state.active).takeLast(20) else state.previous))
     }
     fun delete(id: String, expected: Int) = synchronized(lock) {
         val state = snapshot(); editable(state, id, expected)
-        save(state.copy(entries = state.entries.filterNot { it.id == id }, active = state.active?.takeUnless { it.id == id },
+        save(state.copy(entries = state.entries.filterNot { it.id == id }, materialTextColors = state.materialTextColors - id,
+            interfaceBackgroundStrength = state.interfaceBackgroundStrength - id, active = state.active?.takeUnless { it.id == id },
+            expression = state.expression?.takeUnless { it.id == id },
+            messageExpressions = state.messageExpressions.filterValues { it.id != id },
+            bodyFollow = state.bodyFollow.withoutTargets { it.id == id }, bodyManualAnchor = null,
             pending = state.pending?.takeUnless { it.id == id }, previous = state.previous.filter { it?.id != id }, autoApply = state.autoApply - id))
     }
     /** Native human controls: built-ins are separate entries, never edits of an AI's design. */
@@ -194,12 +278,27 @@ internal class ThemeRepository(private val root: File) {
     /** Explicit native editor only. Does not grant AI access or change published versions. */
     fun setMaterialTextColor(expected: ThemeRef, target: MaterialTextTarget, color: String?) = synchronized(lock) {
         val state = snapshot()
-        check(state.active == expected && MaterialThemePreset.fromId(expected.id) != null &&
-            state.entries.any { it.id == expected.id && it.authorRole == "human" }) { "theme_revision_or_owner_conflict" }
+        check((state.active == expected || state.allowMoodEffects && state.expression == expected) &&
+            state.resolve(expected) != null) { "theme_revision_or_owner_conflict" }
         val next = (state.materialTextColors[expected.id] ?: MaterialTextColors()).with(target, color)
         val preferences = if (next == MaterialTextColors()) state.materialTextColors - expected.id
             else state.materialTextColors + (expected.id to next)
         save(state.copy(materialTextColors = preferences))
+    }
+
+    /** Human display preference only; AI tools and immutable authored versions cannot set it. */
+    fun setInterfaceBackgroundStrength(expected: ThemeRef, strength: Float?) = synchronized(lock) {
+        val state = snapshot()
+        val body = state.resolve(expected)
+        check((state.active == expected || state.allowMoodEffects && state.expression == expected) &&
+            body != null) { "theme_revision_or_owner_conflict" }
+        strength?.let {
+            validateInterfaceBackgroundStrength(it)
+            check(body.interfaceTheme != null) { "theme_interface_missing" }
+        }
+        val preferences = if (strength == null) state.interfaceBackgroundStrength - expected.id
+            else state.interfaceBackgroundStrength + (expected.id to strength)
+        if (preferences != state.interfaceBackgroundStrength) save(state.copy(interfaceBackgroundStrength = preferences))
     }
 
     fun asset(name: String): File { require(name.matches(Regex("[a-f0-9]{64}\\.(png|jpg|webp)"))) { "theme_asset_invalid" }; return file(name) }
@@ -212,13 +311,43 @@ internal class ThemeRepository(private val root: File) {
         missingAssetFields(body).firstOrNull()?.let { throw ThemeAssetException(it) }
     }
     fun assets(): List<String> = synchronized(lock) { file("themes.json"); root.listFiles().orEmpty().filter { it.isFile && it.name.matches(Regex("[a-f0-9]{64}\\.(png|jpg|webp)")) }.map { it.name }.sorted() }
+    fun assetInventory(): JsonArray = synchronized(lock) {
+        val state = snapshot()
+        JsonArray(assets().map { name -> buildJsonObject {
+            put("asset", name); put("bytes", asset(name).length())
+            val references = state.entries.flatMap { entry ->
+                buildList {
+                    if (entry.draft?.assets?.contains(name) == true) add("${entry.id}:draft")
+                    entry.versions.filter { name in it.body.assets }.forEach { add("${entry.id}:${it.revision}") }
+                }
+            }
+            put("in_use", references.isNotEmpty())
+            put("references", JsonArray(references.map(::JsonPrimitive)))
+        } })
+    }
+    /** Explicit AI cleanup only. Retained history and unpublished drafts protect their images too. */
+    fun deleteAsset(name: String): Boolean = synchronized(lock) {
+        val target = asset(name)
+        val state = snapshot()
+        check(state.entries.none { name in it.draft?.assets.orEmpty() || it.versions.any { v -> name in v.body.assets } }) {
+            "theme_asset_in_use"
+        }
+        if (!target.exists()) return@synchronized false
+        check(target.isFile && target.delete()) { "theme_asset_delete_failed" }
+        signals.getOrPut(root.absolutePath) { MutableStateFlow(0) }.value++
+        true
+    }
     /** Host-validated raster only, with a content-addressed name. No tool accepts paths or URLs. */
     fun importAsset(bytes: ByteArray, extension: String): String = synchronized(lock) {
         require(bytes.isNotEmpty() && bytes.size <= 10 * 1024 * 1024 && extension in setOf("png", "jpg", "webp")) { "theme_asset_invalid" }
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         val name = "$hash.$extension"; val target = asset(name)
         if (!target.exists()) {
-            check(assets().size < 30) { "theme_asset_limit" }; check(root.isDirectory || root.mkdirs())
+            check(root.isDirectory || root.mkdirs()) { "theme_storage_unavailable" }
+            // Retained versions and imported drafts share this directory. A lifetime image-count
+            // limit eventually prevents both the human picker and AI from changing any wallpaper.
+            // Keep those files intact; reserve disk space instead of evicting someone else's assets.
+            check(availableBytes(root) >= bytes.size.toLong() + 64L * 1024 * 1024) { "theme_storage_full" }
             val tmp = file("asset-${UUID.randomUUID()}.tmp")
             try { FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }; Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE) }
             finally { tmp.delete() }
@@ -226,5 +355,5 @@ internal class ThemeRepository(private val root: File) {
         signals.getOrPut(root.absolutePath) { MutableStateFlow(0) }.value++
         name
     }
-    companion object { private val locks = ConcurrentHashMap<String, Any>(); private val signals = ConcurrentHashMap<String, MutableStateFlow<Long>>() }
+    companion object { private val launcherCache = ConcurrentHashMap<String, ThemeLauncherLayout>(); private val locks = ConcurrentHashMap<String, Any>(); private val signals = ConcurrentHashMap<String, MutableStateFlow<Long>>() }
 }

@@ -60,8 +60,8 @@ internal fun createOrbisSentinelTools(
         })
     }
 
-    suspend fun changedResult(rule: OrbisSentinelRule?, deletedId: String? = null): List<UIMessagePart> {
-        val scheduled = try { onChanged(); true }
+    suspend fun changedResult(rule: OrbisSentinelRule?, deletedId: String? = null, reschedule: Boolean = true): List<UIMessagePart> {
+        val scheduled = if (!reschedule) false else try { onChanged(); true }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { false }
         val state = store.refresh()
@@ -77,7 +77,8 @@ internal fun createOrbisSentinelTools(
                 put("usage", orbisSentinelGuide.first { it.type == saved.type.name.lowercase() }.instructions)
                 put("timestamp", "每次唤醒由宿主自动附带真实日期、时间、时区；无需另填。")
             }
-            put("note", if (scheduled) "规则已保存并请求更新后台调度，但不代表服务已经运行或 AI 已被唤醒。总开关只由人类控制；请查询运行状态和执行记录。"
+            put("note", if (!reschedule) "称呼已保存，后续新通知生效；未重新调度、结算旧预约或改写已暂存正文。"
+                else if (scheduled) "规则已保存并请求更新后台调度，但不代表服务已经运行或 AI 已被唤醒。总开关只由人类控制；请查询运行状态和执行记录。"
                 else "规则已保存，但后台运行状态未确认；请查询规则和执行记录，不要因启动失败重复新建。")
         })
     }
@@ -175,14 +176,14 @@ internal fun createOrbisSentinelTools(
                     val at = now()
                     val initial = OrbisSentinelRule(assistantId = assistantId, conversationId = conversationId, type = type, plugin = plugin,
                         prompt = obj.sentinelString("prompt") ?: "", enabled = true, createdAtMs = at, updatedAtMs = at)
-                    initial.withSentinelConfiguration(obj, newRule = true)
+                    initial.withSentinelConfiguration(obj, newRule = true).also { requireFutureOnceTime(it, at) }
                 }
                 // Storage/scheduling failures after this boundary can have side effects.
                 // They MUST remain unknown rather than falsely claiming nothing happened.
                 changedResult(store.create(candidate))
             }),
         Tool(name = "orbis_sentinel_update",
-            description = "修改当前 AI 已有本机哨兵的内容、条件或规则启用状态，可跨本 AI 窗口管理；迁移到当前窗口请另用 orbis_sentinel_rebind，不能修改 AI 归属或人类总开关。只传要改的字段，prompt 原样保存。类型改变时须提供新类型条件。宿主先核对旧预约：已送达的不重发，未送达的旧预约结束后再修改。",
+            description = "修改当前 AI 已有本机哨兵的内容、条件或规则启用状态，可跨本 AI 窗口管理；迁移到当前窗口请另用 orbis_sentinel_rebind，不能修改 AI 归属或人类总开关。只传要改的字段，prompt 原样保存；custom_address可单独设置此条称呼，空串恢复全局。仅改称呼不取消旧预约，已暂存文本保持。类型改变时须提供新类型条件。宿主先核对旧预约：已送达的不重发，未送达的旧预约结束后再修改。",
             parameters = { sentinelSchema(buildJsonObject {
                 put("rule_id", sentinelString()); sentinelConfigurationProperties().forEach { (key, value) -> put(key, value) }
             }, listOf("rule_id")) }, needsApproval = { false }, execute = { args ->
@@ -191,15 +192,27 @@ internal fun createOrbisSentinelTools(
                     require(parsed.keys.any { it != "rule_id" }) { "请至少提供一个要修改的规则字段。" }
                     parsed to parsed.sentinelRequiredString("rule_id")
                 }
+                val addressOnly = obj.keys == setOf("rule_id", "custom_address")
                 val updated = try {
-                    editOwned(id, validate = { it.withSentinelConfiguration(obj) }) { current ->
+                    if (addressOnly) {
+                        val old = sentinelOwnedPrewrite { owned(id) }
+                        val name = sentinelPrewrite("称呼需要1–40字且不能换行；空字符串恢复全局。未改动规则。") {
+                            obj.sentinelRequiredString("custom_address").takeUnless { it.isEmpty() }
+                                ?.also { validateSentinelAddress(it) }
+                        }
+                        store.setRuleAddress(id, old.binding, name)
+                    } else editOwned(id, validate = {
+                        it.withSentinelConfiguration(obj).also { candidate ->
+                            if (candidate.enabled) requireFutureOnceTime(candidate, now())
+                        }
+                    }) { current ->
                         store.update(id, current.binding, now()) { it.withSentinelConfiguration(obj) }
                     }
                 } catch (failure: IllegalArgumentException) {
                     if (failure.message == "sentinel_event_pending") error("该规则仍有待处理事件，未改写。请用 orbis_sentinel_read(rule_id) 查看状态后重试；不要重复新建。")
                     throw failure
                 }
-                changedResult(checkNotNull(updated))
+                changedResult(checkNotNull(updated), reschedule = !addressOnly)
             }),
         Tool(name = "orbis_sentinel_rebind",
             description = "明确把当前 AI 的一条本机哨兵迁移到本次调用所在的聊天窗口，适用于原窗口删除或主动换窗。仅传 rule_id，目标由宿主核验；不能指定其他 AI/会话，插件规则不可迁移。保留原文、启停状态与历史，旧事件不补发；已过期的一次性提醒仍需另设未来时间。不会随切换窗口自动迁移。",
@@ -226,7 +239,9 @@ internal fun createOrbisSentinelTools(
         Tool(name = "orbis_sentinel_resume", description = "恢复当前 AI 的一条本机哨兵，可跨本 AI 窗口。不打开人类总开关，不补发旧预约；已完成的一次性规则需先更新为新的 due_at_ms。",
             parameters = { sentinelRuleIdSchema() }, needsApproval = { false }, execute = { args ->
                 val id = sentinelArgs(args, setOf("rule_id")).sentinelRequiredString("rule_id")
-                changedResult(checkNotNull(editOwned(id) { store.resume(id, it.binding, now()) }))
+                changedResult(checkNotNull(editOwned(id, validate = { requireFutureOnceTime(it, now()) }) {
+                    store.resume(id, it.binding, now())
+                }))
             }),
         Tool(name = "orbis_sentinel_delete", description = "删除当前 AI 的一条本机哨兵，可跨本 AI 窗口。只删除规则，不删除既有执行/送达记录或聊天。不会停止已开始的回复，不修改人类总开关。",
             parameters = { sentinelRuleIdSchema() }, needsApproval = { false }, execute = { args ->
@@ -240,12 +255,14 @@ internal fun createOrbisSentinelTools(
 private val SENTINEL_CONFIGURATION_KEYS = setOf("name", "type", "prompt", "enabled", "duration_seconds", "due_at_ms",
     "app_package", "action", "notification_level", "cooldown_seconds", "rearm", "daily_at_local", "daily_window_end_local",
     "timezone", "probability_percent", "quiet_enabled", "quiet_start_local", "quiet_end_local", "window_start_local", "window_end_local",
-    "escalation_after", "escalation_prompt")
+    "escalation_after", "escalation_prompt", "custom_address")
 
 private inline fun <T> sentinelPrewrite(publicReason: String, block: () -> T): T = try {
     block()
 } catch (cancelled: CancellationException) {
     throw cancelled
+} catch (rejected: ToolRejectedBeforeExecutionException) {
+    throw rejected
 } catch (failure: Exception) {
     // Never promote an arbitrary storage/parser exception message to model-visible text.
     throw ToolRejectedBeforeExecutionException(publicReason, failure)
@@ -273,13 +290,27 @@ private fun sentinelString(values: List<String>? = null) = buildJsonObject {
 private fun sentinelInteger(minimum: Int, maximum: Int? = null) = buildJsonObject {
     put("type", "integer"); put("minimum", minimum); maximum?.let { put("maximum", it) }
 }
+/** Only called before persistence or pending-event settlement; never rewrites a model's time. */
+private fun requireFutureOnceTime(rule: OrbisSentinelRule, now: Long) {
+    if (rule.type != OrbisSentinelType.ONCE) return
+    val due = checkNotNull(rule.dueAtMs)
+    if (due <= now) throw ToolRejectedBeforeExecutionException(
+        "一次性预约的时间必须在未来，尚未修改规则或预约。due_at_ms=$due（${sentinelLocalTime(due, rule.timezone)}）；" +
+            "手机当前 now_ms=$now（${sentinelLocalTime(now, rule.timezone)}）。请核对日期、时区和 Unix 毫秒，填写未来时间；不会自动补发或替你改时间。",
+    )
+}
+
+private fun sentinelLocalTime(at: Long, timezone: String?): String = java.time.Instant.ofEpochMilli(at)
+    .atZone(timezone?.let(java.time.ZoneId::of) ?: java.time.ZoneId.systemDefault()).toString()
+
 private fun sentinelConfigurationProperties() = buildJsonObject {
     put("name", sentinelString())
+    put("custom_address", buildJsonObject { put("type", "string"); put("description", "此条通知的称呼，1–40字、不换行；优先于人类全局称呼。空字符串恢复跟随全局，省略保持原值。仅改变后续正文，不改事实、目标、定时或已暂存事件。") })
     put("type", sentinelString(orbisSentinelGuide.map { it.type }))
-    put("prompt", buildJsonObject { put("type", "string"); put("description", "仅 ritual/agreement/touch/once/旧自定义类必填：你亲写的唤醒正文，系统不改写；事实播报类不能填。") })
+    put("prompt", buildJsonObject { put("type", "string"); put("description", "仅 ritual/agreement/touch/once/旧自定义类必填：你亲写的唤醒正文，存档保持原样；开启自定义称呼后，发送时把正文中的“用户”替换为有效称呼；事实播报类不能填。") })
     put("enabled", buildJsonObject { put("type", "boolean"); put("description", "仅此条规则，绝非人类总开关；新建默认 true") })
     put("duration_seconds", buildJsonObject { put("type", "number"); put("minimum", 0.001); put("description", "once/ritual/touch/low_battery/geofence 必须省略此字段，不要填0或1。agreement 600–86400默认1800；screen_observation 只选1800/3600/5400/7200/9000/10800默认1800；night_usage默认300；screen_on默认600；旧interval/chat_idle/chat_left/app_usage仍为秒数。") })
-    put("due_at_ms", buildJsonObject { put("type", "integer"); put("minimum", 1); put("description", "once 的 Unix 毫秒时间戳") })
+    put("due_at_ms", buildJsonObject { put("type", "integer"); put("minimum", 1); put("description", "once 的未来 Unix 毫秒时间戳，必须晚于手机当前时间；回执含实际当地时间供核对。") })
     put("app_package", sentinelString())
     put("action", sentinelString(listOf("wake", "device_context", "screenshot")))
     put("notification_level", sentinelString(listOf("light", "strong")))
@@ -378,6 +409,7 @@ private fun OrbisSentinelRule.withSentinelConfiguration(obj: JsonObject, newRule
     return copy(
         type = nextType,
         name = obj.sentinelString("name") ?: name,
+        customAddress = if ("custom_address" in obj) obj.sentinelRequiredString("custom_address").takeUnless { it.isEmpty() } else customAddress,
         prompt = if (nextType in SYSTEM_SENTINEL_TYPES) "" else obj.sentinelString("prompt") ?: prompt,
         enabled = obj.sentinelBoolean("enabled") ?: enabled,
         intervalMs = if (nextType in INTERVAL_SENTINEL_TYPES) duration else null,
@@ -445,15 +477,21 @@ private fun OrbisSentinelRule.withSentinelConfiguration(obj: JsonObject, newRule
 private fun sentinelResult(value: JsonObject) = listOf<UIMessagePart>(UIMessagePart.Text(value.toString()))
 private fun sentinelRuntimeJson(runtime: OrbisSentinelRuntimeState?) = buildJsonObject {
     put("status_known", runtime != null)
-    runtime?.let { put("running", it.running); put("error", it.error?.let(::JsonPrimitive) ?: JsonNull) }
+    runtime?.let { put("running", it.running); put("error", it.error?.let(::JsonPrimitive) ?: JsonNull)
+        it.diagnostic?.let { diagnostic -> put("diagnostic", diagnostic.sentinelDiagnosticJson()) }
+    }
 }
 private fun OrbisSentinelRule.sentinelJson(includePrompt: Boolean, state: OrbisSentinelState) = buildJsonObject {
     put("rule_id", id); put("name", name); put("assistant_id", assistantId); put("conversation_id", conversationId)
     put("type", type.name.lowercase()); put("enabled", enabled); put("action", action.name.lowercase())
+    put("custom_address", customAddress?.let(::JsonPrimitive) ?: JsonNull)
+    put("effective_address", sentinelAddress(this@sentinelJson, state.addressSettings))
+    put("address_source", if (customAddress != null) "rule" else if (state.addressSettings.enabled) "human_global" else "default")
     put("notification_level", notificationLevel.name.lowercase()); put("cooldown_ms", cooldownMs); put("rearm", rearm.name.lowercase())
     put("created_at_ms", createdAtMs); put("updated_at_ms", updatedAtMs)
     intervalMs?.let { put("interval_ms", it) }; thresholdMs?.let { put("threshold_ms", it) }
-    dueAtMs?.let { put("due_at_ms", it) }; appPackage?.let { put("app_package", it) }
+    dueAtMs?.let { put("due_at_ms", it); put("due_at_local", sentinelLocalTime(it, timezone)) }
+    appPackage?.let { put("app_package", it) }
     dailyAtLocal?.let { put("daily_at_local", it) }; dailyWindowEndLocal?.let { put("daily_window_end_local", it) }
     put("timezone", timezone?.let(::JsonPrimitive) ?: JsonPrimitive("phone_local"))
     put("probability_percent", probabilityPercent)
@@ -463,16 +501,45 @@ private fun OrbisSentinelRule.sentinelJson(includePrompt: Boolean, state: OrbisS
     if (includePrompt) escalationPrompt?.let { put("escalation_prompt", it) }
     put("consecutive_wake_count", policy.consecutiveCount)
     put("next_due_at_ms", if (enabled && state.enabled) sentinelNextDueAtMs(this@sentinelJson, state.resumedAtMs)?.let(::JsonPrimitive) ?: JsonNull else JsonNull)
-    put("next_due_note", "仅计划时间，不承诺准时送达；条件型等待真实状态，仪式随机时刻由调度器选定后显示。")
+    val expired = sentinelOnceExpiredBeforeSchedule(this@sentinelJson, state.resumedAtMs)
+    if (type == OrbisSentinelType.ONCE) {
+        put("schedule_since_ms", scheduleSinceMs)
+        put("schedule_baseline_ms", maxOf(scheduleSinceMs, state.resumedAtMs ?: 0))
+        put("schedule_status", when {
+            pendingEventId != null -> "pending"
+            !enabled && lastFiredAtMs != null -> "accepted"
+            expired -> "expired_without_replay"
+            !enabled || !state.enabled -> "paused"
+            else -> "scheduled"
+        })
+    }
+    put("next_due_note", if (expired) "预约时间早于创建、修改或恢复调度的时间，已过期且不会补发；如仍需要提醒，请更新为未来时间。"
+        else if(type in setOf(OrbisSentinelType.INTERVAL, OrbisSentinelType.SCREEN_OBSERVATION))
+            "按创建/修改/恢复时的固定节奏排程，不承诺准时；迟到补送一次，其余已过计划点汇总为skipped，不连续补发、不以收件时间重置基准。暂停/修改重新起算；延迟原因未经观测不猜测。"
+        else "仅计划时间，不承诺准时送达；条件型等待真实状态，仪式随机时刻由调度器选定后显示。")
     put("content_source", if (type in SYSTEM_SENTINEL_TYPES) "system_observed_facts" else "ai_authored")
     put("armed", armed); put("pending_blocked", pendingBlocked)
     lastFiredAtMs?.let { put("last_received_at_ms", it) }; pendingEventId?.let { put("pending_event_id", it) }
     pendingSinceMs?.let { put("pending_since_ms", it) }; lastError?.let { put("last_error", it) }
+    lastDiagnostic?.let { put("last_diagnostic", it.sentinelDiagnosticJson()) }
     if (includePrompt) put("prompt", prompt)
 }
 private fun OrbisSentinelExecution.sentinelExecutionJson() = buildJsonObject {
     put("event_id", eventId); put("rule_id", ruleId); put("assistant_id", assistantId); put("conversation_id", conversationId)
     put("action", action.name.lowercase()); put("notification_level", notificationLevel.name.lowercase())
     put("created_at_ms", createdAtMs); put("updated_at_ms", updatedAtMs); put("status", status.name.lowercase())
+    scheduledAtMs?.let { put("scheduled_at_ms", it) }
+    observedAtMs?.let { put("observed_at_ms", it) }
+    receivedAtMs?.let { put("received_at_ms", it) }
+    val received = receivedAtMs ?: updatedAtMs.takeIf { status == OrbisSentinelExecutionStatus.ACCEPTED }
+    received?.let { put("delay_ms", (it - (scheduledAtMs ?: createdAtMs)).coerceAtLeast(0)) }
+    if(skippedCount > 0) { put("skipped_count", skippedCount); scheduledUntilMs?.let { put("scheduled_until_ms", it) } }
     detail?.let { put("detail", it) }
+    diagnostic?.let { put("diagnostic", it.sentinelDiagnosticJson()) }
+}
+
+private fun OrbisSentinelDiagnostic.sentinelDiagnosticJson() = buildJsonObject {
+    put("at_ms", atMs); put("stage", stage.name.lowercase()); put("code", code)
+    put("location", stage.location)
+    put("note", "仅记录失败操作和白名单错误码，不是已确认根因。staged仅固定文本；accepted才表示入箱，不等于AI已回复。")
 }

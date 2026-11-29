@@ -45,6 +45,7 @@ import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
+import me.rerere.rikkahub.data.model.ToolInitiative
 import me.rerere.rikkahub.data.orbis.contact.OrbisContactPreferences
 import me.rerere.rikkahub.data.sync.s3.S3Config
 import me.rerere.rikkahub.ui.theme.CustomTheme
@@ -97,6 +98,8 @@ class SettingsStore(
         val TRANSLATE_MODEL = stringPreferencesKey("translate_model")
         val ENABLE_SUGGESTION = booleanPreferencesKey("enable_suggestion")
         val AI_GLOBAL_OBSERVATION = booleanPreferencesKey("orbis_ai_global_observation")
+        val AI_MODEL_TIMELINE_AWARENESS = booleanPreferencesKey("orbis_ai_model_timeline_awareness")
+        val TOOL_INITIATIVE = stringPreferencesKey("orbis_tool_initiative")
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
         val TRANSLATION_PROMPT = stringPreferencesKey("translation_prompt")
@@ -225,6 +228,8 @@ class SettingsStore(
                 preferences[TRANSLATE_MODEL] = settings.translateModeId.toString()
                 preferences[ENABLE_SUGGESTION] = settings.enableSuggestion
                 preferences[AI_GLOBAL_OBSERVATION] = settings.aiGlobalObservation
+                preferences[AI_MODEL_TIMELINE_AWARENESS] = settings.aiModelTimelineAwareness
+                preferences[TOOL_INITIATIVE] = settings.toolInitiative.storageValue
                 preferences[IMAGE_GENERATION_MODEL] = settings.imageGenerationModelId.toString()
                 preferences[TITLE_PROMPT] = settings.titlePrompt
                 preferences[TRANSLATION_PROMPT] = settings.translatePrompt
@@ -312,6 +317,8 @@ class SettingsStore(
                     ?: DEFAULT_AUTO_MODEL_ID,
                 enableSuggestion = preferences[ENABLE_SUGGESTION] != false,
                 aiGlobalObservation = preferences[AI_GLOBAL_OBSERVATION] == true,
+                aiModelTimelineAwareness = preferences[AI_MODEL_TIMELINE_AWARENESS] == true,
+                toolInitiative = ToolInitiative.fromStorage(preferences[TOOL_INITIATIVE]),
                 imageGenerationModelId = preferences[IMAGE_GENERATION_MODEL]?.let { Uuid.parse(it) } ?: Uuid.random(),
                 titlePrompt = preferences[TITLE_PROMPT] ?: DEFAULT_TITLE_PROMPT,
                 translatePrompt = preferences[TRANSLATION_PROMPT] ?: DEFAULT_TRANSLATION_PROMPT,
@@ -500,6 +507,11 @@ class SettingsStore(
     val settingsFlowRaw = settingsReadProtection.protect(dataStore.data
         .map { readSettings(it) }
         .onEach {
+            if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !it.init) withContext(Dispatchers.IO) {
+                // Optional observation storage must not stop the main settings stream on read failure.
+                runCatching { me.rerere.rikkahub.data.orbis.observation.synchronizeThemeReturnObservationConsent(
+                    context, it.aiGlobalObservation, it.readRevision) }
+            }
             get<PebbleEngine>().templateCache.invalidateAll()
         })
 
@@ -522,6 +534,13 @@ class SettingsStore(
             transform = fn,
             transaction = { transform ->
                 updatePersistedSettings(dataStore, transform) { previous, settings ->
+                    if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && previous.aiGlobalObservation != settings.aiGlobalObservation)
+                        withContext(Dispatchers.IO) {
+                            // Revoke queued/frozen UI notices before publishing off. The revision
+                            // guards a delayed settings emission and a fast off -> on transition.
+                            me.rerere.rikkahub.data.orbis.observation.synchronizeThemeReturnObservationConsent(
+                                context, settings.aiGlobalObservation, Math.addExact(previous.readRevision, 1))
+                        }
                     // Retain old and newly selected artwork before publishing the new setting. A fast
                     // avatar change must not race asynchronous attachment cleanup or StateFlow conflation.
                     val beforeArtwork = me.rerere.rikkahub.data.files.protectedAppearancePaths(context.filesDir, previous)
@@ -732,6 +751,8 @@ data class Settings(
     val translateThinkingBudget: Int = 0,
     val enableSuggestion: Boolean = true,
     val aiGlobalObservation: Boolean = false,
+    val aiModelTimelineAwareness: Boolean = false,
+    val toolInitiative: ToolInitiative = ToolInitiative.NORMAL,
     val suggestionPrompt: String = DEFAULT_SUGGESTION_PROMPT,
     val ocrModelId: Uuid = Uuid.random(),
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
@@ -816,6 +837,9 @@ data class DisplaySetting(
     val showTokenUsage: Boolean = true,
     val showThinkingContent: Boolean = true,
     val autoCloseThinking: Boolean = true,
+    val reasoningTranslationEnabled: Boolean = true,
+    val autoTranslateReasoning: Boolean = false,
+    val reasoningTranslationLanguage: String = "zh-CN",
     val updateCheckDisabledUntilEpochMillis: Long = 0L,
     val showMessageJumper: Boolean = true,
     val messageJumperOnLeft: Boolean = false,

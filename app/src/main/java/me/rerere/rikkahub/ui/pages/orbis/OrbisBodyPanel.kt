@@ -64,7 +64,7 @@ import java.util.Locale
     Box(modifier) {
         IconButton(onClick = { open = !open }, modifier = Modifier.size(44.dp)) {
             Icon(HugeIcons.Favourite, if (open) "收起身体状态" else "展开身体状态",
-                Modifier.size(23.dp), tint = if (open) Color(0xFFD9808C) else MaterialTheme.colorScheme.primary)
+                Modifier.size(23.dp), tint = orbisHeaderIconColor())
         }
         if(open) Popup(popupPositionProvider = position, onDismissRequest = { open = false },
             properties = PopupProperties(focusable = true)) {
@@ -95,6 +95,7 @@ import java.util.Locale
                             Text("记录", fontSize = 13.sp); Spacer(Modifier.width(4.dp)); Icon(HugeIcons.ArrowRight01, null, Modifier.size(16.dp))
                         }
                     }
+                    BodyMoodControls()
                     Text("模拟 · 非生理测量", Modifier.align(Alignment.CenterHorizontally), fontSize = 10.sp, color = p.muted)
                 }
             }
@@ -182,6 +183,7 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
                     }
                     }
                 }
+                BodyMoodControls()
             }
         }
     }

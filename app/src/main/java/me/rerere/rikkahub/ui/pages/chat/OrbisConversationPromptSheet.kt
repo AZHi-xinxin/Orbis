@@ -66,6 +66,7 @@ internal fun OrbisConversationPromptSheet(
     var enabled by rememberSaveable(conversationId) { mutableStateOf(prompt.enabled) }
     var worldBookText by rememberSaveable(conversationId) { mutableStateOf(prompt.worldBookText) }
     var worldBookEnabled by rememberSaveable(conversationId) { mutableStateOf(prompt.worldBookEnabled) }
+    var humanReadReceipts by rememberSaveable(conversationId) { mutableStateOf(prompt.humanReadReceipts) }
     var promptSaving by remember(conversationId) { mutableStateOf(false) }
     var parametersSaving by remember(conversationId) { mutableStateOf(false) }
     val saving = promptSaving || parametersSaving
@@ -74,7 +75,7 @@ internal fun OrbisConversationPromptSheet(
     var error by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val editable = !saving && !generating
-    val draftPrompt = OrbisConversationPrompt(text, enabled, worldBookText, worldBookEnabled)
+    val draftPrompt = OrbisConversationPrompt(text, enabled, worldBookText, worldBookEnabled, humanReadReceipts)
     val promptAlreadySaved = lastSavedPromptJson == Json.encodeToString(draftPrompt)
     OrbisInterfaceTheme {
         val colors = OrbisTheme.colors
@@ -99,6 +100,15 @@ internal fun OrbisConversationPromptSheet(
                     fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
                 Text("本会话内容与当前 AI 参数分别保存。关闭会放弃尚未保存的改动。",
                     style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("让 AI 知道我已读", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Switch(checked = humanReadReceipts,
+                        onCheckedChange = { humanReadReceipts = it; error = null }, enabled = editable,
+                        modifier = Modifier.semantics { contentDescription = "让 AI 知道我已读" })
+                }
+                Text("仅当前会话，默认关闭。开启并保存后，手机聊天前台显示的 AI 回复会记录为【人类已读】；AI 下次回复或被哨兵唤醒时可见，不会因此额外唤醒。已显示不代表读完。关闭后停止记录与发送。",
+                    style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
                 Text("世界书 · 当前会话", fontWeight = FontWeight.SemiBold)
                 Text("记录人物、关系、地点或故事背景。启用后整段随本会话发送；不是关键词触发，也不会改动其他会话。",
                     style = MaterialTheme.typography.bodySmall)

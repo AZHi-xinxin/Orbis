@@ -46,4 +46,26 @@ class OrbisStickerPanelLogicTest {
         assertEquals(OrbisStickerLimits.MAX_TAG_TOTAL_LENGTH, tags.sumOf(String::length))
         assertNull(stickerEditorError(tags))
     }
+
+    @Test fun serviceRejectionIsPreservedWithoutInventingAnotherCause() {
+        val reason = "当前工具操作尚未结束，请处理完成后重新点选表情。"
+        assertEquals(listOf(reason), stickerPanelFeedback(reason, false, false, true, true, null))
+    }
+
+    @Test fun currentGeneratingBlockDoesNotErasePreviousOutcome() {
+        val outcome = "图片已发送，原草稿保持不变。"
+        val reason = "当前回复尚未结束，请完成或停止本轮后再发送表情。"
+        assertEquals(listOf(outcome, reason), stickerPanelFeedback(outcome, false, false, true, false, reason))
+    }
+
+    @Test fun busyAndWriteBlockedHaveVisibleFeedbackEvenWithoutCallbackResult() {
+        assertTrue(stickerPanelFeedback(null, true, false, true, true, null).single().contains("正在处理"))
+        assertTrue(stickerPanelFeedback(null, false, true, true, true, null).single().contains("重新核验"))
+        assertTrue(stickerPanelFeedback(null, false, false, false, false, null).isEmpty())
+    }
+
+    @Test fun identicalRejectionIsNotAnnouncedTwice() {
+        val reason = "正在编辑消息，请完成或取消编辑后再发送表情。"
+        assertEquals(listOf(reason), stickerPanelFeedback(reason, false, false, true, false, reason))
+    }
 }

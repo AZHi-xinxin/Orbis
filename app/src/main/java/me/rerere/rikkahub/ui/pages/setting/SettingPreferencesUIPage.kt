@@ -77,6 +77,20 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     val chatFontFamily = rememberChatFontFamily(displaySetting)
+    var reasoningTranslationSettings by remember { mutableStateOf(false) }
+
+    if (reasoningTranslationSettings) {
+        me.rerere.rikkahub.ui.components.message.ReasoningTranslationSettingsDialog(
+            settings = settings,
+            onDismiss = { reasoningTranslationSettings = false },
+            onSave = { enabled, auto, tag ->
+                vm.updateSettings(settings.copy(displaySetting = settings.displaySetting.copy(
+                    reasoningTranslationEnabled = enabled, autoTranslateReasoning = auto, reasoningTranslationLanguage = tag)))
+                reasoningTranslationSettings = false
+            },
+            onModel = { vm.updateSettings(settings.copy(translateModeId = it)) },
+        )
+    }
 
     fun updateDisplaySetting(setting: DisplaySetting) {
         displaySetting = setting
@@ -268,6 +282,17 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                     updateDisplaySetting(displaySetting.copy(autoCloseThinking = it))
                                 }
                             )
+                        },
+                    )
+                    item(
+                        headlineContent = { Text("思考翻译") },
+                        supportingContent = { Text(if (!displaySetting.reasoningTranslationEnabled)
+                            "已关闭 · 隐藏翻译图标并停止自动翻译"
+                            else if (displaySetting.autoTranslateReasoning)
+                            "展开时自动翻译为${me.rerere.rikkahub.ui.components.message.reasoningLanguageName(displaySetting.reasoningTranslationLanguage)}"
+                            else "一键翻译思考摘要，也可设置默认语言和自动翻译。") },
+                        trailingContent = {
+                            androidx.compose.material3.TextButton(onClick = { reasoningTranslationSettings = true }) { Text("设置") }
                         },
                     )
                     item(

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.rikkahub.data.orbis.sentinel.externalWakeDisplayEvent
+
 import me.rerere.ai.ui.isHumanThought
 
 import me.rerere.rikkahub.data.model.isOrbisVoiceNote
@@ -126,6 +128,7 @@ fun ChatMessage(
     model: Model? = null,
     assistant: Assistant? = null,
     lastMessage: Boolean = false,
+    emotionVisible: Boolean = true,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
     onEdit: () -> Unit,
@@ -187,7 +190,10 @@ fun ChatMessage(
         else -> false
     }
     val textStyle = rememberChatMessageTextStyle(user = message.role == MessageRole.USER)
-    val externalEvent = message.orbisEvent
+    val displayRules = LocalSettings.current.assistants.firstOrNull { it.id == assistant?.id }?.externalWakeDisplayRules.orEmpty()
+    val externalEvent = remember(message, displayRules) {
+        message.externalWakeDisplayEvent(displayRules)
+    }
     if (externalEvent != null) {
         if (me.rerere.rikkahub.data.orbis.isImageWorkshopSource(externalEvent.source)) {
             ProvideTextStyle(textStyle) {
@@ -202,11 +208,16 @@ fun ChatMessage(
             OrbisEventMessageCard(
                 event = externalEvent,
                 originalText = message.toText(),
+                attachments = {
+                    MessagePartsBlock(assistant, message.role, model,
+                        message.parts.filter { it !is UIMessagePart.Text }, emptyList(), false,
+                        messageKey = message.id.toString())
+                },
                 modifier = modifier,
                 appearance = settings.appearanceForStyle(LocalOrbisDeepSeekStyle.current),
                 onOpacityChange = { settingsStore.updateOrbisEventOpacity(it, deepSeek) },
                 onUpdate = { metadata ->
-                    onEventPresentation(me.rerere.rikkahub.data.model.OrbisEventPresentationEdit(
+                    if (message.orbisEvent != null) onEventPresentation(me.rerere.rikkahub.data.model.OrbisEventPresentationEdit(
                         nodeId = node.id,
                         messageId = message.id,
                         expected = externalEvent,
@@ -219,6 +230,10 @@ fun ChatMessage(
         }
         return
     }
+    me.rerere.rikkahub.ui.pages.orbis.MessageExpressionProvider(message.id.toString(), message.role == MessageRole.ASSISTANT) {
+    me.rerere.rikkahub.ui.pages.orbis.EmotionMessagePlayback(message.id.toString(),
+        message.role == MessageRole.ASSISTANT, lastMessage, emotionVisible) {
+    val textStyle = rememberChatMessageTextStyle(user = message.role == MessageRole.USER)
     var showActionsSheet by remember { mutableStateOf(false) }
     var showSelectCopySheet by remember { mutableStateOf(false) }
     val navController = LocalNavController.current
@@ -432,6 +447,8 @@ fun ChatMessage(
             }
         )
     }
+    }
+    }
 }
 
 @OptIn(FlowPreview::class)
@@ -524,7 +541,9 @@ internal fun MessagePartsBlock(
                                 key(indexedStep.index, step.reasoning.createdAt) {
                                     ChatMessageReasoningStep(
                                         reasoning = step.reasoning,
-                                        generating = loading && parts.lastOrNull() == step.reasoning,
+                                        generating = loading && parts.lastOrNull {
+                                            it !is UIMessagePart.Text || it.text.isNotBlank()
+                                        } == step.reasoning,
                                         model = model,
                                         assistant = assistant,
                                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
@@ -588,6 +607,7 @@ internal fun MessagePartsBlock(
                                         } else Modifier
                                     ),
                                 ) { plainText ->
+                                    CompositionLocalProvider(me.rerere.rikkahub.ui.pages.orbis.LocalEmotionTextEnabled provides (role == MessageRole.ASSISTANT)) {
                                     val visualText = plainText.replaceRegexes(
                                             assistant = assistant,
                                             scope = if (role == MessageRole.USER) AssistantAffectScope.USER else AssistantAffectScope.ASSISTANT,
@@ -603,6 +623,7 @@ internal fun MessagePartsBlock(
                                         content = visualText,
                                         onClickCitation = handleClickCitation,
                                     )
+                                    }
                                 }
                             } else if (role == MessageRole.USER) {
                                 Surface(
@@ -695,7 +716,7 @@ internal fun MessagePartsBlock(
 
                     is UIMessagePart.Audio -> {
                         if (part.isOrbisVoiceNote()) {
-                            OrbisVoiceNoteBubble(part, messageKey)
+                            OrbisVoiceNoteBubble(part, messageKey, user = role == MessageRole.USER)
                         } else {
                         Surface(
                             tonalElevation = 2.dp,

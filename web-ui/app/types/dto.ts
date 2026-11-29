@@ -75,6 +75,7 @@ export interface MessageDto {
   translation?: string | null;
   recalled?: boolean;
   orbisEvent?: OrbisEventMetadata | null;
+  orbisHidden?: boolean;
 }
 
 export interface MessageNodeDto {

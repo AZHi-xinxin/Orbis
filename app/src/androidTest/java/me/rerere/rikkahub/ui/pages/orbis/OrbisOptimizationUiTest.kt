@@ -176,7 +176,8 @@ class OrbisOptimizationUiTest {
     @Test fun voiceNoteLongPressRevealsTranscriptWithoutPlaybackOrWritingHeardState() {
         val fixture = IsolatedVoiceContext()
         val audio = UIMessagePart.Audio("file:///synthetic-no-file/voice-note.wav", orbisVoiceNoteMetadata("合成语音条转写", durationMs = 1400))
-        compose.setContent { CompositionLocalProvider(LocalContext provides fixture.context) {
+        compose.setContent { CompositionLocalProvider(LocalContext provides fixture.context,
+            androidx.activity.compose.LocalActivityResultRegistryOwner provides compose.activity) {
             MaterialTheme { OrbisVoiceNoteBubble(audio, "synthetic-voice-transcript") }
         } }
         compose.onNodeWithText("合成语音条转写").assertDoesNotExist()
@@ -194,7 +195,8 @@ class OrbisOptimizationUiTest {
     @Test fun voiceNoteWithoutTranscriptShowsHonestPlaceholderAndCanCollapseReadOnly() {
         val fixture = IsolatedVoiceContext()
         val audio = UIMessagePart.Audio("file:///synthetic-no-file/empty.wav", orbisVoiceNoteMetadata(""))
-        compose.setContent { CompositionLocalProvider(LocalContext provides fixture.context) {
+        compose.setContent { CompositionLocalProvider(LocalContext provides fixture.context,
+            androidx.activity.compose.LocalActivityResultRegistryOwner provides compose.activity) {
             MaterialTheme { OrbisVoiceNoteBubble(audio, "synthetic-voice-empty") }
         } }
         compose.onNodeWithText("▂ ▄ ▆ ▃ ▅").performTouchInput { longClick() }

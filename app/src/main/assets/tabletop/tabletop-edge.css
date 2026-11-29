@@ -35,7 +35,7 @@ html[data-tabletop=tabletop] .fs-table>.fs-top{color:#fff3d6}
 html[data-tabletop=tabletop] .fs-table-tools{top:calc(11% + var(--edge-top))}
 html[data-tabletop=tabletop] .fs-ring{top:calc(18% + var(--edge-top));height:calc(59% - var(--edge-top))}
 html[data-tabletop=tabletop] .fs-bottom{bottom:calc(1% + var(--edge-bottom))}
-html[data-tabletop=tabletop] .fs-page{background:linear-gradient(#17241b99,transparent 220px),url('/assets/rooms/moon_library.png') center/cover}
+html[data-tabletop=tabletop] .fs-page{background:linear-gradient(#17241b99,transparent 220px),var(--tabletop-room-image,url('/assets/rooms/moon_library.png')) center/cover}
 html[data-tabletop=tabletop] .fs-page>.fs-top{color:#fff3d6}
 html[data-tabletop=tabletop] .fs-body{background:var(--paper);padding-bottom:calc(26px + var(--edge-bottom))}
 html[data-tabletop] dialog:not(#fullscreen):not(.cinema-dialog){max-height:calc(100dvh - var(--edge-top) - var(--edge-bottom) - 24px)}

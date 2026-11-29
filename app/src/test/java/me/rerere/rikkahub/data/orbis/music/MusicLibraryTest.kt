@@ -20,6 +20,48 @@ class MusicLibraryTest {
         r.deletePlaylist(a.id, "human", a.revision)
         assertEquals("original", file.readText()); assertEquals(b, r.state.value.playlists.single()); assertEquals(1, r.state.value.tracks.size)
     }
+    @Test fun deletingSongRemovesAllReferencesAndOnlyItsImportedFiles() {
+        val r = repo(); val one = track(1); val two = track(2); r.add(one); r.add(two)
+        val original = temp.newFile("original.wav").also { it.writeText("original outside library") }
+        for(t in listOf(one, two)) {
+            r.audio(t).also { it.parentFile!!.mkdirs(); it.writeText("audio") }
+            r.cover(t).also { it.parentFile!!.mkdirs(); it.writeText("art") }
+        }
+        val human = r.playlist("Human", "测试", "human", "我", listOf(one.id, two.id))
+        val ai = r.playlist("AI", "测试", "ai:1", "AI", listOf(one.id))
+        val unaffected = r.playlist("Other", "测试", "human", "我", listOf(two.id))
+        r.checkpoint(listOf(one.id, two.id, one.id), 1, 9000, "all", "我")
+        assertTrue(r.deleteTrack(one.id))
+        val saved = MusicRepository(r.root).state.value
+        assertEquals(listOf(two), saved.tracks); assertEquals(listOf(two.id), saved.queue)
+        assertEquals(0, saved.current); assertEquals(9000L, saved.position)
+        assertEquals(human.copy(tracks = listOf(two.id), revision = human.revision + 1), saved.playlists[0])
+        assertEquals(ai.copy(tracks = emptyList(), revision = ai.revision + 1), saved.playlists[1])
+        assertEquals(unaffected, saved.playlists[2])
+        assertFalse(r.audio(one).exists()); assertFalse(r.cover(one).exists())
+        assertTrue(r.audio(two).isFile); assertTrue(r.cover(two).isFile)
+        assertEquals("original outside library", original.readText())
+    }
+    @Test fun latePlaybackCheckpointCannotResurrectDeletedSongOrItsPosition() {
+        val r = repo(); val one = track(1); val two = track(2); r.add(one); r.add(two)
+        r.checkpoint(listOf(one.id, two.id), 0, 5000, "all", "我")
+        r.deleteTrack(one.id)
+        r.checkpoint(listOf(one.id, two.id), 0, 7000, "all", "我")
+        assertEquals(listOf(two.id), r.state.value.queue); assertEquals(0L, r.state.value.position)
+        r.deleteTrack(two.id)
+        r.checkpoint(listOf(one.id, two.id), 1, 10000, "all", "我")
+        assertTrue(MusicRepository(r.root).state.value.queue.isEmpty())
+        assertEquals(0, r.state.value.current); assertEquals(0L, r.state.value.position)
+    }
+    @Test fun failedDeletionCommitKeepsAudioAndLiveLibrary() {
+        val r = repo(); val t = track(); r.add(t)
+        val audio = r.audio(t).also { it.parentFile!!.mkdirs(); it.writeText("keep") }
+        val index = java.io.File(r.root, "library.json")
+        assertTrue(index.delete()); assertTrue(index.mkdir())
+        java.io.File(index, "block-replace").writeText("fixture")
+        assertThrows(Exception::class.java) { r.deleteTrack(t.id) }
+        assertEquals(t, r.track(t.id)); assertEquals("keep", audio.readText())
+    }
     @Test fun aiCannotRewriteHumanOrOtherAssistantPlaylist() {
         val r = repo(); val p = r.playlist("A", "分类", "human", "我", emptyList())
         assertThrows(IllegalStateException::class.java) { r.playlist("B", "分类", "ai:1", "AI", emptyList(), p.id, p.revision) }

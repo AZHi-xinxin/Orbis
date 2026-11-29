@@ -25,10 +25,13 @@ data class ConnectionDraft(val kind: String, val name: String, val endpoint: Str
         require(name.trim().length in 1..60 && name.none(Char::isISOControl)) { "name: 1..60 characters" }
         require(endpoint.length <= 2048) { "endpoint too long" }
         val uri = URI(endpoint.trim())
+        // Proposal metadata is public to the assistant. Allow only this non-secret
+        // ST catalog selector; arbitrary query strings may contain credentials.
+        val safeDailyProfile = kind == "mcp_http" && uri.rawQuery == "tool_profile=daily"
         require(uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.port in -1..65535 &&
-            uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
+            uri.rawUserInfo == null && (uri.rawQuery == null || safeDailyProfile) && uri.rawFragment == null &&
             !uri.rawPath.orEmpty().contains("\\") && uri.normalize().rawPath == uri.rawPath) {
-            "endpoint must be a complete HTTP(S) URL without credentials, query, fragment or dot paths"
+            "endpoint must be a complete HTTP(S) URL without credentials, fragment or dot paths; only mcp_http tool_profile=daily query is allowed"
         }
         require(credentialFile.isEmpty() || (credentialFile.startsWith("/workspace/") && credentialFile.length <= 512 &&
             credentialFile.removePrefix("/workspace/").split('/').all(::validWorkspaceComponent))) { "invalid_credential_file" }
@@ -36,7 +39,7 @@ data class ConnectionDraft(val kind: String, val name: String, val endpoint: Str
         if (kind == "tts_openai") require(model.isNotBlank() && voice.isNotBlank()) { "tts_openai requires model and voice" }
         if (kind == "model_openai") require(model.isNotBlank()) { "model_openai requires model" }
         val port = if ((uri.scheme.equals("https", true) && uri.port == 443) || (uri.scheme.equals("http", true) && uri.port == 80)) -1 else uri.port
-        val url = URI(uri.scheme.lowercase(), null, uri.host.lowercase(), port, uri.path.trimEnd('/'), null, null).toASCIIString()
+        val url = URI(uri.scheme.lowercase(), null, uri.host.lowercase(), port, uri.path.trimEnd('/'), uri.rawQuery, null).toASCIIString()
         return copy(name = name.trim(), endpoint = url, model = model.trim(), voice = voice.trim())
     }
     fun scope(owner: String) = "$owner\n$kind\n$endpoint\n$auth"

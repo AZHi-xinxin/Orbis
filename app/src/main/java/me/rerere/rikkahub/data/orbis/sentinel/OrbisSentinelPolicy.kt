@@ -25,6 +25,7 @@ fun sentinelMinute(value: String, allowEndOfDay: Boolean = false): Int {
 
 /** Validate only the v27 configuration; legacy shape validation remains in the store. */
 fun validateNativeConfiguration(rule: OrbisSentinelRule) {
+    rule.customAddress?.let { validateSentinelAddress(it) }
     rule.timezone?.let { require(it.isNotBlank() && runCatching { ZoneId.of(it) }.isSuccess) { "invalid_sentinel_timezone" } }
     require(rule.probabilityPercent in SENTINEL_PROBABILITIES) { "invalid_sentinel_probability" }
     fun window(start: String?, end: String?, required: Boolean = false) {
@@ -42,7 +43,7 @@ fun validateNativeConfiguration(rule: OrbisSentinelRule) {
         val start = sentinelMinute(rule.dailyAtLocal)
         rule.dailyWindowEndLocal?.let { require(sentinelMinute(it, true) != start) { "invalid_sentinel_time_window" } }
     } else require(rule.dailyAtLocal == null && rule.dailyWindowEndLocal == null) { "sentinel_daily_fields_not_applicable" }
-    require(rule.type == OrbisSentinelType.AGREEMENT || rule.quietStartLocal == null) { "sentinel_quiet_fields_not_applicable" }
+    require(rule.type == OrbisSentinelType.AGREEMENT || rule.topicReminder || rule.quietStartLocal == null) { "sentinel_quiet_fields_not_applicable" }
     require(rule.type == OrbisSentinelType.NIGHT_USAGE || rule.windowStartLocal == null) { "sentinel_window_fields_not_applicable" }
     require(rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.LOW_BATTERY) || rule.probabilityPercent == 100) { "sentinel_probability_not_applicable" }
     when (rule.type) {
@@ -81,6 +82,7 @@ internal fun sentinelWindowStartAt(nowMs: Long, start: String, end: String, time
     sentinelDailySlot(nowMs, start, end, timezone).startMs
 
 internal fun ritualCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObservation, baseline: Long): OrbisSentinelCondition {
+    if (rule.topicReminder && !topicReminderWithinWindow(rule,facts.nowMs)) return OrbisSentinelCondition.WAITING
     val slot = sentinelDailySlot(facts.nowMs, checkNotNull(rule.dailyAtLocal), rule.dailyWindowEndLocal, rule.timezone)
     if (rule.policy.lastOccurrenceKey == slot.date) return OrbisSentinelCondition.WAITING
     val due = if (rule.dailyWindowEndLocal == null) slot.startMs else
@@ -89,6 +91,11 @@ internal fun ritualCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObserv
 }
 
 /** UI/read-only hint only; conditions and master generation are always rechecked before firing. */
+fun sentinelOnceExpiredBeforeSchedule(rule: OrbisSentinelRule, resumedAtMs: Long? = null): Boolean =
+    rule.type == OrbisSentinelType.ONCE && rule.pendingEventId == null &&
+        rule.dueAtMs?.let { it < maxOf(rule.scheduleSinceMs, resumedAtMs ?: 0) &&
+            (rule.lastFiredAtMs == null || it > rule.lastFiredAtMs) } == true
+
 fun sentinelNextDueAtMs(rule: OrbisSentinelRule, resumedAtMs: Long? = null): Long? {
     if (!rule.enabled || rule.pendingEventId != null) return null
     val baseline = maxOf(rule.scheduleSinceMs, resumedAtMs ?: 0)
@@ -97,15 +104,15 @@ fun sentinelNextDueAtMs(rule: OrbisSentinelRule, resumedAtMs: Long? = null): Lon
         OrbisSentinelType.RITUAL -> rule.policy.dailyScheduledAtMs?.takeIf {
             it >= baseline && rule.policy.lastOccurrenceKey != rule.policy.dailyDate
         }
-        OrbisSentinelType.INTERVAL, OrbisSentinelType.SCREEN_OBSERVATION -> maxOf(baseline, rule.lastFiredAtMs ?: 0,
-            rule.policy.lastEvaluatedAtMs ?: 0) + checkNotNull(rule.intervalMs)
+        OrbisSentinelType.INTERVAL, OrbisSentinelType.SCREEN_OBSERVATION -> sentinelIntervalNext(rule, resumedAtMs)
         else -> null
     }
 }
 
 /** Human-authored system facts and AI-authored prompt are never rewritten into one another. */
 fun sentinelWakeText(rule: OrbisSentinelRule, systemFacts: String? = null,
-    emittedAtMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): String {
+    emittedAtMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault(),
+    addressSettings: SentinelAddressSettings = SentinelAddressSettings()): String {
     val ordinal = rule.policy.pendingOrdinal ?: (rule.policy.consecutiveCount.toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     val label = when (rule.type) {
         OrbisSentinelType.RITUAL -> rule.name.ifBlank { "仪式" }.removeSuffix("唤醒")
@@ -121,9 +128,12 @@ fun sentinelWakeText(rule: OrbisSentinelRule, systemFacts: String? = null,
     }
     val body = if (rule.type in SENTINEL_SYSTEM_TYPES) {
         require(!systemFacts.isNullOrBlank()) { "sentinel_system_facts_required" }; systemFacts
-    } else rule.prompt + if (rule.type == OrbisSentinelType.AGREEMENT && rule.escalationAfter != null && ordinal > rule.escalationAfter)
-        "\n" + checkNotNull(rule.escalationPrompt) else ""
+    } else renderSentinelAddressTemplate(rule.prompt + if (rule.type == OrbisSentinelType.AGREEMENT && rule.escalationAfter != null && ordinal > rule.escalationAfter)
+        "\n" + checkNotNull(rule.escalationPrompt) else "", sentinelAddress(rule, addressSettings))
     val timestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX '['VV']'")
         .format(Instant.ofEpochMilli(emittedAtMs).atZone(zone))
-    return "【${label}唤醒】$body\n[系统时间：$timestamp]"
+    val planned = rule.policy.pendingScheduledAtMs ?: rule.dueAtMs.takeIf { rule.type == OrbisSentinelType.ONCE }
+    return "【${label}唤醒】$body\n" + (planned?.let { "[计划时间：${sentinelTimestamp(it, zone)}]\n" } ?: "") +
+        "[事件准备时间：$timestamp；这是历史时刻，不代表实际送达或当前时间]" +
+        if(rule.topicReminder) "\n${topicReminderMarker(rule)}" else ""
 }

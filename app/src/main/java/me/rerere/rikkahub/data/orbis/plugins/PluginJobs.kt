@@ -5,6 +5,7 @@ import androidx.work.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -21,6 +22,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
 
+internal fun pluginJobNextAt(now: Long, minutes: Long): Long {
+    require(minutes in 15..(Long.MAX_VALUE / 60_000)) { "plugin_job_interval_invalid" }
+    val delay=minutes*60_000
+    return if(now>Long.MAX_VALUE-delay) Long.MAX_VALUE else now+delay
+}
+
 @Serializable internal data class PluginJob(val id: String=UUID.randomUUID().toString(), val pluginId: String,
     val hash: String, val conversationId: String, val arguments: JsonObject, val nextAt: Long,
     val intervalMinutes: Long?=null, val enabled: Boolean=true, val status: String="scheduled", val lastAt: Long?=null)
@@ -34,7 +41,7 @@ internal class PluginJobStore(private val file: File) {
         if(!file.exists()) return PluginJobsState()
         check(file.length() in 1..2_000_000) { "plugin_store_invalid" }
         return pluginJson.decodeFromString<PluginJobsState>(file.readText()).also { state ->
-            check(state.jobs.size<=120 && state.jobs.map {it.id}.distinct().size==state.jobs.size) { "plugin_store_invalid" }
+            check(state.jobs.map {it.id}.distinct().size==state.jobs.size) { "plugin_store_invalid" }
         }
     }
     private fun save(jobs: List<PluginJob>) {
@@ -48,19 +55,19 @@ internal class PluginJobStore(private val file: File) {
     }
     fun list(): List<PluginJob> = synchronized(lock) {load().jobs}
     fun add(job: PluginJob, now: Long=System.currentTimeMillis()): PluginJob = synchronized(lock) {
-        require(job.nextAt>=now && job.nextAt-now<=366L*86_400_000 && job.arguments.toString().toByteArray().size<=16*1024) { "plugin_host_arguments_invalid" }
-        require(job.intervalMinutes==null || job.intervalMinutes in 15..43_200) { "plugin_job_interval_invalid" }
-        val jobs=load().jobs
-        check(jobs.size<120 && jobs.count {it.pluginId==job.pluginId}<10) { "plugin_job_limit" }
+        require(job.nextAt>=0 && job.arguments.toString().toByteArray().size<=16*1024) { "plugin_host_arguments_invalid" }
+        require(job.intervalMinutes==null || job.intervalMinutes in 15..(Long.MAX_VALUE / 60_000)) { "plugin_job_interval_invalid" }
+        val jobs=load().jobs.filterNot {it.pluginId==job.pluginId && !it.enabled && it.status=="completed"}
         check(jobs.none {it.id==job.id}) { "plugin_host_call_replayed" }
-        save(jobs+job);job
+        val scheduled=job.copy(nextAt=job.nextAt.coerceAtLeast(now))
+        save(jobs+scheduled);scheduled
     }
     fun pause(id: String) = synchronized(lock) {save(load().jobs.map {if(it.id==id) it.copy(enabled=false,status="paused") else it})}
     fun delete(id: String) = synchronized(lock) {save(load().jobs.filterNot {it.id==id})}
     fun claim(id: String, now: Long): PluginJob? = synchronized(lock) {
         val jobs=load().jobs;val job=jobs.firstOrNull {it.id==id && it.enabled} ?: return@synchronized null
         if(now<job.nextAt || job.status=="running" && job.intervalMinutes==null) return@synchronized null
-        val next=job.copy(status="running",lastAt=now,nextAt=job.intervalMinutes?.let {now+it*60_000} ?: Long.MAX_VALUE)
+        val next=job.copy(status="running",lastAt=now,nextAt=job.intervalMinutes?.let {pluginJobNextAt(now,it)} ?: Long.MAX_VALUE)
         save(jobs.map {if(it.id==id) next else it});next
     }
     fun finish(id: String, at: Long, outcome: String) = synchronized(lock) {
@@ -75,7 +82,7 @@ internal fun pluginJobs(context: Context, owner: String): PluginJobStore {
 }
 internal object PluginJobScheduler {
     private fun name(owner: String,id: String)="orbis-plugin-$owner-$id"
-    fun enqueue(context: Context,owner: String,job: PluginJob) {
+    suspend fun enqueue(context: Context,owner: String,job: PluginJob) {
         val data=workDataOf("owner" to owner,"job_id" to job.id)
         val delay=(job.nextAt-System.currentTimeMillis()).coerceAtLeast(0)
         val manager=WorkManager.getInstance(context)
@@ -84,7 +91,7 @@ internal object PluginJobScheduler {
         else manager.enqueueUniquePeriodicWork(name(owner,job.id),ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<PluginJobWorker>(job.intervalMinutes,TimeUnit.MINUTES)
                 .setInputData(data).setInitialDelay(delay,TimeUnit.MILLISECONDS).build())
-        operation.result.get(2,TimeUnit.SECONDS)
+        runInterruptible(Dispatchers.IO) { operation.result.get() }
     }
     fun cancel(context: Context,owner: String,id: String) {WorkManager.getInstance(context).cancelUniqueWork(name(owner,id))}
 }
@@ -96,7 +103,6 @@ internal suspend fun pluginJobRequest(context: Context, owner: String, conversat
     return when(action) {
         "list"->buildJsonObject {put("jobs",pluginJson.encodeToJsonElement(store.list().filter {it.pluginId==pluginId && it.conversationId==conversation}.map {it.copy(arguments=JsonObject(emptyMap()))}))}
         "add"->{
-            check(args.keys.all {it in setOf("due_at_ms","interval_minutes","arguments")}) {"plugin_host_arguments_invalid"}
             val now=System.currentTimeMillis()
             val interval=args["interval_minutes"]?.jsonPrimitive?.longOrNull
             check("interval_minutes" !in args || interval!=null) {"plugin_host_arguments_invalid"}
@@ -108,12 +114,12 @@ internal suspend fun pluginJobRequest(context: Context, owner: String, conversat
             val entry=openPlugins(context,owner).snapshot().entries.first {it.id==pluginId}
             PluginSchema.validateArguments(entry.active()!!.body.parameters,inputs)
             val job=store.add(PluginJob(pluginId=pluginId,hash=hash,conversationId=conversation,arguments=inputs,
-                nextAt=due ?: (now+interval!!*60_000),intervalMinutes=interval),now)
+                nextAt=due ?: pluginJobNextAt(now,interval!!),intervalMinutes=interval),now)
             val requested=runCatching {PluginJobScheduler.enqueue(context,owner,job)}.isSuccess
             if(!requested) {store.pause(job.id);runCatching {PluginJobScheduler.cancel(context,owner,job.id)}}
             buildJsonObject {put("saved",true);put("job_id",job.id);put("scheduler_requested",requested)
                 put("note",if(requested) "已保存后台任务并收到调度入队回执；Android可能推迟执行，不保证准点。"
-                    else "未确认调度结果，已暂停此任务。先查list和使用记录，不重复创建或声称已运行。")}
+                    else "系统未能添加后台任务，可重新创建。")}
         }
         "cancel"->{ val id=args["job_id"]?.jsonPrimitive?.content ?: error("plugin_host_arguments_invalid");owned(id)
             store.pause(id);runCatching {PluginJobScheduler.cancel(context,owner,id)}

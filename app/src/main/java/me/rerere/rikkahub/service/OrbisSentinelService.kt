@@ -13,6 +13,8 @@ import kotlinx.coroutines.*
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels
+import me.rerere.rikkahub.data.orbis.sentinel.SentinelFailureStage
+import me.rerere.rikkahub.data.orbis.sentinel.sentinelFailureDiagnostic
 
 /** User-visible local scheduler; Android may still delay it or stop it after a force-stop. */
 class OrbisSentinelService : Service() {
@@ -24,10 +26,10 @@ class OrbisSentinelService : Service() {
         if (!LcExternalRecoveryGate.isAllowed()) { stopSelf(); return START_NOT_STICKY }
         val owner = runCatching { OrbisSentinels.open(this) }.getOrElse { stopSelf(); return START_NOT_STICKY }
         if (intent?.action == PAUSE) { owner.setHumanEnabled(false); stopSelf(); return START_NOT_STICKY }
-        val state = try { owner.rules.refresh() } catch (_: Exception) {
-            owner.setRuntime(false, "sentinel_store_unavailable"); stopSelf(); return START_NOT_STICKY
+        val state = try { owner.rules.refresh() } catch (error: Exception) {
+            owner.setRuntime(false, "sentinel_store_unavailable", sentinelFailureDiagnostic(error, SentinelFailureStage.SERVICE)); stopSelf(); return START_NOT_STICKY
         }
-        if (!state.enabled || state.rules.none { it.enabled }) { stopSelf(); return START_NOT_STICKY }
+        if (!owner.hasScheduledWork()) { stopSelf(); return START_NOT_STICKY }
         try {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "本地哨兵", NotificationManager.IMPORTANCE_LOW))
@@ -41,20 +43,20 @@ class OrbisSentinelService : Service() {
             if (Build.VERSION.SDK_INT >= 34) ServiceCompat.startForeground(this, ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(ID, notification)
             owner.setRuntime(true, null)
-        } catch (_: Exception) { owner.setRuntime(false, "foreground_service_unavailable"); stopSelf(); return START_NOT_STICKY }
+        } catch (error: Exception) { owner.setRuntime(false, "foreground_service_unavailable", sentinelFailureDiagnostic(error, SentinelFailureStage.SERVICE)); stopSelf(); return START_NOT_STICKY }
         if (loop?.isActive != true) loop = scope.launch {
             while (isActive) {
                 try {
                     val current = owner.rules.refresh()
-                    if (!current.enabled || current.rules.none { it.enabled }) { stopSelf(); break }
+                    if (!owner.hasScheduledWork()) { stopSelf(); break }
                     owner.tick()
                     if (System.currentTimeMillis() >= nextAlarmAt) {
                         nextAlarmAt = System.currentTimeMillis() + 60_000
                         scheduleCheck(this@OrbisSentinelService, nextAlarmAt)
                     }
                 } catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) {
-                    owner.setRuntime(false, "scheduler_check_failed")
+                catch (error: Exception) {
+                    owner.setRuntime(false, "scheduler_check_failed", sentinelFailureDiagnostic(error, SentinelFailureStage.SERVICE))
                     stopSelf(); break
                 }
                 delay(5_000)
@@ -66,7 +68,7 @@ class OrbisSentinelService : Service() {
         scope.cancel()
         // A rejected isolated-test start still receives onDestroy; never open host state here.
         if (LcExternalRecoveryGate.isAllowed()) {
-            runCatching { OrbisSentinels.open(this).let { it.setRuntime(false, it.runtimeState.value.error) } }
+            runCatching { OrbisSentinels.open(this).let { it.setRuntime(false, it.runtimeState.value.error, it.runtimeState.value.diagnostic) } }
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         super.onDestroy()

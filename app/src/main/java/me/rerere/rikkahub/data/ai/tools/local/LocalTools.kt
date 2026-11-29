@@ -24,6 +24,8 @@ class LocalTools(
 
     val ttsTool by lazy { buildTextToSpeechTool(eventBus, ttsManager, settingsStore) }
 
+    fun wakeTtsTool(speak: suspend (String) -> Unit): Tool = buildTextToSpeechTool(eventBus, ttsManager, settingsStore, speak)
+
     val askUserTool by lazy { buildAskUserTool() }
 
     val screenTimeTool by lazy { buildScreenTimeTool(context, eventBus) }

@@ -17,20 +17,51 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.rerere.rikkahub.data.model.OrbisComposerAction
+import me.rerere.rikkahub.data.model.OrbisComposerPanel
+import me.rerere.rikkahub.data.orbis.theme.ThemeInterface
+import me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme
+import me.rerere.rikkahub.ui.pages.orbis.LocalInterfaceTheme
 import me.rerere.rikkahub.data.model.orbisQuickEmotions
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceTheme
+import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceSurface
 
-/** Controls use paired interface colors, independent of a translucent chat material. */
+/** Explicit interface styling wins; older chat themes inherit their paired composer colors. */
 @Composable
 internal fun OrbisComposerControls(content: @Composable ColumnScope.() -> Unit) {
+    val chat = LocalChatTheme.current
+    val themed = if (chat != null && chat.body.interfaceTheme == null) {
+        val body = chat.body
+        chat.copy(body = body.copy(interfaceTheme = ThemeInterface(
+            colors = body.colors.copy(surface = body.chrome.composer ?: body.colors.surface,
+                text = body.chrome.onComposer ?: body.colors.text),
+            surface = body.chrome.surface, composerPanel = body.chrome.composerSurface)))
+    } else chat
+    CompositionLocalProvider(LocalChatTheme provides themed) {
     OrbisInterfaceTheme {
-        Surface(color = OrbisTheme.colors.panel, contentColor = OrbisTheme.colors.ink,
+        OrbisInterfaceSurface(role = "composerPanel", radius = 16, color = OrbisTheme.colors.panel, contentColor = OrbisTheme.colors.ink,
             shape = RoundedCornerShape(16.dp), modifier = Modifier.testTag("orbis-composer-controls")) {
             Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content)
         }
+    }
+    }
+}
+
+/** Used by the live composer and its visual feedback, with identical labels and layout. */
+@Composable
+internal fun OrbisComposerTabs(selectedPanel: OrbisComposerPanel?, promptActive: Boolean,
+    onPanel: (OrbisComposerPanel) -> Unit, onPrompt: (() -> Unit)?, onSettings: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            OrbisComposerPanel.entries.forEach { panel ->
+                OrbisComposerTab(panel.title, panel == selectedPanel) { onPanel(panel) }
+            }
+            if (onPrompt != null) OrbisComposerTab("对话设置", promptActive, onPrompt)
+        }
+        OrbisComposerTab("后台设置", selected = true, onClick = onSettings)
     }
 }
 
@@ -38,14 +69,15 @@ internal fun OrbisComposerControls(content: @Composable ColumnScope.() -> Unit) 
 internal fun OrbisComposerTab(label: String, selected: Boolean = false, onClick: () -> Unit) {
     val colors = OrbisTheme.colors
     val deepSeek = LocalOrbisDeepSeekStyle.current
+    val themed = LocalInterfaceTheme.current != null
     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
-        Surface(shape = RoundedCornerShape(10.dp),
-            color = if (selected) { if (deepSeek) colors.accent else colors.sand } else colors.raisedPanel,
+        OrbisInterfaceSurface(role = "card", radius = 10, shape = RoundedCornerShape(10.dp),
+            color = if (selected) { if (themed || deepSeek) colors.accent else colors.sand } else colors.raisedPanel,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))) {
             Text(label, Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                 fontSize = 11.sp, lineHeight = 14.sp,
-                color = if (selected) { if (deepSeek) colors.onAccent else colors.onSand } else colors.mutedInk)
+                color = if (selected) { if (themed || deepSeek) colors.onAccent else colors.onSand } else colors.mutedInk)
         }
     }
 }
@@ -59,7 +91,7 @@ internal fun OrbisCapabilityPanel(onAction: (OrbisComposerAction) -> Unit) {
         OrbisComposerAction.entries.filterNot { it == OrbisComposerAction.CONTEXT }.chunked(3).forEach { actions ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 actions.forEach { action ->
-                    Surface(onClick = { onAction(action) },
+                    OrbisInterfaceSurface(role = "card", radius = 12, onClick = { onAction(action) },
                         modifier = Modifier.weight(1f).testTag("orbis-capability-${action.name.lowercase()}"),
                         shape = RoundedCornerShape(12.dp), color = OrbisTheme.colors.raisedPanel,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))) {

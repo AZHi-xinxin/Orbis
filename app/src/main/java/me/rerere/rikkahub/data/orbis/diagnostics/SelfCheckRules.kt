@@ -8,6 +8,8 @@ import me.rerere.rikkahub.data.orbis.integration.AiConfigurationRules
 
 internal val diagnosticToolOptions = linkedMapOf(
     LocalToolOption.AgentWork to ("orbis_tool_discover" to "工具发现与任务卡"),
+    LocalToolOption.Root to ("orbis_root" to "Root系统命令"),
+    LocalToolOption.Shizuku to ("orbis_shizuku" to "Shizuku系统命令"),
     LocalToolOption.PhoneControl to ("orbis_phone" to "手机操作"),
     LocalToolOption.JavascriptEngine to ("eval_javascript" to "JavaScript计算"),
     LocalToolOption.Clipboard to ("clipboard" to "剪贴板"),
@@ -24,6 +26,7 @@ internal val diagnosticToolOptions = linkedMapOf(
     LocalToolOption.LocalMusic to ("orbis_music" to "星河音乐"),
     LocalToolOption.PersonalPlugins to ("orbis_personal_plugins" to "个人插件"),
     LocalToolOption.ThemeDesign to ("orbis_theme" to "AI自定义美化"),
+    LocalToolOption.CreationMarket to ("orbis_market_creations" to "市场素材与插件"),
     LocalToolOption.SelfCheck to ("orbis_self_check" to "AI自检"),
     LocalToolOption.TimeInfo to ("get_time_info" to "时间"),
     LocalToolOption.Calendar to ("calendar_query" to "日历"),
@@ -83,6 +86,8 @@ internal fun selfCheckConfiguration(settings: Settings, owner: String, focus: St
             add("tool_${label.first}", label.second, if (!enabled || declined) "info" else "ok",
                 when { !enabled -> "人类尚未为当前助手打开此工具。"; declined -> "人类已开启，当前AI自行停用了此工具。"; else -> "当前助手已开启此工具；执行仍按当前授权。" },
                 if (declined) "orbis_boundary state(kind=tool)查看真实ID，再由AI选择恢复。"
+                else if (option == LocalToolOption.Root) "工具与娱乐→任务与能力→Root。手机已有Root后，由Root管理器授权Orbis；再开启当前助手。"
+                else if (option == LocalToolOption.Shizuku) "工具与娱乐→任务与能力→Shizuku。安装并启动Shizuku，授权Orbis后开启当前助手。"
                 else if (option in setOf(LocalToolOption.AgentWork,LocalToolOption.PhoneControl)) "工具与娱乐→任务与能力。手机操作还需选择应用并由人类开启系统无障碍。"
                 else "侧栏→当前助手设置→本地工具→${label.second}。未使用的功能可以保持关闭。",
                 if (declined) "ai_with_existing_tools" else "human")

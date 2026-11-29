@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -22,12 +23,28 @@ class OrbisBoardgamesDeviceTest {
     private fun screenshot(name: String) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val bitmap = instrumentation.uiAutomation.takeScreenshot()
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(instrumentation.targetContext.filesDir, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
     }
 
-    @Test fun allThreeGamesNavigateToTheirOwnRooms() {
+    @Test fun leaderboardRecordsAndSummarySwitchAreReachable() {
+        val choices = mutableListOf<String>()
+        val enabled = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent { MaterialTheme {
+            OrbisBoardgamesCatalog({ choices += it }, {}, autoSummary = enabled.value,
+                onAutoSummary = { enabled.value = it })
+        } }
+        compose.onNodeWithTag("boardgames-leaderboard").assertIsDisplayed().performClick()
+        compose.onNodeWithText("查看当前助手的对局记录").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNode(isToggleable()).assertIsOn().performClick().assertIsOff()
+        assertFalse(enabled.value)
+        assertEquals(listOf("leaderboard", "game-records"), choices)
+        compose.onNodeWithTag("boardgames-leaderboard").performScrollTo()
+        screenshot("boardgames-controls.png")
+    }
+
+    @Test fun allSixGamesNavigateToTheirOwnRooms() {
         val choices = mutableListOf<String>(); var backs = 0
         compose.setContent { MaterialTheme { OrbisBoardgamesCatalog({ choices += it }, { backs++ }) } }
         screenshot("boardgames-top.png")
@@ -36,7 +53,11 @@ class OrbisBoardgamesDeviceTest {
         compose.onNodeWithTag("boardgame-heartprison").performScrollTo().assertIsDisplayed().assertIsEnabled()
             .performTouchInput { click() }
         screenshot("boardgames-heart.png")
-        assertEquals(listOf("werewolf", "drawguess", "heartprison"), choices)
+        for(kind in listOf("uno", "mahjong", "doudizhu")) {
+            compose.onNodeWithTag("boardgame-$kind").performScrollTo().assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+        }
+        screenshot("boardgames-cardtables.png")
+        assertEquals(listOf("werewolf", "drawguess", "heartprison", "uno", "mahjong", "doudizhu"), choices)
         compose.onNodeWithContentDescription("返回").performTouchInput { click() }
         assertEquals(1, backs)
     }
@@ -53,7 +74,11 @@ class OrbisBoardgamesDeviceTest {
         compose.onNodeWithTag("boardgame-heartprison").performScrollTo().assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
         screenshot("boardgames-compact-large-font.png")
         compose.onNodeWithContentDescription("返回").assertIsDisplayed().performTouchInput { click() }
-        assertEquals(listOf("werewolf", "drawguess", "heartprison"), choices)
+        for(kind in listOf("uno", "mahjong", "doudizhu")) {
+            compose.onNodeWithTag("boardgame-$kind").performScrollTo().assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+        }
+        screenshot("boardgames-cardtables.png")
+        assertEquals(listOf("werewolf", "drawguess", "heartprison", "uno", "mahjong", "doudizhu"), choices)
         assertEquals(1, backs)
     }
 }

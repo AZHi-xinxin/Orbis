@@ -97,6 +97,6 @@ internal val orbisToolEntries = listOf(
     OrbisToolEntry(OrbisToolDestination.BODY, OrbisToolGroup.PLAY, "♡", "身体表达", "此刻的状态与身体记录"),
     OrbisToolEntry(OrbisToolDestination.MUSIC, OrbisToolGroup.PLAY, "♫", "星河音乐", "本地曲库 · 一起听歌"),
     OrbisToolEntry(OrbisToolDestination.PLUGINS, OrbisToolGroup.PLAY, "✧", "插件区", "AI 的个人工具"),
-    OrbisToolEntry(OrbisToolDestination.MARKET, OrbisToolGroup.PLAY, "✉", "番外与格子市场", "发现设定 · 寄出愿望"),
+    OrbisToolEntry(OrbisToolDestination.MARKET, OrbisToolGroup.PLAY, "✉", "Orbis 市场", "设定 · 话题 · 美化 · 插件"),
     OrbisToolEntry(OrbisToolDestination.COMMUNITY, OrbisToolGroup.PLAY, "♧", "社区", "群聊 · 朋友圈 · 联系人"),
 )

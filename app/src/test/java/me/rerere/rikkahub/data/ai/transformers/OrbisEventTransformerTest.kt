@@ -131,4 +131,16 @@ class OrbisEventTransformerTest {
         }
         assertFalse(metadata(markOrbisEvents(listOf(message("legacy"))).single()).containsKey("occurred_at_iso"))
     }
+
+    @Test fun `native delay and current request time are explicit without rewriting historical body`() {
+        val original=message("[系统时间：凌晨一点半]").copy(orbisEvent=OrbisEventMetadata(
+            "native-record","native_sentinel.hourly","native-one",20_000L,occurredAt=1_000L))
+        val result=markOrbisEvents(listOf(original),30_000L).single()
+        assertEquals(original.parts,result.parts.drop(1))
+        assertEquals(19_000L,metadata(result).getValue("delivery_delay_ms").jsonPrimitive.long)
+        assertEquals(30_000L,metadata(result).getValue("request_prepared_at_ms").jsonPrimitive.long)
+        assertTrue(header(result).contains("不能当成现在"))
+        val history=markOrbisEvents(listOf(original,message("new human",false)),40_000L).first()
+        assertFalse(metadata(history).containsKey("request_prepared_at_ms"))
+    }
 }

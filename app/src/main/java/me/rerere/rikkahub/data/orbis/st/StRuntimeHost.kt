@@ -21,7 +21,8 @@ internal data class StRuntimeSaved(val enabled: Boolean = false, val owner: Stri
     val resumeOnAppOpen: Boolean = false)
 
 data class StRuntimeState(val phase: String = "stopped", val code: String? = null,
-    val gatewayPort: Int? = null, val mcpPort: Int? = null, val checkedAt: Long? = null) {
+    val gatewayPort: Int? = null, val mcpPort: Int? = null, val checkedAt: Long? = null,
+    val failureStage: String? = null) {
     val active: Boolean get() = phase in setOf("starting", "ready", "unhealthy", "stopping")
 }
 
@@ -148,7 +149,8 @@ class StRuntimeHost private constructor(private val context: Context) {
         synchronized(this) {
             val old = current(root)
             finish(root, run, if (run.cancelled) StRuntimeState() else
-                StRuntimeState("failed", old.code ?: "st_process_exited"))
+                StRuntimeState("failed", old.code ?: "st_process_exited", failureStage =
+                    StRuntimeFailureStage.accept(old.phase, old.code, old.failureStage)))
         }
     }
     @Synchronized private fun acceptFrame(root: String, run: Run, line: String) {
@@ -160,8 +162,9 @@ class StRuntimeHost private constructor(private val context: Context) {
         val code = data["code"]?.jsonPrimitive?.contentOrNull?.takeIf { it in allowedCodes }
         val gateway = data["gateway_port"]?.jsonPrimitive?.intOrNull?.takeIf { it in 1024..65535 }
         val mcp = data["mcp_port"]?.jsonPrimitive?.intOrNull?.takeIf { it in 1024..65535 }
+        val stage = StRuntimeFailureStage.accept(phase, code, data["failure_stage"]?.jsonPrimitive?.contentOrNull)
         if (phase == "ready" && (gateway == null || mcp == null || gateway == mcp)) return
-        publish(root, StRuntimeState(phase, code, gateway, mcp, if (phase == "ready") System.currentTimeMillis() else null))
+        publish(root, StRuntimeState(phase, code, gateway, mcp, if (phase == "ready") System.currentTimeMillis() else null, stage))
     }
     @Synchronized fun failPending(root: String, code: String) {
         val run = runs[root] ?: return

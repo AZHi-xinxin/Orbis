@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +48,9 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveStatus
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallProtocol
+import me.rerere.rikkahub.data.orbis.voice.awaitingManualWakeMessage
+import me.rerere.rikkahub.data.orbis.voice.isVoiceWake
+import me.rerere.rikkahub.data.orbis.voice.interactionLabel
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRecord
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallStatus
@@ -94,7 +96,7 @@ fun OrbisVoiceCallHistorySheet(
     LaunchedEffect(selected?.archiveStatus, selected?.archiveError, selected?.error, revision) {
         // A durable state change acknowledges retry dispatch; the archive state now owns its UI.
         if (selected?.archiveStatus == OrbisVoiceArchiveStatus.GENERATING ||
-            selected?.archiveStatus == OrbisVoiceArchiveStatus.READY || selected?.archiveStatus == OrbisVoiceArchiveStatus.FAILED) {
+            selected?.archiveStatus == OrbisVoiceArchiveStatus.READY || selected?.archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED || selected?.archiveStatus == OrbisVoiceArchiveStatus.FAILED) {
             retryRequestedFor = null
         }
     }
@@ -115,9 +117,9 @@ fun OrbisVoiceCallHistorySheet(
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("通话记录", fontSize = 17.sp, lineHeight = 23.sp, color = colors.ink,
+                        Text("语音记录", fontSize = 17.sp, lineHeight = 23.sp, color = colors.ink,
                             fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
-                        Text(if (assistantId == null) "本机记录" else "与当前 AI 的通话 · 所有窗口",
+                        Text(if (assistantId == null) "本机记录" else "与当前 AI 的通话和唤醒 · 所有窗口",
                             fontSize = 11.sp, lineHeight = 16.sp, color = colors.mutedInk)
                     }
                     IconButton(onClick = onDismiss) { Icon(HugeIcons.Cancel01, "关闭通话记录", tint = colors.mutedInk) }
@@ -189,13 +191,14 @@ private fun VoiceCallHistoryDetail(
 ) {
     val colors = OrbisTheme.colors
     var showActual by rememberSaveable(record.id) { mutableStateOf(false) }
-    var confirmArchive by rememberSaveable(record.id) { mutableStateOf(false) }
     var showAcoustics by rememberSaveable(record.id) { mutableStateOf(false) }
-    val closed = record.status == OrbisVoiceCallStatus.ENDED || record.status == OrbisVoiceCallStatus.INTERRUPTED
     val transcriptView = remember(record) { voiceCallTranscriptView(record) }
     val actualTranscript = transcriptView.entries
-    val canRetry = !transcriptView.sourceUnavailable && closed && record.connectedAtMs != null && (
-        record.archiveStatus == OrbisVoiceArchiveStatus.FAILED || record.archiveStatus == OrbisVoiceArchiveStatus.PENDING)
+    val awaitingManual = record.awaitingManualWakeMessage
+    val notConnected = record.failedBeforeConnecting()
+    val canRetry = (record.isVoiceWake || record.status !in setOf(OrbisVoiceCallStatus.ACTIVE, OrbisVoiceCallStatus.CONNECTING)) && record.archiveStatus != OrbisVoiceArchiveStatus.READY && actualTranscript.any {
+        it.role.uppercase() in setOf("USER", "ASSISTANT") && it.content.isNotBlank()
+    }
     LazyColumn(modifier, contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -204,7 +207,7 @@ private fun VoiceCallHistoryDetail(
                     fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(voiceCallDurationLabel(record), color = colors.mutedInk, fontSize = 12.sp)
                 SelectionContainer { Text("记录 ID：${record.id}", color = colors.mutedInk, fontSize = 11.sp) }
-                Text(if (transcriptView.sourceUnavailable) "部分记录暂不可读取 · 原文件保留" else voiceCallArchiveLabel(record),
+                Text(if (transcriptView.sourceUnavailable) "部分记录暂不可读取 · 原文件保留" else if (record.isVoiceWake && !record.wakeAutoSummarize) "原文保留 · 自动总结已关闭" else if (awaitingManual) "完整记录已保存 · 手工发消息后后台整理" else voiceCallArchiveLabel(record),
                     color = colors.mutedInk, fontSize = 12.sp)
                 if (transcriptView.sourceUnavailable) Text(
                     "通话源记录格式异常，以下只显示仍可读取的已保存内容。为避免遗漏，暂不发起归档；原文件没有被修改，请先备份并检查记录。",
@@ -213,25 +216,26 @@ private fun VoiceCallHistoryDetail(
                 record.endReasonText?.let { Text("结束原因：$it", color = colors.mutedInk, fontSize = 12.sp) }
                 record.endError?.let { Text("通话中断详情：$it", color = colors.mutedInk, fontSize = 12.sp) }
                 record.archiveErrorForDisplay()?.let {
-                    SelectionContainer { Text("归档未完成原因：$it", color = colors.mutedInk, fontSize = 12.sp) }
+                    SelectionContainer { Text((if (notConnected) "记录说明：" else "归档未完成原因：") + it, color = colors.mutedInk, fontSize = 12.sp) }
                 }
-                if (canRetry) TextButton(onClick = { confirmArchive = true }, enabled = !retryRequested) {
+                if (canRetry) TextButton(onClick = onRetry, enabled = !retryRequested) {
                     Text(when {
-                        retryRequested -> "已请求重新整理…"
-                        else -> "重新归档"
+                        retryRequested -> "正在请求总结…"
+                        record.archiveStatus == OrbisVoiceArchiveStatus.GENERATING -> "重新请求总结"
+                        else -> "手动恢复总结"
                     })
                 }
                 if (canRetry) Text(
-                    "可单独整理这一通已保存的原文。不会恢复旧队列、重发旧消息或执行工具；原文始终保留。",
+                    "点击后直接请求归档模型总结；未设置归档模型时使用当前聊天模型。原文仍可查询。",
                     color = colors.mutedInk, fontSize = 11.sp, lineHeight = 17.sp)
                 if (retryError) Text("暂时未能开始整理，请稍后重试。",
                     color = colors.mutedInk, fontSize = 12.sp)
             }
         }
         item {
-            Text("通话摘要", color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("${record.interactionLabel}摘要", color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             SelectionContainer {
-                Text(record.summary?.takeIf { it.isNotBlank() } ?: "摘要尚未完成，已保存的实际记录仍可查看。",
+                Text(record.summary?.takeIf { it.isNotBlank() } ?: if (record.archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED) "本次没有语音文字，无需总结；通话记录已保留。" else if (notConnected) "本次通话未接通，无需生成通话摘要。" else "摘要尚未完成，已保存的实际记录仍可查看。",
                     color = colors.ink, fontSize = 13.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp))
             }
         }
@@ -275,18 +279,13 @@ private fun VoiceCallHistoryDetail(
         } else item {
             if (record.summary != null) Text(record.archiveAuthorLabel(), color = colors.mutedInk, fontSize = 11.sp)
             SelectionContainer {
-                Text(record.modelTranscript?.takeIf { it.isNotBlank() } ?: "本助手尚未完成整理，可切换查看实际逐条记录；之后也可请本助手通过通话工具补写。",
+                Text(record.modelTranscript?.takeIf { it.isNotBlank() } ?: if (record.archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED) "本次没有语音文字，通话时间和结束信息已保留。" else if (notConnected) "本次仅保留连接尝试和失败原因。" else if(record.isVoiceWake) "完整内容保留在实际逐条记录中。" else if(record.archiveStatus==OrbisVoiceArchiveStatus.READY)
+                    "本助手已写好摘要；逐字原文保留在实际逐条记录中。" else "本助手尚未完成整理，可切换查看实际逐条记录；之后也可请本助手通过通话工具补写。",
                     color = colors.ink, fontSize = 13.sp, lineHeight = 21.sp)
             }
         }
     }
-    if (confirmArchive) AlertDialog(
-        onDismissRequest = { confirmArchive = false },
-        title = { Text("仅整理这一次通话？") },
-        text = { Text("优先请当前助手本人整理本次已保存的通话文字，保持其身份且不提供工具。异常结束时若10秒内没有开始有效总结，或本人整理失败，才使用你明确配置的外部兜底模型；一旦开始有效内容，不以10秒强行截断总结。可能产生模型费用。不会继续旧队列、执行历史工具或开麦；都未完成时保留原文，可稍后让本助手补写。") },
-        confirmButton = { TextButton(onClick = { confirmArchive = false; onRetry() }) { Text("确认整理") } },
-        dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("取消") } },
-    )
+
 }
 
 private const val HISTORY_PAGE_SIZE = 50
@@ -294,14 +293,22 @@ private const val HISTORY_PAGE_SIZE = 50
 private fun voiceCallDate(timeMs: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(timeMs))
 private fun voiceCallTime(timeMs: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(timeMs))
 
-private fun voiceCallDurationLabel(record: OrbisVoiceCallRecord): String = when (record.status) {
+private fun OrbisVoiceCallRecord.failedBeforeConnecting(): Boolean = !isVoiceWake && connectedAtMs == null && endReason == "STARTUP_FAILED"
+
+private fun voiceCallDurationLabel(record: OrbisVoiceCallRecord): String = if (record.isVoiceWake) "语音唤醒 · ${record.wakePhrase}" else if (record.failedBeforeConnecting()) "通话未接通" else when (record.status) {
     OrbisVoiceCallStatus.CONNECTING -> "正在连接"
     OrbisVoiceCallStatus.ACTIVE -> "通话中"
     OrbisVoiceCallStatus.INTERRUPTED -> OrbisVoiceCallProtocol.title(record.durationMs).removeSurrounding("【", "】") + "（异常终止）"
     OrbisVoiceCallStatus.ENDED -> OrbisVoiceCallProtocol.title(record.durationMs).removeSurrounding("【", "】")
 }
 
-private fun voiceCallArchiveLabel(record: OrbisVoiceCallRecord): String = when (record.archiveStatus) {
+private fun voiceCallArchiveLabel(record: OrbisVoiceCallRecord): String = if (record.archiveStatus == OrbisVoiceArchiveStatus.NOT_NEEDED) "无可整理内容 · 无需总结"
+else if (record.isVoiceWake && !record.wakeAutoSummarize) "原文保留 · 自动总结已关闭"
+else if (record.failedBeforeConnecting()) "连接失败 · 无需整理"
+else if (record.awaitingManualWakeMessage && record.archiveStatus != OrbisVoiceArchiveStatus.READY)
+    "原文已保存 · 等待手工消息后整理"
+else when (record.archiveStatus) {
+    OrbisVoiceArchiveStatus.NOT_NEEDED -> "无可整理内容 · 无需总结"
     OrbisVoiceArchiveStatus.READY -> "已归档 · 原文保留"
     OrbisVoiceArchiveStatus.GENERATING -> "AI 正在整理"
     OrbisVoiceArchiveStatus.FAILED -> "整理未完成 · 原文保留"

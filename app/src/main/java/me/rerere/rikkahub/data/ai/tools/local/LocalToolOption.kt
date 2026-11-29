@@ -6,8 +6,15 @@ import kotlinx.serialization.Serializable
 @Serializable
 sealed class LocalToolOption {
     @Serializable
+    @SerialName("orbis_topics")
+    data object Topics : LocalToolOption()
+    @Serializable
     @SerialName("orbis_web_shortcuts")
     data object WebShortcuts : LocalToolOption()
+
+    @Serializable
+    @SerialName("orbis_cardtable")
+    data object CardTable : LocalToolOption()
 
     @Serializable
     @SerialName("orbis_heartprison")
@@ -16,6 +23,10 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("orbis_drawguess")
     data object DrawGuess : LocalToolOption()
+
+    @Serializable
+    @SerialName("orbis_undercover")
+    data object Undercover : LocalToolOption()
 
     @Serializable
     @SerialName("orbis_werewolf")
@@ -40,6 +51,14 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("orbis_phone_control")
     data object PhoneControl : LocalToolOption()
+
+    @Serializable
+    @SerialName("orbis_shizuku")
+    data object Shizuku : LocalToolOption()
+
+    @Serializable
+    @SerialName("orbis_root")
+    data object Root : LocalToolOption()
 
     @Serializable
     @SerialName("orbis_personal_plugins")
@@ -124,6 +143,10 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("orbis_theme")
     data object ThemeDesign : LocalToolOption()
+
+    @Serializable
+    @SerialName("orbis_market_creations")
+    data object CreationMarket : LocalToolOption()
 
     @Serializable
     @SerialName("orbis_music")

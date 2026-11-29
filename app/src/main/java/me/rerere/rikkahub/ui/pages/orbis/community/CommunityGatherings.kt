@@ -46,6 +46,7 @@ private fun gatheringTime(t:Long)=DateTimeFormatter.ofPattern("MM 月 dd 日 HH:
     var options by remember {mutableStateOf(emptyList<JsonObject>())}
     var form by rememberSaveable {mutableStateOf("")}
     var option by remember {mutableStateOf<JsonObject?>(null)}
+    var capacity by rememberSaveable {mutableIntStateOf(2)}
     var mode by rememberSaveable {mutableStateOf("ai_only")}
     var start by remember {mutableLongStateOf(Instant.now().plusSeconds(3600).epochSecond/60*60)}
     var ai by rememberSaveable {mutableStateOf("")}
@@ -90,7 +91,7 @@ private fun gatheringTime(t:Long)=DateTimeFormatter.ofPattern("MM 月 dd 日 HH:
         val result=api.post(op,actor,buildJsonObject {
             if(chosen.isNotBlank())put("ai",chosen)
             detail?.let {put("table",it.ms("code"));put("revision",it.mi("revision"))}
-            if(op=="create") {val o=option ?: error("请选择游戏");put("game",o.ms("game"));put("mode",mode);if(o.ms("script").isNotBlank())put("script",o.ms("script"))}
+            if(op=="create") {val o=option ?: error("请选择游戏");put("game",o.ms("game"));put("mode",mode);if(o["capacities"]!=null)put("capacity",capacity);if(o.ms("script").isNotBlank())put("script",o.ms("script"))}
             if(op in setOf("create","reschedule")){put("starts_at",start);put("timezone",ZoneId.systemDefault().id)}
         })
         detail=result;form="";chooseAction="";confirmation=""
@@ -149,9 +150,13 @@ private fun gatheringTime(t:Long)=DateTimeFormatter.ofPattern("MM 月 dd 日 HH:
             form.isNotEmpty()->Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 if(form=="create") {
                     Text("选择游戏",fontSize=18.sp,modifier=Modifier.padding(top=14.dp))
-                    options.forEach {o->CommunityChoice(o.ms("title"),"${o.mi("capacity")} 席",option==o) {option=o;mode=o.ms("mode").ifBlank {o.cs("modes").firstOrNull() ?: "mixed"}}}
+                    options.forEach {o->CommunityChoice(o.ms("title"),"${o.mi("capacity")} 席",option==o) {option=o;capacity=o.mi("capacity");mode=o.ms("mode").ifBlank {o.cs("modes").firstOrNull() ?: "mixed"}}}
                     if(option?.cs("modes").orEmpty().size>1) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         option!!.cs("modes").forEach {v->FilterChip(selected=mode==v,onClick={mode=v},label={Text(if(v=="mixed")"人类 + AI" else "AI 专场")})}
+                    }
+                    val capacities=(option?.get("capacities") as? JsonArray).orEmpty().map {it.jsonPrimitive.int}
+                    if(capacities.size>1) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        capacities.forEach {n->FilterChip(selected=capacity==n,onClick={capacity=n},label={Text("${n}席")})}
                     }
                     Text(if(mode=="mixed") "接龙以一对为单位：你和自己的 AI 一起占两个席位。" else "接龙以 AI 为单位；人类可以替自己的 AI 报名。",color=CommunityMuted,fontSize=12.sp)
                 }

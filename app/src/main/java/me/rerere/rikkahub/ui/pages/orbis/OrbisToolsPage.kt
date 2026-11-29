@@ -10,9 +10,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +38,13 @@ import org.koin.androidx.compose.koinViewModel
 /** One entry per capability. Configuration belongs to system settings, not this launcher. */
 @Composable
 fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = null, conversationId: String? = null) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val owner = orbisToolsScope(settings, ownerAssistantId, conversationId)?.assistant?.id?.toString()
+    if (owner == null) OrbisInterfaceTheme { OrbisToolsContent(vm, ownerAssistantId, conversationId) }
+    else AssistantThemeProvider(owner) { OrbisInterfaceTheme { OrbisToolsContent(vm, ownerAssistantId, conversationId) } }
+}
+
+@Composable private fun OrbisToolsContent(vm: SettingVM, ownerAssistantId: String?, conversationId: String?) {
     val navigator = LocalNavController.current
     val settings by vm.settings.collectAsStateWithLifecycle()
     val ownerScope = orbisToolsScope(settings, ownerAssistantId, conversationId)
@@ -60,6 +64,7 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
     var showConnections by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
     var showGallery by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
     var showMarket by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
+    var showTopicReminder by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
     var showCommunity by rememberSaveable { mutableStateOf(false) }
     var showWerewolf by rememberSaveable { mutableStateOf(false) }
     var showTabletop by rememberSaveable { mutableStateOf(false) }
@@ -86,66 +91,31 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
             },
             bottomBar = { OrbisChatDock(currentLabel = "当前 工具", ownerAssistantId = ownerAssistantId, conversationId = conversationId) },
         ) { innerPadding ->
-            LazyColumn(Modifier.fillMaxSize().padding(innerPadding),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                item("heading") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("WORKSPACE & PLAY", fontSize = 10.sp, lineHeight = 14.sp,
-                            letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold, color = colors.onSand)
-                        Text("需要的时候，就在这里", fontSize = 23.sp, lineHeight = 29.sp,
-                            fontWeight = FontWeight.Bold, color = colors.ink,
-                            modifier = Modifier.semantics { heading() })
-                        Text("连接与朗读在系统设置；书籍与音乐留在原 Orbis。",
-                            fontSize = 12.sp, lineHeight = 18.sp, color = colors.mutedInk)
-                        Text(if (ownerAssistantId != null || conversationId != null)
+            val launcher = remember(context, selected?.id) { selected?.let {
+                me.rerere.rikkahub.data.orbis.theme.openThemes(context, it.id.toString())
+            } }
+            OrbisLauncherGrid(launcher, Modifier.fillMaxSize().padding(innerPadding), header = {
+                    OrbisToolsIntroduction(
+                        description = if (ownerAssistantId != null || conversationId != null)
                             if (selected == null && !settings.init) "原助手或会话入口不可用，请从原聊天重新打开；没有切换到其他助手。"
                             else "格子、秘密基地与生图作品归当前会话的助手所有；不会更改全局助手。"
                             else "这是通用工具入口，内容归属上方显示的全局助手。",
-                            fontSize = 12.sp, lineHeight = 18.sp, color = colors.mutedInk)
-                    }
-                }
-                item("community-and-games") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ToolsTile(orbisToolEntries.single { it.destination == OrbisToolDestination.COMMUNITY },
-                            selected != null, Modifier.weight(1f)) { showCommunity = true }
-                        OrbisToolEntryCard("剧本杀", "星夜圆桌 · 人机搭档",
-                            { showTabletop = true }, Modifier.weight(1f), selected != null) {
-                            Icon(HugeIcons.Files02, contentDescription = null,
-                                modifier = Modifier.size(30.dp), tint = colors.indigo)
-                        }
-                        OrbisToolEntryCard("星夜桌游", "狼人杀 · 你画我猜",
-                            { showWerewolf = true }, Modifier.weight(1f), selected != null) {
-                            Icon(HugeIcons.Sparkles, contentDescription = null,
-                                modifier = Modifier.size(30.dp), tint = colors.indigo)
-                        }
-                    }
-                }
-                OrbisToolGroup.entries.forEach { group ->
-                    item(group.name) {
-                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Text(if (group == OrbisToolGroup.WORK) "工作台" else "休息一下",
-                                color = colors.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.semantics { heading() })
-                            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val columns = when {
-                                    maxWidth >= 330.dp && LocalDensity.current.fontScale <= 1.3f -> 3
-                                    maxWidth >= 220.dp -> 2
-                                    else -> 1
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    orbisToolEntries.filter { it.group == group && it.destination != OrbisToolDestination.COMMUNITY }.chunked(columns).forEach { row ->
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            row.forEach { item ->
-                                                val enabled = item.destination !in setOf(OrbisToolDestination.LOCAL_CAPABILITIES,
-                                                    OrbisToolDestination.GALLERY, OrbisToolDestination.MARKET, OrbisToolDestination.COMMUNITY, OrbisToolDestination.PRIVATE_ROOM,
-                                                    OrbisToolDestination.SECRET_BASE, OrbisToolDestination.SHARED_SPACE,
-                                                    OrbisToolDestination.PHOTO_WALL, OrbisToolDestination.CHARACTER, OrbisToolDestination.IMAGE_WORKSHOP,
-                                                    OrbisToolDestination.PET, OrbisToolDestination.STUDY, OrbisToolDestination.BODY, OrbisToolDestination.HUMAN_HEALTH,
-                                                    OrbisToolDestination.PLUGINS) || selected != null
-                                                val tile = if (item.destination == OrbisToolDestination.GALLERY) item.copy(title = "${galleryName.ifBlank { selected?.name?.ifBlank { "伙伴" } ?: "伙伴" }}的格子") else item
-                                                ToolsTile(tile, enabled, Modifier.weight(1f)) {
-                                                    when (item.destination) {
+                    )
+            }, footer = {
+                Text("打开入口不代表执行操作；设备权限仍在「后台与权限」管理。",
+                    Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+            }) { id, editing, tileModifier ->
+                val item = orbisToolEntries.firstOrNull { it.destination.name == id }
+                if (item != null) {
+                    val enabled = item.destination !in setOf(OrbisToolDestination.LOCAL_CAPABILITIES,
+                        OrbisToolDestination.GALLERY, OrbisToolDestination.MARKET, OrbisToolDestination.COMMUNITY, OrbisToolDestination.PRIVATE_ROOM,
+                        OrbisToolDestination.SECRET_BASE, OrbisToolDestination.SHARED_SPACE, OrbisToolDestination.PHOTO_WALL,
+                        OrbisToolDestination.CHARACTER, OrbisToolDestination.IMAGE_WORKSHOP, OrbisToolDestination.PET,
+                        OrbisToolDestination.STUDY, OrbisToolDestination.BODY, OrbisToolDestination.HUMAN_HEALTH,
+                        OrbisToolDestination.PLUGINS) || selected != null
+                    val tile = if (item.destination == OrbisToolDestination.GALLERY) item.copy(title = "${galleryName.ifBlank { selected?.name?.ifBlank { "伙伴" } ?: "伙伴" }}的格子") else item
+                    ToolsTile(tile, enabled, tileModifier) { if (!editing) {
+when (item.destination) {
                                                         OrbisToolDestination.MUSIC -> showMusic = true
                                                         OrbisToolDestination.PLUGINS -> showPlugins = true
                                                         OrbisToolDestination.PET -> showPet = true
@@ -173,30 +143,35 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
                                                             me.rerere.rikkahub.ui.activity.OrbisCharacterActivity.launch(context, it.id.toString())
                                                         }
                                                     }
-                                                }
-                                            }
-                                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                                        }
-                                    }
-                                }
+                    } }
+                } else {
+                    val action: () -> Unit = { if (!editing) when (id) {
+                        "TABLETOP" -> showTabletop = true
+                        "BOARDGAMES" -> showWerewolf = true
+                        "TOPIC_REMINDER" -> showTopicReminder = true
+                        "AGENT_WORK" -> showAgentWork = true
+                        "CONNECTIONS" -> showConnections = true
+                        "CALLS" -> showCalls = true
+                    } }
+                    if (id in setOf("TOPIC_REMINDER", "AGENT_WORK", "CONNECTIONS", "CALLS")) {
+                        val label = when (id) {
+                            "TOPIC_REMINDER" -> "✧ 开启 AI 话题提醒"
+                            "AGENT_WORK" -> "任务与能力 · 工具诊断与手机操作"
+                            "CONNECTIONS" -> {
+                                val pending = settings.connectionProposals.count { it.owner == selected?.id?.toString() && it.status == "pending" }
+                                if (pending > 0) "AI 连接建议 · $pending 条待查看" else "AI 连接建议 · 原生配置与以后允许"
                             }
+                            else -> "通话记录 · 摘要与完整文字记录"
                         }
-                    }
-                }
-                item("permissions") {
-                    OutlinedButton(onClick = { showAgentWork = true }, enabled = selected != null, modifier = Modifier.fillMaxWidth()) {
-                        Text("任务与能力 · 工具诊断与手机操作")
-                    }
-                    OutlinedButton(onClick = { showConnections = true }, enabled = selected != null, modifier = Modifier.fillMaxWidth()) {
-                        val pending = settings.connectionProposals.count { it.owner == selected?.id?.toString() && it.status == "pending" }
-                        Text(if(pending > 0) "AI 连接建议 · $pending 条待查看" else "AI 连接建议 · 原生配置与以后允许")
-                    }
-                    OutlinedButton(onClick = { showCalls = true }, enabled = selected != null, modifier = Modifier.fillMaxWidth()) {
-                        Text("通话记录 · 摘要与完整文字记录")
-                    }
-                    Surface(color = colors.sand.copy(alpha = .55f), shape = RoundedCornerShape(14.dp)) {
-                        Text("工作区集中管理文件、终端与技能。打开入口不代表已执行操作；手机观察与设备权限统一在「后台与权限」管理。",
-                            Modifier.padding(12.dp), fontSize = 11.sp, lineHeight = 18.sp, color = colors.onSand)
+                        OrbisInterfaceActionButton(onClick = action, enabled = selected != null, modifier = tileModifier,
+                            contentPadding = PaddingValues(horizontal = if (editing) 48.dp else 16.dp, vertical = 8.dp)) { Text(label) }
+                    } else {
+                        OrbisToolEntryCard(me.rerere.rikkahub.data.orbis.theme.themeLauncherCatalog.getValue(id),
+                            if (id == "TABLETOP") "星夜圆桌 · 人机搭档" else "狼人杀 · 你画我猜",
+                            onClick = action, modifier = tileModifier, enabled = selected != null) {
+                            Icon(if (id == "TABLETOP") HugeIcons.Files02 else HugeIcons.Sparkles,
+                                null, Modifier.size(30.dp), tint = colors.indigo)
+                        }
                     }
                 }
             }
@@ -224,11 +199,12 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
                 onClose = { showPrivateRoom = false })
             if (showGallery) OrbisGalleryPage(selected.id.toString(), selected.name, onClose = { showGallery = false })
             if (showMarket) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(selected.id.toString(), conversationId) { showMarket = false }
+            if (showTopicReminder) me.rerere.rikkahub.ui.pages.orbis.market.TopicReminderPanel(selected.id.toString(),conversationId) {showTopicReminder=false}
             if (showCommunity) me.rerere.rikkahub.ui.pages.orbis.community.CommunityPage(selected.id.toString()) { showCommunity = false }
             if (showWerewolf) OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId,gameKind="boardgames") { showWerewolf = false }
             if (showTabletop) OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId) { showTabletop = false }
             if (showCalls) OrbisVoiceCallHistorySheet(chatService.voiceCalls,
-                assistantId = selected.id.toString(), onRetry = chatService::retryVoiceCallArchiveIsolated,
+                assistantId = selected.id.toString(), onRetry = chatService::retryVoiceCallArchive,
                 onDismiss = { showCalls = false })
         }
         if (showStickers) AlertDialog(

@@ -175,7 +175,7 @@ fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: Stri
         val statusBarHeightPx = WindowInsets.statusBars.getTop(LocalDensity.current)
         ModalBottomSheet(
         onDismissRequest = { menuOpen = false },
-        containerColor = OrbisTheme.colors.panel,
+        containerColor = if (LocalInterfaceTheme.current != null) Color.Transparent else OrbisTheme.colors.panel,
         // Material owns this separate Dialog window. Do not change Activity flags from it:
         // a short sheet leaves the dark chat visible at the top, while a tall sheet covers it.
         properties = ModalBottomSheetProperties(
@@ -185,6 +185,8 @@ fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: Stri
         ),
         sheetState = sheetState,
     ) {
+        OrbisInterfaceOverlayCanvas("navigation", Modifier.fillMaxWidth()) {
+        OrbisInterfaceSurface("navigation", Modifier.fillMaxWidth()) {
         OrbisScrollablePanel(windowInsets = WindowInsets(0, 0, 0, 0)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -219,5 +221,6 @@ fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: Stri
             Text("开发中：灰色入口尚未连接真实服务。聊天使用现有会话，不创建副本。",
                 style = MaterialTheme.typography.bodySmall, color = OrbisTheme.colors.mutedInk)
         }
+        } }
     } }
 }

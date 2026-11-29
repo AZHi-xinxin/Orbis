@@ -42,6 +42,43 @@ import kotlin.concurrent.thread
  * no SettingsStore, application, private database, real credential or external endpoint.
  * This tests serialization/save/readback + reconnect wire, not the Compose Save button. */
 class McpStaticAuthorizationWireTest {
+    @Test(timeout=15_000)
+    fun `McDonalds legacy lifecycle works through production transport without retrying business calls`() = runBlocking {
+        Fixture(legacyMcd=true).use { f ->
+            f.expectedAuthorization.set("Bearer synthetic-mcd")
+            val broken=Client(Implementation("synthetic","1"))
+            try {
+                val error=runCatching {broken.connect(StreamableHttpClientTransport(url=f.url,client=f.httpClient,requestBuilder={headers.append("Authorization","Bearer synthetic-mcd")}))}.exceptionOrNull()
+                assertNotNull(error)
+                assertTrue(generateSequence(error){it.cause}.any {it.message?.contains("-32020")==true})
+            } finally {runCatching {broken.close()}}
+            val client=Client(Implementation("synthetic","1"))
+            try {
+                client.connect(createMcpTransport(config(f.url,"Authorization","Bearer synthetic-mcd"),f.httpClient))
+                assertTrue(client.listTools().tools.isEmpty())
+                client.callTool(CallToolRequest(CallToolRequestParams(name="synthetic_read",arguments=buildJsonObject {})))
+                assertEquals(1,f.requests.count {it.rpcMethod=="tools/call"})
+                assertEquals(2,f.requests.count {it.rpcMethod=="initialize"})
+            } finally {client.close()}
+        }
+    }
+    @Test(timeout = 15_000)
+    fun `daily profile proposal survives native persistence and every MCP HTTP request`() = runBlocking {
+        Fixture(expectedQuery = "tool_profile=daily").use { fixture ->
+            val owner = me.rerere.rikkahub.data.model.Assistant(name = "Synthetic")
+            val initial = me.rerere.rikkahub.data.datastore.Settings(assistants = listOf(owner), mcpServers = emptyList())
+            val draft = me.rerere.rikkahub.data.orbis.integration.ConnectionDraft(
+                "mcp_http", "ST daily", fixture.url + "?tool_profile=daily")
+            val pending = me.rerere.rikkahub.data.orbis.integration.ConnectionProposalRules.propose(initial, owner.id.toString(), draft)
+            val saved = me.rerere.rikkahub.data.orbis.integration.ConnectionProposalRules.approve(
+                pending, pending.connectionProposals.single().id, "synthetic-daily", true)
+            fixture.expectedAuthorization.set("Bearer synthetic-daily")
+            connectAndList(fixture, saveAndReload(saved.mcpServers.single()))
+            assertEquals(1, fixture.requests.count { it.rpcMethod == "tools/list" })
+            assertEquals(setOf("POST", "GET", "DELETE"), fixture.requests.map { it.method }.toSet())
+            fixture.assertHealthy()
+        }
+    }
     @Test(timeout = 15_000)
     fun `model alias dispatch sends canonical dotted Tencent name to real MCP transport once`() = runBlocking {
         Fixture().use { fixture ->
@@ -268,10 +305,11 @@ class McpStaticAuthorizationWireTest {
 
     private data class Request(val method: String, val rpcMethod: String?, val authorization: List<String>, val extraHeader: String?, val params: JsonObject?)
 
-    private class Fixture(private val loopingSse: Boolean = false, private val callReply: String = "json") : Closeable {
+    private class Fixture(private val loopingSse: Boolean = false, private val callReply: String = "json",
+        private val expectedQuery: String? = null, private val legacyMcd:Boolean=false) : Closeable {
         private val loopback = InetAddress.getByName("127.0.0.1")
         private val listener = ServerSocket().apply { bind(InetSocketAddress(loopback, 0)); soTimeout = 200 }
-        val url = "http://127.0.0.1:${listener.localPort}/mcp"
+        val url = if(legacyMcd) "https://mcp.mcd.cn" else "http://127.0.0.1:${listener.localPort}/mcp"
         val expectedAuthorization = AtomicReference("")
         private val captured: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         val requests: List<Request> get() = synchronized(captured) { captured.toList() }
@@ -284,10 +322,14 @@ class McpStaticAuthorizationWireTest {
             .connectTimeout(2, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS)
             .dns { if (it != "127.0.0.1") throw IOException("Synthetic fixture disallows external DNS"); listOf(loopback) }
             .addInterceptor { chain ->
-                val target = chain.request().url
+                val request = if(legacyMcd) {
+                    check(chain.request().url.host=="mcp.mcd.cn")
+                    chain.request().newBuilder().url("http://127.0.0.1:${listener.localPort}/mcp").build()
+                } else chain.request()
+                val target = request.url
                 check(target.scheme == "http" && target.host == "127.0.0.1" && target.port == listener.localPort &&
-                    target.encodedPath == "/mcp" && target.query == null) { "Synthetic fixture endpoint violation" }
-                chain.proceed(chain.request())
+                    target.encodedPath == "/mcp" && target.encodedQuery == expectedQuery) { "Synthetic fixture endpoint violation" }
+                chain.proceed(request)
             }.build()
         val httpClient = HttpClient(OkHttp) {
             engine { preconfigured = okHttp }
@@ -322,7 +364,7 @@ class McpStaticAuthorizationWireTest {
                 }
             }
             val requestLine = line().split(' ')
-            check(requestLine.size == 3 && requestLine[1] == "/mcp")
+            check(requestLine.size == 3 && requestLine[1] == "/mcp" + (expectedQuery?.let { "?$it" } ?: ""))
             val headers = mutableMapOf<String, MutableList<String>>()
             var headerSize = 0
             while (true) {
@@ -353,6 +395,7 @@ class McpStaticAuthorizationWireTest {
             }
             val (code, response) = when {
                 auth != listOf(expectedAuthorization.get()) -> 401 to """{"error":"invalid_token","error_description":"Authentication required"}"""
+                legacyMcd && headers.containsKey("mcp-method") -> 400 to """{"jsonrpc":"2.0","id":null,"error":{"code":-32020,"message":"MCP header does not match request body"}}"""
                 requestLine[0] == "GET" -> if (loopingSse) 200 to "id: synthetic-stuck-id\nretry: 1\n\n" else 405 to ""
                 requestLine[0] == "DELETE" -> 204 to ""
                 method in listOf("notifications/initialized", "notifications/cancelled") -> 202 to ""

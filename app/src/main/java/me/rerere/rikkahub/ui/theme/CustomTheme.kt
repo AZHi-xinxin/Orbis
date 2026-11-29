@@ -17,6 +17,8 @@ data class CustomTheme(
     val primaryColorArgb: Long = 0xFF6750A4,
     val secondaryColorArgb: Long? = null,
     val tertiaryColorArgb: Long? = null,
+    val contextFrameJson: String? = null,
+    val contextMeterJson: String? = null,
 ) {
     fun generateColorScheme(dark: Boolean): ColorScheme {
         val sourceHct = Hct.fromInt(primaryColorArgb.toInt())

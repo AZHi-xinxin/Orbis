@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.OrbisEventMetadata
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.IsolatedGenerationLoopRunner
 import me.rerere.rikkahub.data.datastore.Settings
@@ -37,6 +38,7 @@ class AiObservationDeviceTest {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir() = File(root, "files").apply { mkdirs() }
             override fun getCacheDir() = File(root, "cache").apply { mkdirs() }
+            override fun getNoBackupFilesDir() = File(root, "no_backup").apply { mkdirs() }
             override fun getDatabasePath(name: String): File = error("Persistent database forbidden")
             override fun getSharedPreferences(name: String, mode: Int) =
                 instrumentation.targetContext.getSharedPreferences("$prefix-$name", mode)
@@ -102,6 +104,57 @@ class AiObservationDeviceTest {
             f.settings.settingsFlow.value = on
             assertNull(f.runtime.report(on, Assistant(), current, human, "model", null))
             assertNull(f.runtime.report(on, f.assistant, null, human, "model", null))
+        }
+    }
+
+    @Test fun themeReturnRequiresOptInAndExactPrivateOwnerWindowAndOneHumanTurn() = runBlocking {
+        Fixture().use { f ->
+            val current = f.window("当前")
+            val other = f.window("其他窗口")
+            val foreign = f.window("其他助手", owner = Uuid.random().toString())
+            val consultation = f.window("私密室", consultation = "{}")
+            val owner = f.assistant.id.toString()
+            val on = f.settings.settingsFlow.value
+            f.settings.settingsFlow.value = on.copy(aiGlobalObservation = false)
+            assertFalse(recordThemeReturnObservation(f.context, owner, current.toString(), f.settings, f.db))
+            f.settings.settingsFlow.value = on
+            assertFalse(recordThemeReturnObservation(f.context, owner, foreign.toString(), f.settings, f.db))
+            assertFalse(recordThemeReturnObservation(f.context, owner, consultation.toString(), f.settings, f.db))
+            assertFalse(recordThemeReturnObservation(f.context, Uuid.random().toString(), current.toString(), f.settings, f.db))
+            assertTrue(recordThemeReturnObservation(f.context, owner, current.toString(), f.settings, f.db))
+            val human = UIMessage.user("合成请求")
+            assertFalse(f.runtime.report(on, f.assistant, other, listOf(human), "model", false)!!.contains(THEME_RETURN_OBSERVATION))
+            val proactive = UIMessage.user("合成主动事件").copy(orbisEvent = OrbisEventMetadata("record", "sentinel", "event", 1))
+            assertFalse(f.runtime.report(on, f.assistant, current, listOf(human, proactive), "model", false)!!.contains(THEME_RETURN_OBSERVATION))
+            assertNull(f.runtime.report(on, f.assistant, consultation, listOf(human), "model", false))
+            val first = f.runtime.begin(on, f.assistant, current, listOf(human), "model", false)!!
+            assertEquals(THEME_RETURN_OBSERVATION, Json.parseToJsonElement(first.report).jsonObject["用户界面操作"]!!.jsonPrimitive.content)
+            val projected = projectObservation(listOf(human), first.report)
+            assertEquals(projected, first.project(projected))
+            assertEquals(projected, first.project(projected))
+            assertFalse(f.runtime.report(on, f.assistant, current, listOf(UIMessage.user("下一轮")), "model", false)!!.contains(THEME_RETURN_OBSERVATION))
+            assertEquals("合成请求", human.toText())
+        }
+    }
+
+    @Test fun offOnDropsPendingAndRevokesFrozenNoticeEvenAcrossStoreReopen() = runBlocking {
+        Fixture().use { f ->
+            val current = f.window("当前")
+            val owner = f.assistant.id.toString()
+            val on = f.settings.settingsFlow.value
+            val human = UIMessage.user("合成请求")
+            assertTrue(recordThemeReturnObservation(f.context, owner, current.toString(), f.settings, f.db))
+            val turn = f.runtime.begin(on, f.assistant, current, listOf(human), "model", false)!!
+            val projected = projectObservation(listOf(human), turn.report)
+            assertTrue(recordThemeReturnObservation(f.context, owner, current.toString(), f.settings, f.db))
+            synchronizeThemeReturnObservationConsent(f.context, false, 1)
+            f.settings.settingsFlow.value = on.copy(aiGlobalObservation = false, readRevision = 1)
+            assertFalse(recordThemeReturnObservation(f.context, owner, current.toString(), f.settings, f.db))
+            synchronizeThemeReturnObservationConsent(f.context, true, 2)
+            f.settings.settingsFlow.value = on.copy(readRevision = 2)
+            assertEquals(listOf(human), turn.project(projected))
+            val reopened = AiObservationRuntime(f.context, f.db, f.settings)
+            assertFalse(reopened.report(f.settings.settingsFlow.value, f.assistant, current, listOf(human), "model", false)!!.contains(THEME_RETURN_OBSERVATION))
         }
     }
 }

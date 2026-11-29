@@ -1,0 +1,33 @@
+Orbis 外置功能插件 SDK
+插件作者自行定义功能，Orbis提供通用运行环境，不限定音乐/身体/环境等业务。一个.orbis-plugin.json包可包含主入口code、多个tools、HTML页面pageHtml、events处理器及CommonJS modules。安装后工具出现在AI工具目录，界面从插件区打开；事件在对应时机自动运行，无需每次让AI点工具。
+
+授权：manifest.permissions可以写["all"]，人类同意后使用全部插件能力，包括当前助手已开启的宿主/MCP工具、任意HTTP/HTTPS（含局域网）、插件文件、传感器、后台事件等；也可以只声明具体权限。all不替人类开启已关闭的助手模块或Android系统权限，不自动取得其他助手的私人数据。插件调用tools.call按人类给插件的委托执行，不再逐次弹模型工具审批；请在介绍里说明用途。停用立即阻止后续调用并停止此插件的事件任务。
+
+参数schema保留作者原文，支持基本类型、可空联合、enum/const及allOf/anyOf/oneOf；其他JSON Schema注解原样传给AI和脚本，宿主不因不认识的关键字拒绝安装。复杂引用和业务条件由插件代码处理。插件、工具、模块、后台任务和回复检查不设置固定数量名额，仍受实际存储和运行资源约束。
+
+多工具：tools:[{name:"read_state",description:"读自己的状态",parameters:{type:"object",properties:{}},code:"return orbis.files.read('state.json');"}]。每个code是独立函数体，args为调用入参，可require包内模块。每个入口分别注册为稳定工具名；read返回工具名列表。
+通用工具桥：orbis.tools.list({query,offset,limit})返回当前助手已开启的真实工具名、描述与parameters，分页默认8条；orbis.tools.call(name,arguments)返回{parts:[工具返回内容]}。覆盖可用本机工具及MCP，新宿主工具自动出现在目录，不需要另写插件专用适配。主体和窗口由宿主绑定，不能传另一个助手冒充执行。需要模型配置与有效原窗口的工具沿用原要求。
+
+自定义界面：pageHtml是完整HTML/CSS/JS。页面可自行布局、展示图表、表单、audio/video/img。window.orbis.run(args)调用主入口；orbis.call(toolName,args)调用包内具名工具；orbis.request('宿主方法',params)调用通用宿主接口。它们均返回Promise，可await。页面联网用orbis.network.request/download/upload；页面不直接继承浏览器账户或读取App文件。
+HTML文件交互：await orbis.files.pick()由人类选择文件并保存到此插件，返回{name,bytes,mime}，取消返回null；await orbis.files.save(name)由人类选择导出位置；orbis.files.url(name)返回页面可用的本地资源URL，可赋给audio/video/img的src。页面关掉会停止页面中的任务；需继续的业务放events/jobs，状态存文件。HTML可在打开时自动调用已授权接口。
+
+事件：events:[{event:"timer",intervalSeconds:60,code:"..."},{event:"message.human",code:"..."}]，需要events；定时/设备后台运行另需background.run，all已包含。args含event、time及事件数据。已有事件：message.human（手工人类消息）、message.assistant（完成的普通AI回复）、voice.wake（语音唤醒输入）、screen.on、screen.off、power.connected、power.disconnected、app.start（插件后台服务启动）、timer（作者自定间隔秒）。消息含message_id、conversation_id、text；超过40000字会给text_truncated=true，可按ID用宿主查询完整记录。身体驱动隐形回复不作为公开消息事件。
+作者可用orbis.events.emit('custom.名字',data)向同一助手已启用且订阅该事件的插件发自定义事件。定时事件用Date.now()与自己的lastUpdated计算自然变化，不依赖必须收到聊天关键词。代码自己决定通知、唤醒或保持安静。Android会延迟休眠时的定时任务，强行停止App后不能继续运行；没有编造精确送达保证。
+后台在启用有后台事件的插件时启动统一前台服务，通知可停用后台插件；插件详情停用同样终止后续事件。每次脚本默认5秒，runtimeSeconds可设到3600秒，无需为时长再授权。日志超过显示长度只截断日志，不影响执行结果；宿主调用次数不再设硬上限。外部生成等长任务应提交一次、保存task_id，再用timer或jobs查询；查询不能反复创建付费任务。每次运行是新JS上下文，跨事件状态用files持久化。
+
+连接密钥：orbis.secrets.set(name,value)/get(name)/remove(name)，需secrets或all。按助手和插件隔离，以Android密钥库加密保存；不会随插件分享或普通备份导出。请让人类在插件界面输入，不把密钥硬编码进包、日志或返回结果。原生表单字符串字段format:"password"会遮挡显示，format:"file"会显示文件选择器。
+
+二进制文件：orbis.network.download({url,name,method?,body?,headers?,max_bytes?})以流保存，需network和filesystem.write（或all），返回{ok,status,file:{name,bytes,mime}}。失败/取消保留原同名文件，不把错误页当音频。GET可跟随至已授权域名的跳转，跨域清除认证及自定义头，CDN也要在普通network的networkHosts里；all不受域名清单限制。单文件上限512MiB，不经过聊天JSON传整段音频。
+上传：orbis.network.upload({url,name,method:'POST'|'PUT'|'PATCH',mime?,headers?,multipart?:true,field?:'file',fields?:{表单字段}})，需network和filesystem.read。不设multipart时是原始文件请求体，设为true时是multipart/form-data。返回status/body/headers；服务协议由作者自行实现。
+files.stat(name)返回{name,bytes,mime}；files.readBase64(name,offset=0,limit=49152)返回base64/next_offset/bytes/eof；files.writeBase64(name,base64)保存一段二进制。保留文字read/write/readPage/append/list/remove。文件名是插件内名字，不是系统绝对路径。后台返回{text:'说明',files:[{name:'song.wav'}]}，原生插件页面显示打开/保存按钮；HTML可自行展示文件。
+媒体：orbis.media.open(name)调用系统查看器，需media.open和filesystem.read；orbis.music.import({name,title?,artist?,lyrics?})把插件音频加入星河音乐，返回track_ids，需music.import和filesystem.read以及当前助手开启音乐模块。再orbis.music.request({action:'state'})读取revision，以play/track_ids/expected_revision播放。生成/下载/入库/播放是分开的真实结果，不把网络请求成功说成已经出声。
+传感器：orbis.system.sensors()列手机实际可用传感器；orbis.system.sensor(type,timeout_ms=2000)取一次读数，返回available/values/timestamp_ns/accuracy，需device.sensors。数值含义按Android对应类型解释，作者自己决定阈值和反应。需额外系统许可的传感器沿用系统许可。
+
+可组合的示例：自己写歌词并调用任意音乐API；按光照读数做环境面板；定义自己的身体/情绪变量并在timer中自然增长衰减，达到作者设定条件后调用wake；收到voice.wake后按自定义规则处理。SDK不预设这些功能的规则或台词。这里是脚本/HTML外置功能运行时，不是任意APK/DEX加载器；不能凭脚本新增Android Manifest权限、系统驱动或Root。
+
+
+网络响应和工具JSON有128KiB总输出上限；大文件使用流式下载/上传，目录按页查询。插件内每个文本文件2MiB、二进制512MiB、合计2GiB、最多300文件；可读写命名规则见示例。
+
+Shizuku Android直连（新增）：声明shizuku或all权限并由人类批准。手机另外安装启动官方Shizuku并授权Orbis。脚本：orbis.shizuku.status()，orbis.shizuku.exec({command:'id',timeout_ms:60000})，orbis.shizuku.launch({package:'org.orbis.agent'})；省略package打开当前Orbis。HTML：await orbis.request('shizuku.exec',{command:'id'})。timeout_ms=0不限命令等待，仍受插件runtimeSeconds总时长约束。返回ok、exit_code、stdout、stderr和实际uid；UID2000是ADB，UID0才是Root。和工作区orbis.shell不同，无需Termux；无命令白名单，实际能力受Android权限限制。停止运行会停止本次命令；不自动重试。
+
+Root 原生接口：声明并授权 root（或all）。orbis.root.status()只查当前连接；authorize()申请Root管理器授权；exec({command,timeout_ms})执行命令；launch({package})打开应用。HTML用orbis.request('root.exec',参数)。手机必须已有Root，实际UID0才执行；Orbis不会给手机解锁或刷机。无需Shizuku/工作区/AI工具开关。关闭插件或取消会停止本次命令，已完成动作不会撤销。撤回Root管理器授权后要即时结束现有连接，可在任务与能力→Root断开。

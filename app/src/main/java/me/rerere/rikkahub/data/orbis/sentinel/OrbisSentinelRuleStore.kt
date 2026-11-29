@@ -32,9 +32,56 @@ class OrbisSentinelRuleStore(
 
     fun refresh(): OrbisSentinelState = synchronized(lock) { current() }
 
+    /** Human-only presentation preference. Does not cancel/rearm an existing occurrence. */
+    fun setHumanAddress(enabled: Boolean, name: String): OrbisSentinelState = synchronized(lock) {
+        validateSentinelAddress(name, allowEmpty = !enabled)
+        val before = current()
+        commitIfChanged(before, before.copy(addressSettings = SentinelAddressSettings(enabled, name)))
+    }
+
+    /** A wording-only edit must preserve the pending text, event identity and schedule. */
+    fun setRuleAddress(id: String, binding: OrbisSentinelBinding, name: String?): OrbisSentinelRule = synchronized(lock) {
+        name?.let { validateSentinelAddress(it) }
+        val before = current()
+        val old = owned(before, id, binding)
+        val updated = old.copy(customAddress = name)
+        if (updated != old) replace(before, updated)
+        updated
+    }
+
     fun get(id: String): OrbisSentinelRule? = synchronized(lock) {
         validateId(id)
         current().rules.firstOrNull { it.id == id }
+    }
+
+    /** One setting per assistant, shared by human and AI. Config revisions also revoke
+     * queued events; sampling and accepted daily receipts survive repeated toggles. */
+    fun configureTopicReminder(binding: OrbisSentinelBinding, enabled: Boolean, start: String, end: String,
+        quietStart: String, quietEnd: String, changedBy: String, expectedRevision: Long, now: Long,
+        random: (Long) -> Long = { java.util.concurrent.ThreadLocalRandom.current().nextLong(it) }): OrbisSentinelRule = synchronized(lock) {
+        validateBinding(binding); validateTime(now)
+        require(changedBy in setOf("human","ai"))
+        require(sentinelMinute(start) < sentinelMinute(end,true)) { "话题时段须在同一天内，开始早于结束。" }
+        val before=current(); val id=topicReminderId(binding.assistantId)
+        val old=before.rules.singleOrNull { it.id==id }
+        require(old==null || old.topicReminder) { "话题提醒身份冲突" }
+        require((old?.topicRevision ?: 0)==expectedRevision) { "设置已被另一方更新，请刷新后再改。" }
+        val base=old ?: OrbisSentinelRule(id=id,assistantId=binding.assistantId,conversationId=binding.conversationId,
+            type=OrbisSentinelType.RITUAL,createdAtMs=now,updatedAtMs=now,scheduleSinceMs=now)
+        val changedWindow=old!=null && (old.dailyAtLocal!=start || old.dailyWindowEndLocal!=end || old.quietStartLocal!=quietStart || old.quietEndLocal!=quietEnd)
+        var updated=base.copy(conversationId=binding.conversationId,topicReminder=true,topicRevision=expectedRevision+1,
+            topicChangedBy=changedBy,enabled=enabled,name="话题提醒",prompt=TOPIC_REMINDER_PROMPT,
+            dailyAtLocal=start,dailyWindowEndLocal=end,quietStartLocal=quietStart,quietEndLocal=quietEnd,
+            cooldownMs=20*60*60*1000L,armed=true,updatedAtMs=now,scheduleSinceMs=now,
+            pendingEventId=null,pendingSinceMs=null,pendingText=null,pendingMasterGeneration=null,pendingBlocked=false,
+            policy=base.policy.copy(pendingOrdinal=null,pendingScheduledAtMs=null),lastError=null,lastDiagnostic=null)
+        if(changedWindow) updated=updated.copy(policy=updated.policy.copy(dailyDate=null,dailyScheduledAtMs=null,dailyTimezone=null))
+        validateRule(updated)
+        if(enabled) updated=planTopicReminder(updated,now,random)
+        val executions=before.executions.map { if(it.eventId==old?.pendingEventId)
+            it.copy(status=OrbisSentinelExecutionStatus.CANCELLED,updatedAtMs=now,detail="topic_settings_changed") else it }
+        commit(before.copy(rules=before.rules.filterNot { it.id==id }+updated,executions=executions))
+        updated
     }
 
     fun list(binding: OrbisSentinelBinding? = null, enabledOnly: Boolean = false): List<OrbisSentinelRule> = synchronized(lock) {
@@ -70,7 +117,7 @@ class OrbisSentinelRuleStore(
 
     fun create(rule: OrbisSentinelRule): OrbisSentinelRule = synchronized(lock) {
         validateRule(rule)
-        require(rule.pendingEventId == null && rule.lastFiredAtMs == null && rule.armed && rule.lastError == null) {
+        require(rule.pendingEventId == null && rule.lastFiredAtMs == null && rule.armed && rule.lastError == null && rule.lastDiagnostic == null) {
             "sentinel_new_rule_has_runtime_state"
         }
         require(rule.policy == OrbisSentinelPolicyState()) { "sentinel_new_rule_has_runtime_state" }
@@ -92,6 +139,7 @@ class OrbisSentinelRuleStore(
         val old = owned(before, id, expected)
         require(old.pendingEventId == null) { "sentinel_event_pending" }
         val candidate = transform(old)
+        require(!old.topicReminder) { "话题提醒请在工具页或 orbis_topics(action=reminder) 修改，保留每日防重复记录。" }
         require(candidate.id == old.id && candidate.binding == old.binding && candidate.createdAtMs == old.createdAtMs) {
             "sentinel_identity_changed"
         }
@@ -100,7 +148,7 @@ class OrbisSentinelRuleStore(
             candidate.pendingEventId == old.pendingEventId && candidate.pendingSinceMs == old.pendingSinceMs &&
             candidate.pendingMasterGeneration == old.pendingMasterGeneration &&
             candidate.pendingBlocked == old.pendingBlocked &&
-            candidate.pendingText == old.pendingText && candidate.lastError == old.lastError && candidate.policy == old.policy) {
+            candidate.pendingText == old.pendingText && candidate.lastError == old.lastError && candidate.lastDiagnostic == old.lastDiagnostic && candidate.policy == old.policy) {
             "sentinel_runtime_state_changed"
         }
         if (candidate == old) return@synchronized old
@@ -109,7 +157,7 @@ class OrbisSentinelRuleStore(
                 "sentinel_once_requires_new_due_time"
             }
         }
-        val updated = candidate.copy(updatedAtMs = now, scheduleSinceMs = now, armed = true, lastError = null,
+        val updated = candidate.copy(updatedAtMs = now, scheduleSinceMs = now, armed = true, lastError = null, lastDiagnostic = null,
             policy = OrbisSentinelPolicyState(lastHumanMessageMs = old.policy.lastHumanMessageMs))
         validateRule(updated)
         replace(before, updated)
@@ -126,11 +174,12 @@ class OrbisSentinelRuleStore(
         val before = current()
         val old = owned(before, id, expected)
         require(old.assistantId == target.assistantId) { "sentinel_target_mismatch" }
+        require(!old.topicReminder) { "话题提醒请在工具页或 orbis_topics(action=reminder) 修改目标。" }
         require(old.plugin == null) { "sentinel_plugin_target_fixed" }
         if (old.binding == target) return@synchronized old
         require(old.pendingEventId == null) { "sentinel_event_pending" }
         val updated = old.copy(conversationId = target.conversationId, updatedAtMs = now,
-            scheduleSinceMs = now, lastError = null,
+            scheduleSinceMs = now, lastError = null, lastDiagnostic = null,
             policy = old.policy.copy(lastHumanMessageMs = null, consecutiveCount = 0, pendingOrdinal = null))
         // Keep enabled/armed, accepted one-shots, cooldown and daily occurrence identities.
         // Moving a rule is not permission to replay already accepted or overdue notifications.
@@ -159,6 +208,7 @@ class OrbisSentinelRuleStore(
         validateTime(now)
         val before = current()
         val old = owned(before, id, expected)
+        require(!old.topicReminder) { "话题提醒请使用专用开关或 orbis_topics(action=reminder)，以同步取消旧提醒。" }
         if (enabled && old.type == OrbisSentinelType.ONCE && old.lastFiredAtMs != null) {
             require(checkNotNull(old.dueAtMs) > old.lastFiredAtMs) { "sentinel_once_requires_new_due_time" }
         }
@@ -181,6 +231,7 @@ class OrbisSentinelRuleStore(
         validateBinding(expected)
         val before = current()
         val old = before.rules.firstOrNull { it.id == id } ?: return@synchronized null
+        require(!old.topicReminder) { "话题提醒请关闭专用开关；每日防重复记录需要保留。" }
         require(old.binding == expected) { "sentinel_target_mismatch" }
         commit(before.copy(rules = before.rules.filterNot { it.id == id }, executions = before.executions.map {
             if (it.eventId == old.pendingEventId) it.copy(status = OrbisSentinelExecutionStatus.CANCELLED, detail = "rule_deleted") else it
@@ -248,7 +299,8 @@ class OrbisSentinelRuleStore(
             facts.lastHumanMessageMs <= now && facts.lastHumanMessageMs > (old.policy.lastHumanMessageMs ?: -1L)) {
             working = working.copy(policy = working.policy.copy(lastHumanMessageMs = facts.lastHumanMessageMs, consecutiveCount = 0))
         }
-        if (working.type == OrbisSentinelType.RITUAL) {
+        if (working.topicReminder) working = planTopicReminder(working,now,::draw)
+        else if (working.type == OrbisSentinelType.RITUAL) {
             val slot = sentinelDailySlot(now, checkNotNull(working.dailyAtLocal), working.dailyWindowEndLocal, working.timezone)
             val zone = sentinelZone(working.timezone).id
             if (working.policy.dailyDate != slot.date || working.policy.dailyTimezone != zone) {
@@ -274,7 +326,7 @@ class OrbisSentinelRuleStore(
             OrbisSentinelType.RITUAL -> working.copy(policy = working.policy.copy(lastOccurrenceKey = working.policy.dailyDate))
             OrbisSentinelType.AGREEMENT -> working.copy(policy = working.policy.copy(pendingOrdinal =
                 (working.policy.consecutiveCount.toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))
-            OrbisSentinelType.SCREEN_OBSERVATION -> working.copy(policy = working.policy.copy(lastEvaluatedAtMs = now))
+            OrbisSentinelType.SCREEN_OBSERVATION -> working
             OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH -> working.copy(policy = working.policy.copy(lastOccurrenceKey = facts.eventKey))
             else -> working
         }
@@ -283,17 +335,26 @@ class OrbisSentinelRuleStore(
 
     private fun reserve(before: OrbisSentinelState, old: OrbisSentinelRule, eventId: String, now: Long): OrbisSentinelReservation {
         require(before.executions.none { it.eventId == eventId } && before.historyReceipts.none { it.eventId == eventId }) { "sentinel_event_id_conflict" }
+        val scheduled = when(old.type) {
+            in anchoredSentinelTypes -> sentinelIntervalNext(old, before.resumedAtMs).takeIf { it <= now }
+            OrbisSentinelType.ONCE -> old.dueAtMs
+            OrbisSentinelType.RITUAL -> old.policy.dailyScheduledAtMs
+            else -> null
+        }
         val updated = old.copy(pendingEventId = eventId, pendingSinceMs = now, pendingText = null,
             pendingMasterGeneration = before.masterGeneration,
-            updatedAtMs = now, lastError = null)
+            policy = old.policy.copy(pendingScheduledAtMs = scheduled,
+                lastEvaluatedAtMs = if(old.type == OrbisSentinelType.SCREEN_OBSERVATION) now else old.policy.lastEvaluatedAtMs),
+            updatedAtMs = now, lastError = null, lastDiagnostic = null)
         val execution = OrbisSentinelExecution(eventId, old.id, old.assistantId, old.conversationId,
-            old.action, old.notificationLevel, now)
+            old.action, old.notificationLevel, now, scheduledAtMs = scheduled)
         replace(before.copy(executions = before.executions + execution), updated)
         return OrbisSentinelReservation(updated, replay = false)
     }
 
     /** Freeze the complete outgoing event text before invoking the durable inbox. */
-    fun stageEventText(id: String, eventId: String, text: String): OrbisSentinelRule = synchronized(lock) {
+    fun stageEventText(id: String, eventId: String, text: String, observedAtMs: Long? = null): OrbisSentinelRule = synchronized(lock) {
+        observedAtMs?.let(::validateTime)
         require(text.isNotBlank() && text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES) { "invalid_sentinel_event_text" }
         val before = current()
         val old = pending(before, id, eventId)
@@ -304,7 +365,7 @@ class OrbisSentinelRuleStore(
         }
         val updated = old.copy(pendingText = text)
         replace(before.copy(executions = before.executions.map {
-            if (it.eventId == eventId) it.copy(status = OrbisSentinelExecutionStatus.STAGED) else it
+            if (it.eventId == eventId) it.copy(status = OrbisSentinelExecutionStatus.STAGED, observedAtMs = observedAtMs) else it
         }), updated)
         updated
     }
@@ -323,20 +384,33 @@ class OrbisSentinelRuleStore(
         require(old.pendingText != null) { "sentinel_event_not_staged" }
         require(now >= checkNotNull(old.pendingSinceMs)) { "invalid_sentinel_completion_time" }
         val once = old.type == OrbisSentinelType.ONCE
+        val planned = old.policy.pendingScheduledAtMs
+        val missed = if(old.type in anchoredSentinelTypes && planned != null)
+            ((now - planned).coerceAtLeast(0) / checkNotNull(old.intervalMs)) else 0L
+        val skipped = if(missed > 0) OrbisSentinelExecution(
+            eventId = sentinelSkippedEventId(eventId), ruleId = old.id, assistantId = old.assistantId,
+            conversationId = old.conversationId, action = old.action, notificationLevel = old.notificationLevel,
+            createdAtMs = now, updatedAtMs = now, status = OrbisSentinelExecutionStatus.SKIPPED,
+            detail = "missed_intervals_not_replayed", scheduledAtMs = planned!! + old.intervalMs!!,
+            scheduledUntilMs = planned + missed * old.intervalMs, skippedCount = missed) else null
         val updated = old.copy(
             enabled = old.enabled && !once,
             armed = !once && old.type != OrbisSentinelType.LOW_BATTERY &&
                 (old.type in SENTINEL_PERIODIC_TYPES || old.rearm == OrbisSentinelRearm.AFTER_COOLDOWN),
             lastFiredAtMs = now, pendingEventId = null, pendingSinceMs = null, pendingText = null,
             pendingMasterGeneration = null,
-            pendingBlocked = false, updatedAtMs = now, lastError = skippedReason,
+            pendingBlocked = false, updatedAtMs = now, lastError = skippedReason, lastDiagnostic = null,
             policy = old.policy.copy(consecutiveCount = if (old.type == OrbisSentinelType.AGREEMENT)
-                old.policy.pendingOrdinal ?: old.policy.consecutiveCount else old.policy.consecutiveCount, pendingOrdinal = null),
+                old.policy.pendingOrdinal ?: old.policy.consecutiveCount else old.policy.consecutiveCount, pendingOrdinal = null,
+                pendingScheduledAtMs = null,
+                intervalConsumedThroughMs = if(old.type in anchoredSentinelTypes && planned != null)
+                    planned + missed * checkNotNull(old.intervalMs) else old.policy.intervalConsumedThroughMs),
         )
         replace(before.copy(executions = before.executions.map {
             if (it.eventId == eventId) it.copy(status = if (skippedReason == null) OrbisSentinelExecutionStatus.ACCEPTED
-                else OrbisSentinelExecutionStatus.CANCELLED, updatedAtMs = now, detail = skippedReason) else it
-        }), updated)
+                else OrbisSentinelExecutionStatus.CANCELLED, updatedAtMs = now,
+                receivedAtMs = if (skippedReason == null) now else it.receivedAtMs, detail = skippedReason) else it
+        } + listOfNotNull(skipped)), updated)
         updated
     }
 
@@ -350,7 +424,8 @@ class OrbisSentinelRuleStore(
             pendingMasterGeneration = null,
             pendingBlocked = false, armed = old.type in SENTINEL_PERIODIC_TYPES && old.type != OrbisSentinelType.INTERVAL,
             updatedAtMs = now, lastError = reason,
-            policy = old.policy.copy(pendingOrdinal = null))
+            policy = old.policy.copy(pendingOrdinal = null, pendingScheduledAtMs = null,
+                intervalConsumedThroughMs = if(old.type in anchoredSentinelTypes) now else old.policy.intervalConsumedThroughMs))
         replace(before.copy(executions = before.executions.map {
             if (it.eventId == eventId) it.copy(status = OrbisSentinelExecutionStatus.CANCELLED,
                 updatedAtMs = now, detail = reason) else it
@@ -366,6 +441,25 @@ class OrbisSentinelRuleStore(
         val updated = old.copy(lastError = reason)
         if (updated != old) replace(before.copy(executions = before.executions.map {
             if (it.eventId == eventId) it.copy(detail = reason) else it
+        }), updated)
+        updated
+    }
+
+    /** Diagnostics never create/reserve/complete an occurrence or change its scheduling identity.
+     * Ignore stale callers after target edits or occurrence changes. A failure before reservation
+     * is still visible on the rule; legacy lastError remains unchanged when reason is null.
+     */
+    fun recordFailure(id: String, expected: OrbisSentinelBinding, eventId: String?,
+        diagnostic: OrbisSentinelDiagnostic, reason: String? = null): OrbisSentinelRule? = synchronized(lock) {
+        diagnostic.validate()
+        require(reason == null || ERROR_CODE.matches(reason)) { "invalid_sentinel_error_code" }
+        val before = current()
+        val old = before.rules.firstOrNull { it.id == id } ?: return@synchronized null
+        if (old.binding != expected || old.pendingEventId != eventId) return@synchronized null
+        val updated = old.copy(lastDiagnostic = diagnostic, lastError = reason ?: old.lastError)
+        replace(before.copy(executions = before.executions.map {
+            if (eventId != null && it.eventId == eventId && it.ruleId == id)
+                it.copy(diagnostic = diagnostic, detail = reason ?: it.detail) else it
         }), updated)
         updated
     }
@@ -419,7 +513,7 @@ class OrbisSentinelRuleStore(
     private fun historyCandidates(before: OrbisSentinelState, cutoff: Long, completedEventIds: Set<OrbisHistoryCompletion>): List<OrbisSentinelExecution> {
         val pending = before.rules.mapNotNull { it.pendingEventId }.toSet()
         return before.executions.filter { it.eventId !in pending && it.createdAtMs < cutoff && it.updatedAtMs < cutoff &&
-            (it.status == OrbisSentinelExecutionStatus.CANCELLED ||
+            (it.status in setOf(OrbisSentinelExecutionStatus.CANCELLED, OrbisSentinelExecutionStatus.SKIPPED) ||
                 it.status == OrbisSentinelExecutionStatus.ACCEPTED &&
                     OrbisHistoryCompletion("native_sentinel.${it.ruleId}", it.eventId, it.assistantId, it.conversationId) in completedEventIds) }
     }
@@ -473,6 +567,7 @@ class OrbisSentinelRuleStore(
     }
 
     private fun validateState(value: OrbisSentinelState) {
+        validateSentinelAddress(value.addressSettings.name, allowEmpty = !value.addressSettings.enabled)
         require(value.version == 1) { "sentinel_store_version_unsupported" }
         require(value.masterGeneration >= 0) { "invalid_sentinel_master_generation" }
         value.masterChangedAtMs?.let(::validateTime)
@@ -483,7 +578,7 @@ class OrbisSentinelRuleStore(
             value.executions.size + value.historyReceipts.size) { "sentinel_duplicate_execution" }
         value.historyReceipts.forEach {
             validateEventId(it.eventId); validateId(it.ruleId)
-            require(it.status in setOf(OrbisSentinelExecutionStatus.ACCEPTED, OrbisSentinelExecutionStatus.CANCELLED)) { "invalid_history_receipt" }
+            require(it.status in setOf(OrbisSentinelExecutionStatus.ACCEPTED, OrbisSentinelExecutionStatus.CANCELLED, OrbisSentinelExecutionStatus.SKIPPED)) { "invalid_history_receipt" }
         }
         require(value.rules.map { it.id }.distinct().size == value.rules.size) { "sentinel_duplicate_rule" }
         val pendingIds = value.rules.mapNotNull { it.pendingEventId }
@@ -492,6 +587,12 @@ class OrbisSentinelRuleStore(
         value.executions.forEach {
             validateEventId(it.eventId); validateId(it.ruleId); validateBinding(it.binding)
             validateTime(it.createdAtMs); validateTime(it.updatedAtMs)
+            it.scheduledAtMs?.let(::validateTime); it.observedAtMs?.let(::validateTime)
+            it.receivedAtMs?.let(::validateTime); it.scheduledUntilMs?.let(::validateTime)
+            require(it.skippedCount >= 0 && (it.status != OrbisSentinelExecutionStatus.SKIPPED ||
+                it.skippedCount > 0 && it.scheduledAtMs != null && it.scheduledUntilMs != null &&
+                    it.scheduledUntilMs >= it.scheduledAtMs)) { "invalid_sentinel_skip_receipt" }
+            it.diagnostic?.validate()
             require(it.detail == null || ERROR_CODE.matches(it.detail)) { "invalid_sentinel_error_code" }
         }
         value.rules.forEach(::validateRule)
@@ -544,7 +645,11 @@ class OrbisSentinelRuleStore(
         rule.pendingSinceMs?.let(::validateTime)
         require(rule.pendingText == null || (rule.pendingEventId != null && rule.pendingText.isNotBlank() &&
             rule.pendingText.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES)) { "invalid_sentinel_pending_text" }
+        rule.lastDiagnostic?.validate()
         require(rule.lastError == null || ERROR_CODE.matches(rule.lastError)) { "invalid_sentinel_error_code" }
+        rule.policy.pendingScheduledAtMs?.let(::validateTime)
+        rule.policy.intervalConsumedThroughMs?.let(::validateTime)
+        require(rule.policy.pendingScheduledAtMs == null || rule.pendingEventId != null) { "invalid_sentinel_pending_schedule" }
         rule.policy.dailyScheduledAtMs?.let(::validateTime)
         rule.policy.lastEvaluatedAtMs?.let(::validateTime)
         rule.policy.lastHumanMessageMs?.let(::validateTime)

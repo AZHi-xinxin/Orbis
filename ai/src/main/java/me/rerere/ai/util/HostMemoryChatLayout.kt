@@ -56,6 +56,10 @@ private fun UIMessagePart.isRequestHostData(): Boolean =
                     (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_community_hint") ||
                     ((tag["orbis_model_continuity_projection"] as? JsonPrimitive)?.contentOrNull == "v1" &&
                     (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_model_continuity") ||
+                    ((tag["orbis_model_timeline_projection"] as? JsonPrimitive)?.contentOrNull == "v1" &&
+                    (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_model_timeline") ||
+                    ((tag["orbis_tool_initiative_projection"] as? JsonPrimitive)?.contentOrNull == "v1" &&
+                    (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_tool_initiative") ||
                     ((tag["orbis_user_message_time_projection"] as? JsonPrimitive)?.booleanOrNull == true &&
                     (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_user_message_time") ||
                     ((tag["orbis_observation_projection"] as? JsonPrimitive)?.contentOrNull == "report_v1" &&

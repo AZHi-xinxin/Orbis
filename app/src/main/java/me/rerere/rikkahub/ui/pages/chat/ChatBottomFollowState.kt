@@ -10,6 +10,23 @@ class ChatBottomFollowState {
     private var awaitingNavigation = false
     private var resamplePosition = false
 
+    /** Keep reader intent alongside the navigation entry's saved list position. */
+    internal fun saveState(): List<Int> = listOf(
+        when (following) { true -> 1; false -> 0; null -> -1 },
+        if (awaitingNavigation) 1 else 0,
+        if (resamplePosition) 1 else 0,
+    )
+
+    internal companion object {
+        fun restoreState(saved: List<Int>): ChatBottomFollowState = ChatBottomFollowState().apply {
+            if (saved.size == 3 && saved[0] in -1..1 && saved[1] in 0..1 && saved[2] in 0..1) {
+                following = when (saved[0]) { 1 -> true; 0 -> false; else -> null }
+                awaitingNavigation = saved[1] == 1
+                resamplePosition = saved[2] == 1
+            }
+        }
+    }
+
     /** Explicit history navigation must win even before its requested remeasure arrives. */
     fun stopForNavigation() {
         following = false

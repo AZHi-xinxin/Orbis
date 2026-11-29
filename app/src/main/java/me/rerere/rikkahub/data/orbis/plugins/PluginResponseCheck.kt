@@ -42,7 +42,6 @@ internal class PluginResponseChecks(private val host: PluginHost, private val ch
             if(!host.enabled()) return@withContext null
             val entries=host.repository.snapshot().entries.filter { it.active()?.body?.beforeResponse==true &&
                 host.runnable(it.id,it.active()!!.hash) && host.hasPermission(it.id,it.active()!!.hash,"response.check") }
-            check(entries.size<=4) { "plugin_response_check_limit" }
             entries.takeIf { it.isNotEmpty() }?.let { PluginResponseChecks(host,it.map { e->e.id to e.active()!!.hash }) }
         }
     }

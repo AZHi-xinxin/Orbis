@@ -131,6 +131,7 @@ class RikkaHubApp : Application() {
         // sync upload files to DB
         syncManagedFiles()
         if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.service.OrbisVideoCallRuntime.get(this)
+        if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.data.orbis.health.MiFitnessSync.observeForeground(this)
 
         // Start WebServer if enabled in settings
         startWebServerIfEnabled()
@@ -142,6 +143,7 @@ class RikkaHubApp : Application() {
                 .onFailure { Log.w(TAG, "Native sentinel unavailable; configuration retained") }
             if (BuildConfig.ORBIS_ENABLED) runCatching {
                 me.rerere.rikkahub.data.orbis.health.AndroidHealthSync.schedule(this@RikkaHubApp)
+                me.rerere.rikkahub.data.orbis.health.MiFitnessSync.schedule(this@RikkaHubApp)
             }.onFailure { Log.w(TAG, "Health sync configuration retained") }
             if (BuildConfig.ORBIS_ENABLED) runCatching {
                 withContext(Dispatchers.IO) { me.rerere.rikkahub.data.orbis.workshop.ImageWorkshop.open(this@RikkaHubApp).recoverQueue() }

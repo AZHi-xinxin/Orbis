@@ -79,8 +79,17 @@ internal fun InputStream.galleryReadBounded(limit: Int): ByteArray {
 }
 
 /** Offsets are UTF-8 bytes; reject a split code point instead of replacing it silently. */
+internal class GalleryReadOffsetProblem(
+    val requestedOffset: Int, val totalBytes: Int, val suggestedOffset: Int, val reason: String,
+) : IllegalArgumentException("gallery_read_offset_invalid")
+
 internal fun gallerySlice(bytes: ByteArray, offset: Int, budget: Int = GalleryLimits.READ_BYTES): Pair<String, Int?> {
-    require(offset in 0..bytes.size && (offset == bytes.size || bytes[offset].toInt() and 0xc0 != 0x80)) { "gallery_offset_invalid" }
+    if (offset !in 0..bytes.size) throw GalleryReadOffsetProblem(offset, bytes.size, 0, "out_of_range")
+    if (offset < bytes.size && bytes[offset].toInt() and 0xc0 == 0x80) {
+        var start = offset
+        while (start > 0 && bytes[start].toInt() and 0xc0 == 0x80) start--
+        throw GalleryReadOffsetProblem(offset, bytes.size, start, "inside_utf8_character")
+    }
     var end = minOf(bytes.size, offset + budget)
     while (end > offset && end < bytes.size && bytes[end].toInt() and 0xc0 == 0x80) end--
     return galleryUtf8(bytes.copyOfRange(offset, end)) to end.takeIf { it < bytes.size }
@@ -125,7 +134,10 @@ internal fun validateGalleryAnswers(form: GalleryQuestionnaire, answers: Map<Str
     }
 }
 
-internal fun galleryErrorText(error: Throwable): String = if(error is GalleryAnswerProblem) {
+internal fun galleryErrorText(error: Throwable): String = if (error is GalleryReadOffsetProblem) {
+    if (error.reason == "out_of_range") "读取位置超出正文范围（共 ${error.totalBytes} 字节）。请从 offset=0 开始，后续直接使用上页 next_offset；不要按字数自行累加。原内容未改动。"
+    else "读取位置落在 UTF-8 字符中间。请保持作品 ID 和 revision，将 offset 改为 ${error.suggestedOffset}；正常续读直接使用上页 next_offset，不要按字数猜偏移。原内容未改动。"
+} else if(error is GalleryAnswerProblem) {
     val field = error.questionId.takeIf { GalleryLimits.id(it) }?.let { "题目 $it：" }.orEmpty()
     field + when(error.reason) {
         "required" -> "此题必填，请提供非空答案。"
@@ -137,7 +149,11 @@ internal fun galleryErrorText(error: Throwable): String = if(error is GalleryAns
         "hidden_question" -> "前面的选择已改变，这道分支题不在本次填写路径中，请移除它的答案。"
         else -> "答案项重复或数量超限，请核对该题。"
     }
-} else when (error.message) {
+} else me.rerere.rikkahub.data.orbis.text.exactTextEditError(error) ?: when (error.message) {
+    "gallery_invalid_parameters" -> "参数不完整或类型不正确，请按工具说明填写；作品 ID 和版本须来自 list/read。"
+    "gallery_offset_invalid" -> "草稿追加位置与已有字节不匹配，请核对上次 append 返回的 bytes，不要猜偏移或重复追加不同内容。"
+    "gallery_body_empty" -> "作品正文不能为空；如要移除整件作品请使用删除入口。"
+    "gallery_version_limit" -> "作品已达到版本数量上限，原有内容未改动。"
     "gallery_file_too_large" -> "单件作品最多 16 MiB。长作品可分块写入；原有作品未被覆盖。"
     "gallery_chunk_too_large" -> "单次工具写入最多 32 KiB，请拆分为多块；不是整件作品的上限。"
     "gallery_revision_changed" -> "作品已被修改，请重新读取版本后再保存。"

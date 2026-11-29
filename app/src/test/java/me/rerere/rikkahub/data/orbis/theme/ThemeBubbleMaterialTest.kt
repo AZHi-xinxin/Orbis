@@ -90,7 +90,7 @@ class ThemeBubbleMaterialTest {
         assertEquals(body,parseTheme(themeJson.encodeToString(body)))
         assertEquals(asset,body.assetReferences()["bubbles.user.stickers[0].asset"])
         assertThrows(ThemeAssetException::class.java) { body.copy(assets=emptyList()).validate() }
-        listOf(ThemeSticker(),ThemeSticker(asset=asset,drawing=drawing),ThemeSticker(asset=asset,size=100),
+        listOf(ThemeSticker(),ThemeSticker(asset=asset,drawing=drawing),ThemeSticker(asset=asset,size=113),
             ThemeSticker(asset=asset,anchor="anywhere"),ThemeSticker(asset=asset,rotation=Float.NaN),
             ThemeSticker(asset=asset,opacity=-1f),ThemeSticker(drawing=ThemeDrawing())).forEach {
             assertThrows(IllegalArgumentException::class.java) { it.validate() }

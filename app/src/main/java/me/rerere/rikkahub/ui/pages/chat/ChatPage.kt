@@ -84,6 +84,8 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.pages.orbis.OrbisChatDock
 import me.rerere.rikkahub.ui.pages.orbis.OrbisManualEntry
 import me.rerere.rikkahub.ui.pages.orbis.OrbisContextBudgetButton
+import me.rerere.rikkahub.data.orbis.theme.nativeContextFrame
+import me.rerere.rikkahub.data.orbis.theme.nativeContextMeter
 import me.rerere.rikkahub.data.model.deriveOrbisContextBudget
 import me.rerere.rikkahub.data.ai.compaction.estimateCurrentContext
 import me.rerere.rikkahub.data.ai.compaction.CompactionContextEstimate
@@ -95,6 +97,7 @@ import me.rerere.ai.registry.ModelRegistry
 import me.rerere.rikkahub.ui.pages.orbis.OrbisHeaderIconButton
 import me.rerere.rikkahub.ui.pages.orbis.OrbisHeaderControlSurface
 import me.rerere.rikkahub.ui.pages.orbis.OrbisChatBackdrop
+import me.rerere.rikkahub.ui.pages.orbis.emotionViewportClip
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 import me.rerere.rikkahub.ui.pages.orbis.OrbisVisualTheme
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
@@ -166,6 +169,8 @@ fun ChatPage(
 
     val setting by vm.settings.collectAsStateWithLifecycle()
     val conversation by vm.conversation.collectAsStateWithLifecycle()
+    val archiveContext=LocalContext.current
+
     if (conversation.isConsultation) {
         Text(if (me.rerere.rikkahub.data.orbis.consultation.consultationFeature.enabled)
             "这是咨询室会话，请从咨询室查看公开段或使用已授权的开发者查验入口。"
@@ -284,14 +289,14 @@ fun ChatPage(
     }
 
     val chatListState = rememberLazyListState()
-    val bottomFollowState = remember(chatListState, conversation.id) { ChatBottomFollowState() }
+    val bottomFollowState = rememberChatBottomFollowState(chatListState, conversation.id.toString())
     LaunchedEffect(nodeId, conversation.messageNodes.size) {
         if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
             if (nodeId != null) {
                 val index = conversation.messageNodes.indexOfFirst { it.id == nodeId }
                 if (index >= 0) {
                     bottomFollowState.stopForNavigation()
-                    chatListState.scrollToItem(orbisTimelineIndex(conversation.messageNodes, index, BuildConfig.ORBIS_ENABLED))
+                    chatListState.scrollToItem(archiveTimelineIndex(archiveContext, conversation, index))
                 }
             } else {
                 bottomFollowState.followBottom()
@@ -301,7 +306,11 @@ fun ChatPage(
         }
     }
 
-    me.rerere.rikkahub.ui.pages.orbis.AssistantThemeProvider(conversation.assistantId.toString()) {
+    me.rerere.rikkahub.ui.pages.orbis.AssistantThemeProvider(conversation.assistantId.toString(),
+        conversationId = conversation.id.toString().takeUnless { conversation.isConsultation },
+        bodyEnabled = !conversation.isConsultation && setting.assistants.firstOrNull {
+            it.id == conversation.assistantId
+        }?.orbisBodyEnabled == true) {
     when {
         isBigScreen -> {
             PermanentNavigationDrawer(
@@ -394,6 +403,14 @@ fun ChatPage(
         }
     }
     }
+}
+
+private suspend fun archiveTimelineIndex(context: android.content.Context, conversation: Conversation, index: Int): Int {
+    val archives = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(context)
+            .indexes(conversation.assistantId.toString()).filter { it.conversation == conversation.id.toString() }
+    }
+    return orbisTimelineIndex(conversation.messageNodes, index, BuildConfig.ORBIS_ENABLED, archives)
 }
 
 @Composable
@@ -679,6 +696,9 @@ private fun ChatPageContent(
                 loading = loadingJob != null,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
+                readReceiptVisible = (bigScreen || (drawerState.currentValue == DrawerValue.Closed &&
+                    drawerState.targetValue == DrawerValue.Closed)) && !showFilesSheet && !showOrbisExtensions &&
+                    !showOrbisPrompt && batchVoiceState.phase == VoicePhase.Off,
                 settings = setting,
                 hazeState = hazeState,
                 errors = errors,
@@ -758,7 +778,7 @@ private fun ChatPageContent(
                     bottomFollowState.stopForNavigation()
                     previewMode = false
                     scope.launch {
-                        chatListState.requestScrollToItem(orbisTimelineIndex(conversation.messageNodes, index, BuildConfig.ORBIS_ENABLED))
+                        chatListState.requestScrollToItem(archiveTimelineIndex(screenShareContext, conversation, index))
                     }
                 },
                 onToolApproval = { toolCallId, approved, reason, remember ->
@@ -793,7 +813,7 @@ private fun ChatPageContent(
                     } else {
                         bottomFollowState.stopForNavigation()
                         previewMode = false
-                        chatListState.requestScrollToItem(orbisTimelineIndex(conversation.messageNodes, index, BuildConfig.ORBIS_ENABLED))
+                        scope.launch { chatListState.requestScrollToItem(archiveTimelineIndex(screenShareContext, conversation, index)) }
                         if (conversation.messageNodes[index].currentMessage.id != quote.sourceMessageId)
                             toaster.show("已定位消息；当前显示另一个回答，引用仍是当时选中的正文。")
                     }
@@ -803,6 +823,8 @@ private fun ChatPageContent(
                     vm.saveConversationAsync()
                 },
             )
+            if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene(
+                "viewport", "front", Modifier.fillMaxSize().emotionViewportClip(innerPadding))
             if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) me.rerere.rikkahub.ui.pages.orbis.music.MusicOverlay(
                 ownerName = setting.assistants.firstOrNull { it.id == conversation.assistantId }?.name ?: "AI",
                 modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 8.dp))
@@ -1048,6 +1070,12 @@ private fun TopBar(
                 OrbisHeaderControlSurface(headerOpacity, shape = CircleShape) {
                     OrbisContextBudgetButton(
                         budget = budget,
+                        nativeFrame = remember(settings.themeId, settings.customThemes) {
+                            settings.customThemes.firstOrNull { it.id == settings.themeId }?.nativeContextFrame()
+                        },
+                        nativeMeter = remember(settings.themeId, settings.customThemes) {
+                            settings.customThemes.firstOrNull { it.id == settings.themeId }?.nativeContextMeter()
+                        },
                         modelLabel = model?.let { it.displayName.ifBlank { it.modelId } } ?: "未选择",
                         compactionState = compactionState.copy(busy = compactionState.busy || isGenerating),
                         onSaveThreshold = onSaveCompactionThreshold,

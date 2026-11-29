@@ -9,9 +9,34 @@ import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GenerationToolFailureClassificationTest {
+    @Test fun `capacity rejection after dispatch remains unknown and retains only typed safe cause`() {
+        val cause = me.rerere.rikkahub.data.db.MessageNodeCapacityException("message_node_capacity")
+        assertTrue(toolOutcomeIsUnknown(true, false, cause))
+        val terminal = GenerationToolOutcomeUnknownException(capacityFailure = cause)
+        assertSame(cause, terminal.cause)
+        assertTrue(terminal.message!!.contains("结果"))
+        val diagnostic = me.rerere.rikkahub.data.orbis.diagnostics.diagnosticFailure(terminal, 1L)
+        assertEquals("message_node_capacity", diagnostic.code)
+        assertEquals("local_storage", diagnostic.phase)
+        assertFalse(toolOutcomeIsUnknown(false, false, cause))
+    }
+
+    @Test fun `unknown terminal does not retain arbitrary external exception text`() {
+        val privateFailure: Throwable = IllegalStateException("PRIVATE TOOL BODY OR CREDENTIAL")
+        assertTrue(toolOutcomeIsUnknown(true, true, privateFailure))
+        val terminal = GenerationToolOutcomeUnknownException(
+            failure = privateFailure as? me.rerere.rikkahub.data.ai.mcp.McpToolCallFailure,
+            capacityFailure = privateFailure as? me.rerere.rikkahub.data.db.MessageNodeCapacityException,
+        )
+        assertNull(terminal.cause)
+        assertFalse(terminal.toString().contains("PRIVATE"))
+    }
+
     @Test fun `MCP non checkpoint receipt retains safe HTTP facts without upstream content`() {
         val failure = classifyMcpToolFailure(StreamableHttpError(502, "SECRET token and upstream body"), 1234)
         val payload = generationToolFailurePayload(failure)

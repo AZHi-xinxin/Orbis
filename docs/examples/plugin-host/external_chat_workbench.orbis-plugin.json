@@ -1,0 +1,107 @@
+{
+  "format": "orbis-plugin",
+  "version": 1,
+  "manifest": {
+    "name": "external_chat_workbench",
+    "title": "外部消息接入工作台",
+    "summary": "向原聊天投递外部消息，并查看对应回复。",
+    "introduction": "通用接入示例。发送会使用原聊天的模型；生成可能产生模型费用。不会把外部消息当成人类刚发的话。可自行扩展网络数据源、附件和回传逻辑。",
+    "code": "if(args.action==='list')return orbis.chat.list();\nif(args.action==='result'){const receipt=args.receipt_id||JSON.parse(orbis.files.read('ticket.json')||'{}').receipt_id;if(!receipt)throw Error('先发送消息或填写回执ID');return orbis.chat.result(receipt);}\nconst ticket=orbis.chat.send({message:args.message||'一条外部测试消息，请沿用原聊天回应。',source:'外部接入示例',generate:args.generate!==false,...(args.conversation_id?{conversation_id:args.conversation_id}:{}),...(args.request_id?{request_id:args.request_id}:{}),...(args.file_name?{attachments:[{type:args.file_type||'file',name:args.file_name}]}:{})});orbis.files.write('ticket.json',JSON.stringify(ticket));return ticket;",
+    "permissions": [
+      "chat.send",
+      "filesystem.read",
+      "filesystem.write",
+      "events"
+    ],
+    "runtimeSeconds": 30,
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "send",
+            "result",
+            "list"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "conversation_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "receipt_id": {
+          "type": "string"
+        },
+        "generate": {
+          "type": "boolean"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "file_type": {
+          "type": "string",
+          "enum": [
+            "file",
+            "image",
+            "audio",
+            "video"
+          ]
+        }
+      }
+    },
+    "events": [
+      {
+        "event": "chat.result",
+        "code": "orbis.files.write('last-result.json',JSON.stringify(args));return {saved:true,receipt_id:args.receipt_id};"
+      }
+    ],
+    "page": {
+      "title": "外部消息工作台",
+      "description": "留空窗口ID即投递到本插件绑定的原窗口；发送后可查询上次结果。",
+      "fields": [
+        "message",
+        "conversation_id",
+        "request_id",
+        "receipt_id",
+        "file_name",
+        "file_type"
+      ],
+      "actions": [
+        {
+          "id": "send",
+          "label": "发送并请求回复",
+          "arguments": {
+            "action": "send"
+          }
+        },
+        {
+          "id": "save",
+          "label": "只保存消息",
+          "arguments": {
+            "action": "send",
+            "generate": false
+          }
+        },
+        {
+          "id": "result",
+          "label": "查看对应结果",
+          "arguments": {
+            "action": "result"
+          }
+        },
+        {
+          "id": "list",
+          "label": "查看窗口ID",
+          "arguments": {
+            "action": "list"
+          }
+        }
+      ]
+    }
+  }
+}

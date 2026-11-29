@@ -204,7 +204,7 @@ internal fun OrbisSentinelBindingCard(
                 }
             }
             if (notice != null) Text(notice, style = MaterialTheme.typography.bodySmall)
-            val receipts = inbox.events.filter { it.assistantId == assistantId }.sortedByDescending { it.receivedAt }
+            val receipts = inbox.events.filter { it.assistantId == assistantId && !me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(it.source) }.sortedByDescending { it.receivedAt }
             Text("收件状态 · ${receipts.size} 条", style = MaterialTheme.typography.titleSmall)
             if (receipts.isEmpty()) Text("还没有此 AI 的收件记录；仅保存绑定不会产生测试消息。", style = MaterialTheme.typography.bodySmall)
             receipts.take(6).forEach { receipt ->

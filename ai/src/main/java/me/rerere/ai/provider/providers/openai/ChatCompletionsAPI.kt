@@ -479,7 +479,12 @@ class ChatCompletionsAPI(
                 }
             }
         }.mergeCustomBody(params.customBody)
-        return withDeepSeekToolHistoryFields(request, host, providerSetting.includeHistoryReasoning)
+        return googleChatImageLayout(
+            googleChatThoughtSummary(
+                withDeepSeekToolHistoryFields(request, host, providerSetting.includeHistoryReasoning),
+                providerSetting.baseUrl,
+            ), host
+        )
     }
 
     private fun stableSchemaObjects(value: JsonElement): JsonElement = when (value) {

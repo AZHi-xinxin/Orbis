@@ -82,4 +82,25 @@ class TabletopConnectionRestoreDeviceTest {
         assertFalse(stale["ok"]!!.jsonPrimitive.boolean);assertEquals(1,restores)
     }
 
+    @Test fun cardReconnectReconcilesUncertainWriteBeforeReadingThroughHost()=fixture {host,_ ->
+        val sequence=mutableListOf<String>();var uncertain=true
+        val api=object:TabletopGameApi {
+            override val assistantId="card-assistant";override val room="card-room";override val gameKind="uno"
+            override fun pending(asAi:Boolean)=uncertain
+            override suspend fun roleImage(name:String)=error("unused")
+            override suspend fun restoreConnection(){sequence+="restore"}
+            override suspend fun reconcilePending(){sequence+="original-receipt";uncertain=false}
+            override suspend fun game(path:String,body:JsonObject?,params:Map<String,String>,asAi:Boolean):JsonObject {
+                check(body==null && asAi && path=="script_status")
+                sequence+="status"
+                return buildJsonObject {put("room",room);put("stage","playing");put("wake",!uncertain)}
+            }
+        }
+        host.bind(api,"same-chat","合成原聊天");host.setAutomatic(api.assistantId,false)
+        val result=Json.parseToJsonElement((host.tools(api.assistantId,false).single{it.name=="uno_reconnect"}.execute(buildJsonObject{}).single() as UIMessagePart.Text).text).jsonObject
+        assertEquals(listOf("restore","original-receipt","status"),sequence);assertFalse(uncertain)
+        assertTrue(result["wake"]!!.jsonPrimitive.boolean)
+        assertFalse(host.current(api.assistantId)!!.automatic);assertEquals("same-chat",host.current(api.assistantId)!!.conversationId)
+    }
+
 }

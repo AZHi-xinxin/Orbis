@@ -53,14 +53,18 @@ internal fun OrbisMemoryAtlasCanvas(
     typeColor: ((String) -> Color)? = null,
 ) {
     val density = LocalDensity.current.density
+    val themed = LocalInterfaceTheme.current != null
+    val page = OrbisTheme.colors.page.takeIf { themed }
+    val ink = OrbisTheme.colors.ink
+    val accent = if (themed) OrbisTheme.colors.accent else AtlasGold
     val galaxy = remember(demo) { Galaxy.layout(demo) }
     val milkyWay = remember(demo, displayMode) {
         if (displayMode == OrbisAtlasDisplayMode.GALAXY) MilkyWay.layout(demo)
         else MilkyWay.Layout(emptyList(), emptyList(), emptyList())
     }
     val milkyWayCache = remember(milkyWay) { MilkyWayFrameCache(milkyWay) }
-    val starColors = remember(demo, typeColor) {
-        demo.stars.map { typeColor?.invoke(it.type) ?: Galaxy.tintForType(it.type).color() }
+    val starColors = remember(demo, typeColor, page, ink) {
+        demo.stars.map { atlasVisibleStateColor(typeColor?.invoke(it.type) ?: Galaxy.tintForType(it.type).color(), page, ink) }
     }
     val tint = remember(galaxy, starColors, typeColor) {
         if (typeColor == null || starColors.isEmpty()) galaxy.profile.tint.color()
@@ -174,7 +178,7 @@ internal fun OrbisMemoryAtlasCanvas(
         if (w <= 0 || h <= 0) return@Canvas
         val view = Atlas.normalized(camera())
         if (displayMode == OrbisAtlasDisplayMode.GALAXY) {
-            drawMilkyWay(milkyWayCache.frame(view, w, h), density, w, h, selected, starColors, demo.edges)
+            drawMilkyWay(milkyWayCache.frame(view, w, h), density, w, h, selected, starColors, demo.edges, page?.copy(alpha = .90f) ?: Color(0xFF070A13), ink.takeIf { themed })
             return@Canvas
         }
         val time = clock()
@@ -186,14 +190,14 @@ internal fun OrbisMemoryAtlasCanvas(
             ?.let { Galaxy.displace(it, touch) }
         // dp geometry and hit testing remain identical at every screen density.
         scale(density, density, pivot = Offset.Zero) {
-            drawRect(Color(0xFF050912), size = Size(w.toFloat(), h.toFloat()))
+            drawRect(page?.copy(alpha = .90f) ?: Color(0xFF050912), size = Size(w.toFloat(), h.toFloat()))
             drawRect(Brush.radialGradient(
-                0f to tint.copy(alpha = .13f), .6f to Color(0xFF101323).copy(alpha = .42f), 1f to Color.Transparent,
+                0f to tint.copy(alpha = .13f), .6f to (page ?: Color(0xFF101323)).copy(alpha = .42f), 1f to Color.Transparent,
                 center = Offset((w * .5).toFloat(), (h * .49).toFloat()), radius = (h * .58).toFloat()),
                 size = Size(w.toFloat(), h.toFloat()))
             repeat(Atlas.BACKGROUND_COUNT) { i ->
                 Atlas.backgroundPoint(i, w, h, 0)?.let { p ->
-                    drawCircle(if (i % 7 == 0) tint else Color(0xFFCAD8EE), p.radius.toFloat(),
+                    drawCircle(if (i % 7 == 0) tint else if (themed) ink else Color(0xFFCAD8EE), p.radius.toFloat(),
                         Offset(p.x.toFloat(), p.y.toFloat()), alpha = p.alpha.toFloat() * .82f)
                 }
             }
@@ -206,14 +210,14 @@ internal fun OrbisMemoryAtlasCanvas(
                         if (tick == 0) path.moveTo(p.x.toFloat(), p.y.toFloat()) else path.lineTo(p.x.toFloat(), p.y.toFloat())
                     }
                 }
-                drawPath(path, AtlasGold, alpha = if (ringIndex == 2) .22f else .11f, style = Stroke(.5f))
+                drawPath(path, accent, alpha = if (ringIndex == 2) .22f else .11f, style = Stroke(.5f))
                 if (ringIndex == 2) repeat(72) { tick ->
                     val angle = tick / 72.0 * PI * 2
                     val major = tick % 6 == 0
                     val p = project(Atlas.Vec3(kotlin.math.cos(angle) * radius, -.05, kotlin.math.sin(angle) * radius))
                     val outer = radius + if (major) .033 else .014
                     val q = project(Atlas.Vec3(kotlin.math.cos(angle) * outer, -.05, kotlin.math.sin(angle) * outer))
-                    if (p != null && q != null) drawLine(AtlasGold, p.offset(), q.offset(), .6f, alpha = if (major) .45f else .22f)
+                    if (p != null && q != null) drawLine(accent, p.offset(), q.offset(), .6f, alpha = if (major) .45f else .22f)
                 }
             }
             galaxy.clouds.forEach { cloud ->
@@ -251,8 +255,8 @@ internal fun OrbisMemoryAtlasCanvas(
                 drawCircle(color, radius, p.offset(), alpha = if (focused) .94f else .20f)
                 if (halo) {
                     val reach = radius * 2.4f
-                    drawLine(Color(0xFFF7EEDD), p.offset() - Offset(reach, 0f), p.offset() + Offset(reach, 0f), .55f, alpha = .72f)
-                    drawLine(Color(0xFFF7EEDD), p.offset() - Offset(0f, reach), p.offset() + Offset(0f, reach), .55f, alpha = .72f)
+                    drawLine((if (themed) ink else Color(0xFFF7EEDD)), p.offset() - Offset(reach, 0f), p.offset() + Offset(reach, 0f), .55f, alpha = .72f)
+                    drawLine((if (themed) ink else Color(0xFFF7EEDD)), p.offset() - Offset(0f, reach), p.offset() + Offset(0f, reach), .55f, alpha = .72f)
                 }
                 if (p.index == selected) drawCircle(Color(0xFFEDCE92), 13f, p.offset(), alpha = .8f,
                     style = Stroke(.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 3f))))

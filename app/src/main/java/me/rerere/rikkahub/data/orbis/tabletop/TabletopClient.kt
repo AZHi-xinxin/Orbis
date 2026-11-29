@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import kotlinx.serialization.encodeToString
 import me.rerere.rikkahub.data.orbis.market.*
 import me.rerere.rikkahub.data.orbis.community.CommunityClient
 
@@ -25,11 +26,16 @@ internal interface TabletopGameApi {
     suspend fun reconcilePending() {}
     suspend fun restoreConnection() {}
     suspend fun acknowledgeEnding() {}
+    suspend fun endingPublicEvents(cursor:Int):JsonObject =
+        game("script_read",params=mapOf("kind" to "events","cursor" to cursor.toString()),asAi=true)
 }
 
 /** The human view never receives the AI lease or either account/game credential. */
 internal class TabletopClient(private val context: Context, override val assistantId: String, override val gameKind:String="tabletop"):TabletopGameApi {
-    companion object { private val submissionWrites=Mutex() }
+    companion object {
+        private val submissionWrites=Mutex()
+        private val undercoverCreationWrites=java.util.concurrent.ConcurrentHashMap<String,Mutex>()
+    }
     private val account=MarketClient(context)
     val owner=account.communityOwner() ?: error("请先在社区或格子市场登录。")
     private val root=File(context.noBackupFilesDir,"orbis-tabletop/$owner").apply { mkdirs() }
@@ -60,8 +66,8 @@ internal class TabletopClient(private val context: Context, override val assista
         Uri.fromFile(f).toString()
     }
     private fun query(values: Map<String,String>)=values.entries.joinToString("&") { Uri.encode(it.key)+"="+Uri.encode(it.value) }
-    private suspend fun request(path: String,body: JsonObject?=null,ticket:String?=null):JsonObject {
-        val (_,bytes)=account.tabletopRequest(owner,if(body==null)"GET" else "POST","/api/${if(gameKind in setOf("werewolf","drawguess","heartprison"))"$gameKind/" else ""}$path",body,ticket)
+    private suspend fun request(path: String,body: JsonObject?=null,ticket:String?=null,quickEnding:Boolean=false):JsonObject {
+        val (_,bytes)=account.tabletopRequest(owner,if(body==null)"GET" else "POST","/api/${if(gameKind in SCOPED_TABLE_GAMES)"$gameKind/" else ""}$path",body,ticket,quickEnding=quickEnding)
         return Json.parseToJsonElement(bytes.decodeToString()).jsonObject
     }
     suspend fun identities(): List<JsonObject> = CommunityClient(context).identities().also { rows ->
@@ -69,7 +75,7 @@ internal class TabletopClient(private val context: Context, override val assista
         ai=rows.singleOrNull { it.ms("kind")=="ai" && it.ms("local_key")==assistantId } ?: error("请在社区绑定当前 AI 的名片。")
     }
     suspend fun resume():JsonObject {
-        identities();val mine=request("my_room"+(if(gameKind in setOf("werewolf","drawguess","heartprison"))"?"+query(mapOf("ai" to ai!!.ms("id"))) else ""))
+        identities();val mine=request("my_room"+(if(gameKind in SCOPED_TABLE_GAMES)"?"+query(mapOf("ai" to ai!!.ms("id"))) else ""))
         if(mine.ms("room").isBlank()){forgetConnection();return buildJsonObject {}}
         val awaitingJoin=mine["join_required"]?.jsonPrimitive?.booleanOrNull==true
         check(awaitingJoin || mine.ms("ai")==ai!!.ms("id")) { "你已和另一位 AI 入席，请从它的入口回原桌。" }
@@ -78,10 +84,10 @@ internal class TabletopClient(private val context: Context, override val assista
     /** Restore a known seat only. Never join a different/new room or replay game actions. */
     suspend fun resumeExisting(expectedRoom:String) {
         identities()
-        val mine=request("my_room"+(if(gameKind in setOf("werewolf","drawguess","heartprison"))"?"+query(mapOf("ai" to ai!!.ms("id"))) else ""))
+        val mine=request("my_room"+(if(gameKind in SCOPED_TABLE_GAMES)"?"+query(mapOf("ai" to ai!!.ms("id"))) else ""))
         check(mine.ms("room")==expectedRoom && mine.ms("ai")==ai!!.ms("id") &&
             mine["join_required"]?.jsonPrimitive?.booleanOrNull!=true) { "原席位已不在当前对局，请在大厅确认。" }
-        val watching=gameKind in setOf("werewolf","drawguess","heartprison") && mine["watching"]?.jsonPrimitive?.booleanOrNull==true
+        val watching=gameKind in SCOPED_TABLE_GAMES && mine["watching"]?.jsonPrimitive?.booleanOrNull==true
         val result=request(if(watching) "watch" else "reconnect",buildJsonObject { put("room",expectedRoom);put("ai",ai!!.ms("id")) })
         check(result.ms("human_ticket").isNotBlank() && result.ms("ai_ticket").isNotBlank()) { "房间连接未恢复，请稍后重试。" }
         room=expectedRoom;humanTicket=result.ms("human_ticket");aiTicket=result.ms("ai_ticket")
@@ -90,7 +96,7 @@ internal class TabletopClient(private val context: Context, override val assista
         require(id.matches(Regex("[a-f0-9]{32}")))
         TabletopConversationHost.get(context).requireRoomAvailable(assistantId,gameKind,id)
         identities()
-        val mine=request("my_room"+(if(gameKind in setOf("werewolf","drawguess","heartprison"))"?"+query(mapOf("ai" to ai!!.ms("id"))) else ""))
+        val mine=request("my_room"+(if(gameKind in SCOPED_TABLE_GAMES)"?"+query(mapOf("ai" to ai!!.ms("id"))) else ""))
         val awaitingJoin=mine["join_required"]?.jsonPrimitive?.booleanOrNull==true
         if(gameKind=="tabletop" && reconnect && (awaitingJoin || mine.ms("room")!=id)) {
             throw MarketProblem(410,buildJsonObject {put("error","membership_expired");put("message","原席位已释放，请由人类重新入席。")})
@@ -108,7 +114,7 @@ internal class TabletopClient(private val context: Context, override val assista
         // Each deliberate entry gets a fresh intent. An uncertain previous join
         // is resolved through my_room above, then reconnected without a new seat.
         val body=buildJsonObject { put("room",id);put("ai",ai!!.ms("id"));put("phase_version",0);put("request_id","join-"+UUID.randomUUID().toString());gathering?.let {put("gathering",it)} }
-        val watching=gameKind in setOf("werewolf","drawguess","heartprison") && (watch || (reconnect && mine["watching"]?.jsonPrimitive?.booleanOrNull==true))
+        val watching=gameKind in SCOPED_TABLE_GAMES && (watch || (reconnect && mine["watching"]?.jsonPrimitive?.booleanOrNull==true))
         val result=request(if(aiOnly)"join_ai" else if(watching)"watch" else if(reconnecting)"reconnect" else "join",body)
         if(room!=id){readTo=0;latestStatus=buildJsonObject {}}
         room=id;humanTicket=result.ms("human_ticket");aiTicket=result.ms("ai_ticket")
@@ -129,15 +135,15 @@ internal class TabletopClient(private val context: Context, override val assista
         check(room.isNotBlank() && ticket(asAi).isNotBlank()) { "请先入席。" }
         val safeParams=params.filterKeys { it in setOf("kind","cursor","actor","target") } + ("room" to room)
         if(body==null)return request(path+"?"+query(safeParams),ticket=ticket(asAi)).also { result ->
-            if(asAi && gameKind in setOf("werewolf","drawguess","heartprison")) {
+            if(asAi && gameKind in SCOPED_TABLE_GAMES) {
                 if(path=="script_status")latestStatus=result
                 if(path=="script_read" && params["kind"]=="unread")readTo=maxOf(readTo,result.mi("read_to"))
             }
         }
         return writes.withLock {
             val f=pendingFile(asAi)
-            val payload=JsonObject(body + ("room" to JsonPrimitive(room)) + (if(asAi && gameKind in setOf("werewolf","drawguess","heartprison"))mapOf("read_to" to JsonPrimitive(readTo)) else emptyMap()) +
-                (if(!asAi && gameKind=="heartprison" && body.ms("action")=="leave")mapOf("ai" to JsonPrimitive(checkNotNull(ai).ms("id"))) else emptyMap()))
+            val payload=JsonObject(body + ("room" to JsonPrimitive(room)) + (if(asAi && gameKind in SCOPED_TABLE_GAMES)mapOf("read_to" to JsonPrimitive(readTo)) else emptyMap()) +
+                (if(!asAi && (gameKind in setOf("heartprison","undercover") || gameKind in CARD_TABLE_GAMES) && body.ms("action")=="leave")mapOf("ai" to JsonPrimitive(checkNotNull(ai).ms("id"))) else emptyMap()))
             val op=buildJsonObject { put("path",path);put("body",payload) }
             if(f.exists()) {
                 val old=withContext(Dispatchers.IO) { Json.parseToJsonElement(AtomicFile(f).readFully().decodeToString()).jsonObject }
@@ -164,15 +170,20 @@ internal class TabletopClient(private val context: Context, override val assista
     }
     override fun pending(asAi:Boolean)=room.isNotBlank() && tabletopOperationNeedsReconcile(pendingFile(asAi),writes)
     override suspend fun restoreConnection() {
-        if(gameKind in setOf("drawguess","heartprison"))resumeExisting(room) else connect(room,reconnect=true)
+        if(gameKind in setOf("drawguess","heartprison","undercover") + CARD_TABLE_GAMES)resumeExisting(room) else connect(room,reconnect=true)
     }
     override suspend fun acknowledgeEnding() {
-        if(gameKind !in setOf("werewolf","drawguess","heartprison"))return
+        if(gameKind !in SCOPED_TABLE_GAMES)return
         // Only acknowledge after the public result is durably saved on this phone.
         // This idempotent receipt neither consumes unread actions nor replays pending writes.
         request("script_pass",buildJsonObject {
             put("room",room);put("action","ack_ending");put("request_id","ending-$room-$assistantId")
-        },aiTicket)
+        },aiTicket,quickEnding=true)
+    }
+    override suspend fun endingPublicEvents(cursor:Int):JsonObject {
+        check(room.isNotBlank() && aiTicket.isNotBlank())
+        return request("script_read?"+query(mapOf("room" to room,"kind" to "events","cursor" to cursor.toString())),
+            ticket=aiTicket,quickEnding=true)
     }
     override suspend fun reconcilePending() {
         if(!pending(true))return
@@ -183,11 +194,38 @@ internal class TabletopClient(private val context: Context, override val assista
             if(!tabletopDefinitiveRejection(e))throw e
         }
     }
+    /** This host-bound path always creates an AI-only table and reuses an uncertain creation request. */
+    suspend fun createUndercover(capacity:Int, enter:suspend (String)->JsonObject):JsonObject =
+        undercoverCreationWrites.getOrPut("$owner:$assistantId") { Mutex() }.withLock {
+            check(gameKind=="undercover")
+            require(assistantId.matches(Regex("[a-fA-F0-9-]{36}")))
+            TabletopConversationHost.get(context).requireRoomAvailable(assistantId,gameKind,"")
+            val file=File(root,"undercover-create-$assistantId.json")
+            createUndercoverRoom(capacity,
+                load={ withContext(Dispatchers.IO) {
+                    if(file.exists() || File(file.path+".bak").exists())
+                        Json.decodeFromString<UndercoverCreateIntent>(AtomicFile(file).readFully().decodeToString())
+                    else null
+                } },
+                save={ value -> withContext(Dispatchers.IO) { marketAtomic(file,Json.encodeToString(value).toByteArray()) } },
+                clear={ withContext(Dispatchers.IO) { AtomicFile(file).delete() } },
+                currentRoom={ publicApi("my_room").ms("room") },
+                create={ seats,key -> publicApi("room",buildJsonObject {
+                    put("mode","ai_only");put("capacity",seats);put("request_id",key)
+                }).ms("room") },
+                enter=enter)
+        }
+
     suspend fun publicApi(path:String,body:JsonObject?=null,params:Map<String,String> = emptyMap()):JsonObject {
+        if(path=="overall_leaderboard") {
+            require(body==null)
+            val (_,bytes)=account.tabletopRequest(owner,"GET","/api/boardgames/leaderboard?"+query(params.filterKeys { it=="cursor" }))
+            return Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+        }
         require(path in setOf("catalog","submissions","submissions/guide","my_room","room","observe","history","leaderboard"))
-        require(path!="leaderboard" || gameKind in setOf("drawguess","heartprison"))
+        require(path!="leaderboard" || gameKind in SCOPED_TABLE_GAMES)
         require(body==null || path=="room")
-        if(path in setOf("my_room","history","leaderboard") && gameKind in setOf("werewolf","drawguess","heartprison")) {
+        if(path in setOf("my_room","history","leaderboard") && gameKind in SCOPED_TABLE_GAMES) {
             // Read membership for the bound assistant; do not reconnect, issue tickets or start a listener.
             identities()
             return request("$path?"+query(params.filterKeys { it in setOf("cursor","board") } + mapOf("ai" to ai!!.ms("id"))))

@@ -6,6 +6,22 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.MessageNodeBudget
 import me.rerere.rikkahub.data.db.MessageNodeCapacityException
+import me.rerere.rikkahub.data.model.Conversation
+
+/** Exact storage admission shared by the ordinary and independent human generation lanes.
+ * The projection must retain every alternative of each mutable node. A provider message list
+ * alone cannot prove that its selected reply plus the saved alternatives fits one SQLite cell.
+ * Protected history is deliberately outside this turn's aggregate budget.
+ */
+internal fun admitGenerationConversation(
+    projected: Conversation,
+    prefixCount: Int,
+    suffixCount: Int = 0,
+): Boolean {
+    require(prefixCount in 0..projected.messageNodes.size &&
+        suffixCount in 0..(projected.messageNodes.size - prefixCount))
+    return MessageNodeBudget.admitTail(projected.messageNodes.drop(prefixCount).dropLast(suffixCount))
+}
 
 /** Cheap streaming admission between exact, throttled persistence boundaries. No history scan. */
 internal fun requireBoundedGenerationChunk(chunk: StreamChunk) {

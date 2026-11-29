@@ -35,6 +35,10 @@ internal fun OrbisCommunityBackdrop(
     hostVisible: Boolean,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    if (LocalInterfaceTheme.current != null) {
+        OrbisInterfaceCanvas(Modifier.fillMaxSize(), content)
+        return
+    }
     val appearance = settings.displaySetting.appearanceForStyle(LocalOrbisDeepSeekStyle.current).normalized()
     val assistant = settings.getCurrentAssistant()
     val theme = LocalChatTheme.current

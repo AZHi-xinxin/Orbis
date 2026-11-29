@@ -58,40 +58,82 @@ internal fun themeFont(name: String) = when (name) {
     else -> FontFamily.Default
 }
 
-@Composable internal fun AssistantThemeProvider(owner: String, content: @Composable () -> Unit) {
-    key(owner) { AssistantThemeOwnerProvider(owner, content) }
+/** Warm navigation reuses only this owner's last rendered presentation; disk remains authoritative. */
+private object ThemePresentationCache {
+    private val values = LinkedHashMap<String, ThemePresentation>()
+    @Synchronized fun get(key: String) = values[key]
+    @Synchronized fun put(key: String, value: ThemePresentation) {
+        values.remove(key); values[key] = value
+        while(values.size > 8) values.remove(values.keys.first())
+    }
 }
-@Composable private fun AssistantThemeOwnerProvider(owner: String, content: @Composable () -> Unit) {
+
+@Composable internal fun AssistantThemeProvider(owner: String, conversationId: String? = null,
+    bodyEnabled: Boolean = false, content: @Composable () -> Unit) {
+    key(owner) { AssistantThemeOwnerProvider(owner, conversationId, bodyEnabled, content) }
+}
+@Composable private fun AssistantThemeOwnerProvider(owner: String, conversationId: String?,
+    bodyEnabled: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val store = remember(owner, context) { openThemes(context, owner) }
     val signal by store.changes.collectAsState()
     val scope = rememberCoroutineScope()
-    val theme by produceState<ChatTheme?>(null, store, signal) {
-        value = if (!BuildConfig.ORBIS_ENABLED) null else withContext(Dispatchers.IO) {
+    val cacheKey = remember(context, owner) { context.filesDir.absolutePath + "/" + owner }
+    val presentation by produceState<ThemePresentation?>(ThemePresentationCache.get(cacheKey), store, signal) {
+        value = if (!BuildConfig.ORBIS_ENABLED) ThemePresentation() else withContext(Dispatchers.IO) {
             runCatching {
                 val state = store.snapshot()
-                val body = state.displayBody() ?: return@runCatching null
-                body.assets.forEach { check(store.asset(it).isFile) }
-                ChatTheme(body, body.background.asset?.let { store.asset(it).absolutePath }, followHumanFont = state.followHumanFont,
-                    followHumanAccent = MaterialThemePreset.fromId(state.active?.id) != null,
-                    followHumanChrome = MaterialThemePreset.fromId(state.active?.id) != null && state.materialTextColors[state.active?.id]?.chrome == null,
-                    assets = body.assets.associateWith { store.asset(it).absolutePath }, onImageError = {
-                    scope.launch(Dispatchers.IO) { runCatching { state.active?.let(store::renderFailed) } }
-                })
-            }.getOrNull()
+                val expression = state.expression?.takeIf { state.allowMoodEffects }
+                fun resolve(ref: ThemeRef?) = resolveChatTheme(state, ref, store)
+                val chat = resolve(expression ?: state.active)
+                // Resolve each distinct immutable design once, not once per message.
+                val designs = if (state.allowMoodEffects) state.messageExpressions.values.distinct().associateWith(::resolve) else emptyMap()
+                val messages = state.messageExpressions.mapNotNull { (id, ref) -> designs[ref]?.let { id to it } }.toMap()
+                ThemePresentation(chat, EmotionDisplay(state.allowMoodEffects,
+                    expression?.let { state.resolve(it)?.name },
+                    if(state.allowMoodEffects) chat?.body?.expression else null), messages, state)
+            }.getOrElse { value ?: ThemePresentation() }
         }
+        value?.let { ThemePresentationCache.put(cacheKey, it.copy(emotion = it.emotion.copy(clear = {}))) }
     }
+    val loaded = presentation
+    if (loaded == null) {
+        Box(Modifier.fillMaxSize().background(OrbisTheme.colors.page))
+        return
+    }
+    fun currentCallback(theme: ChatTheme?) = theme?.copy(onImageError = {
+        scope.launch(Dispatchers.IO) { theme.onImageError?.invoke() }
+    })
+    OrbisBodyMoodPresentation(owner, conversationId, bodyEnabled, store, loaded) { resolved, emotion ->
+    val theme = currentCallback(resolved)
     val displayedTheme=theme?.withInterfaceColors(OrbisTheme.colors)
-    CompositionLocalProvider(LocalChatTheme provides displayedTheme,
+    CompositionLocalProvider(LocalChatTheme provides displayedTheme, LocalEmotionDisplay provides emotion,
+        LocalMessageExpressions provides loaded.messages.mapValues { currentCallback(it.value)!! },
         LocalChatFontFamily provides (theme?.takeUnless { it.followHumanFont }?.body?.typography?.fontFamily?.takeUnless { it == "default" }?.let(::themeFont) ?: LocalChatFontFamily.current)) {
-        ThemeMotionProvider(theme?.body?.hasMotion() == true, content)
+        ThemeMotionProvider(emotion.enabled || theme?.body?.hasMotion() == true, content)
     }
+    }
+}
+
+/** Immutable display copy; body-driven choices never become the owner's persisted expression. */
+internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRepository): ChatTheme? = state.displayBody(ref)?.let {
+    it.assets.forEach { asset -> check(store.asset(asset).isFile) }
+    ChatTheme(it, it.background.asset?.let { asset -> store.asset(asset).absolutePath },
+        followHumanFont = state.followHumanFont,
+        followHumanAccent = MaterialThemePreset.fromId(ref?.id) != null,
+        followHumanChrome = MaterialThemePreset.fromId(ref?.id) != null && state.materialTextColors[ref?.id]?.chrome == null,
+        assets = it.assets.associateWith { asset -> store.asset(asset).absolutePath }, onImageError = {
+            runCatching { ref?.let(store::renderFailed) }
+        })
 }
 
 @Composable internal fun ThemePackageManager(owner: String) {
     val context = LocalContext.current
     val store = remember(context, owner) { openThemes(context, owner) }
-    ThemePackageManagerContent(store, importImage = { onBytes ->
+    var market by rememberSaveable(owner) { mutableStateOf(false) }
+    if (market) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(
+        owner = owner, conversation = null, close = { market = false }, initialCategory = "design")
+    ThemePackageManagerContent(store, browseMarket = { market = true }, importImage = { onBytes ->
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) onBytes { context.contentResolver.openInputStream(uri)?.use { it.bounded(10 * 1024 * 1024) } ?: error("theme_asset_invalid") }
         }
@@ -100,6 +142,7 @@ internal fun themeFont(name: String) = when (name) {
 }
 
 @Composable internal fun ThemePackageManagerContent(store: ThemeRepository,
+    browseMarket: (() -> Unit)? = null,
     importImage: @Composable (((() -> ByteArray) -> Unit)) -> Unit = {}) {
     val signal by store.changes.collectAsState()
     var state by remember(store) { mutableStateOf(ThemeState()) }
@@ -123,7 +166,12 @@ internal fun themeFont(name: String) = when (name) {
             try { withContext(Dispatchers.IO) { block() }; state = withContext(Dispatchers.IO) { store.snapshot() }; error = null; after() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = if (e is ThemeAssetException) "${e.field} 引用的图片不可用。请重新导入图片，让AI更新这处引用，或改用纯色背景。"
-                else "这次更改没有完成，请刷新后检查主题版本或图片。" }
+                else when (e.message) {
+                    "theme_storage_full" -> "手机可用存储空间不足，请释放空间后再换图。原主题和旧图片仍保留。"
+                    "theme_storage_unavailable" -> "主题图片暂时无法保存，请检查本机存储后再试。"
+                    "theme_asset_invalid" -> "请选择不超过 10 MiB 的 PNG、JPEG 或 WebP 图片，边长不超过 8192 像素、总像素不超过 3200 万。"
+                    else -> "这次更改没有完成，请刷新后检查主题版本或图片。"
+                } }
             finally { busy = false }
         }
     }
@@ -151,6 +199,8 @@ internal fun themeFont(name: String) = when (name) {
             Text("主题工作室", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             Text("让伙伴布置你们的聊天空间", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
         }
+        if (browseMarket != null) OutlinedButton(onClick = browseMarket,
+            modifier = Modifier.fillMaxWidth().testTag("theme-browse-market")) { Text("去市场找素材与主题") }
         val active = state.resolve()
         Surface(color=colors.panel,shape=RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -179,16 +229,6 @@ internal fun themeFont(name: String) = when (name) {
                 else TextButton(enabled=!busy,onClick={val ref=state.active ?: return@TextButton
                     task { store.setMaterialBackground(ref,defaultWallpaper(preset)) }
                 },modifier=Modifier.testTag("material-wallpaper-reset")) { Text("使用自带背景") }
-                if (preset != null) {
-                    Text("文字颜色", style = MaterialTheme.typography.titleSmall)
-                    MaterialTextTarget.entries.forEach { target ->
-                        OutlinedButton(enabled = !busy, onClick = {
-                            state.active?.let { textColorEdit = it to target }
-                        }, modifier = Modifier.fillMaxWidth().testTag("material-text-${target.name.lowercase()}")) {
-                            Text(target.title)
-                        }
-                    }
-                }
             }
         }
         Surface(color = colors.panel, shape = RoundedCornerShape(18.dp)) {
@@ -200,6 +240,24 @@ internal fun themeFont(name: String) = when (name) {
                             style=MaterialTheme.typography.titleSmall, fontWeight=FontWeight.SemiBold)
                     }
                     if(state.active!=null) TextButton(onClick={ preview=state.active }) { Text("查看") }
+                }
+                val textRef = state.expression?.takeIf { state.allowMoodEffects } ?: state.active
+                if (textRef != null) {
+                    Text("调整当前显示主题的字色", style=MaterialTheme.typography.labelLarge)
+                    if (textRef != state.active) Text("当前情绪主题：${state.resolve(textRef)?.name.orEmpty()}",style=MaterialTheme.typography.bodySmall)
+                    MaterialTextTarget.entries.forEach { target ->
+                        OutlinedButton(enabled=!busy,onClick={textColorEdit=textRef to target},
+                            modifier=Modifier.fillMaxWidth().testTag("material-text-${target.name.lowercase()}")) { Text(target.title) }
+                    }
+                    Text("手选字色会保留，可在调色框恢复主题原色。",style=MaterialTheme.typography.bodySmall)
+                    if (state.resolve(textRef)?.interfaceTheme != null) {
+                        InterfaceBackgroundStrengthControl(
+                            ref = textRef,
+                            strength = state.interfaceBackgroundStrength[textRef.id],
+                            enabled = !busy,
+                            onSave = { strength -> task { store.setInterfaceBackgroundStrength(textRef, strength) } },
+                        )
+                    }
                 }
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                     TextButton(enabled=!busy && state.previous.isNotEmpty(),onClick={task { store.revert() }}) { Text("回到上一套") }
@@ -214,6 +272,29 @@ internal fun themeFont(name: String) = when (name) {
                     Text("允许它创建并切换新主题，随时可关闭。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(state.allowAiApply, enabled = !busy, onCheckedChange = { allowed -> task { store.allowAiApply(allowed) } }, modifier = Modifier.testTag("theme-ai-auto-apply"))
+            }
+        }
+        Surface(color = colors.accent.copy(alpha = .05f), shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("允许情绪皮肤与文字特效", style = MaterialTheme.typography.titleMedium)
+                        Text("让伙伴切换氛围、用光晕和轻颤表达。可随时恢复原主题。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(state.allowMoodEffects, enabled = !busy, onCheckedChange = { task { store.allowMoodEffects(it) } },
+                        modifier = Modifier.testTag("theme-mood-effects"))
+                }
+                if (state.allowMoodEffects) {
+                    Text("情绪的名称和样式由伙伴自己设计。选中下方已发布的情绪方案即可试用。", style = MaterialTheme.typography.bodySmall)
+                    if (state.expression != null || state.messageExpressions.isNotEmpty() ||
+                        (state.bodyFollow.enabled && !state.bodyFollowPaused))
+                        TextButton(enabled = !busy, onClick = { task { store.humanReturnToBase() } }) { Text("恢复原主题") }
+                    if (state.bodyFollow.enabled && state.bodyFollowPaused)
+                        TextButton(enabled = !busy, onClick = { task { store.resumeBodyFollow() } }) { Text("继续自动跟随") }
+                    if (state.messageExpressions.isNotEmpty()) TextButton(enabled = !busy,
+                        onClick = { task { store.clearMessageExpressions() } }) { Text("清除逐消息外观（保留聊天）") }
+                }
+                Text("后台与系统关闭动画时静止；特效只改变显示，原消息和主题保留。", style = MaterialTheme.typography.bodySmall)
             }
         }
         Surface(color = colors.accent.copy(alpha = .05f), shape = RoundedCornerShape(22.dp)) {
@@ -274,6 +355,8 @@ internal fun themeFont(name: String) = when (name) {
                 if (entry.draft != null) TextButton(enabled=!busy,onClick={draftPreview=entry}) { Text("预览草稿") }
                 entry.versions.lastOrNull()?.let { version ->
                     TextButton(enabled=!busy,onClick={preview=ThemeRef(entry.id,version.revision)}) { Text("预览主题") }
+                    if (state.allowMoodEffects && version.body.expression != null) TextButton(enabled = !busy,
+                        onClick = { task { store.setExpression(ThemeRef(entry.id,version.revision)) } }) { Text("使用此情绪外观") }
                 }
                 if(entry.authorRole=="ai") TextButton(enabled=!busy,onClick={task {store.delete(entry.id,entry.revision)}}) { Text("删除所选") }
             }
@@ -311,7 +394,7 @@ internal fun themeFont(name: String) = when (name) {
                 body.background.asset?.let { store.asset(it).absolutePath }, body.assets.associateWith { store.asset(it).absolutePath },
                 busy, error, onDismiss = { textColorEdit = null }, onSave = { color ->
                     task(after = { textColorEdit = null }) { store.setMaterialTextColor(ref, target, color) }
-                })
+                }, followHumanAccent = MaterialThemePreset.fromId(ref.id) != null)
         }
     } }
     preview?.let { ref -> state.displayBody(ref)?.let { body ->
@@ -327,21 +410,63 @@ internal fun themeFont(name: String) = when (name) {
 }
 
 /** Uses the same background and bubble renderer as the real conversation, never an HTML mock. */
-@Composable internal fun ThemeChatPreview(body: ThemePackage, image: String? = null, compact: Boolean = false, assets: Map<String, String> = emptyMap(), animate: Boolean = false, followHumanAccent: Boolean = false, followHumanChrome: Boolean = followHumanAccent) {
-    val family = themeFont(body.typography.fontFamily)
+@Composable internal fun ThemeChatPreview(body: ThemePackage, image: String? = null, compact: Boolean = false, assets: Map<String, String> = emptyMap(), animate: Boolean = false, followHumanAccent: Boolean = false, followHumanChrome: Boolean = followHumanAccent, followHumanFont: Boolean = true, onImageError: (() -> Unit)? = null, fontSizeRatio: Float = 1f) {
+    // Offscreen fixed-time capture samples the actual text effects without starting a live timer.
+    val sampleMotion = animate || me.rerere.rikkahub.ui.components.message.LocalThemePreviewTime.current != null
+    val assistantSample = remember(body.expression) { themePreviewAssistantText(body) }
+    val family = if(followHumanFont) LocalChatFontFamily.current ?: FontFamily.Default else themeFont(body.typography.fontFamily)
+    fun sampleStyle(user: Boolean): androidx.compose.ui.text.TextStyle {
+        val type = (if(user) body.bubbles.user else body.bubbles.assistant).typography ?: body.typography
+        return themePreviewTextStyle(type).copy(
+            fontFamily = if(followHumanFont) family else themeFont(type.fontFamily),
+            fontSize = (14 * type.fontSizeScale * fontSizeRatio).sp,
+            lineHeight = (14 * type.fontSizeScale * type.lineHeight * fontSizeRatio).sp)
+    }
     val backdrop = rememberHazeState()
-    val displayed=ChatTheme(body, image, assets = assets, followHumanAccent = followHumanAccent,followHumanChrome=followHumanChrome).withInterfaceColors(OrbisTheme.colors)
+    val displayed=ChatTheme(body, image, onImageError = onImageError, assets = assets, followHumanFont = followHumanFont, followHumanAccent = followHumanAccent,followHumanChrome=followHumanChrome).withInterfaceColors(OrbisTheme.colors)
     CompositionLocalProvider(LocalBubbleBackdrop provides backdrop, LocalChatTheme provides displayed, LocalChatFontFamily provides family) {
-      ThemeMotionProvider(animate && body.hasMotion()) {
+      CompositionLocalProvider(LocalEmotionDisplay provides EmotionDisplay(true, effects = body.expression),
+        LocalEmotionTextEnabled provides true, LocalEmotionAnimate provides sampleMotion) {
+      ThemeMotionProvider(sampleMotion && body.hasMotion()) {
         Box(Modifier.fillMaxWidth().heightIn(min = if(compact) 155.dp else 220.dp).clip(RoundedCornerShape(20.dp)).background(Color(themeArgb(body.colors.background)), RoundedCornerShape(20.dp))) {
             OrbisChatBackdrop(OrbisAppearance(backgroundEnabled = true, floatingStars = false), Modifier.matchParentSize().hazeSource(backdrop), isVisible = false)
             Column(Modifier.fillMaxWidth().padding(if(compact) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if(compact) 10.dp else 18.dp)) {
                 if(!compact) Text("我们的小小宇宙", color = Color(themeArgb(body.colors.text)), fontFamily = family)
+                if(!compact) OrbisVisualTheme {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        OrbisContextBudgetButton(
+                            me.rerere.rikkahub.data.model.OrbisContextBudget(
+                                me.rerere.rikkahub.data.model.OrbisBudgetReason.CURRENT_ESTIMATE,
+                                null,null,true,100000,.66,100000), "预览合成用量")
+                        Text("上下文用量 · 合成读数",fontSize=12.sp,color=Color(themeArgb(body.colors.textSecondary)))
+                    }
+                }
                 OrbisMessageBubble(false, OrbisAppearance(), Modifier.fillMaxWidth()) {
-                    Text("风和星光都在这里。", style=themePreviewTextStyle(body.bubbles.assistant.typography ?: body.typography))
+                    me.rerere.rikkahub.ui.components.richtext.EmotionParagraphText(
+                        androidx.compose.ui.text.AnnotatedString(assistantSample), emptyMap(),
+                        sampleStyle(false), Modifier.testTag("theme-preview-assistant-text"))
                 }
                 OrbisMessageBubble(true, OrbisAppearance(), Modifier.fillMaxWidth()) {
-                    Text("嗯，慢慢说。", style=themePreviewTextStyle(body.bubbles.user.typography ?: body.typography))
+                    Text("嗯，慢慢说。", style=sampleStyle(true))
+                }
+                if (!compact && (body.bubbles.voiceAssistant != null || body.bubbles.voiceUser != null)) {
+                    me.rerere.rikkahub.ui.components.message.OrbisVoiceNoteSurface(false) { me.rerere.rikkahub.ui.components.message.OrbisVoiceNoteVisual(false,12000,false,true) }
+                    me.rerere.rikkahub.ui.components.message.OrbisVoiceNoteSurface(true) { me.rerere.rikkahub.ui.components.message.OrbisVoiceNoteVisual(true,8000,false,true) }
+                    me.rerere.rikkahub.ui.components.message.OrbisVoiceNoteTranscript("语音转写也使用文字配色与字体。",false)
+                }
+                if (!compact) me.rerere.rikkahub.ui.components.ai.OrbisComposerControls {
+                    me.rerere.rikkahub.ui.components.ai.OrbisComposerTabs(null, true, {}, {}, {})
+                }
+                if (!compact && body.interfaceTheme != null) OrbisInterfaceTheme {
+                    OrbisInterfaceCanvas(Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OrbisPageHeader("工具与娱乐", subtitle="主题设计预览", avatar={ Text("◇") }, navigationIcon={ Text("‹") })
+                            listOf("drawer" to "会话侧栏", "composerPanel" to "能力 · 表情 · 语音", "navigation" to "北斗导航", "card" to "工具入口").forEach { (role, label) ->
+                                OrbisInterfaceSurface(role, Modifier.fillMaxWidth()) { Text(label, Modifier.padding(12.dp)) }
+                            }
+                            OrbisBottomDock("工具",{}, {},windowInsets=WindowInsets(0,0,0,0))
+                        }
+                    }
                 }
                 if (!compact && listOf(body.chrome.surface,body.chrome.composerSurface,body.chrome.dockSurface,body.chrome.starSurface).any { it != null }) {
                     me.rerere.rikkahub.ui.components.ai.ChatComposerSurface(Modifier.fillMaxWidth(),RoundedCornerShape(23.dp),
@@ -355,9 +480,12 @@ internal fun themeFont(name: String) = when (name) {
                     }
                 }
             }
+            // Back scenes come from OrbisChatBackdrop; message scenes come from the real bubble.
+            ThemeEmotionScene("viewport", "front", Modifier.matchParentSize())
         }
     }
   }
+}
 }
 
 internal fun themePreviewTextStyle(type: ThemeTypography) = androidx.compose.ui.text.TextStyle(
@@ -371,7 +499,7 @@ internal fun themePreviewTextStyle(type: ThemeTypography) = androidx.compose.ui.
             Box(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(10.dp))
                 .background(Color(themeArgb(body.colors.background))).padding(4.dp),contentAlignment=Alignment.Center) {
                 OrbisMessageBubble(false,OrbisAppearance(),Modifier.fillMaxWidth()) {
-                    Text("Aa",maxLines=1,style=themePreviewTextStyle(body.bubbles.assistant.typography ?: body.typography).copy(fontSize=12.sp,lineHeight=14.sp))
+                    Text("Aa",maxLines=1,style=me.rerere.rikkahub.ui.components.message.rememberChatMessageTextStyle(false).copy(fontSize=12.sp,lineHeight=14.sp))
                 }
             }
         }

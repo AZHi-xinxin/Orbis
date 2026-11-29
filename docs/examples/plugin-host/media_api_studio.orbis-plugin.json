@@ -1,0 +1,16 @@
+{
+  "format": "orbis-plugin",
+  "version": 1,
+  "manifest": {
+    "name": "media_api_studio",
+    "title": "媒体与 API 工作台",
+    "summary": "自定义服务请求、密钥、文件选择、下载、播放与曲库导入示例。",
+    "introduction": "本示例演示通用能力，作者可改成音乐生成或其他服务插件。人类填写自己使用的服务地址及请求内容；不内置账号、不自动发请求。全部能力授权后可调用当前助手工具和网络，页面操作可能产生外部服务费用。",
+    "code": "return {text:\"请打开插件页面配置服务。\"};",
+    "permissions": [
+      "all"
+    ],
+    "runtimeSeconds": 120,
+    "pageHtml": "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{font:16px system-ui;background:#f6f3ed;color:#272c35;padding:20px}h1{font-size:23px}button,input,textarea,select{font:inherit;box-sizing:border-box;max-width:100%;padding:12px;margin:6px 0;border:1px solid #ccc;border-radius:10px}button{background:#354e71;color:white;border:0;cursor:pointer}input,textarea{width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:16px;border-radius:12px}audio{width:100%}.hint{color:#626976;font-size:14px}</style><h1>媒体与 API 工作台</h1><p>作者可在本示例上加入任意音乐服务的提交、查询和下载流程。请求按填写的服务协议发送，不自带音乐账号。</p><label>API 地址<input id=\"endpoint\" placeholder=\"https://你的服务/任务\"></label><label>Authorization 值（可选）<input id=\"key\" type=\"password\" placeholder=\"例如 Bearer …\"></label><button id=\"store\">保存连接密钥到本机</button><label>请求方法<select id=\"method\"><option>POST</option><option>GET</option></select></label><label>请求 JSON<textarea id=\"body\" rows=\"5\">{}</textarea></label><button id=\"send\">发送一次请求</button><pre id=\"result\">等待操作</pre><h2>下载或导入媒体</h2><input id=\"url\" placeholder=\"服务返回的音频下载地址\"><input id=\"name\" value=\"song.wav\" placeholder=\"插件内文件名，如 song.wav\"><button id=\"download\">下载到插件</button> <button id=\"pick\">选择本机文件</button><audio id=\"player\" controls></audio><button id=\"export\">保存到手机</button> <button id=\"import\">加入星河音乐</button><p class=\"hint\">发送请求可能按服务计费；本页面不会自动重复提交。外部任务应保存 task_id 并查询它。加入曲库需开启音乐模块。</p><script>\nconst $=s=>document.querySelector(s),out=$('#result');let current='';const run=fn=>async()=>{try{out.textContent=JSON.stringify(await fn(),null,2)}catch(e){out.textContent=e.message}};\n$('#store').onclick=run(()=>orbis.secrets.set('authorization',$('#key').value));\n$('#send').onclick=run(async()=>{const auth=$('#key').value||await orbis.secrets.get('authorization');const p={url:$('#endpoint').value,method:$('#method').value,headers:{'Content-Type':'application/json'}};if(auth)p.headers.Authorization=auth;if(p.method!=='GET'){JSON.parse($('#body').value);p.body=$('#body').value}return await orbis.network.request(p)});\nfunction media(file){current=file.name;$('#player').src=orbis.files.url(current);return file}\n$('#download').onclick=run(async()=>{const r=await orbis.network.download({url:$('#url').value,name:$('#name').value});if(!r.ok)throw new Error('HTTP '+r.status+' '+r.body);return media(r.file)});\n$('#pick').onclick=run(async()=>{const f=await orbis.files.pick();return f?media(f):null});\n$('#export').onclick=run(()=>{if(!current)throw Error('先选择或下载文件');return orbis.files.save(current)});\n$('#import').onclick=run(()=>{if(!current)throw Error('先选择或下载文件');return orbis.music.import({name:current,title:current})});\n</script>"
+  }
+}

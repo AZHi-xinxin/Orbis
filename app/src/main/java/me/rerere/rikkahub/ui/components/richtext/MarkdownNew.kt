@@ -204,7 +204,7 @@ private fun HtmlBodyNode(node: Node, onClickCitation: (String) -> Unit) {
         is Element -> HtmlBlockElement(element = node, onClickCitation = onClickCitation)
         is TextNode -> {
             val text = node.text().trim()
-            if (text.isNotEmpty()) Text(text = text)
+            if (text.isNotEmpty()) EmotionParagraphText(androidx.compose.ui.text.AnnotatedString(text), emptyMap(), LocalTextStyle.current)
         }
     }
 }
@@ -387,11 +387,9 @@ private fun HtmlParagraphContent(
         text to contents
     }
 
-    Text(
+    EmotionParagraphText(
         text = annotatedString,
         inlineContent = inlineContents,
-        softWrap = true,
-        overflow = TextOverflow.Visible,
         modifier = modifier.fillMaxWidth(),
         style = textStyle.copy(
             lineHeight = if (hasInlineMath && enableLatexRendering)
@@ -664,7 +662,7 @@ private fun HtmlDetails(element: Element, onClickCitation: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = if (expanded) "▼ " else "▶ ")
-            Text(text = summaryText, fontWeight = FontWeight.Medium)
+            EmotionParagraphText(androidx.compose.ui.text.AnnotatedString(summaryText), emptyMap(), LocalTextStyle.current.copy(fontWeight = FontWeight.Medium))
         }
         if (expanded) {
             Column(modifier = Modifier.padding(start = 16.dp)) {
@@ -744,7 +742,7 @@ private fun HtmlInlineGroup(nodes: List<Node>, onClickCitation: (String) -> Unit
     }
 
     if (annotatedString.isNotEmpty()) {
-        Text(text = annotatedString, inlineContent = inlineContents)
+        EmotionParagraphText(text = annotatedString, inlineContent = inlineContents, style = LocalTextStyle.current)
     }
 }
 
@@ -759,7 +757,7 @@ private fun HtmlInlineAsComposable(node: Node, onClickCitation: (String) -> Unit
     when (node) {
         is TextNode -> {
             val text = node.text()
-            if (text.isNotEmpty()) Text(text = text)
+            if (text.isNotEmpty()) EmotionParagraphText(androidx.compose.ui.text.AnnotatedString(text), emptyMap(), LocalTextStyle.current)
         }
 
         is Element -> {
@@ -816,7 +814,7 @@ private fun HtmlInlineAsComposable(node: Node, onClickCitation: (String) -> Unit
                         }
                         text to contents
                     }
-                    Text(text = annotated, inlineContent = inlineContents)
+                    EmotionParagraphText(text = annotated, inlineContent = inlineContents, style = LocalTextStyle.current)
                 }
             }
         }
@@ -906,9 +904,11 @@ private fun AnnotatedString.Builder.appendHtmlInlineElement(
                 color = colorScheme.primary,
             ).merge(cssStyle ?: SpanStyle())
         ) {
+            pushStringAnnotation("orbis-code", "literal")
             append(' ')
             append(element.text())
             append(' ')
+            pop()
         }
 
         "a" -> {

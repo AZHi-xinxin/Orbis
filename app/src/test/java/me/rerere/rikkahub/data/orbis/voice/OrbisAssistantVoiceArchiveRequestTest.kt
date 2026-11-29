@@ -30,6 +30,15 @@ class OrbisAssistantVoiceArchiveRequestTest {
     private fun settings(persona: Assistant = assistant) = Settings(assistants = listOf(persona), chatModelId = model.id,
         providers = listOf(ProviderSetting.OpenAI(models = listOf(model))))
 
+    @Test fun `original archive history retains normal conversation but cannot replay this call or tools`() {
+        val history=originalArchiveHistory(record,chat)
+        assertEquals("unrelated current chat",history.single().toText())
+        val callMessage=UIMessage.user("same call duplicated").copy(orbisVoiceCallId=record.id)
+        val selected=originalArchiveHistory(record,chat.copy(messageNodes=chat.messageNodes+callMessage.toMessageNode()))
+        assertEquals(history,selected)
+        assertTrue(prepareAssistantVoiceArchive(record,chat,settings(),model.id).originalAssistant)
+    }
+
     @Test fun `original persona and enabled conversation prompt retained without interactive side effects`() {
         val request = prepareAssistantVoiceArchive(record, chat, settings(), model.id)
         val text = request.messages.joinToString { it.toText() }

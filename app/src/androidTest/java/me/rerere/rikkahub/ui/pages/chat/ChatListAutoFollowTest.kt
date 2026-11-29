@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -37,6 +38,66 @@ class ChatListAutoFollowTest {
     private var appended by mutableIntStateOf(0)
     private var loading by mutableStateOf(true)
     private var enabled by mutableStateOf(true)
+    private var chatVisible by mutableStateOf(true)
+
+    private fun showNavigationFixture(atBottom: Boolean) {
+        compose.setContent {
+            val saved = rememberSaveableStateHolder()
+            if (chatVisible) saved.SaveableStateProvider("synthetic-chat-route") {
+                list = rememberLazyListState(initialFirstVisibleItemIndex = if (atBottom) 1000 else 2)
+                val restoredFollow = rememberChatBottomFollowState(list, "synthetic-conversation")
+                ChatListAutoFollow(list, restoredFollow, enabled)
+                LazyColumn(state = list, modifier = Modifier.height(320.dp).testTag("follow-list")) {
+                    items(12, key = { "history-$it" }) { Box(Modifier.fillMaxWidth().height(64.dp)) }
+                    item("reply") { Box(Modifier.fillMaxWidth().height(replyHeight.dp)) }
+                    item("bottom") { Spacer(Modifier.fillMaxWidth().height(5.dp).testTag("follow-bottom")) }
+                }
+            } else Box(Modifier.height(320.dp).testTag("synthetic-tools-page"))
+        }
+        compose.waitUntil(5_000) { list.layoutInfo.totalItemsCount > 0 }
+        if (atBottom) awaitBottom()
+    }
+
+    @Test fun navigationReturnKeepsBottomIntentAcrossRepeatedRemeasurements() {
+        showNavigationFixture(atBottom = true)
+        // Model delayed Markdown/image remeasurement, without mutating message
+        // identities or depending on a real user's history or provider.
+        listOf(450, 900, 1600).forEach { height ->
+            compose.runOnIdle { chatVisible = false }
+            compose.waitForIdle()
+            compose.runOnIdle { replyHeight = height; chatVisible = true }
+            awaitBottom()
+        }
+    }
+
+    @Test fun navigationReturnPreservesIntentionalHistoryPosition() {
+        showNavigationFixture(atBottom = false)
+        val before = position()
+        repeat(3) {
+            compose.runOnIdle { chatVisible = false }
+            compose.waitForIdle()
+            compose.runOnIdle { replyHeight += 350; chatVisible = true }
+            compose.waitForIdle()
+            assertEquals(before, position())
+            assertTrue(list.canScrollForward)
+        }
+    }
+
+    @Test fun disabledFollowIsNotRearmedByNavigationRestoration() {
+        showNavigationFixture(atBottom = true)
+        compose.runOnIdle { enabled = false }
+        compose.waitForIdle()
+        compose.runOnIdle { chatVisible = false }
+        compose.waitForIdle()
+        compose.runOnIdle { replyHeight = 1200; chatVisible = true }
+        compose.waitForIdle()
+        assertTrue(list.canScrollForward)
+        val before = position()
+        compose.runOnIdle { enabled = true }
+        compose.waitForIdle()
+        assertEquals(before, position())
+        assertTrue(list.canScrollForward)
+    }
 
     private fun show(atBottom: Boolean = true) {
         compose.setContent {

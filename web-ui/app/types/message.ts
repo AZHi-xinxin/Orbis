@@ -28,4 +28,7 @@ export interface UIMessage {
   usage?: TokenUsage | null;
   translation?: string | null;
   orbisEvent?: OrbisEventMetadata | null;
+  orbisHidden?: boolean;
+  orbisVoiceCallId?: string | null;
+  orbisVoiceCallKind?: string | null;
 }

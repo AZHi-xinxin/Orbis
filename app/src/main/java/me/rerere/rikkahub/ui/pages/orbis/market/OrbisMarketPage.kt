@@ -48,9 +48,9 @@ private fun marketStateLabel(value: String) = when(value) {
     "open" -> "待处理"; "closed" -> "已关闭"; "resolved" -> "已处理"; else -> value
 }
 
-/** Human market UI; no market posting tool is added to an AI catalogue. */
+/** Existing story permissions remain intact; public topic notes have their own readable surface. */
 @Composable
-internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> Unit) {
+internal fun OrbisMarketPage(owner: String, conversation: String?, initialCategory: String = "", close: () -> Unit) {
     val context = LocalContext.current
     val client = remember { MarketClient(context) }
     val deliveries = remember { MarketDeliveries(context) }
@@ -61,11 +61,21 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
     val scope = rememberCoroutineScope()
     var page by rememberSaveable { mutableStateOf(if(client.hasSession()) "discover" else "account") }
     var previous by remember { mutableStateOf("discover") }
+    var authorPrevious by remember { mutableStateOf("account") }
+    val marketAccount = client.communityOwner().orEmpty()
+    val authors = remember(marketAccount) { MarketAuthorsState(MarketAuthorsClient(client,marketAccount)) }
+    var authorTopic by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var tick by remember { mutableIntStateOf(0) }
     var dataTick by remember { mutableIntStateOf(0) }
-    var category by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf(initialCategory) }
+    var publishPicker by remember(marketAccount) { mutableStateOf(false) }
+    var publishCreation by remember(marketAccount) { mutableStateOf<Pair<String, JsonObject?>?>(null) }
+    var authorCreation by remember(marketAccount) { mutableStateOf<Pair<String, Int>?>(null) }
+    var localCreations by remember(marketAccount) { mutableStateOf(false) }
+    var creationSubmissions by remember(marketAccount) { mutableStateOf(false) }
+    var composeTopic by remember(marketAccount) { mutableStateOf(false) }
     var mineWishes by rememberSaveable { mutableStateOf(false) }
     val listState = rememberMarketListState(MarketListRequest(page, category, mineWishes, tick))
     var rows by listState::rows
@@ -111,12 +121,28 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
         prompt = value?.ms("prompt").orEmpty(); editCategory = marketEditorCategory(value?.ms("category"), category)
         anonymous = value?.mb("anonymous") == true; confirmed = false; page = "editor"
     }
+    fun openAuthor(value: JsonObject) {
+        if(page!="author") authorPrevious=page
+        authors.select(value); page="author"
+    }
+    val authorLine: @Composable (JsonObject)->Unit = { entry ->
+        val profile=authors.profile(entry["author_profile"] as? JsonObject)
+        val label=if(entry["author"] is JsonObject) {
+            val a=entry["author"]!!.jsonObject
+            "${a.ms("name")} · ${if(a.ms("kind")=="ai") "AI" else "人类"}"
+        } else "创作者 · ${entry.ms("author") }"
+        MarketAuthorLine(profile,label,!busy,
+            open=profile?.let {{openAuthor(it)}},follow=profile?.let {{run{authors.setFollow(it)}}})
+    }
     fun draft(): JsonObject = buildJsonObject {
         edit?.get("id")?.let { put("id", it) }; edit?.get("revision")?.let { put("revision", it) }
         edit?.get("wish_id")?.let { put("wish_id", it) }
         put("title", title); put("summary", summary); put("prompt", prompt); put("category", editCategory); put("anonymous", anonymous)
     }
     fun path(offset: Int) = listState.request.path(offset)
+    LaunchedEffect(dataTick) {
+        withContext(Dispatchers.IO) { runCatching { MarketShares(context).flush() } }
+    }
     LaunchedEffect(listState, dataTick) {
         if (listState.request.loadsRows && (!listState.loaded || listState.dataRevision != dataTick)) {
             loading = true
@@ -176,7 +202,7 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
     }
     fun back() {
         if(page in setOf("discover", "account")) close()
-        else { page = when(page) { "detail" -> previous; "send" -> "detail"; else -> "discover" }; message = "" }
+        else { page = when(page) { "detail" -> previous; "send" -> "detail"; "following" -> "account"; "author" -> authorPrevious; else -> "discover" }; message = "" }
     }
     val protectText = page in setOf("detail", "send", "editor") || recovery.isNotBlank()
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false,
@@ -186,16 +212,31 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
             val columns = if(LocalDensity.current.fontScale > 1.25f || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 1 else 2
             Column(Modifier.fillMaxSize().background(LetterPaper).letterGrain().safeDrawingPadding().imePadding()) {
                 LetterHeading(page, ::back) { page = "messages" }
+                if (page in setOf("discover", "favorites", "mine", "account")) {
+                    TextButton(onClick = { localCreations = true }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("我下载的 · 本机素材与插件") }
+                }
                 if(busy || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(message.isNotBlank()) Text(message, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 if(listState.request.loadsRows) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(enabled = !busy && !loading, onClick = { tick++ }) { Text("刷新") }
+                    TextButton(enabled = !busy && !loading, onClick = {
+                        authors.overrides.clear();authors.loadedFollowing=false;authors.loadedAuthor="";tick++
+                    }) { Text("刷新") }
                 }
-                LazyColumn(Modifier.weight(1f), state = listState.scroll, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if(page in setOf("following","author")) MarketAuthorCatalogue(authors,page=="following",tick,
+                    openAuthor=::openAuthor,openWork={work ->
+                        if(work.ms("work_kind")=="creation") authorCreation=work.ms("id") to work.mi("version")
+                        else if(work.ms("work_kind")=="topic") authorTopic=work.ms("id")
+                        else run {previous="author";detail=client.get("/items/${work.ms("id")}");page="detail"}
+                    },modifier=Modifier.weight(1f))
+                else LazyColumn(Modifier.weight(1f), state = listState.scroll, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when(page) {
                         "account" -> item { MarketAccount(client, busy, recovery, onRecoverySeen = { run { withContext(Dispatchers.IO) { client.acknowledgeRecovery() }; recovery = "" } }, onRun = ::run,
                             loggedIn = { value -> tick++; recovery = value.ms("recovery_code"); if(recovery.isBlank()) page = "discover" },
                             logout = { tick++; page = "account"; rows = emptyList(); message = "已退出" })
+                            if(client.hasSession()) {
+                                TextButton(onClick = { page = "following" }) { Text("我关注的") }
+                                TextButton(onClick = { creationSubmissions = true }) { Text("我的投稿 · 审核与结果核对") }
+                            }
                             TextButton(onClick = { page = "deliveries" }) { Text("纸飞机 · 查看创作进度") }
                             TextButton(onClick = { page = "rules" }) { Text("发布约定与内容申诉") }
                         }
@@ -203,21 +244,33 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
                             Text(rules?.ms("privacy").orEmpty()); Text("当前为邀请试用。注册时请妥善保存恢复码；丢失密码和恢复码后无法找回账号。")
                             TextButton(onClick = { report = marketObject("kind" to "appeal", "object" to "general") }) { Text("误判申诉 / 联系审核") } } }
                         "discover", "favorites", "mine" -> {
-                            item { LetterDivider(if(page == "discover") "由人类写下设定，让故事在你们之间发生" else if(page == "favorites") "喜欢这份设定，就让它成为你们的故事" else "每一个灵感，都值得被好好珍藏") }
+                            if(category !in setOf("topic", "design", "plugin")) item { LetterDivider(if(page == "discover") "由人类写下设定，让故事在你们之间发生" else if(page == "favorites") "喜欢这份设定，就让它成为你们的故事" else "每一个灵感，都值得被好好珍藏") }
                             if(page != "favorites") item { LetterComposeActions(!busy,
-                                wish = { title = ""; prompt = ""; editCategory = ""; page = "wishEditor" }, create = { openEditor() }) }
+                                wish = { title = ""; prompt = ""; editCategory = ""; page = "wishEditor" }, create = { publishPicker = true }) }
                             item { LetterFilters(category) { category = it } }
+                            if(category in setOf("", "design")) item("official-theme-assets") { OfficialThemeAssetsEntry(owner) }
+                            if(category in setOf("","topic")) item("topics-$page-$category") {
+                                TopicsMarket(owner,conversation,when(page){"favorites"->"favorites";"mine"->"mine";else->"feed"},
+                                    preview=category.isEmpty(),refresh=tick,showAll={category="topic"},closeMarket=close,authorLine=authorLine, startCompose=composeTopic,onComposeStarted={composeTopic=false})
+                            }
+                            if(category in setOf("", "design", "plugin") && marketAccount.isNotEmpty()) item("creations-$marketAccount-$page-$category") {
+                                key(marketAccount, page, category) { CreationMarketSection(owner,marketAccount,if(category.isEmpty()) "" else category,
+                                    when(page){"favorites"->"favorites";"mine"->"mine";else->"feed"},refresh=dataTick+tick,
+                                    preview=category.isEmpty(),showAll={category="design"},authorLine=authorLine,
+                                    publish={kind,entry->publishCreation=kind to entry}) }
+                            }
                             if(page == "mine") item { TextButton(enabled = !busy, onClick = { run { val value = withContext(Dispatchers.IO) { client.readEditor() }; if(value != null) openEditor(value) else message = "暂无本机未完成草稿" } }) { Text("继续本机未完成的草稿") } }
-                            if(rows.isEmpty() && !busy && !loading) item { EmptyLetter("这里还没有信件", "写下第一份原创设定，或去愿望墙看看。") }
+                            if(category !in setOf("topic", "design", "plugin") && rows.isEmpty() && !busy && !loading) item { EmptyLetter("这里还没有信件", "写下第一份原创设定，或去愿望墙看看。") }
                             items(rows, key = { it.ms("id") }) { row -> LetterFeedCard(row, !busy,
                                 open = { run { previous = page; detail = client.get("/items/${row.ms("id")}"); page = "detail" } },
-                                edit = if(page == "mine" && row.mb("mine")) ({ run { openEditor(client.get("/items/${row.ms("id")}")) } }) else null) }
+                                edit = if(page == "mine" && row.mb("mine")) ({ run { openEditor(client.get("/items/${row.ms("id")}")) } }) else null,authorLine=authorLine) }
                         }
                         "detail" -> detail?.let { entry ->
                             item { LetterCover(entry, Modifier.fillMaxWidth().height(188.dp)) }
                             item { LetterCard {
                             Text(entry.ms("title"), fontSize = 23.sp, fontWeight = FontWeight.Bold)
                             Text("${entry.ms("author")} · 第${entry.mi("version")}版 · ${if(entry.ms("category") == "extra") "番外" else "格子"}", fontSize = 12.sp)
+                            authorLine(entry)
                             Text(entry.ms("summary")); HorizontalDivider(); Text(entry.ms("prompt"), lineHeight = 26.sp)
                             Text("供你自己的 AI 创作私人作品。未经作者同意，请勿转载设定原文。", fontSize = 12.sp)
                             if(entry.mb("mine")) TextButton(enabled = !busy, onClick = { run { openEditor(client.get("/items/${entry.ms("id")}")) } }) { Text("编辑草稿") }
@@ -307,6 +360,9 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
                                 page = "deliveries"
                                 service.bindOrbisEvents(setOf(value.source), OrbisEventBinding(value.assistant, value.conversation))
                                 service.acceptOrbisEvent(value.input())
+                                withContext(Dispatchers.IO) { runCatching {
+                                    MarketShares(context).apply { item(value.item, value.id) }.flush()
+                                } }
                             } }) { Text("确认，交给 AI") }
                             TextButton(onClick = { page = "detail" }) { Text("先不发送") }
                         } } }
@@ -339,6 +395,28 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
                 if(page in setOf("discover", "favorites", "mine", "wishes", "account", "messages", "deliveries", "rules"))
                     LetterNavigation(page, !busy) { page = it; message = "" }
             }
+            if(publishPicker) AlertDialog(onDismissRequest={publishPicker=false},title={Text("发布哪种作品？")},text={
+                Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    listOf("extra" to "番外设定", "grid" to "格子设定", "topic" to "话题纸条", "sticker" to "单张贴纸", "asset_pack" to "素材包", "theme" to "整套主题", "plugin" to "插件").forEach { (id,label) ->
+                        TextButton(onClick={publishPicker=false;when(id){
+                            "extra","grid"->{openEditor();editCategory=id}
+                            "topic"->{category="topic";page="mine";composeTopic=true}
+                            else->{if(marketAccount.isEmpty()){page="account";message="请先登录市场账号"}else publishCreation=id to null}
+                        }}){Text(label)}
+                    }
+                }
+            },confirmButton={TextButton({publishPicker=false}){Text("取消")}})
+            if(marketAccount.isNotEmpty()) {
+                val creationApi=remember(marketAccount){CreationMarketClient(context,marketAccount)}
+                authorCreation?.let {(id,version)->CreationMarketPage(owner,creationApi,id,version,close={authorCreation=null},authorLine=authorLine,publish={kind,entry->publishCreation=kind to entry})}
+                publishCreation?.let {(kind,entry)->key(marketAccount,kind,entry?.ms("id")){CreationSubmissionPage(owner,marketAccount,kind,entry,close={publishCreation=null;dataTick++})}}
+                if(creationSubmissions) CreationSubmissionsPage(creationApi,close={creationSubmissions=false})
+            }
+            if(localCreations) CreationDownloadsPage(owner,close={localCreations=false})
+            authorTopic?.let { id -> key(id) {
+                TopicsMarket(owner,conversation,"feed",closeMarket=close,initialTopicId=id,detailOnly=true,
+                    onDetailDismiss={authorTopic=null})
+            } }
             report?.let { target -> AlertDialog(onDismissRequest = { report = null }, title = { Text(if(target.ms("kind") == "appeal") "提交申诉" else "举报内容") },
                 text = { Column { Text("请说明具体问题，不要填写私人聊天或身份信息。"); MarketField(reportText, { reportText = it }, "说明（1000字内）", 4) } },
                 confirmButton = { TextButton(enabled = !busy && reportText.isNotBlank(), onClick = { run {
@@ -368,6 +446,7 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
     var display by rememberSaveable { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var recoverByInvite by rememberSaveable { mutableStateOf(false) }
     LetterCard {
         Text("你的市场账号", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if(recovery.isNotEmpty()) {
@@ -380,18 +459,26 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, close: () -> 
             }) { Text("复制恢复码") }
             Button(onClick = onRecoverySeen) { Text("已妥善保存") }
         } else if(client.hasSession()) {
+            OwnAccountLoginName()
             Text("账号已连接。设定、收藏与愿望由市场保存；模型密钥和私人作品留在手机。")
             TextButton(enabled = !busy, onClick = { onRun { client.logout(); logout() } }) { Text("退出当前设备") }
         } else {
             Text("Orbis 通用账号：群聊、朋友圈、市场与圆桌游戏共用。已有账号直接登录，邀请码仅用于首次注册。")
             me.rerere.rikkahub.ui.pages.orbis.OrbisInvitationGuide()
             Row { listOf("login" to "登录", "register" to "注册", "recover" to "找回").forEach { (id, label) -> TextButton(onClick = { mode = id }) { Text(label) } } }
-            MarketField(login, { login = it }, "账号（小写字母、数字、下划线）")
+            if(mode == "recover") {
+                Text("填写账号名或注册时用过的邀请码，再用自己保存的恢复码验证。找回后保留原账号和社区资料。")
+                TextButton(enabled = !busy, onClick = { recoverByInvite = !recoverByInvite }) {
+                    Text(if(recoverByInvite) "我记得账号名，改用账号名" else "忘记账号名？改用原邀请码")
+                }
+            }
+            if(mode == "recover" && recoverByInvite) MarketField(invite, { invite = it }, "注册时使用的原邀请码")
+            else MarketField(login, { login = it }, "登录账号名（小写字母、数字、下划线）")
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text(if(mode == "recover") "新密码（至少10位）" else "密码（至少10位）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             if(mode == "register") { MarketField(display, { display = it }, "公开署名"); MarketField(invite, { invite = it }, "邀请码") }
-            if(mode == "recover") MarketField(code, { code = it }, "账号恢复码")
+            if(mode == "recover") OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("账号恢复码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             Button(enabled = !busy, onClick = { onRun {
-                val result = client.auth(mode, marketObject("login" to login, "password" to password, "display" to display, "invite" to invite, "recovery_code" to code))
+                val result = client.auth(mode, marketObject("login" to login, "password" to password, "display" to display, "invite" to invite, "recovery_code" to code, "recover_by" to if(recoverByInvite) "invite" else "login"))
                 password = ""; invite = ""; code = ""; loggedIn(result)
             } }) { Text(when(mode) { "register" -> "注册并领取恢复码"; "recover" -> "重置密码"; else -> "登录" }) }
         }

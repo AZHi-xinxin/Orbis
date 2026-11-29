@@ -61,6 +61,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.surfaceColorAtElevation
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -168,6 +169,7 @@ fun ChatList(
     onDismissNotification: (me.rerere.rikkahub.data.orbis.OrbisInboxEvent) -> Unit = {},
     onPreviewMessageBatch: (suspend (Set<Uuid>, OrbisMessageBatchOperation) -> OrbisMessageBatchPreview)? = null,
     onApplyMessageBatch: (suspend (OrbisMessageBatchPreview) -> OrbisMessageBatchResult)? = null,
+    readReceiptVisible: Boolean = true,
 ) {
     val effectiveBottomFollow = bottomFollowState ?: remember(state, conversation.id) { ChatBottomFollowState() }
     ChatListModeContent(previewMode) { target ->
@@ -217,6 +219,7 @@ fun ChatList(
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
                 onQuote = onQuote,
                 onQuoteJump = onQuoteJump,
+                readReceiptVisible = readReceiptVisible && !previewMode,
             )
         }
     }
@@ -281,6 +284,7 @@ private fun ChatListNormal(
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((OrbisMessageQuote) -> Unit)? = null,
+    readReceiptVisible: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     var isRecentScroll by remember { mutableStateOf(false) }
@@ -352,12 +356,33 @@ private fun ChatListNormal(
         catch (_: Exception) { pruningState = null }
     }
     val lastMessageIndex = conversation.messageNodes.lastIndex
-    val timeline = remember(conversation.messageNodes, selecting) {
-        orbisChatListTimeline(conversation.messageNodes, BuildConfig.ORBIS_ENABLED, selecting)
+    val gameArchives=remember(pruningContext) {me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(pruningContext)}
+    var gameIndexes by remember(conversation.id,conversation.assistantId) {mutableStateOf(emptyList<me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveIndex>())}
+    LaunchedEffect(gameArchives,conversation.id,conversation.assistantId) {
+        gameArchives.revision.collect {
+            gameIndexes=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                gameArchives.indexes(conversation.assistantId.toString()).filter {it.conversation==conversation.id.toString()}
+            }
+        }
     }
+    val timeline = remember(conversation.messageNodes, selecting,gameIndexes) {
+        orbisGameArchiveTimeline(conversation.messageNodes,
+            orbisChatListTimeline(conversation.messageNodes, BuildConfig.ORBIS_ENABLED, selecting),
+            gameIndexes,BuildConfig.ORBIS_ENABLED && !selecting)
+    }
+    ObserveHumanReadReceipts(
+        enabled = BuildConfig.ORBIS_ENABLED && conversation.orbisPrompt.humanReadReceipts &&
+            readReceiptVisible && !selecting && !settings.init,
+        assistant = conversation.assistantId, conversation = conversation.id, listState = state,
+        messagesByRow = remember(timeline) {
+            timeline.filter { it.callId == null && it.gameArchive == null }
+                .associate { it.key to it.nodes.single().currentMessage }
+        },
+        unfinishedMessage = if (loading) conversation.messageNodes.lastOrNull()?.currentMessage?.id else null,
+    )
     // The same renderer is used for ordinary messages and a missing/unreadable call archive.
     // Never replace source nodes with an archive-only UI that cannot show imported chat history.
-    val renderSourceMessage: @Composable (MessageNode, Int) -> Unit = { node, index ->
+    val renderSourceMessage: @Composable (MessageNode, Int, Boolean) -> Unit = { node, index, emotionVisible ->
         Column {
             ListSelectableItem(
                 key = node.id,
@@ -409,6 +434,7 @@ private fun ChatListNormal(
                     onToolApproval = onToolApproval,
                     onToolAnswer = onToolAnswer,
                     lastMessage = index == lastMessageIndex,
+                    emotionVisible = emotionVisible,
                 )
             }
         }
@@ -460,7 +486,7 @@ private fun ChatListNormal(
                 if (entry.callId != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     me.rerere.rikkahub.ui.pages.orbis.OrbisCallTimelineCard(entry.callId,
-                        conversation.id.toString(), sourceDetails = {
+                        conversation.id.toString(), sourceNodes = entry.nodes, sourceDetails = {
                             me.rerere.rikkahub.ui.pages.orbis.OrbisCallSourceMessages(entry.nodes)
                         }, sourceFallback = {
                             Text("聊天中仍保留 ${entry.nodes.size} 条原始消息，可打开下方只读记录查看。")
@@ -468,8 +494,21 @@ private fun ChatListNormal(
                     val callFiles = remember(entry.nodes) { orbisCallFiles(entry.nodes) }
                     me.rerere.rikkahub.ui.pages.orbis.OrbisCallFileAttachments(callFiles)
                     }
+                } else if(entry.gameArchive!=null) {
+                    OrbisGameArchiveCard(entry.gameArchive) {
+                        me.rerere.rikkahub.ui.pages.orbis.OrbisCallSourceMessages(conversation.messageNodes.filter {
+                            it.currentMessage.id.toString() in entry.gameArchive.sourceDigests
+                        })
+                    }
                 } else {
-                    renderSourceMessage(entry.nodes.first(), entry.firstSourceIndex)
+                    val coveredBottom = with(density) { innerPadding.calculateBottomPadding().roundToPx() }
+                    val emotionVisible by remember(state, entry.key, coveredBottom) { derivedStateOf {
+                        val info = state.layoutInfo
+                        info.visibleItemsInfo.any { it.key == entry.key &&
+                            it.offset + it.size > info.viewportStartOffset &&
+                            it.offset < info.viewportEndOffset - coveredBottom }
+                    } }
+                    renderSourceMessage(entry.nodes.first(), entry.firstSourceIndex, emotionVisible)
                 }
             }
 

@@ -1,0 +1,65 @@
+{
+  "format": "orbis-plugin",
+  "version": 1,
+  "manifest": {
+    "name": "quiet_growth",
+    "title": "安静生长",
+    "summary": "定时自然变化、消息事件和自定义页面的完整示例。",
+    "introduction": "定时自然变化、消息事件和自定义页面的完整示例。",
+    "code": "return JSON.parse(orbis.files.read('state.json') || '{\"value\":0,\"step\":1,\"updated\":0}');",
+    "permissions": [
+      "events",
+      "background.run",
+      "filesystem.read",
+      "filesystem.write"
+    ],
+    "pageHtml": "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{font:16px system-ui;background:#f6f3ed;color:#272c35;padding:20px}h1{font-size:23px}button,input,textarea,select{font:inherit;box-sizing:border-box;max-width:100%;padding:12px;margin:6px 0;border:1px solid #ccc;border-radius:10px}button{background:#354e71;color:white;border:0;cursor:pointer}input,textarea{width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:16px;border-radius:12px}audio{width:100%}.hint{color:#626976;font-size:14px}</style><h1>安静生长 · 外置功能示例</h1><p>不聊天也会按时间改变。每 30 秒运行一次；系统休眠可能延后，下次按实际经过时间补算。</p><pre id=\"state\">读取中…</pre><label>每 30 秒变化多少（可填负数）<input id=\"step\" type=\"number\" value=\"1\"></label><button id=\"set\">保存变化规则</button> <button id=\"refresh\">刷新状态</button><p class=\"hint\">本示例只保存自己的变量和最近事件，不主动发消息。作者可在代码中加入阈值与唤醒逻辑。停用插件即停止处理。</p><script>const out=document.querySelector('#state');async function show(){try{out.textContent=JSON.stringify(await orbis.call('state',{}),null,2)}catch(e){out.textContent=e.message}}document.querySelector('#set').onclick=async()=>{try{await orbis.call('configure',{step:Number(document.querySelector('#step').value)});await show()}catch(e){out.textContent=e.message}};document.querySelector('#refresh').onclick=show;show();</script>",
+    "tools": [
+      {
+        "name": "state",
+        "description": "读取插件自己的当前数值和最近事件",
+        "code": "return JSON.parse(orbis.files.read('state.json') || '{\"value\":0,\"step\":1,\"updated\":0}');"
+      },
+      {
+        "name": "configure",
+        "description": "设置此示例每30秒的变化量",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "step": {
+              "type": "number"
+            }
+          }
+        },
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{}');s.value=s.value||0;s.step=args.step;s.updated=Date.now();orbis.files.write('state.json',JSON.stringify(s));return s;"
+      }
+    ],
+    "events": [
+      {
+        "event": "timer",
+        "intervalSeconds": 30,
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{\"value\":0,\"step\":1,\"updated\":0}');const now=Date.now();const elapsed=s.updated?Math.max(0,now-s.updated):30000;s.value+=elapsed/30000*s.step;s.updated=now;orbis.files.write('state.json',JSON.stringify(s));return {value:s.value};"
+      },
+      {
+        "event": "message.human",
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{}');s.lastEvent={event:args.event,time:args.time};orbis.files.write('state.json',JSON.stringify(s));return true;"
+      },
+      {
+        "event": "message.assistant",
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{}');s.lastEvent={event:args.event,time:args.time};orbis.files.write('state.json',JSON.stringify(s));return true;"
+      },
+      {
+        "event": "voice.wake",
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{}');s.lastEvent={event:args.event,time:args.time};orbis.files.write('state.json',JSON.stringify(s));return true;"
+      },
+      {
+        "event": "screen.off",
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{}');s.lastEvent={event:args.event,time:args.time};orbis.files.write('state.json',JSON.stringify(s));return true;"
+      },
+      {
+        "event": "screen.on",
+        "code": "const s=JSON.parse(orbis.files.read('state.json') || '{}');s.lastEvent={event:args.event,time:args.time};orbis.files.write('state.json',JSON.stringify(s));return true;"
+      }
+    ]
+  }
+}

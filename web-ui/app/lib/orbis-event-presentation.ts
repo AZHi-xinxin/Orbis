@@ -25,6 +25,8 @@ export function orbisEventSourceLabel(source: string, language = "zh-CN"): strin
     self_reminder: ["自主提醒", "Self reminder"],
     legacy_sentinel: ["旧哨兵（归属待核实）", "Legacy sentinel (source unverified)"],
   };
+  if (/^external_chat\.[0-9a-f-]{36}\./.test(source)) return `${chinese ? "外部消息" : "External message"} · ${source.split(".").slice(2).join(".")}`;
+  if (source.startsWith("display_rule:")) return `${chinese ? "外部唤醒" : "External wake"} · ${source.slice("display_rule:".length)}`;
   if (Object.hasOwn(labels, source)) return labels[source][chinese ? 0 : 1];
   if (/^native_sentinel\.[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(source)) {
     return chinese ? "本地自主哨兵" : "Local autonomous sentinel";

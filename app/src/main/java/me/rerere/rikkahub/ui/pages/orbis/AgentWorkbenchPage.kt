@@ -79,7 +79,7 @@ import kotlin.uuid.Uuid
                     TextButton(onClick = close) { Text("返回") }
                 }
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("工具与诊断", "任务卡", "手机操作").forEachIndexed { index, title ->
+                    listOf("工具与诊断", "任务卡", "手机操作", "Shizuku", "Root").forEachIndexed { index, title ->
                         FilterChip(tab == index, { tab = index }, label = { Text(title) }, modifier = Modifier.testTag("agent-tab-$index"))
                     }
                 }
@@ -112,6 +112,14 @@ import kotlin.uuid.Uuid
                                     else "已${if (action == "pause") "暂停" else "取消"}并请求停止该聊天。已提交的外部动作无法撤回，结果不明时请先核对。"
                             } }
                         }
+                    }
+                    if (tab == 4) {
+                        item { RootCard(LocalToolOption.Root in assistant?.localTools.orEmpty(),
+                            !busy && assistant != null) { toggle(LocalToolOption.Root, it) } }
+                    }
+                    if (tab == 3) {
+                        item { ShizukuCard(LocalToolOption.Shizuku in assistant?.localTools.orEmpty(),
+                            !busy && assistant != null) { toggle(LocalToolOption.Shizuku, it) } }
                     }
                     if (tab == 2) {
                         item { AgentSwitch("允许当前助手操作手机", "限你选择的应用；界面文字按需交给当前模型。随时关闭，不影响其他助手的设置。",

@@ -12,8 +12,7 @@ class OrbisZipCreationScopeTest {
     private val historical = UIMessage.assistant("earlier")
     private val user = UIMessage.user("make a zip")
     private val live = Conversation(assistantId = owner, messageNodes = listOf(historical, user).map { it.toMessageNode() })
-    private val source = setOf(historical.id, user.id)
-    private fun permits(value: Conversation?) = isZipCreationScopeCurrent(owner, live.id, user.id, source, value)
+    private fun permits(value: Conversation?) = isZipCreationScopeCurrent(owner, live.id, value)
 
     @Test fun exactConversationAndOwnerAreRequired() {
         assertTrue(permits(live))
@@ -22,14 +21,14 @@ class OrbisZipCreationScopeTest {
         assertFalse(permits(live.copy(assistantId = Uuid.random())))
     }
 
-    @Test fun newUserTurnInvalidatesEvenIfAllOldSourceIdsRemain() {
-        assertFalse(permits(live.copy(messageNodes = live.messageNodes + UIMessage.user("new turn").toMessageNode())))
+    @Test fun newUserTurnDoesNotChangeOwnershipOfGeneratedBytes() {
+        assertTrue(permits(live.copy(messageNodes = live.messageNodes + UIMessage.user("new turn").toMessageNode())))
     }
 
-    @Test fun selectingDifferentHistoricalBranchInvalidatesWithSameLastUser() {
+    @Test fun historicalBranchDoesNotChangeNewArtifactOwnership() {
         val first = live.messageNodes.first()
         val other = first.copy(messages = first.messages + UIMessage.assistant("other branch"), selectIndex = 1)
-        assertFalse(permits(live.copy(messageNodes = listOf(other, live.messageNodes.last()))))
+        assertTrue(permits(live.copy(messageNodes = listOf(other, live.messageNodes.last()))))
     }
 
     @Test fun sameRunAssistantAndToolOutputsMayBeAppended() {
@@ -37,8 +36,8 @@ class OrbisZipCreationScopeTest {
         assertTrue(permits(live.copy(title = "renamed")))
     }
 
-    @Test fun sourceRemovalAndCorruptSelectionFailClosed() {
-        assertFalse(permits(live.copy(messageNodes = live.messageNodes.drop(1))))
-        assertFalse(permits(live.copy(messageNodes = listOf(live.messageNodes.first().copy(selectIndex = 99), live.messageNodes.last()))))
+    @Test fun compactionAndHistoricalSelectionDoNotGateNewFiles() {
+        assertTrue(permits(live.copy(messageNodes = live.messageNodes.drop(1))))
+        assertTrue(permits(live.copy(messageNodes = listOf(live.messageNodes.first().copy(selectIndex = 99), live.messageNodes.last()))))
     }
 }

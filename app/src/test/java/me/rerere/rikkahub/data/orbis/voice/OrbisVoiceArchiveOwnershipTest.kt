@@ -30,6 +30,33 @@ class OrbisVoiceArchiveOwnershipTest {
         try { block(); fail("Expected rejection") } catch (_: Exception) { }
     }
 
+    @Test fun `human opt out invalidates an in flight wake archive without losing source`() = runTest {
+        val storage=Storage(); val repo=OrbisVoiceCallRepository(storage)
+        val wake=source.copy(wakePhrase="synthetic",wakeEventId="11111111-1111-4111-8111-111111111111")
+        repo.create(wake)
+        val sourceHash=voiceArchiveSourceDigest(wake)
+        assertNotNull(repo.claimArchiveAttempt("call","assistant",sourceHash,"external",OrbisVoiceArchiveAuthor.FALLBACK,"model"))
+        assertEquals(listOf("call"),repo.retainUnarchivedWakes())
+        assertNull(repo.completeArchiveAttempt("call","assistant",sourceHash,"external",archive))
+        assertNull(repo.claimArchiveAttempt("call","assistant",sourceHash,"next",OrbisVoiceArchiveAuthor.FALLBACK,"model"))
+        fails { repo.submitAssistantArchive("call","assistant",sourceHash,"manual",archive) }
+        val saved=OrbisVoiceCallRepository(storage).get("call")!!
+        assertFalse(saved.wakeAutoSummarize); assertEquals(wake.transcript,saved.transcript)
+        assertNull(saved.summary); assertEquals(OrbisVoiceArchiveStatus.PENDING,saved.archiveStatus)
+        assertTrue(repo.retainUnarchivedWakes().isEmpty())
+        val phone=source.copy(id="ordinary")
+        repo.create(phone)
+        assertNotNull(repo.claimArchiveAttempt("ordinary","assistant",voiceArchiveSourceDigest(phone),"phone",OrbisVoiceArchiveAuthor.ASSISTANT,"model"))
+    }
+    @Test fun `original prose publication reopens with raw source intact and no generated transcript requirement`() = runTest {
+        val storage=Storage();val repo=OrbisVoiceCallRepository(storage);repo.create(source)
+        repo.claimArchiveAttempt("call","assistant",digest,"plain",OrbisVoiceArchiveAuthor.ASSISTANT,"model")
+        val text="这是原助手完整写下的总结。\n我们约好明天见。"
+        val saved=repo.completeArchiveAttempt("call","assistant",digest,"plain",OrbisVoiceModelArchive(text,""))!!
+        assertEquals(text,saved.summary);assertEquals(source.transcript,saved.transcript)
+        assertEquals(saved,OrbisVoiceCallRepository(storage).get("call"))
+    }
+
     @Test fun `claim is durable idempotent and preserves raw source`() = runTest {
         val storage = Storage(); val repo = OrbisVoiceCallRepository(storage); repo.create(source)
         val first = repo.claimArchiveAttempt("call", "assistant", digest, "attempt-a", OrbisVoiceArchiveAuthor.ASSISTANT, "model")!!

@@ -60,6 +60,7 @@ def health(config, *, discover=True):
 def supervise(source, config_path, *, health_check=None, startup_seconds=75, interval=10):
     stop = threading.Event()
     child = None
+    stage = "resolve_source"
 
     def input_loop():
         try:
@@ -73,22 +74,30 @@ def supervise(source, config_path, *, health_check=None, startup_seconds=75, int
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     try:
         source = Path(source).resolve(strict=True)
+        stage = "load_entry"
         entry = source / "scripts" / "stiller_ops.py"
         spec = importlib.util.spec_from_file_location("orbis_st_ops", entry)
         ops = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ops)
+        stage = "load_config"
         config = ops.load_private_config(Path(config_path), root=source)
+        stage = "check_ports"
         ops.check_ports_stopped(config)
         if stop.is_set():
             return 0
         # Existing official stack owns its three components and checks ports before starting.
+        stage = "build_environment"
+        environment = ops.child_environment(config)
+        stage = "spawn_stack"
         child = subprocess.Popen([sys.executable, "-B", str(entry), "start", "--config", str(config_path)],
-            cwd=source, env=ops.child_environment(config), stdin=subprocess.DEVNULL,
+            cwd=source, env=environment, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stage = "monitor_stack"
         emit("starting")
         deadline = time.monotonic() + startup_seconds
         ever_ready = False
         while not stop.is_set():
+            stage = "monitor_stack"
             if child.poll() is not None:
                 emit("failed", code="st_stack_exited")
                 return 2
@@ -103,16 +112,19 @@ def supervise(source, config_path, *, health_check=None, startup_seconds=75, int
                 return 2
             if ready:
                 ever_ready = True
+                stage = "publish_ready"
                 emit("ready", gateway_port=int(config["STBRAIN_GATEWAY_PORT"]), mcp_port=int(config["STBRAIN_MCP_PORT"]))
             elif ever_ready:
                 emit("unhealthy", code="st_health_unavailable")
             elif time.monotonic() >= deadline:
                 emit("failed", code="st_startup_timeout")
                 return 2
+            stage = "monitor_stack"
             stop.wait(interval if ever_ready else 1)
         return 0
     except Exception:
-        emit("failed", code="st_start_failed")
+        # A fixed stage narrows the failure without exposing exception messages, paths or keys.
+        emit("failed", code="st_start_failed", failure_stage=stage)
         return 2
     finally:
         if child is not None and child.poll() is None:

@@ -126,6 +126,7 @@ class ConversationCompactionControl(
     private val readMessages: () -> List<UIMessage>,
     private val readHistory: suspend () -> String,
     val commit: suspend (before: List<UIMessage>, replacement: CompactionReplacement) -> AppliedCompaction,
+    private val readGameArchives: suspend () -> JsonObject = {JsonObject(emptyMap())},
 ) {
     var lastInputEstimate: Long? = null
         private set
@@ -166,9 +167,12 @@ class ConversationCompactionControl(
             parameters = { InputSchema.Obj(JsonObject(emptyMap())) },
             execute = { listOf(UIMessagePart.Text(buildJsonObject {
                 put("active_messages", readMessages().size)
+                put("active_messages_basis","retained chat branch including archived game originals; not provider input count")
                 val body = estimateActiveMessageBodies(readMessages())
                 put("body_estimated_tokens", body.tokens)
                 put("body_basis", body.basis)
+                put("game_archives",readGameArchives())
+                put("body_note","正文与条数统计保留的原始聊天；实际后续输入排除了已归档游戏和通话详情。请看game_archives及其中voice_projection的核对结果。")
                 put("estimated_tokens", lastInputEstimate?.let(::JsonPrimitive) ?: JsonNull)
                 put("basis", "prepared_request_estimate; same request basis as chat ring and reminder; not exact billing")
                 put("same_reference_as_chat_ring", lastInputEstimate != null)

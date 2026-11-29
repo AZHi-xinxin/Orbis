@@ -38,6 +38,8 @@ internal object ThemeBackup {
         } else {
             val state = themeJson.decodeFromString<ThemeState>(bytes.toString(Charsets.UTF_8))
             require(state.schema == 1 && state.entries.size <= 30 && state.entries.map { it.id }.distinct().size == state.entries.size) { "theme_backup_invalid" }
+            state.launcher.validate(); state.validateExpressions()
+            state.validateInterfaceBackgroundStrength()
             state.entries.forEach { e ->
                 require(e.id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && e.authorRole in setOf("ai", "human") && e.revision >= 0 && e.versions.size <= 20) { "theme_backup_invalid" }
                 e.draft?.validate(); e.versions.forEach { it.body.validate() }
@@ -60,7 +62,7 @@ internal object ThemeBackup {
             ThemeRepository(owner).withLock {
                 validateOwner(filesDir, owner).forEach { (name, source) ->
                     checkCancelled()
-                    val bytes = if (source.name == "themes.json") themeJson.encodeToString(ThemeRepository(owner).snapshot().copy(autoApply = emptySet(), pending = null, allowAiApply = false)).toByteArray() else read(source,name)
+                    val bytes = if (source.name == "themes.json") themeJson.encodeToString(ThemeRepository(owner).snapshot().copy(autoApply = emptySet(), pending = null, allowAiApply = false, allowMoodEffects = false, bodyManualAnchor = null)).toByteArray() else read(source,name)
                     beforeFile(name, bytes.size.toLong())
                     val target = exact(destination,name); require(!target.exists()); require(target.parentFile.isDirectory || target.parentFile.mkdirs())
                     ArchiveCapacity.requireSpace(target.parentFile.usableSpace, bytes.size.toLong())
@@ -82,7 +84,7 @@ internal object ThemeBackup {
             require(source.entries.all { byId[it.id] == null || byId[it.id] == it }) { "theme_backup_conflict" }
             val merged = old.copy(entries = old.entries + source.entries.filter { it.id !in byId })
             require(merged.entries.size <= 30) { "theme_backup_conflict" }
-            val restored = if (old.entries.isEmpty()) source.copy(autoApply=emptySet(), pending=null, allowAiApply=false) else merged
+            val restored = if (old.entries.isEmpty()) source.copy(autoApply=emptySet(), pending=null, allowAiApply=false, allowMoodEffects=false, bodyManualAnchor=null) else merged
             old.entries.flatMap { e -> e.versions.flatMap { it.body.assets } + e.draft?.assets.orEmpty() }.distinct().forEach { asset ->
                 val name = "orbis-themes/${incoming.name}/$asset"
                 val destination = exact(root,name)
@@ -103,7 +105,7 @@ internal object ThemeBackup {
     fun stripRestoredPermissions(payload: File) {
         owners(File(payload,"files")).forEach { owner ->
             val state=ThemeRepository(owner).snapshot()
-            FileOutputStream(exact(owner,"themes.json")).use { it.write(themeJson.encodeToString(state.copy(autoApply=emptySet(),pending=null,allowAiApply=false)).toByteArray());it.fd.sync() }
+            FileOutputStream(exact(owner,"themes.json")).use { it.write(themeJson.encodeToString(state.copy(autoApply=emptySet(),pending=null,allowAiApply=false, allowMoodEffects=false, bodyManualAnchor=null)).toByteArray());it.fd.sync() }
         }
     }
 }

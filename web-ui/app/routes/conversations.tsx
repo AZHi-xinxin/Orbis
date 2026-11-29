@@ -30,6 +30,7 @@ import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
 import { convertConversationToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
+import { groupWakeMessages, VoiceWakeCard } from "~/components/message/voice-wake-card";
 import { subscribeLiveStream } from "~/services/live-stream";
 import { applyConversationNodeUpdate } from "~/lib/conversation-stream";
 import { useChatInputStore, useAppStore } from "~/stores";
@@ -654,7 +655,7 @@ const ConversationTimeline = React.memo(
     const window = historyWindow(messageNodes.length, pinnedEnd);
     const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => messageNodes
       .slice(window.start, window.end).map((node) => ({ node, message: node.messages[node.selectIndex] ?? node.messages[0] }))
-      .filter((item) => Boolean(item.message)), [messageNodes, window.start, window.end]);
+      .filter((item) => Boolean(item.message) && !item.message.orbisHidden), [messageNodes, window.start, window.end]);
     const freezeReading = React.useCallback(() => {
       setPinnedEnd((old) => old === null ? messageNodes.length : old);
     }, [messageNodes.length]);
@@ -723,7 +724,8 @@ const ConversationTimeline = React.memo(
           {!detailLoading &&
             !detailError &&
             activeId &&
-            selectedNodeMessages.map(({ node, message }) => {
+            groupWakeMessages(selectedNodeMessages).map(({ callId, items }) => {
+              const renderOne = ({ node, message }: SelectedNodeMessage) => {
               const model = message.modelId ? (modelById.get(message.modelId) ?? null) : null;
 
               return (
@@ -749,6 +751,10 @@ const ConversationTimeline = React.memo(
                   />
                 </div>
               );
+              };
+              return callId ? <VoiceWakeCard key={callId} conversationId={activeId} callId={callId}
+                revision={items.map(x => x.message.id + (x.message.finishedAt ?? "")).join("|")}>{items.map(renderOne)}</VoiceWakeCard>
+                : renderOne(items[0]);
             })}
           {!detailLoading && !detailError && activeId && isGenerating && window.end === messageNodes.length && (
             <div className="flex items-start py-2">

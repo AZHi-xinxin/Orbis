@@ -66,7 +66,10 @@ Java_me_rerere_workspace_WorkspaceNativeDescriptors_nativeOpen(
             fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         } while (fd < 0 && errno == EINTR);
         if (fd < 0) {
-            fail(env, "java/io/IOException", "workspace_native_open_failed");
+            const char* code = errno == ENOENT ? "workspace_file_not_found" :
+                               (errno == EACCES || errno == EPERM) ? "workspace_file_access_denied" :
+                               errno == ELOOP ? "workspace_path_denied" : "workspace_native_open_failed";
+            fail(env, "java/io/IOException", code);
             return -1;
         }
         struct stat info{};

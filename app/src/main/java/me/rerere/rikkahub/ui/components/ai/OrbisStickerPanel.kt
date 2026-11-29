@@ -5,9 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -101,7 +99,7 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         scope.launch {
             try {
                 notice = if (onSendImage(id)) "图片已发送，原草稿保持不变。"
-                    else "当前正在回复、编辑或等待工具处理，未发送。结束后请重新点选；不会自动补发。"
+                    else "本次点选未被接收，请核对聊天记录后重新点选；不会自动补发。"
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: OrbisStickerSendNotice) { notice = error.userMessage }
             catch (_: Exception) { notice = "图片暂未发送，请检查本机图片和模型设置后重试。草稿仍在。" }
@@ -141,21 +139,12 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                 onSendText = onSendTextAsync ?: onSendText?.let { callback -> { text -> callback(text) } })
         } else {
     // One bounded lazy scroll surface: 1000 local stickers do not compose 1000 thumbnails at once.
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(4),
-        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(bottom = 8.dp),
-    ) {
-        notice?.let { message ->
-            item(key = "notice", span = { GridItemSpan(maxLineSpan) }) { StickerNote(message) }
-        }
+    OrbisStickerGrid(stickerPanelFeedback(notice, busy, writeBlocked,
+        onSendImage != null, sendEnabled, sendUnavailableReason)) {
             item(key = "privacy", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     StickerNote(if (onSendImage != null) "点图片立即发送真实图片，草稿保留。模型需支持图片；管理不上传。"
                         else "本机表情管理。导入与编辑不上传；回聊天点选图片才会发送。")
-                    if (onSendImage != null && !sendEnabled) StickerNote(sendUnavailableReason ?: "当前不能发送；不会排队或自动补发。")
                 }
             }
             item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
@@ -205,7 +194,8 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                 }
             }
             items(visible, key = { it.id }) { sticker ->
-                val file = rememberStickerFile(repository, sticker, writeBlocked)
+                val image = rememberStickerImage(repository, sticker, writeBlocked)
+                val file = image.file
                 StickerTile(enabled = !busy && !writeBlocked && (managing || onSendImage == null || sendEnabled) && file != null, onClick = {
                     operationError = null
                     if (managing) editingId = sticker.id
@@ -216,6 +206,9 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                     Text(sticker.id, fontSize = 9.sp, lineHeight = 13.sp, maxLines = 1)
                     Text(sticker.tags.firstOrNull().orEmpty(), fontSize = 10.sp, lineHeight = 14.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (file == null && !writeBlocked) Text(
+                        if (image.loading) "图片读取中…" else "图片暂不可用",
+                        fontSize = 10.sp, lineHeight = 14.sp, color = OrbisTheme.colors.mutedInk)
                 }
             }
             if (visible.isEmpty()) {
@@ -324,16 +317,22 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
 }
 
 @Composable
-private fun rememberStickerFile(repository: AndroidStickerRepository, sticker: OrbisSticker, blocked: Boolean): File? {
-    val file by produceState<File?>(null, repository, sticker, blocked) {
-        value = null
+private fun rememberStickerFile(repository: AndroidStickerRepository, sticker: OrbisSticker, blocked: Boolean): File? =
+    rememberStickerImage(repository, sticker, blocked).file
+
+private data class StickerImageState(val file: File? = null, val loading: Boolean = true)
+
+@Composable
+private fun rememberStickerImage(repository: AndroidStickerRepository, sticker: OrbisSticker, blocked: Boolean): StickerImageState {
+    val image by produceState(StickerImageState(), repository, sticker, blocked) {
+        value = StickerImageState(loading = !blocked)
         if (!blocked) {
-            try { value = withContext(Dispatchers.IO) { repository.fileForId(sticker.id) } }
+            try { value = StickerImageState(withContext(Dispatchers.IO) { repository.fileForId(sticker.id) }, loading = false) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { value = null }
+            catch (_: Exception) { value = StickerImageState(loading = false) }
         }
     }
-    return file
+    return image
 }
 
 @Composable

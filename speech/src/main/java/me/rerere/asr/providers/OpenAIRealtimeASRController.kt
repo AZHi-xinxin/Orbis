@@ -51,6 +51,7 @@ class OpenAIRealtimeASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.OpenAIRealtime,
     private val enableEchoCancellation: Boolean = false,
+    private val capturedInput: CapturedVoiceInput? = null,
 ) : ASRController {
     private val pcmObserver = ASRPcmObserver()
     override fun setPcmObserver(observer: ((ByteArray, Int) -> Unit)?) = pcmObserver.set(observer)
@@ -71,7 +72,7 @@ class OpenAIRealtimeASRController(
 
     override fun start(onTranscriptChange: (String) -> Unit) {
         if (state.value.isRecording) return
-        if (ContextCompat.checkSelfPermission(
+        if (capturedInput == null && ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
@@ -103,7 +104,10 @@ class OpenAIRealtimeASRController(
                     webSocket.cancel()
                     return
                 }
-                webSocket.send(provider.sessionUpdateEvent().toString())
+                webSocket.send(provider.sessionUpdateEvent().apply {
+                    if (capturedInput != null) getJSONObject("session").getJSONObject("audio")
+                        .getJSONObject("input").put("turn_detection", JSONObject.NULL)
+                }.toString())
                 _state.update { it.copy(status = ASRStatus.Listening, errorMessage = null) }
                 startRecorder(provider, webSocket)
             }
@@ -122,6 +126,11 @@ class OpenAIRealtimeASRController(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (this@OpenAIRealtimeASRController.webSocket !== webSocket) return
+                capturedInput?.let { input ->
+                    val failure = IllegalStateException("连接已结束，但未收到完整语音转写")
+                    input.sent.completeExceptionally(failure)
+                    input.result.completeExceptionally(failure)
+                }
                 releaseRecorder()
                 _state.update {
                     it.copy(
@@ -178,6 +187,16 @@ class OpenAIRealtimeASRController(
         releaseRecorder()
         val pcmEpoch = pcmObserver.captureEpoch()
         recorderJob = scope.launch(Dispatchers.IO) {
+            if (capturedInput != null) {
+                try {
+                    capturedInput.sendFrames { bytes -> socket.send(JSONObject().put("type", "input_audio_buffer.append").put("audio", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString()) }
+                    check(socket.send(JSONObject().put("type", "input_audio_buffer.commit").toString()))
+                } catch (failure: Exception) {
+                    capturedInput.sent.completeExceptionally(failure)
+                    capturedInput.result.completeExceptionally(failure)
+                }
+                return@launch
+            }
             val minBufferSize = AudioRecord.getMinBufferSize(
                 provider.sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -276,6 +295,7 @@ class OpenAIRealtimeASRController(
                     completedTranscripts.add(transcript)
                 }
                 publishTranscript()
+                capturedInput?.result?.complete(completedTranscripts.joinToString(" "))
             }
 
             "conversation.item.input_audio_transcription.failed" -> {
@@ -305,6 +325,7 @@ class OpenAIRealtimeASRController(
 
     private fun setError(message: String, kind: ASRFailureKind = ASRFailureKind.UNKNOWN) {
         pcmObserver.set(null)
+        capturedInput?.result?.completeExceptionally(IllegalStateException("本次语音识别失败，未发送聊天"))
         _state.update {
             it.copy(
                 status = ASRStatus.Error,

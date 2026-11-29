@@ -15,6 +15,12 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 @Composable
 fun BackButton(modifier: Modifier = Modifier) {
     val navController = LocalNavController.current
+    if (me.rerere.rikkahub.ui.pages.orbis.LocalInterfaceTheme.current != null) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisHeaderIconButton(
+            onClick = { navController.popBackStack() }, modifier = modifier, backgroundOpacity = 1f,
+        ) { Icon(HugeIcons.ArrowLeft01, stringResource(R.string.back)) }
+        return
+    }
     FilledTonalIconButton(
         onClick = {
             navController.popBackStack()

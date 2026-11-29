@@ -17,8 +17,9 @@ object GeneratedZipArchive {
     data class Result(val name: String, val bytes: ByteArray, val entryCount: Int)
 
     fun create(name: String, files: List<TextFile>, checkActive: () -> Unit = {}): Result {
-        require(name.length in 5..128 && name.endsWith(".zip", ignoreCase = true) &&
-            ZipAttachmentArchive.safePath(name) && '/' !in name && !name.endsWith(" ")) { "zip_invalid_name" }
+        val fileName = name.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+        require(name.isNotBlank() && fileName.length in 5..132 &&
+            ZipAttachmentArchive.safePath(fileName) && '/' !in fileName) { "zip_invalid_name" }
         require(files.size in 1..MAX_ENTRIES) { "zip_entry_count_limit" }
         val names = HashSet<String>()
         var total = 0L
@@ -67,6 +68,6 @@ object GeneratedZipArchive {
             }
         }
         checkActive()
-        return Result(name, output.toByteArray(), files.size)
+        return Result(fileName, output.toByteArray(), files.size)
     }
 }

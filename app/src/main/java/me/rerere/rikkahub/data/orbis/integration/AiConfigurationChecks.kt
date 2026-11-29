@@ -218,6 +218,13 @@ internal object AiConfigurationChecks {
                 "probe_model_not_advertised" -> "服务模型目录未列出所选型号，未发送测试消息；请核对准确型号。"
                 else -> "模型目录暂时无法读取，未发送测试消息，以免连接检查打断正在进行的聊天；请检查服务的模型列表接口。"
             })
+        } else if (error is me.rerere.tts.provider.providers.DeepSeekSpeechFailure) {
+            put("reason", error.kind.wireCode)
+            error.httpStatus?.let { put("http_status", it) }
+            put("message", error.message)
+        } else if (error is me.rerere.tts.provider.TTSProviderException) {
+            put("reason", "http_error")
+            error.statusCode.takeIf { it in 100..599 }?.let { put("http_status", it) }
         } else if (error is HttpException) {
             put("reason", "http_error")
             error.httpStatus?.takeIf { it in 100..599 }?.let { put("http_status", it) }

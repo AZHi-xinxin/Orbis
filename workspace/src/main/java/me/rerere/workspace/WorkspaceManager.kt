@@ -195,13 +195,22 @@ class WorkspaceManager(
     fun updateNativeText(root: String, path: String, update: (String) -> String): WorkspaceTextUpdate =
         nativeFiles.updateText(nativePath(root, path, write = true), update)
 
-    private fun nativePath(root: String, path: String, write: Boolean = false): List<String> {
+    /** The caller has obtained approval for this exact edit, including an upload copy. */
+    fun writeApprovedNativeText(root: String, path: String, text: String, overwrite: Boolean): WorkspaceFileEntry {
+        val stat = nativeFiles.writeText(nativePath(root, path, write = true, approvedWrite = true), text, overwrite)
+        return WorkspaceFileEntry(path, path.substringAfterLast('/'), false, stat.size, stat.updatedAt)
+    }
+
+    fun updateApprovedNativeText(root: String, path: String, update: (String) -> String): WorkspaceTextUpdate =
+        nativeFiles.updateText(nativePath(root, path, write = true, approvedWrite = true), update)
+
+    private fun nativePath(root: String, path: String, write: Boolean = false, approvedWrite: Boolean = false): List<String> {
         requireValidRoot(root)
         require(validWorkspaceComponent(root)) { "workspace_path_denied" }
         require(path.startsWith('/') && path.length <= 4096 && path.substring(1).split('/').all(::validWorkspaceComponent)) {
             "workspace_path_denied"
         }
-        require(!write || (path != "/upload" && !path.startsWith("/upload/"))) { "workspace_upload_read_only" }
+        require(!write || approvedWrite || (path != "/upload" && !path.startsWith("/upload/"))) { "workspace_upload_read_only" }
         val location = resolveRootfsPath(root, path)
         // Lexical mapping only. The descriptor backend rejects symlinks component-by-component.
         val anchor = requireNotNull(baseDir.parentFile).absoluteFile.toPath().normalize()

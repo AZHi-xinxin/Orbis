@@ -39,10 +39,10 @@ internal class PluginRepository(val root: File) {
     }
     fun propose(body: PluginManifest, id: String?, expected: Int, now: Long = System.currentTimeMillis()): PluginEntry = locked {
         body.validate()
+        require(expected >= 0) { "plugin_revision_invalid" }
+        check(id != null || expected == 0) { "plugin_update_id_required" }
         val state = snapshot()
         val old = id?.let { editable(state,it,expected) }
-        check(old != null || expected == 0) { "plugin_revision_conflict" }
-        check(old != null || state.entries.size < 30) { "plugin_store_full" }
         check(state.entries.none { it.id != id && it.latest().body.name == body.name }) { "plugin_name_exists" }
         check(old == null || old.latest().body.name == body.name) { "plugin_name_immutable" }
         val number = (old?.versions?.maxOfOrNull { it.number } ?: 0) + 1
@@ -98,13 +98,13 @@ internal class PluginRepository(val root: File) {
         true
     }
     fun recoverInterrupted(now: Long = System.currentTimeMillis()) = locked {
-        snapshot().entries.forEach { entry -> entry.runs.filter { it.status=="running" && now-it.startedAt>30_000 }.forEach {
+        snapshot().entries.forEach { entry -> entry.runs.filter { it.status=="running" && now-it.startedAt>((entry.versions.firstOrNull { v -> v.number==it.version }?.body?.runtimeSeconds ?: 5)*1000L+25_000) }.forEach {
             finish(entry.id,it.id,"interrupted",0,"plugin_interrupted",now)
         } }
     }
     /** Persist intent before dispatch. Interrupted calls remain unknown; never auto-replayed. */
     fun recordCall(id: String, runId: String, index: Int, method: String, outcome: String? = null) = locked {
-        require(index in 1..32 && method.matches(Regex("[a-zA-Z.]{1,64}")))
+        require(index > 0 && method.matches(Regex("[a-zA-Z][a-zA-Z0-9.]{0,63}")))
         val state=snapshot(); val entry=state.entries.firstOrNull { it.id==id } ?: error("plugin_disabled")
         val run=entry.runs.firstOrNull { it.id==runId && it.status=="running" } ?: error("plugin_interrupted")
         val old=run.calls.firstOrNull { it.index==index }
@@ -113,14 +113,14 @@ internal class PluginRepository(val root: File) {
         require(outcome==null || outcome in setOf("returned","not_started","not_completed","unknown"))
         val next=if(old==null) PluginHostCall(index,method,System.currentTimeMillis())
             else old.copy(outcome=outcome!!,finishedAt=System.currentTimeMillis())
-        replace(state,entry.copy(runs=entry.runs.map { if(it.id==runId) it.copy(calls=run.calls.filterNot { c->c.index==index }+next) else it }))
+        replace(state,entry.copy(runs=entry.runs.map { if(it.id==runId) it.copy(calls=(run.calls.filterNot { c->c.index==index }+next).takeLast(PLUGIN_CALL_LIMIT)) else it }))
     }
     companion object {
         const val MAX_STORE_BYTES = 8L * 1024 * 1024
         private val locks = ConcurrentHashMap<String,Any>()
         private val signals = ConcurrentHashMap<String,MutableStateFlow<Long>>()
         fun validateState(state: PluginState) {
-            require(state.schema==1 && state.entries.size<=30 && state.entries.map { it.id }.distinct().size==state.entries.size)
+            require(state.schema==1 && state.entries.map { it.id }.distinct().size==state.entries.size)
             state.entries.forEach { e ->
                 require(e.id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && e.revision>0 && e.versions.size in 1..10 && e.runs.size<=100 && e.totalUses>=0)
                 require(e.versions.map { it.number }.distinct().size==e.versions.size && e.usesByDay.size<=60 && e.usesByDay.values.all { it>=0 })
@@ -128,7 +128,7 @@ internal class PluginRepository(val root: File) {
                 require(e.versions.map { it.body.name }.distinct().size==1)
                 require(listOfNotNull(e.activeVersion,e.previousVersion).all { n -> e.versions.any { it.number==n } })
                 require(e.runs.map { it.id }.distinct().size==e.runs.size && e.runs.all { it.status in setOf("running","succeeded","failed","timed_out","cancelled","interrupted") })
-                require(e.runs.all { r -> r.calls.size<=32 && r.calls.map { it.index }.distinct().size==r.calls.size })
+                require(e.runs.all { r -> r.calls.size<=PLUGIN_CALL_LIMIT && r.calls.map { it.index }.distinct().size==r.calls.size })
             }
             require(state.entries.map { it.latest().body.name }.distinct().size==state.entries.size)
         }

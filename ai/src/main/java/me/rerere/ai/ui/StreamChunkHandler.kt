@@ -2,6 +2,7 @@ package me.rerere.ai.ui
 
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
@@ -54,8 +55,10 @@ import kotlin.time.Clock
  * 该类保存着一次响应流的合并状态，不是无状态转换器。每条并发响应流都必须使用独立实例，且
  * 事件应按 Provider 产生的顺序交给同一实例处理。
  */
-class StreamChunkHandler(private val model: Model? = null) {
+class StreamChunkHandler(private val model: Model? = null, private val clock: Clock = Clock.System) {
     // Map 的值是对应 part 在当前助手消息 parts 列表中的下标。
+    private var responseMessageId: kotlin.uuid.Uuid? = null
+    private var responseStartIndex = 0
     private val textPartIndexes = mutableMapOf<String, Int>()
     private val reasoningPartIndexes = mutableMapOf<String, Int>()
     private val imagePartIndexes = mutableMapOf<String, Int>()
@@ -74,7 +77,20 @@ class StreamChunkHandler(private val model: Model? = null) {
         } else {
             messages
         }
-        val updatedMessage = append(targetMessages.last(), chunk)
+        val existing = targetMessages.last()
+        val responseMessage = if (responseMessageId != existing.id) {
+            responseMessageId = existing.id
+            responseStartIndex = existing.parts.size
+            existing.copy(
+                providerResponseStartIndex = responseStartIndex,
+                taggedReasoningTiming = null,
+            )
+        } else existing
+        val updatedMessage = append(responseMessage, chunk).let { message ->
+            if (chunk is StreamChunk.TextDelta || chunk is StreamChunk.Finish) {
+                message.recordTaggedReasoningTime(clock.now(), finished = chunk is StreamChunk.Finish)
+            } else message
+        }
         return targetMessages.dropLast(1) + updatedMessage
     }
 
@@ -352,6 +368,13 @@ fun List<UIMessage>.handleTextGenerationResult(
 }
 
 private fun UIMessage.appendMessage(delta: UIMessage): UIMessage {
+    // Only a complete text-encoded summary needs a separate visual response boundary.
+    // Ordinary/native results retain their existing part merge and provider-wire semantics.
+    val taggedResponse = delta.role == MessageRole.ASSISTANT &&
+        !delta.hasPart<UIMessagePart.Reasoning>() &&
+        delta.parts.filterIsInstance<UIMessagePart.Text>().firstOrNull { it.text.isNotBlank() }
+            ?.let { LEADING_THINKING_TAG.find(it.text) != null } == true
+    val responseStartIndex = parts.size
     var newParts = delta.parts.fold(parts) { acc, deltaPart ->
         when (deltaPart) {
             is UIMessagePart.Text -> {
@@ -359,7 +382,7 @@ private fun UIMessage.appendMessage(delta: UIMessage): UIMessage {
                     acc
                 } else {
                     val lastPart = acc.lastOrNull()
-                    if (lastPart is UIMessagePart.Text) {
+                    if (lastPart is UIMessagePart.Text && (!taggedResponse || acc.size > responseStartIndex)) {
                         acc.dropLast(1) + lastPart.copy(text = lastPart.text + deltaPart.text)
                     } else {
                         acc + deltaPart
@@ -457,6 +480,14 @@ private fun UIMessage.appendMessage(delta: UIMessage): UIMessage {
 
     return copy(
         parts = newParts,
+        // Non-tagged complete results are already classified; do not reinterpret an older
+        // part that may now also contain this response's normally merged text/reasoning.
+        providerResponseStartIndex = if (taggedResponse) responseStartIndex else newParts.size,
+        taggedReasoningTiming = if (taggedResponse) delta.taggedReasoningTiming
+            ?: TaggedReasoningTiming(
+                createdAt = delta.createdAt.toInstant(TimeZone.currentSystemDefault()),
+                finishedAt = delta.finishedAt?.toInstant(TimeZone.currentSystemDefault()),
+            ) else null,
         annotations = delta.annotations.ifEmpty { annotations },
     )
 }

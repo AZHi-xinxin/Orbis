@@ -49,16 +49,22 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 @OptIn(UnstableApi::class)
-class AudioPlayer(context: Context, private val audioUsage: Int = android.media.AudioAttributes.USAGE_MEDIA) {
+class AudioPlayer(context: Context, private val audioUsage: Int = android.media.AudioAttributes.USAGE_MEDIA,
+    private val observeAmplitude: Boolean = false) {
     private val musicDuckOwner = Any()
     private val appContext = context.applicationContext
     @Volatile private var playbackSnapshot = VoicePlaybackSnapshot.capture()
+    private val envelope = if (observeAmplitude) PlaybackEnvelope() else null
+    private val _audioLevel = MutableStateFlow(0f)
+    /** Normalized decoded voice amplitude at the current media position; zero when not playing. */
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
     private fun createPlayer() = ExoPlayer.Builder(appContext, object : DefaultRenderersFactory(appContext) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false)
                 .setAudioProcessors(arrayOf(VoiceMixAudioProcessor { playbackSnapshot.config }))
                 .build()
+                .let { sink -> envelope?.let { EnvelopeAudioSink(sink, it) } ?: sink }
     }).build().apply {
         addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { SpeechPlaybackActivity.update(musicDuckOwner, isPlaying) }
@@ -208,6 +214,7 @@ class AudioPlayer(context: Context, private val audioUsage: Int = android.media.
         currentCoroutineContext().ensureActive()
         check(!released) { "Audio player released" }
         playbackSnapshot = snapshot
+        envelope?.clear()
         var notifiedStarted = false
         suspendCancellableCoroutine<Unit> { cont ->
             activeToken = token
@@ -403,6 +410,9 @@ class AudioPlayer(context: Context, private val audioUsage: Int = android.media.
         positionJob = scope.launch(Dispatchers.Main.immediate) {
             while (!released && generation.isCurrent(token) && activeToken == token) {
                 try {
+                    envelope?.let {
+                        _audioLevel.value = if (player.isPlaying) (it.at(player.currentPosition * 1000) * player.volume).coerceIn(0f, 1f) else 0f
+                    }
                     _playbackState.update {
                         it.copy(
                             positionMs = player.currentPosition,
@@ -415,12 +425,13 @@ class AudioPlayer(context: Context, private val audioUsage: Int = android.media.
                     onFailure(failure)
                     break
                 }
-                delay(100)
+                delay(if (observeAmplitude) 40 else 100)
             }
         }
     }
 
     private fun stopPositionUpdates() {
+        _audioLevel.value = 0f
         positionJob?.cancel()
         positionJob = null
     }

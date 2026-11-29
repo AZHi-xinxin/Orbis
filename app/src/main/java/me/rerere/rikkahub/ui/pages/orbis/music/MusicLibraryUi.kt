@@ -68,6 +68,8 @@ import me.rerere.rikkahub.data.orbis.music.*
     var coverFor by remember { mutableStateOf<String?>(null) }
     var songMenu by remember { mutableStateOf<MusicTrack?>(null) }
     var delete by remember { mutableStateOf<MusicPlaylist?>(null) }
+    var deleteSong by remember { mutableStateOf<MusicTrack?>(null) }
+    var deletingSong by remember { mutableStateOf(false) }
     fun prepare(block: suspend () -> List<MusicImportFile>) { scope.launch {
         preparing = true
         try { pending = block() } catch(e: CancellationException) { throw e } catch(e: Exception) { result = friendlyMusicError(e) }
@@ -257,6 +259,7 @@ import me.rerere.rikkahub.data.orbis.music.*
             TextButton(onClick = { runtime.human { withContext(Dispatchers.IO) { runtime.store.favorite(t.id) } }; songMenu = null }) { Text(if(t.favorite) "取消收藏" else "收藏歌曲") }
             TextButton(onClick = { metadataFor = t; songMenu = null }) { Text("编辑歌曲信息") }
             TextButton(onClick = { lyricsFor = t.id; songMenu = null; pickLyrics.launch(arrayOf("*/*")) }) { Text("导入 LRC 歌词") }
+            TextButton(onClick = { deleteSong = t; songMenu = null }, enabled = importTask?.isActive != true && !preparing) { Text("从曲库删除", color = MaterialTheme.colorScheme.error) }
             Text("加入或移出歌单：打开歌单 → 编辑歌单。", style = MaterialTheme.typography.bodySmall)
         } }, confirmButton = { TextButton(onClick = { songMenu = null }) { Text("完成") } }) }
         metadataFor?.let { t -> SongMetadataDialog(t, { metadataFor = null }) { title, artist, album ->
@@ -265,6 +268,21 @@ import me.rerere.rikkahub.data.orbis.music.*
         delete?.let { p -> AlertDialog(onDismissRequest = { delete = null }, title = { Text("删除歌单？") }, text = { Text("删除“${p.name}”，歌曲仍保留在曲库。") }, confirmButton = { TextButton(onClick = {
             runtime.human { withContext(Dispatchers.IO) { runtime.store.deletePlaylist(p.id, "human", p.revision) } }; delete = null; opened = null
         }) { Text("删除歌单") } }, dismissButton = { TextButton(onClick = { delete = null }) { Text("取消") } }) }
+        deleteSong?.let { t -> AlertDialog(onDismissRequest = { if(!deletingSong) deleteSong = null },
+            title = { Text("删除歌曲？") },
+            text = { Text("从曲库、所有歌单和播放队列中删除“${t.title}”，并清理 Orbis 保存的音频、歌词和封面。手机里的原始文件保留。") },
+            confirmButton = { TextButton(enabled = !deletingSong && importTask?.isActive != true && !preparing, onClick = {
+                deletingSong = true
+                scope.launch {
+                    try {
+                        if(!runtime.deleteTrack(t.id)) result = "歌曲已移出曲库，部分本地副本暂未清理完成。"
+                        deleteSong = null
+                    } catch(e: CancellationException) { throw e }
+                    catch(e: Exception) { result = friendlyMusicError(e); deleteSong = null }
+                    finally { deletingSong = false }
+                }
+            }) { Text(if(deletingSong) "正在删除…" else "删除歌曲") } },
+            dismissButton = { TextButton(enabled = !deletingSong, onClick = { deleteSong = null }) { Text("取消") } }) }
         result?.let { text -> AlertDialog(onDismissRequest = { result = null }, title = { Text("星河音乐") }, text = { Text(text) }, confirmButton = { TextButton(onClick = { result = null }) { Text("完成") } }) }
         val error by runtime.error.collectAsState()
         error?.let { text -> AlertDialog(onDismissRequest = runtime::dismissError, title = { Text("星河音乐") }, text = { Text(text) }, confirmButton = { TextButton(onClick = runtime::dismissError) { Text("知道了") } }) }

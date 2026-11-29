@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.integration
 
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.ai.mcp.serverUrl
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.tts.provider.TTSProviderSetting
 import org.junit.Assert.*
@@ -63,6 +64,39 @@ class ConnectionProposalTest {
         assertTrue(saved.assistants.first().mcpServers.contains(saved.mcpServers.single().id))
         assertEquals(other.mcpServers, saved.assistants.last().mcpServers)
         assertEquals(saved, propose(d, saved))
+    }
+    @Test fun dailyMcpProfileSurvivesNormalizationSavingAndRetry() {
+        val d = ConnectionDraft("mcp_http", "ST daily", "HTTPS://ST.EXAMPLE:443/mcp/?tool_profile=daily", auth = "none")
+        val expected = d.copy(endpoint = "https://st.example/mcp?tool_profile=daily")
+        assertEquals(expected, d.normalized())
+        val saved = ConnectionProposalRules.stageKeyless(initial, owner.id.toString(), d)
+        assertEquals(expected.endpoint, saved.mcpServers.single().serverUrl)
+        assertEquals(expected, saved.connectionProposals.single().installed)
+        assertTrue(ConnectionProposalRules.matchesInstalled(saved, saved.connectionProposals.single()))
+        assertEquals(saved, ConnectionProposalRules.stageKeyless(saved, owner.id.toString(), d))
+        assertFalse(saved.mcpServers.single().commonOptions.enable)
+    }
+    @Test fun dailyProfileDoesNotInheritOrOverwriteFullCatalogApproval() {
+        val full = ConnectionDraft("mcp_http", "ST", "https://st.example/mcp", auth = "none")
+        val saved = ConnectionProposalRules.stageKeyless(initial, owner.id.toString(), full)
+        val daily = full.copy(endpoint = full.endpoint + "?tool_profile=daily")
+        val next = propose(daily, saved)
+        assertEquals("pending", next.connectionProposals.last().status)
+        assertNotEquals(saved.connectionProposals.single().id, next.connectionProposals.last().id)
+        assertEquals(saved.mcpServers, next.mcpServers)
+        val edited = saved.copy(mcpServers = listOf((saved.mcpServers.single() as me.rerere.rikkahub.data.ai.mcp.McpServerConfig.StreamableHTTPServer).copy(url = daily.endpoint)))
+        assertFalse(ConnectionProposalRules.matchesInstalled(edited, saved.connectionProposals.single()))
+    }
+    @Test fun dailyExceptionDoesNotAllowSecretsOtherQueriesOrOtherKinds() {
+        val d = ConnectionDraft("mcp_http", "ST", "https://st.example/mcp", auth = "none")
+        listOf("key=secret", "tool_profile=daily&key=secret", "tool_profile=daily&tool_profile=full",
+            "tool_profile=full", "tool_profile=%64aily", "tool_profile=daily%26key=secret", "").forEach { query ->
+            assertTrue(query, runCatching { propose(d.copy(endpoint = d.endpoint + "?" + query)) }.isFailure)
+        }
+        listOf(draft, ConnectionDraft("model_openai", "Model", "https://st.example/v1", model = "synthetic"),
+            d.copy(kind = "mcp_sse")).forEach {
+            assertTrue(runCatching { propose(it.copy(endpoint = it.endpoint + "?tool_profile=daily")) }.isFailure)
+        }
     }
     @Test fun keylessMcpStagesWithoutConnectingAndOnlyHumanEnableChangesIt() {
         val d = ConnectionDraft("mcp_http", "ST MCP", "http://127.0.0.1:8080/mcp", auth = "none")

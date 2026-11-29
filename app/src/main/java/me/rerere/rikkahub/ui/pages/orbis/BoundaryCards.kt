@@ -1,17 +1,188 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.window.Dialog
+import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.orbis.boundary.*
+import me.rerere.rikkahub.data.orbis.theme.ThemeSurface
+import me.rerere.rikkahub.data.orbis.theme.ThemePackage
+import me.rerere.rikkahub.data.orbis.theme.themeArgb
+import me.rerere.rikkahub.ui.components.message.LocalBubbleBackdrop
+import me.rerere.rikkahub.ui.components.message.ThemeSurfaceContainer
+import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
+
+/** Uses the display copy, so human chrome ink and background-strength preferences survive. */
+@Composable
+private fun boundaryTheme() = LocalChatTheme.current ?: LocalInterfaceTheme.current
+
+/** Apply the same font choice/scale as chat, keeping each native UI role's hierarchy. */
+@Composable
+private fun BoundaryPauseTypography(display: DisplaySetting, content: @Composable () -> Unit) {
+    val theme = boundaryTheme()
+    if (theme == null) {
+        content()
+        return
+    }
+    val humanFamily = rememberChatFontFamily(display)
+    val authored = theme.body.typography
+    val family = authored.fontFamily.takeUnless { theme.followHumanFont || it == "default" }
+        ?.let(::themeFont) ?: humanFamily
+    val scale = display.fontSizeRatio * authored.fontSizeScale
+    val inherited = MaterialTheme.typography
+    val typography = remember(inherited, family, scale) {
+        fun TextStyle.followFont() = copy(fontFamily = family,
+            fontSize = fontSize * scale, lineHeight = lineHeight * scale)
+        inherited.copy(
+            displayLarge = inherited.displayLarge.followFont(),
+            displayMedium = inherited.displayMedium.followFont(),
+            displaySmall = inherited.displaySmall.followFont(),
+            headlineLarge = inherited.headlineLarge.followFont(),
+            headlineMedium = inherited.headlineMedium.followFont(),
+            headlineSmall = inherited.headlineSmall.followFont(),
+            titleLarge = inherited.titleLarge.followFont(),
+            titleMedium = inherited.titleMedium.followFont(),
+            titleSmall = inherited.titleSmall.followFont(),
+            bodyLarge = inherited.bodyLarge.followFont(),
+            bodyMedium = inherited.bodyMedium.followFont(),
+            bodySmall = inherited.bodySmall.followFont(),
+            labelLarge = inherited.labelLarge.followFont(),
+            labelMedium = inherited.labelMedium.followFont(),
+            labelSmall = inherited.labelSmall.followFont(),
+        )
+    }
+    MaterialTheme(typography = typography, content = content)
+}
+
+/** Keep the selected ink and its authored paper paired across opposite light/dark palettes. */
+private fun ThemePackage.boundaryColors() = (interfaceTheme?.colors ?: colors).let { palette ->
+    if (chrome.onComposer != null) palette.copy(
+        surface = chrome.composer ?: colors.surface, text = chrome.onComposer)
+    else if (interfaceTheme?.colors == null) palette.copy(surface = chrome.composer ?: colors.surface)
+    else palette
+}
+
+@Composable
+private fun BoundaryPauseSurface(
+    modifier: Modifier = Modifier,
+    dialog: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val theme = boundaryTheme()
+    if (theme == null) {
+        OutlinedCard(modifier) { content() }
+        return
+    }
+    val body = theme.body
+    val ui = body.interfaceTheme
+    val colors = body.boundaryColors()
+    val paper = Color(themeArgb(colors.surface))
+    val ink = Color(themeArgb(colors.text))
+    val surface = (if (dialog) ui?.composerPanel else null) ?: ui?.card ?: ui?.surface
+        ?: body.chrome.composerSurface ?: body.chrome.surface
+    MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(
+        surface = paper, onSurface = ink, onSurfaceVariant = ink,
+        primary = Color(themeArgb(colors.primary)), onPrimary = Color(themeArgb(colors.onPrimary)),
+        outline = ink.copy(alpha = .55f), outlineVariant = ink.copy(alpha = .3f),
+    )) {
+        ThemeSurfaceContainer(theme, surface, modifier, RoundedCornerShape(20.dp), 20,
+            paper, ink, content = content)
+    }
+}
+
+/** Authored card material wins; otherwise a visible filled action follows the theme's accent. */
+@Composable
+private fun BoundaryActionButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val theme = boundaryTheme()
+    if (theme == null) {
+        TextButton(enabled = enabled, onClick = onClick, modifier = modifier, content = content)
+        return
+    }
+    val body = theme.body
+    val ui = body.interfaceTheme
+    val colors = body.boundaryColors()
+    val authored = ui?.card ?: ui?.surface
+    val fill = Color(themeArgb(if (authored != null) colors.surface else colors.primary))
+    val ink = Color(themeArgb(if (authored != null) colors.text else colors.onPrimary))
+    ThemeSurfaceContainer(theme, authored ?: ThemeSurface(opacity = .88f), modifier,
+        RoundedCornerShape(14.dp), 14, fill, ink) {
+        TextButton(enabled = enabled, onClick = onClick,
+            colors = ButtonDefaults.textButtonColors(contentColor = ink,
+                disabledContentColor = ink.copy(alpha = .38f)), content = content)
+    }
+}
+
+@Composable
+private fun BoundaryRequestDialog(
+    request: String,
+    onRequestChange: (String) -> Unit,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val text: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("申请会发到这段对话，由对方结合原聊天答复，并决定是否恢复。")
+            val ink = LocalContentColor.current
+            val selection = if (boundaryTheme() == null) LocalTextSelectionColors.current
+                else TextSelectionColors(handleColor = ink, backgroundColor = ink.copy(alpha = .25f))
+            CompositionLocalProvider(LocalTextSelectionColors provides selection) {
+            OutlinedTextField(request, onRequestChange, label = { Text("你想说的话") },
+                colors = if (boundaryTheme() == null) OutlinedTextFieldDefaults.colors() else OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = ink, unfocusedTextColor = ink,
+                    focusedLabelColor = ink, unfocusedLabelColor = ink,
+                    focusedPlaceholderColor = ink, unfocusedPlaceholderColor = ink,
+                    cursorColor = ink, focusedBorderColor = ink, unfocusedBorderColor = ink.copy(alpha = .65f)),
+                modifier = Modifier.fillMaxWidth().testTag("boundary-request-text"))
+            }
+        }
+    }
+    if (boundaryTheme() == null) {
+        AlertDialog(onDismissRequest = onDismiss, title = { Text("申请继续") }, text = text,
+            confirmButton = { TextButton(enabled = !busy && request.isNotBlank(), onClick = onSubmit) { Text(if (busy) "处理中" else "提交申请") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("返回") } })
+        return
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        // A modal owns a separate Android window; never capture the chat's text across it.
+        CompositionLocalProvider(LocalBubbleBackdrop provides null) {
+        BoundaryPauseSurface(Modifier.fillMaxWidth().testTag("boundary-request-dialog"), dialog = true) {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("申请继续", style = MaterialTheme.typography.headlineSmall)
+                text()
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BoundaryActionButton(enabled = !busy, onClick = onDismiss) { Text("返回") }
+                    BoundaryActionButton(enabled = !busy && request.isNotBlank(), onClick = onSubmit,
+                        modifier = Modifier.testTag("boundary-request-submit")) { Text(if (busy) "处理中" else "提交申请") }
+                }
+            }
+        }
+        }
+    }
+}
 
 @Composable
 fun BoundarySettingsCard(owner: String, settingsStore: SettingsStore = org.koin.compose.koinInject()) {
@@ -115,9 +286,11 @@ fun BoundaryInput(owner: String, conversation: String, onRequest: suspend (Long,
         }
         content(); return
     }
-    OutlinedCard(Modifier.fillMaxWidth().padding(12.dp).testTag("boundary-pause")) {
+    BoundaryPauseTypography(settings.displaySetting) {
+    BoundaryPauseSurface(Modifier.fillMaxWidth().padding(12.dp).testTag("boundary-pause")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (pause.scope == "assistant") "此助手的所有对话已由对方暂停" else "此对话已由对方暂停", style = MaterialTheme.typography.titleSmall)
+            Text(if (pause.scope == "assistant") "此助手的所有对话已由对方暂停" else "此对话已由对方暂停", style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.testTag("boundary-pause-title"))
             if (pause.scope == "assistant") Text("本助手已有和新建的窗口都适用；其他助手照常使用。", style = MaterialTheme.typography.bodySmall)
             if (pause.reason.isNotBlank()) Text(pause.reason, style = MaterialTheme.typography.bodySmall)
             Text(pause.until?.let { "约定恢复时间：${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}" }
@@ -125,7 +298,8 @@ fun BoundaryInput(owner: String, conversation: String, onRequest: suspend (Long,
             pause.until?.let { Text("${boundaryRemaining(it, now)} · 到期自动恢复", style = MaterialTheme.typography.bodySmall) }
             if (pause.allowRequest) Text("剩余申请次数 ${pause.requestsRemaining}/$BOUNDARY_REQUEST_LIMIT", style = MaterialTheme.typography.bodySmall)
             if (pause.allowRequest && pause.requestsRemaining == 0 && !pause.requestUsed) Text("本次暂停的申请次数已用完，到约定时间自动恢复。", style = MaterialTheme.typography.bodySmall)
-            if (pause.allowRequest && pause.requestsRemaining > 0 && !pause.requestUsed && modelAvailable) TextButton(enabled = !busy, onClick = { showRequest = true }) { Text("申请继续") }
+            if (pause.allowRequest && pause.requestsRemaining > 0 && !pause.requestUsed && modelAvailable) BoundaryActionButton(enabled = !busy, onClick = { showRequest = true },
+                modifier = Modifier.testTag("boundary-request-open")) { Text("申请继续") }
             if (pause.allowRequest && pause.requestsRemaining > 0 && !pause.requestUsed && !modelAvailable) Text("暂无可用模型处理继续申请。", style = MaterialTheme.typography.bodySmall)
             if (busy) Text("申请处理中，答复会显示在本对话。", style = MaterialTheme.typography.bodySmall)
             else status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -133,11 +307,8 @@ fun BoundaryInput(owner: String, conversation: String, onRequest: suspend (Long,
             else if (!pause.allowRequest) Text("对方未开放继续申请。约定可在当前 AI → 工具设置 → 拒绝的权利查看。", style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (showRequest) AlertDialog(onDismissRequest = { if (!busy) showRequest = false },
-        title = { Text("申请继续") }, text = { Column {
-            Text("申请会发到这段对话，由对方结合原聊天答复，并决定是否恢复。")
-            OutlinedTextField(request, { request = it }, label = { Text("你想说的话") })
-        } }, confirmButton = { TextButton(enabled = !busy && request.isNotBlank(), onClick = {
+    if (showRequest) BoundaryRequestDialog(request, { request = it }, busy,
+        onDismiss = { if (!busy) showRequest = false }, onSubmit = {
             busy = true; showRequest = false
             scope.launch {
                 try { status = onRequest(pause.revision, request) }
@@ -145,5 +316,6 @@ fun BoundaryInput(owner: String, conversation: String, onRequest: suspend (Long,
                 catch (failure: Exception) { status = boundaryRequestFailureNotice(failure) }
                 finally { busy = false; showRequest = false }
             }
-        }) { Text(if (busy) "处理中" else "提交申请") } }, dismissButton = { TextButton(enabled = !busy, onClick = { showRequest = false }) { Text("返回") } })
+        })
+    }
 }

@@ -23,7 +23,7 @@ object DeviceContextSnapshot {
     fun pluginForeground(context: Context): JSONObject {
         if(!DeviceContextSettings.isEnabled(context)) return JSONObject().put("ok",false).put("error","device_context_disabled")
         val fact=foregroundApp(context,System.currentTimeMillis())
-        if(fact==null || fact.optString("freshness")!="fresh") return JSONObject().put("ok",false).put("error","foreground_observation_unavailable_or_stale")
+        if(fact.optString("freshness")!="fresh") return JSONObject().put("ok",false).put("error","foreground_observation_unavailable_or_stale")
         return JSONObject().put("ok",true).put("observation",fact).put("note","最近一次前台观察；不证明此刻仍在同一应用。")
     }
 
@@ -59,7 +59,7 @@ object DeviceContextSnapshot {
         observations.put("screen_live", screenState(context, nowMs))
         observations.put("battery_live", batteryState(context, nowMs))
         observations.put("steps_today", stepState(context, stepCount, lastStepEventAt, nowMs))
-        foregroundApp(context, nowMs)?.let { observations.put("foreground_app", it) }
+        observations.put("foreground_app", foregroundApp(context, nowMs))
         observations.put("now_playing", nowPlayingState(context, nowMs))
         observations.put("location_safety", locationState(context, nowMs))
         output.put("observations", observations)
@@ -163,30 +163,8 @@ object DeviceContextSnapshot {
         }
     }
 
-    private fun foregroundApp(context: Context, nowMs: Long): JSONObject? {
-        val prefs = context.getSharedPreferences("lc_config", Context.MODE_PRIVATE)
-        val diagnostics = context.getSharedPreferences("lc_diagnostics", Context.MODE_PRIVATE)
-        val packageName = prefs.getString("current_foreground_package", "")?.trim().orEmpty()
-        if (packageName.isEmpty()) return null
-        val since = prefs.getLong("current_foreground_since", 0L)
-        val lastObservedAt = diagnostics.getLong("accessibility_last_event_at", 0L)
-        val appLabel = runCatching {
-            val info = context.packageManager.getApplicationInfo(packageName, 0)
-            context.packageManager.getApplicationLabel(info).toString()
-        }.getOrDefault(packageName)
-        return JSONObject().apply {
-            put("package", packageName)
-            put("label", DeviceContextLogic.sanitizeUntrustedText(appLabel, 80))
-            put("content_trust", "untrusted_external_metadata")
-            put("instruction_authority", "none")
-            put("since_ms", since)
-            put("last_observed_at_ms", lastObservedAt)
-            put("observed_at_ms", lastObservedAt)
-            put("age_seconds", ((nowMs - lastObservedAt).coerceAtLeast(0L) / 1_000L))
-            put("freshness", DeviceContextLogic.freshness(lastObservedAt, nowMs))
-            put("source", "passive_accessibility_metadata")
-        }
-    }
+    private fun foregroundApp(context: Context, nowMs: Long): JSONObject =
+        DeviceForegroundObservation.snapshot(context, nowMs)
 
     private fun locationState(context: Context, nowMs: Long): JSONObject {
         val status = LocationSafetyManager.status(context)

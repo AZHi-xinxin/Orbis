@@ -51,9 +51,10 @@ enum class ColorMode {
 @Composable
 fun RikkahubTheme(
     colorMode: ColorMode = rememberCurrentColorMode(),
+    settingsOverride: me.rerere.rikkahub.data.datastore.Settings? = null,
     content: @Composable () -> Unit
 ) {
-    val settings by rememberUserSettingsState()
+    val settings = settingsOverride ?: rememberUserSettingsState().value
 
     val darkTheme = when (colorMode) {
         ColorMode.SYSTEM -> isSystemInDarkTheme()

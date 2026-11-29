@@ -4,6 +4,7 @@ export function convertMessageToMarkdown(
   message: MessageDto,
   includeReasoning: boolean,
 ): string {
+  if (message.orbisHidden) return "";
   const lines: string[] = [];
 
   for (const part of message.parts) {

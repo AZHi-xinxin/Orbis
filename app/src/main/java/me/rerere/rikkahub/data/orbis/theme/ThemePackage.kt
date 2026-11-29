@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.theme
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
 import kotlin.math.pow
 
@@ -29,6 +30,7 @@ internal val themeJson = Json { encodeDefaults = true; ignoreUnknownKeys = false
     val typography: ThemeTypography? = null, val drawing: ThemeDrawing? = null,
     val material: ThemeBubbleMaterial? = null, val stickers: List<ThemeSticker> = emptyList(),
     val texture: ThemeBubbleTexture? = null,
+    val imageFrame: ThemeImageFrame? = null,
 )
 @Serializable internal data class ThemeChrome(
     val dock: String? = null, val onDock: String? = null, val star: String? = null,
@@ -37,14 +39,34 @@ internal val themeJson = Json { encodeDefaults = true; ignoreUnknownKeys = false
     val composerSurface: ThemeSurface? = null,
     val dockSurface: ThemeSurface? = null,
     val starSurface: ThemeSurface? = null,
+    val contextFrame: ThemeDrawing? = null,
+    val contextMeter: ThemeContextMeter? = null,
+    val headerIcon: String? = null,
+    val headerSurface: ThemeSurface? = null,
+    val sendSurface: ThemeSurface? = null,
 )
 @Serializable internal data class ThemeBubbles(
     val assistant: ThemeBubble = ThemeBubble(),
     val user: ThemeBubble = ThemeBubble(bg = "#DFEBEF"),
+    val voiceAssistant: ThemeBubble? = null, val voiceUser: ThemeBubble? = null,
 )
 @Serializable internal data class ThemeBackground(
     val type: String = "solid", val asset: String? = null, val dim: Float = .15f, val scroll: String = "fixed",
 )
+/** Opt-in native interface styling. Absence preserves the human interface palette. */
+@Serializable internal data class ThemeInterface(
+    val colors: ThemeColors? = null, val background: ThemeBackground? = null,
+    val surface: ThemeSurface? = null, val drawer: ThemeSurface? = null,
+    val composerPanel: ThemeSurface? = null, val navigation: ThemeSurface? = null,
+    val card: ThemeSurface? = null,
+    val header: ThemeSurface? = null, val dock: ThemeSurface? = null, val star: ThemeSurface? = null,
+) {
+    fun surfaces() = mapOf("surface" to surface, "drawer" to drawer, "composerPanel" to composerPanel,
+        "navigation" to navigation, "card" to card, "header" to header, "dock" to dock, "star" to star)
+    fun surfaceFor(role: String): ThemeSurface = surfaces()[role] ?: surface ?: ThemeSurface()
+}
+internal fun ThemeBubbles.roles() = mapOf("assistant" to assistant, "user" to user,
+    "voiceAssistant" to voiceAssistant, "voiceUser" to voiceUser).filterValues { it != null }.mapValues { it.value!! }
 /** Data only. Neither a global Settings replacement nor an executable skin. */
 @Serializable internal data class ThemePackage(
     val schemaVersion: Int = 1, val name: String,
@@ -52,6 +74,8 @@ internal val themeJson = Json { encodeDefaults = true; ignoreUnknownKeys = false
     val typography: ThemeTypography = ThemeTypography(), val bubbles: ThemeBubbles = ThemeBubbles(),
     val background: ThemeBackground = ThemeBackground(), val assets: List<String> = emptyList(),
     val chrome: ThemeChrome = ThemeChrome(),
+    @SerialName("interface") val interfaceTheme: ThemeInterface? = null,
+    val expression: ThemeExpression? = null,
 ) {
     fun validate() {
         require(schemaVersion == 1 && basedOn == "builtin:default") { "theme_schema_unsupported" }
@@ -69,7 +93,8 @@ internal val themeJson = Json { encodeDefaults = true; ignoreUnknownKeys = false
                 throw ThemeAssetException(field, "theme_asset_invalid", "invalid_name")
             }
         }
-        listOf(bubbles.assistant, bubbles.user).forEach {
+        bubbles.roles().forEach { (role, it) ->
+            themeArgb(it.bg); themeArgb(it.text)
             require(it.radius in 0..32 && it.padding in 6..24 && it.maxWidthRatio.isFinite() && it.maxWidthRatio in .55f..1f &&
                 it.tail in setOf("none", "cat", "curl")) { "theme_bubble_invalid" }
             require(it.opacity.isFinite() && it.opacity in 0f..1f) { "theme_bubble_opacity_invalid" }
@@ -78,10 +103,11 @@ internal val themeJson = Json { encodeDefaults = true; ignoreUnknownKeys = false
                 it.pattern in setOf("none", "dots", "stars", "gingham") &&
                 it.decoration in setOf("none", "paw", "heart", "star")) { "theme_bubble_invalid" }
             if (it.decorationAsset != null && it.decorationAsset !in assets) throw ThemeAssetException(
-                if (it === bubbles.assistant) "bubbles.assistant.decorationAsset" else "bubbles.user.decorationAsset", issue = "not_declared")
+                "bubbles.$role.decorationAsset", issue = "not_declared")
             it.typography?.validate(); it.drawing?.validate()
             it.material?.validate()
-            it.texture?.validate()
+            it.texture?.validate(); it.imageFrame?.validate()
+            require(it.imageFrame == null || (it.material == null && it.texture == null && it.drawing?.outline == null)) { "theme_image_frame_conflict" }
             require(it.material?.type != "liquid" || (it.shape == "round" && it.tail == "none" && it.drawing?.outline == null)) {
                 "theme_liquid_requires_round_shape"
             }
@@ -91,13 +117,15 @@ internal val themeJson = Json { encodeDefaults = true; ignoreUnknownKeys = false
         assetReferences().forEach { (field, asset) ->
             if (asset !in assets) throw ThemeAssetException(field, issue = "not_declared")
         }
-        typography.validate()
-        listOfNotNull(chrome.surface,chrome.composerSurface,chrome.dockSurface,chrome.starSurface).forEach { it.validate() }
-        require(background.type in setOf("solid", "image") && background.scroll == "fixed" &&
-            background.dim.isFinite() && background.dim in 0f.. .8f) { "theme_background_invalid" }
-        if (background.type == "image" && background.asset !in assets) throw ThemeAssetException("background.asset", issue = "not_declared")
-        if (background.type == "solid" && background.asset != null) throw ThemeAssetException("background.asset", "theme_asset_invalid", "solid_has_asset")
-        listOfNotNull(chrome.dock, chrome.onDock, chrome.star, chrome.composer, chrome.onComposer).forEach(::themeArgb)
+        typography.validate(); expression?.validate(); chrome.contextFrame?.validateContextFrame(); chrome.contextMeter?.validate()
+        listOfNotNull(chrome.surface,chrome.composerSurface,chrome.dockSurface,chrome.starSurface,chrome.headerSurface,chrome.sendSurface).forEach { it.validate() }
+        background.validate("background", assets)
+        interfaceTheme?.let { ui ->
+            ui.colors?.validate()
+            ui.background?.validate("interface.background", assets)
+            ui.surfaces().values.filterNotNull().forEach { it.validate() }
+        }
+        listOfNotNull(chrome.dock, chrome.onDock, chrome.star, chrome.composer, chrome.onComposer, chrome.headerIcon).forEach(::themeArgb)
         require(themeContrast(chrome.onDock ?: colors.text, chrome.dock ?: colors.surface) >= 4.5 &&
             themeContrast(chrome.onComposer ?: colors.text, chrome.composer ?: colors.surface) >= 4.5) { "theme_contrast_too_low" }
     }
@@ -117,15 +145,32 @@ internal fun ThemePackage.assetReferences(): Map<String, String> = buildMap {
     bubbles.assistant.decorationAsset?.let { put("bubbles.assistant.decorationAsset", it) }
     bubbles.user.decorationAsset?.let { put("bubbles.user.decorationAsset", it) }
     listOf("surface" to chrome.surface,"composerSurface" to chrome.composerSurface,
-        "dockSurface" to chrome.dockSurface,"starSurface" to chrome.starSurface).forEach { (key, surface) ->
+        "dockSurface" to chrome.dockSurface,"starSurface" to chrome.starSurface,"headerSurface" to chrome.headerSurface,"sendSurface" to chrome.sendSurface).forEach { (key, surface) ->
         surface?.texture?.asset?.let { put("chrome.$key.texture.asset",it) }
+        surface?.imageFrame?.asset?.let { put("chrome.$key.imageFrame.asset",it) }
     }
-    listOf("assistant" to bubbles.assistant, "user" to bubbles.user).forEach { (role, bubble) ->
+    interfaceTheme?.background?.asset?.let { put("interface.background.asset", it) }
+    interfaceTheme?.surfaces()?.forEach { (key, surface) ->
+        surface?.texture?.asset?.let { put("interface.$key.texture.asset", it) }
+        surface?.imageFrame?.asset?.let { put("interface.$key.imageFrame.asset", it) }
+    }
+    bubbles.roles().forEach { (role, bubble) ->
         bubble.texture?.asset?.let { put("bubbles.$role.texture.asset", it) }
+        bubble.imageFrame?.asset?.let { put("bubbles.$role.imageFrame.asset", it) }
         bubble.stickers.forEachIndexed { index, sticker ->
             sticker.asset?.let { put("bubbles.$role.stickers[$index].asset", it) }
         }
     }
+}
+internal fun ThemeColors.validate() {
+    listOf(background, surface, primary, onPrimary, text, textSecondary).forEach(::themeArgb)
+    require(themeContrast(text, background) >= 4.5 && themeContrast(text, surface) >= 4.5 &&
+        themeContrast(onPrimary, primary) >= 4.5 && themeContrast(textSecondary, background) >= 3) { "theme_contrast_too_low" }
+}
+internal fun ThemeBackground.validate(field: String, assets: List<String>) {
+    require(type in setOf("solid", "image") && scroll == "fixed" && dim.isFinite() && dim in 0f.. .8f) { "theme_background_invalid" }
+    if (type == "image" && asset !in assets) throw ThemeAssetException("$field.asset", issue = "not_declared")
+    if (type == "solid" && asset != null) throw ThemeAssetException("$field.asset", "theme_asset_invalid", "solid_has_asset")
 }
 internal fun themeArgb(value: String): Int {
     require(value.matches(Regex("#[A-Fa-f0-9]{6}"))) { "theme_color_invalid" }
@@ -151,6 +196,13 @@ internal fun parseTheme(text: String): ThemePackage {
 @Serializable internal data class ThemeState(val schema: Int = 1, val entries: List<ThemeEntry> = emptyList(),
     val active: ThemeRef? = null, val previous: List<ThemeRef?> = emptyList(), val pending: ThemeRef? = null,
     val autoApply: Set<String> = emptySet(), val followHumanFont: Boolean = true, val allowAiApply: Boolean = false,
-    val materialTextColors: Map<String, MaterialTextColors> = emptyMap()) {
+    val allowMoodEffects: Boolean = false, val expression: ThemeRef? = null,
+    val messageExpressions: Map<String, ThemeRef> = emptyMap(),
+    val bodyFollow: ThemeBodyFollow = ThemeBodyFollow(),
+    val bodyFollowPaused: Boolean = false,
+    val bodyManualAnchor: ThemeBodyManualAnchor? = null,
+    val launcher: ThemeLauncherLayout = ThemeLauncherLayout(),
+    val materialTextColors: Map<String, MaterialTextColors> = emptyMap(),
+    val interfaceBackgroundStrength: Map<String, Float> = emptyMap()) {
     fun resolve(ref: ThemeRef? = active) = entries.firstOrNull { it.id == ref?.id }?.versions?.firstOrNull { it.revision == ref?.revision }?.body
 }

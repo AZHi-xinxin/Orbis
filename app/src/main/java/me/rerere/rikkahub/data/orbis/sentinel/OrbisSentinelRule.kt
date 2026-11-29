@@ -100,6 +100,14 @@ data class OrbisSentinelRule(
     /** Scheduler-owned durable decisions. Never accepted from a configuration edit. */
     val policy: OrbisSentinelPolicyState = OrbisSentinelPolicyState(),
     val plugin: OrbisSentinelPlugin? = null,
+    /** Host-owned daily topic invitation; shares the native durable event lifecycle. */
+    val topicReminder: Boolean = false,
+    val topicRevision: Long = 0,
+    val topicChangedBy: String = "",
+    /** Host-only, bounded failure facts; older records have no retrospective diagnosis. */
+    val lastDiagnostic: OrbisSentinelDiagnostic? = null,
+    /** Null follows the human global preference; a rule override takes precedence. */
+    val customAddress: String? = null,
 ) {
     val binding: OrbisSentinelBinding get() = OrbisSentinelBinding(assistantId, conversationId)
 }
@@ -115,6 +123,8 @@ data class OrbisSentinelPolicyState(
     val consecutiveCount: Int = 0,
     /** Freeze the ordinal at reservation, so retries cannot change the event label. */
     val pendingOrdinal: Int? = null,
+    val pendingScheduledAtMs: Long? = null,
+    val intervalConsumedThroughMs: Long? = null,
 )
 
 @Serializable
@@ -133,6 +143,7 @@ data class OrbisSentinelState(
     val historyReceipts: List<OrbisSentinelHistoryReceipt> = emptyList(),
     val historyRetention: OrbisHistoryRetention = OrbisHistoryRetention(),
     val lastCleanup: OrbisHistoryCleanupReceipt? = null,
+    val addressSettings: SentinelAddressSettings = SentinelAddressSettings(),
 )
 
 @Serializable
@@ -148,6 +159,7 @@ enum class OrbisSentinelExecutionStatus {
     @SerialName("blocked") BLOCKED,
     @SerialName("accepted") ACCEPTED,
     @SerialName("cancelled") CANCELLED,
+    @SerialName("skipped") SKIPPED,
 }
 
 /** Content-free local execution receipt; original accepted event text belongs to the inbox. */
@@ -163,6 +175,13 @@ data class OrbisSentinelExecution(
     val updatedAtMs: Long = createdAtMs,
     val status: OrbisSentinelExecutionStatus = OrbisSentinelExecutionStatus.PENDING,
     val detail: String? = null,
+    val scheduledAtMs: Long? = null,
+    val observedAtMs: Long? = null,
+    val receivedAtMs: Long? = null,
+    /** A bounded aggregate receipt replaces a burst of obsolete wakes, never silent loss. */
+    val skippedCount: Long = 0,
+    val scheduledUntilMs: Long? = null,
+    val diagnostic: OrbisSentinelDiagnostic? = null,
 ) {
     val binding: OrbisSentinelBinding get() = OrbisSentinelBinding(assistantId, conversationId)
 }

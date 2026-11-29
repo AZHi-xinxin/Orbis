@@ -13,18 +13,22 @@ import me.rerere.rikkahub.data.orbis.cloudtools.CloudToolInvocationContext
 
 internal const val ORBIS_BODY_TOOL = "orbis_body"
 
-internal fun bodyTool(conversation: String, enabled: () -> Boolean, open: () -> BodyRepository) = Tool(
+internal fun bodyTool(conversation: String, enabled: () -> Boolean,
+    drive: ((String, JsonObject, String?) -> JsonObject)? = null,
+    changed: () -> Unit = {}, open: () -> BodyRepository) = Tool(
     name = ORBIS_BODY_TOOL,
     description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_body"),
     parameters = { InputSchema.Obj(buildJsonObject {
-        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("rules", "state", "visibility", "pause", "resume", "draft", "activate", "event", "undo", "self_report").map(::JsonPrimitive))) })
+        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("rules", "state", "visibility", "pause", "resume", "draft", "activate", "event", "undo", "self_report", "drive_rules", "drive_set", "drive_delete", "drive_history").map(::JsonPrimitive))) })
+        put("drive", buildJsonObject { put("type", "object"); put("description", "私人驱动规则：dimension, threshold, prompt；可选 id, direction=above/below, cooldownMinutes, rearm=after_reset/after_cooldown, enabled。完整替换；参照工具说明。") })
         put("definition", buildJsonObject { put("type", "object"); put("description", "完整安全规则JSON，参照工具说明；未知字段会拒绝") })
         for(name in listOf("expected_revision", "version", "strength", "seq")) put(name, buildJsonObject {
             put("type", "integer")
-            if (name == "expected_revision") put("description", "visibility/draft/activate/pause/resume 必填：刚读取 state 或 rules 的 revision 整数，不是 version。")
+            if (name == "expected_revision") put("description", "visibility/draft/activate/pause/resume 用 state/rules 的 revision；drive_set/drive_delete 用 drive_rules 的独立 revision，均为整数，不是 version。")
             if (name == "version") put("description", "仅 event 使用的规则版本；visibility 不接受此字段。")
         })
-        for(name in listOf("event", "text")) put(name, buildJsonObject { put("type", "string") })
+        for(name in listOf("event", "text", "id")) put(name, buildJsonObject { put("type", "string") })
+        for(name in listOf("offset", "limit")) put(name, buildJsonObject { put("type", "integer"); put("description", "仅drive_history分页：offset默认0，limit默认20，范围1..50；id可用私人经历短编号精确查询。") })
         put("visible", buildJsonObject { put("type", "boolean"); put("description", "仅 event 的记录可见性；visibility 不接受 visible，也不能控制人类 privateVisible 开关。") })
         put("shared", buildJsonObject { put("type", "boolean"); put("description", "仅 visibility：是否同意公开当前会话私密层，同时必须提供 expected_revision；无需 pause。") })
     }, required = listOf("action")) }, needsApproval = { false }, execute = { raw ->
@@ -35,7 +39,7 @@ internal fun bodyTool(conversation: String, enabled: () -> Boolean, open: () -> 
             require(obj.toString().toByteArray().size <= 32768) { "body_definition_limit" }
             val action = (obj["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("body_parameters_invalid")
             val fields = when(action) {
-                "rules", "state" -> emptySet(); "draft" -> setOf("definition", "expected_revision")
+                "rules", "state", "drive_rules" -> emptySet(); "drive_history" -> setOf("id", "offset", "limit"); "drive_set" -> setOf("drive", "expected_revision"); "drive_delete" -> setOf("id", "expected_revision"); "draft" -> setOf("definition", "expected_revision")
                 "visibility" -> setOf("shared", "expected_revision")
                 "activate", "pause", "resume" -> setOf("expected_revision"); "event" -> setOf("event", "version", "strength", "visible")
                 "undo" -> setOf("seq"); "self_report" -> setOf("text"); else -> error("body_parameters_invalid")
@@ -45,7 +49,10 @@ internal fun bodyTool(conversation: String, enabled: () -> Boolean, open: () -> 
             fun num(name: String): Long = (obj[name] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: error("body_parameters_invalid")
             fun text(name: String): String = (obj[name] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("body_parameters_invalid")
             val repo = open()
-            if(action == "state") buildJsonObject {
+            if (action.startsWith("drive_")) {
+                val key = invocation?.takeIf { it.conversationId == conversation }?.let { "$conversation:${it.messageId}:${it.toolCallId}" }
+                checkNotNull(drive) { "body_drive_unavailable" }(action, obj, key)
+            } else if(action == "state") buildJsonObject {
                 val state = repo.viewSnapshot(); val definition = state.versions.lastOrNull()?.definition ?: BodyDefinition(triggerMode = "auto")
                 val session = state.snapshot.sessions[conversation]
                 put("ok", true); put("running", state.running); put("revision", state.revision)
@@ -88,6 +95,7 @@ internal fun bodyTool(conversation: String, enabled: () -> Boolean, open: () -> 
                     "undo" -> repo.undo(conversation, num("seq"), key)
                     "self_report" -> repo.selfReport(conversation, text("text"), key)
                 }
+                if (action in setOf("activate", "pause", "resume")) changed()
                 buildJsonObject {
                     put("ok", true); put("status", "已记"); put("seq", repo.receiptSeq(key))
                     if (action in setOf("draft", "activate", "pause", "resume", "visibility")) {
@@ -122,6 +130,10 @@ internal fun bodyTool(conversation: String, enabled: () -> Boolean, open: () -> 
                 "body_private_downgrade_forbidden" -> "已标为私密的维度不能改回普通；请保留 private=true。你可用visibility选择是否公开，人类选择是否展开。"
                 "body_manual_event_disabled", "body_auto_undo_disabled" -> "当前为auto，事件与计算由系统按规则触发；不能手动event或undo。可以读state，或暂停后修改规则。"
                 "body_cooling_active" -> "当前仍在规则配置的冷静期，尚未恢复运行；可读state核对结束时间。"
+                "body_drive_revision_changed" -> "驱动规则已变化；先读drive_rules，使用其独立revision再修改，不要用身体state的revision。"
+                "body_drive_dimension_missing" -> "该维度尚未发布；先按正常身体规则流程发布，再配置驱动。"
+                "body_drive_rule_invalid", "body_drive_threshold_invalid" -> "核对drive参数：threshold须在维度范围内；after_cooldown必须设置大于0的cooldownMinutes。"
+                "body_drive_memory_ambiguous" -> "私人经历短编号对应多条记录；用drive_history分页取得完整eventId后精确查询。"
                 "body_disabled" -> "当前助手尚未启用身体模块，请先由人类开启模块，再从新的聊天轮次调用。"
                 else -> "本次未确认完成，未自动重试；请读 rules 核对版本，并根据 code 检查参数。"
             })

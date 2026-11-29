@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.ui.pages.orbis.plugins
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.serialization.json.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,7 +49,7 @@ import java.util.Locale
     val context=LocalContext.current
     val settingsStore=koinInject<SettingsStore>(); val workspaces=koinInject<WorkspaceRepository>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
-    val host=remember(owner) { PluginHost(context.applicationContext,owner,settingsStore,workspaces) }
+    val host=remember(owner,conversationId) { PluginHost(context.applicationContext,owner,settingsStore,workspaces,conversationId) }
     val change by host.repository.changes.collectAsStateWithLifecycle()
     var data by remember(owner) { mutableStateOf<PluginState?>(null) }
     var approved by remember(owner) { mutableStateOf(emptySet<String>()) }
@@ -58,7 +61,11 @@ import java.util.Locale
     var showVersions by remember { mutableStateOf(false) }
     var showRecords by remember { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
+    var workbench by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf<PluginManifest?>(null) }
+    var exportBody by remember { mutableStateOf<PluginManifest?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showMarket by rememberSaveable(owner) { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
     val selected=settings.assistants.firstOrNull { it.id.toString()==owner }
     val enabled=selected?.localTools?.contains(LocalToolOption.PersonalPlugins)==true
@@ -79,7 +86,26 @@ import java.util.Locale
             finally { busy=false }
         }
     }
+    val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null) perform {
+            importing=withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192)
+                    while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=PLUGIN_PACKAGE_BYTES) {"plugin_request_size"};out.write(buffer,0,n) }
+                    decodePluginPackage(out.toByteArray())
+                } ?: error("plugin_package_invalid")
+            }
+        }
+    }
+    val exporter=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val body=exportBody
+        if(uri!=null && body!=null) perform { withContext(Dispatchers.IO) {
+            context.contentResolver.openOutputStream(uri,"wt")?.use {it.write(encodePluginPackage(body).toByteArray())} ?: error("plugin_package_invalid")
+        }; exportBody=null }
+    }
     val entry=data?.entries?.firstOrNull { it.id==opened }
+    if (showMarket) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(
+        owner=owner, conversation=conversationId, close={showMarket=false}, initialCategory="plugin")
     val libraryScroll=rememberLazyListState()
     val detailScroll=key(opened) { rememberLazyListState() }
     fun back() { if(opened!=null) { opened=null; showCode=false } else close() }
@@ -112,6 +138,9 @@ import java.util.Locale
                                         }
                                     }
                                 }
+                                item("market") { OutlinedButton(onClick={showMarket=true},enabled=!busy,
+                                    modifier=Modifier.fillMaxWidth().testTag("plugin-browse-market")) {Text("去市场找插件")} }
+                                item("import") { OutlinedButton(onClick={importer.launch(arrayOf("application/json","application/octet-stream","text/plain"))},enabled=!busy,modifier=Modifier.fillMaxWidth()) {Text("导入插件文件")} }
                                 item("sort") {
                                     Text("${data?.entries?.size ?: 0} 个插件 · ${data?.entries?.count { it.enabled && it.id in approved } ?: 0} 个已启用",color=colors.mutedInk,fontSize=13.sp)
                                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -157,6 +186,11 @@ import java.util.Locale
                                     }
                                     if(entry.active()!=null) Text("上方展示最新介绍，当前使用 v${entry.activeVersion}；确认前保留原版本。",fontSize=12.sp,color=colors.mutedInk)
                                 }
+                                if(entry.active()!=null) item("workbench") {
+                                    FilledTonalButton(onClick={workbench=true},enabled=enabled && entry.enabled && entry.id in approved,
+                                        modifier=Modifier.fillMaxWidth().testTag("plugin-open-page")) {Text("打开插件")}
+                                }
+                                item("export") { PluginRow("导出分享文件") {exportBody=entry.latest().body;exporter.launch("${entry.latest().body.name}.orbis-plugin.json")} }
                                 item("statistics") {
                                     Surface(shape=RoundedCornerShape(20.dp),color=colors.tintedPanel) {
                                         Row(Modifier.fillMaxWidth().padding(vertical=18.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
@@ -197,6 +231,18 @@ import java.util.Locale
                 text={Text("删除后将停止使用，并移除插件版本、使用记录和这个插件自己的本机文件。其他插件与聊天保留。")},
                 confirmButton={TextButton(onClick={confirmDelete=false; perform {host.delete(entry.id,entry.revision);opened=null}},enabled=!busy) {Text("删除")}},
                 dismissButton={TextButton(onClick={confirmDelete=false}) {Text("取消")}})
+            if(workbench && entry!=null) {
+                if(entry.active()?.body?.pageHtml!=null) PluginWebPage(host,entry) {workbench=false}
+                else PluginWorkbench(host,entry) {workbench=false}
+            }
+            importing?.let { body -> AlertDialog(onDismissRequest={importing=null},title={Text("导入 ${body.title}？")},text={
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(body.introduction)
+                    Text("需要的能力："+body.permissions.joinToString("、") { pluginPermissions.getValue(it) }.ifEmpty {"只计算传入数据"})
+                    Text("导入只保存待确认版本，不执行代码、不带入他人的授权和私人数据。同名插件需由原作者更新或修改名称再导入。")
+                }
+            },confirmButton={TextButton(onClick={perform { val e=withContext(Dispatchers.IO) {host.repository.propose(body,null,0)};importing=null;opened=e.id }},enabled=!busy) {Text("保存待确认版本")}},
+                dismissButton={TextButton(onClick={importing=null}) {Text("取消")}}) }
             if(showRecords && entry!=null) PluginRecords(entry,owner) {showRecords=false}
             if(showVersions && entry!=null) AlertDialog(onDismissRequest={showVersions=false},title={Text("权限与版本")},text={
                 Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -263,7 +309,9 @@ internal fun pluginDate(time: Long)=SimpleDateFormat("MM月dd日 HH:mm",Locale.g
     AlertDialog(onDismissRequest=onDismiss,title={Text("启用 ${version.body.title} · v${version.number}")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text(version.body.introduction,fontSize=14.sp)
+            Text("每次运行最多 ${version.body.runtimeSeconds} 秒；${version.body.modules.size} 个附带模块。",fontSize=12.sp)
             Text("允许这个版本使用哪些能力？",fontWeight=FontWeight.SemiBold)
+            TextButton(onClick={permissions=version.body.permissions.toSet()},enabled=!busy) {Text("允许此插件声明的全部能力")}
             if(version.body.permissions.isEmpty()) Text("只处理调用时传入的数据，不读取文件、不联网。")
             version.body.permissions.forEach { p -> Row(verticalAlignment=Alignment.CenterVertically) {
                 Checkbox(p in permissions,{yes -> permissions=if(yes) permissions+p else permissions-p},enabled=!busy)
@@ -271,6 +319,7 @@ internal fun pluginDate(time: Long)=SimpleDateFormat("MM月dd日 HH:mm",Locale.g
             } }
             if(version.body.networkHosts.isNotEmpty()) Text("网站：${version.body.networkHosts.joinToString("、")}",fontSize=12.sp)
             if(version.body.beforeResponse) Text("启用交稿检查后，这位助手的回复会先完成检查再显示。检查期间仅能读取插件自己的文件；检查不通过会保留草稿并提示，不会自动多次请求模型。",fontSize=12.sp)
+            if("phone.control" in version.body.permissions) Text("手机操作还需开启对应模块、无障碍服务并选择允许应用。插件可能点击页面内的发送等按钮；请只给可信作品此权限。",fontSize=12.sp)
             if("shell" in version.body.permissions) Text("终端可访问工作区文件和网络，也需要原工作区许可。仅在信任这个版本时勾选。",fontSize=12.sp)
             Text("未勾选的能力会被拒绝。你可随时停用，更新版本需重新确认。",fontSize=12.sp)
         }

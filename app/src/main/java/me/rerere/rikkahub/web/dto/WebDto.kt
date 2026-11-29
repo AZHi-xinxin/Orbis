@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.web.dto
 
+import me.rerere.ai.ui.isOrbisInternalInput
+import me.rerere.rikkahub.data.orbis.sentinel.externalWakeDisplayEvent
+import me.rerere.rikkahub.data.orbis.sentinel.ExternalWakeDisplayRule
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
@@ -225,6 +228,9 @@ data class MessageDto(
     val translation: String? = null,
     val recalled: Boolean = false,
     val orbisEvent: me.rerere.ai.ui.OrbisEventMetadata? = null,
+    val orbisHidden: Boolean = false,
+    val orbisVoiceCallId: String? = null,
+    val orbisVoiceCallKind: String? = null,
 )
 
 @Serializable
@@ -331,13 +337,13 @@ fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
     createAt = createAt.toEpochMilli(),
 )
 
-fun Conversation.toDto(isGenerating: Boolean = false, boundary: me.rerere.rikkahub.data.orbis.boundary.ConversationBoundary? = null, boundaryRevision: Long = 0) = ConversationDto(
+fun Conversation.toDto(isGenerating: Boolean = false, boundary: me.rerere.rikkahub.data.orbis.boundary.ConversationBoundary? = null, boundaryRevision: Long = 0, displayRules: List<ExternalWakeDisplayRule> = emptyList()) = ConversationDto(
     boundaryRevision = boundaryRevision,
     boundary = boundary,
     id = id.toString(),
     assistantId = assistantId.toString(),
     title = title,
-    messages = messageNodes.map { it.toDto() },
+    messages = messageNodes.map { it.toDto(displayRules) },
     chatSuggestions = chatSuggestions,
     isPinned = isPinned,
     customSystemPrompt = customSystemPrompt,
@@ -350,14 +356,14 @@ fun Conversation.toDto(isGenerating: Boolean = false, boundary: me.rerere.rikkah
     isGenerating = isGenerating
 )
 
-fun MessageNode.toDto() = MessageNodeDto(
+fun MessageNode.toDto(displayRules: List<ExternalWakeDisplayRule> = emptyList()) = MessageNodeDto(
     id = id.toString(),
-    messages = messages.map { it.toDto() },
+    messages = messages.map { it.toDto(displayRules) },
     selectIndex = selectIndex
 )
 
 /** Presentation boundary only. The stored/provider message is never replaced by this projection. */
-fun UIMessage.toDto(): MessageDto = privateRoomSafePresentation().let { safe -> MessageDto(
+fun UIMessage.toDto(displayRules: List<ExternalWakeDisplayRule> = emptyList()): MessageDto = privateRoomSafePresentation().let { safe -> MessageDto(
     id = safe.id.toString(),
     role = safe.role.name,
     parts = safe.parts,
@@ -368,7 +374,10 @@ fun UIMessage.toDto(): MessageDto = privateRoomSafePresentation().let { safe -> 
     usage = safe.usage,
     translation = safe.translation,
     recalled = safe.orbisRecalled,
-    orbisEvent = safe.orbisEvent,
+    orbisEvent = safe.externalWakeDisplayEvent(displayRules),
+    orbisHidden = isOrbisInternalInput(),
+    orbisVoiceCallId = safe.orbisVoiceCallId,
+    orbisVoiceCallKind = safe.orbisVoiceCallKind,
 ) }
 
 internal fun Conversation.hasPrivateRoomPresentation(): Boolean =

@@ -16,7 +16,7 @@ internal suspend fun gatheringTool(context:Context,assistant:String,conversation
     val body=buildJsonObject {
         put("ai",actor)
         if(b.ms("target").isNotBlank())put("table",b.ms("target"))
-        for(k in listOf("game","mode","script","starts_at","timezone","revision")) b[k]?.let {put(k,it)}
+        for(k in listOf("game","mode","capacity","script","starts_at","timezone","revision")) b[k]?.let {put(k,it)}
     }
     val result=gatheringForActor(api.post(if(op=="join") "resolve" else op,actor,body),actor)
     if(op=="join")return GatheringDelivery.join(context,assistant,conversation,result)

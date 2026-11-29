@@ -30,6 +30,38 @@ class OrbisVoiceArchiveSequenceTest {
     private fun response() = flowOf(StreamChunk.TextDelta("text", """{"summary":"约好散步。","transcript":"用户：明天去公园。"}"""),
         StreamChunk.Finish("stop"))
 
+    @Test fun `fallback after normal chat failure never requests a second independent original summary`() = runTest {
+        val attempts = mutableListOf<VoiceArchiveAttempt>()
+        val result = runVoiceArchiveSequence(record, conversation, settings(), { attempts += it }, { _, _ -> fail() },
+            { request -> assertFalse(request.originalAssistant); response() }, includeOriginalAssistant = false)
+        assertEquals(listOf(fallback.id), attempts.map { it.modelId })
+        assertEquals(OrbisVoiceArchiveAuthor.FALLBACK, result.attempt.author)
+    }
+
+    @Test fun `both hangup paths preserve original prose without requiring JSON`() = runTest {
+        for(reason in listOf("USER","AI_END")) {
+            val attempts=mutableListOf<VoiceArchiveAttempt>()
+            val prose="我记得我们约好了明天去公园。\n这句约定要留下。"
+            val result=runVoiceArchiveSequence(record.copy(endReason=reason),conversation,settings(),{attempts+=it},{_,_->fail()}, { request ->
+                assertTrue(request.originalAssistant)
+                flowOf(StreamChunk.TextDelta("text",prose),StreamChunk.Finish("stop"))
+            })
+            assertEquals(listOf(main.id),attempts.map {it.modelId})
+            assertEquals(prose,result.archive.summary)
+            assertEquals("",result.archive.transcript)
+        }
+    }
+
+    @Test fun `incomplete original result retires claim before configured fallback`() = runTest {
+        val attempts=mutableListOf<VoiceArchiveAttempt>();val failures=mutableListOf<String>()
+        val result=runVoiceArchiveSequence(record,conversation,settings(),{attempts+=it},{_,code->failures+=code}, {request ->
+            if(request.originalAssistant)flowOf(StreamChunk.TextDelta("text","没有完成的摘要"),StreamChunk.Finish("length")) else response()
+        })
+        assertEquals(listOf(main.id,fallback.id),attempts.map {it.modelId})
+        assertEquals(listOf("invalid_archive_response"),failures)
+        assertEquals(OrbisVoiceArchiveAuthor.FALLBACK,result.attempt.author)
+    }
+
     @Test fun `normal call uses original assistant with no external model configuration`() = runTest {
         val attempts = mutableListOf<VoiceArchiveAttempt>()
         val result = runVoiceArchiveSequence(record, conversation,

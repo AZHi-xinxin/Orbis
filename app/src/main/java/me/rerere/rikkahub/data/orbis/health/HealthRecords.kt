@@ -7,7 +7,8 @@ import java.time.LocalDate
 
 /** Human daily observations, deliberately separate from the AI body simulator. */
 @Serializable internal data class HealthCell(val value: JsonPrimitive, val source: String,
-    val actor: String, val updatedAt: Long, val evidence: String, val confidence: Int? = null)
+    val actor: String, val updatedAt: Long, val evidence: String, val confidence: Int? = null,
+    val measuredAt: Long? = null, val sourceUpdatedAt: Long? = null)
 @Serializable internal data class HealthDay(val date: String, val revision: Int = 0,
     val fields: Map<String,HealthCell> = emptyMap(), val updatedAt: Long = 0)
 @Serializable internal data class HealthProposal(val id: String, val date: String, val expectedRevision: Int,
@@ -26,6 +27,7 @@ internal val healthFields=listOf(
     HealthField("calories","活动热量","千卡",0.0,20000.0,false),
     HealthField("restingHeart","静息心率","次/分钟",1.0,300.0),HealthField("averageHeart","平均心率","次/分钟",1.0,300.0),
     HealthField("heartRate","当次心率","次/分钟",1.0,300.0),
+    HealthField("minimumHeart","最低心率","次/分钟",1.0,300.0),HealthField("maximumHeart","最高心率","次/分钟",1.0,300.0),
     HealthField("systolic","收缩压","mmHg",1.0,400.0),HealthField("diastolic","舒张压","mmHg",1.0,300.0),
     HealthField("spo2","血氧","%",0.0,100.0,false),HealthField("note","当天备注"),
 )
@@ -74,9 +76,12 @@ internal class HealthHumanConflict(val fields:Set<String>):IllegalStateException
 internal class HealthRepository(private val storage:HealthStorage, private val now:()->Long=System::currentTimeMillis) {
     fun snapshot():HealthState = storage.read()?.let { healthJson.decodeFromString<HealthState>(it).also(::validate) } ?: HealthState()
     fun day(date:String):HealthDay {require(validHealthDate(date)){"health_date_invalid"};return snapshot().days.firstOrNull{it.date==date}?:HealthDay(date)}
-    @Synchronized fun write(date:String,expected:Int,fields:Map<String,JsonPrimitive>,source:String,actor:String,evidence:String,confidence:Int?=null):HealthDay {
+    @Synchronized fun write(date:String,expected:Int,fields:Map<String,JsonPrimitive>,source:String,actor:String,evidence:String,confidence:Int?=null,
+        measuredAt:Map<String,Long?> = emptyMap(),sourceUpdatedAt:Map<String,Long?> = emptyMap()):HealthDay {
         validateWrite(date,fields,source,actor,evidence);require(confidence==null||confidence in 0..100){"health_confidence_invalid"}
-        check(actor=="human" || source in setOf("ai","mcp")) { "health_confirmation_required" }
+        require((measuredAt.keys+sourceUpdatedAt.keys).all{it in fields} && (measuredAt.values+sourceUpdatedAt.values).all{it==null||it>=0}){"health_measurement_time_invalid"}
+        require(measuredAt.isEmpty()&&sourceUpdatedAt.isEmpty() || actor=="device:mi_fitness"&&source=="device"){"health_actor_invalid"}
+        check(actor=="human" || source in setOf("ai","mcp","device")) { "health_confirmation_required" }
         val state=snapshot();val old=state.days.firstOrNull{it.date==date}?:HealthDay(date)
         check(old.revision==expected){"health_revision_conflict"}
         if(actor!="human") {
@@ -87,7 +92,7 @@ internal class HealthRepository(private val storage:HealthStorage, private val n
             fields=old.fields+fields.mapValues { (key,value) ->
                 // An AI repeating a human value cannot quietly remove its protection/provenance.
                 old.fields[key]?.takeIf { actor!="human" && it.actor=="human" && it.value==value }
-                    ?:HealthCell(value,source,actor,time,evidence,confidence)
+                    ?:HealthCell(value,source,actor,time,evidence,confidence,measuredAt[key],sourceUpdatedAt[key])
             })
         save(state.copy(days=state.days.filterNot{it.date==date}+updated,history=(state.history+updated).takeLast(256)))
         return updated
@@ -116,7 +121,8 @@ internal class HealthRepository(private val storage:HealthStorage, private val n
     private fun save(state:HealthState){validate(state);storage.write(healthJson.encodeToString(state))}
     private fun validateWrite(date:String,fields:Map<String,JsonPrimitive>,source:String,actor:String,evidence:String) {
         require(validHealthDate(date)){"health_date_invalid"};validateHealthFields(fields)
-        require(source in setOf("manual","ai","mcp","screenshot") && (actor=="human"||actor=="device:hcmcp"&&source=="mcp"||actor.matches(Regex("ai:[A-Za-z0-9_-]{1,80}"))) && evidence.isNotBlank() && evidence.length<=500){"health_provenance_required"}
+        require(source in setOf("manual","ai","mcp","screenshot","device") && (actor=="human"||actor=="device:hcmcp"&&source=="mcp"||actor=="device:mi_fitness"&&source=="device"||actor.matches(Regex("ai:[A-Za-z0-9_-]{1,80}"))) && evidence.isNotBlank() && evidence.length<=500){"health_provenance_required"}
+        require(source!="device"||actor=="device:mi_fitness"){"health_actor_invalid"}
         require(source!="manual"||actor=="human"){"health_actor_invalid"}
     }
     companion object {
@@ -126,8 +132,10 @@ internal class HealthRepository(private val storage:HealthStorage, private val n
                 require(validHealthDate(day.date) && day.revision>0 && day.updatedAt>=0){"health_storage_invalid"}
                 validateHealthFields(day.fields.mapValues{it.value.value})
                 day.fields.values.forEach {
-                    require((it.actor=="human"||it.actor=="device:hcmcp"&&it.source=="mcp"||it.actor.matches(Regex("ai:[A-Za-z0-9_-]{1,80}"))) &&
-                        it.source in setOf("manual","ai","mcp","screenshot") && (it.source!="manual"||it.actor=="human") &&
+                    require((it.actor=="human"||it.actor=="device:hcmcp"&&it.source=="mcp"||it.actor=="device:mi_fitness"&&it.source=="device"||it.actor.matches(Regex("ai:[A-Za-z0-9_-]{1,80}"))) &&
+                        it.source in setOf("manual","ai","mcp","screenshot","device") && (it.source!="manual"||it.actor=="human") &&
+                        (it.source!="device"||it.actor=="device:mi_fitness"||it.actor=="human") &&
+                        (it.measuredAt==null||it.measuredAt>=0) && (it.sourceUpdatedAt==null||it.sourceUpdatedAt>=0) &&
                         it.updatedAt>=0 && it.evidence.isNotBlank() && it.evidence.length<=500 &&
                         (it.confidence==null||it.confidence in 0..100)){"health_storage_invalid"}
                 }

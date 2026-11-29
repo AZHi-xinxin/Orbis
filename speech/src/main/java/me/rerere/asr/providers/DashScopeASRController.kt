@@ -52,6 +52,7 @@ class DashScopeASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.DashScope,
     private val enableEchoCancellation: Boolean = false,
+    private val capturedInput: CapturedVoiceInput? = null,
 ) : ASRController {
     private val pcmObserver = ASRPcmObserver()
     override fun setPcmObserver(observer: ((ByteArray, Int) -> Unit)?) = pcmObserver.set(observer)
@@ -73,7 +74,7 @@ class DashScopeASRController(
 
     override fun start(onTranscriptChange: (String) -> Unit) {
         if (state.value.isRecording) return
-        if (ContextCompat.checkSelfPermission(
+        if (capturedInput == null && ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
@@ -135,6 +136,11 @@ class DashScopeASRController(
                 finishTimeoutJob?.cancel()
                 finishTimeoutJob = null
                 this@DashScopeASRController.webSocket = null
+                capturedInput?.let { input ->
+                    val failure = IllegalStateException("连接已结束，但未收到完整语音转写")
+                    input.sent.completeExceptionally(failure)
+                    input.result.completeExceptionally(failure)
+                }
                 releaseRecorder()
                 _state.update {
                     it.copy(status = ASRStatus.Idle, errorMessage = null)
@@ -220,6 +226,16 @@ class DashScopeASRController(
         recorderJob?.cancel()
         releaseRecorder()
         recorderJob = scope.launch(Dispatchers.IO) {
+            if (capturedInput != null) {
+                try {
+                    capturedInput.sendFrames { bytes -> socket.send(JSONObject().put("type", "input_audio_buffer.append").put("audio", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString()) }
+                    // The caller sends the protocol finish only after this upload completes.
+                } catch (failure: Exception) {
+                    capturedInput.sent.completeExceptionally(failure)
+                    capturedInput.result.completeExceptionally(failure)
+                }
+                return@launch
+            }
             val minBufferSize = AudioRecord.getMinBufferSize(
                 provider.sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -334,6 +350,7 @@ class DashScopeASRController(
                 val itemId = event.optString("item_id", "default")
                 val error = event.optJSONObject("error")
                 val message = error?.optString("message") ?: "ASR transcription failed"
+                capturedInput?.result?.completeExceptionally(IllegalStateException("本次语音转写失败，未发送部分内容"))
                 Log.e(TAG, "DashScope ASR transcription failed: $message")
                 partialTranscripts.remove(itemId)
                 publishTranscript()
@@ -348,6 +365,10 @@ class DashScopeASRController(
             }
 
             "session.finished" -> {
+                capturedInput?.let { input ->
+                    if (partialTranscripts.isEmpty()) input.result.complete(completedTranscripts.joinToString(" "))
+                    else input.result.completeExceptionally(IllegalStateException("语音转写尚未完整结束"))
+                }
                 finishTimeoutJob?.cancel()
                 finishTimeoutJob = null
                 socket.close(1000, "session finished")
@@ -371,6 +392,7 @@ class DashScopeASRController(
 
     private fun setError(message: String, kind: ASRFailureKind = ASRFailureKind.UNKNOWN) {
         pcmObserver.set(null)
+        capturedInput?.result?.completeExceptionally(IllegalStateException("本次语音识别失败，未发送聊天"))
         _state.update {
             it.copy(
                 status = ASRStatus.Error,

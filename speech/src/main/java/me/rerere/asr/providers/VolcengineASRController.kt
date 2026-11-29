@@ -53,6 +53,7 @@ class VolcengineASRController(
     private val httpClient: OkHttpClient,
     private val provider: ASRProviderSetting.Volcengine,
     private val enableEchoCancellation: Boolean = false,
+    private val capturedInput: CapturedVoiceInput? = null,
 ) : ASRController {
     private val pcmObserver = ASRPcmObserver()
     override fun setPcmObserver(observer: ((ByteArray, Int) -> Unit)?) = pcmObserver.set(observer)
@@ -76,7 +77,7 @@ class VolcengineASRController(
             setError("The Volcengine ASR endpoint is outdated. Change the WebSocket URL to $VOLCENGINE_ASR_WEBSOCKET_URL in settings.")
             return
         }
-        if (ContextCompat.checkSelfPermission(
+        if (capturedInput == null && ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
@@ -136,6 +137,11 @@ class VolcengineASRController(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 scope.launch {
                     if (this@VolcengineASRController.webSocket !== webSocket) return@launch
+                capturedInput?.let { input ->
+                    val failure = IllegalStateException("连接已结束，但未收到完整语音转写")
+                    input.sent.completeExceptionally(failure)
+                    input.result.completeExceptionally(failure)
+                }
                     this@VolcengineASRController.webSocket = null
                     finishJob?.cancel()
                     pauseCapture()
@@ -206,6 +212,10 @@ class VolcengineASRController(
             }
             if (text != null) onTranscriptChange?.invoke(text)
             if (response.isLast) {
+                capturedInput?.let { input ->
+                    if (text != null) input.result.complete(text)
+                    else input.result.completeExceptionally(IllegalStateException("缺少最终语音转写"))
+                }
                 finishJob?.cancel()
                 pauseCapture()
                 socket.close(1000, "recognition finished")
@@ -222,6 +232,16 @@ class VolcengineASRController(
         recorderJob?.cancel()
         releaseRecorder()
         recorderJob = scope.launch(Dispatchers.IO) {
+            if (capturedInput != null) {
+                try {
+                    capturedInput.sendFrames { bytes -> socket.send(VolcengineASRProtocol.audioFrame(bytes).toByteString()) }
+                    // The caller sends finish after upload.
+                } catch (failure: Exception) {
+                    capturedInput.sent.completeExceptionally(failure)
+                    capturedInput.result.completeExceptionally(failure)
+                }
+                return@launch
+            }
             val minBufferSize = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -295,6 +315,7 @@ class VolcengineASRController(
 
     private fun setError(message: String, kind: ASRFailureKind = ASRFailureKind.UNKNOWN) {
         pcmObserver.set(null)
+        capturedInput?.result?.completeExceptionally(IllegalStateException("本次语音识别失败，未发送聊天"))
         pauseCapture()
         finishJob?.cancel()
         val socket = webSocket

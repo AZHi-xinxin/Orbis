@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -62,6 +65,23 @@ import java.time.format.DateTimeFormatter
 
 internal val AtlasInk = Color(0xFFEDDFC8)
 internal val AtlasGold = Color(0xFFD4B77C)
+
+/** The atlas is a dark visualization; only the surrounding navigation wears the AI theme. */
+@Composable
+internal fun OrbisAtlasContentTheme(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalChatTheme provides null, LocalInterfaceTheme provides null,
+        LocalOrbisDeepSeekStyle provides false, LocalContentColor provides AtlasInk) {
+        OrbisVisualTheme(darkTheme = true, colors = OrbisPalette.Dark, content = content)
+    }
+}
+
+@Composable internal fun atlasInk() = if (LocalInterfaceTheme.current != null) OrbisTheme.colors.ink else AtlasInk
+@Composable internal fun atlasSecondary(legacy: Color) = if (LocalInterfaceTheme.current != null) OrbisTheme.colors.mutedInk else legacy
+internal fun atlasVisibleStateColor(base: Color, background: Color?, ink: Color): Color =
+    if (background != null && background.luminance() > .45f) lerp(base, ink, .65f) else base
+@Composable internal fun atlasStateColor(base: Color) = atlasVisibleStateColor(base,
+    OrbisTheme.colors.page.takeIf { LocalInterfaceTheme.current != null }, OrbisTheme.colors.ink)
+
 internal enum class OrbisAtlasSource(val label: String) { LOCAL("本机"), ST("ST"), DEMO("演示") }
 
 internal fun localMemoryAtlasColor(state: String): Color = when (state) {
@@ -190,18 +210,19 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
         paused -> "自转已暂停 · 可手动旋转"
         else -> "轻牵星云 · 松手归位 · 双指缩放 · 轻触星点"
     }
-    OrbisInterfaceTheme {
+    OrbisInterfaceTheme { OrbisPageSurface {
         Scaffold(containerColor = Color(0xFF080A17),
             topBar = {
                 OrbisPageHeader(title = "记忆星盘", subtitle = if (source == OrbisAtlasSource.LOCAL) "本机 · 状态、时间与标签族" else "${source.label} · 时间、类型与关联",
                     avatar = { Text("✦", fontSize = 21.sp) }, navigationIcon = {
                         if (onNavigateBack == null) BackButton()
-                        else TextButton(onClick = onNavigateBack) { Text("返回", color = AtlasInk) }
+                        else TextButton(onClick = onNavigateBack) { Text("返回", color = atlasInk()) }
                     },
                     modifier = Modifier.background(OrbisTheme.colors.page).statusBarsPadding())
             },
             bottomBar = { OrbisChatDock(currentLabel = "当前 星盘") },
         ) { padding ->
+            OrbisAtlasContentTheme {
             BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
                 val compact = maxHeight < 490.dp
                 // Keep every control reachable with large system text or a short/landscape viewport.
@@ -223,16 +244,16 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                 Column(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(top = if (compact) 16.dp else 25.dp)) {
                     Column(Modifier.padding(horizontal = 22.dp)) {
                         if (source == OrbisAtlasSource.LOCAL && pendingDesireCount > 0)
-                            Text("${pendingDesireCount} 件想做的事", color = Color(0xFFE5C4C4), fontSize = 11.sp)
-                        Text("${source.label} · MEMORY ATLAS", color = Color(0xFFBAA484), fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 2.sp)
-                        if (!constrained) Text("记忆星盘", color = AtlasInk, fontSize = if (compact) 25.sp else 28.sp,
+                            Text("${pendingDesireCount} 件想做的事", color = atlasSecondary(Color(0xFFE5C4C4)), fontSize = 11.sp)
+                        Text("${source.label} · MEMORY ATLAS", color = atlasSecondary(Color(0xFFBAA484)), fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 2.sp)
+                        if (!constrained) Text("记忆星盘", color = atlasInk(), fontSize = if (compact) 25.sp else 28.sp,
                             fontFamily = FontFamily.Serif, lineHeight = 36.sp, letterSpacing = 6.sp,
                             modifier = Modifier.padding(top = 9.dp, bottom = 7.dp).semantics { heading() })
                         Text(when (source) {
                             OrbisAtlasSource.LOCAL -> "本机助手记忆 · 仅当前 AI · 不含正文或摘要"
                             OrbisAtlasSource.ST -> "真实 ST · 只读元信息"
                             OrbisAtlasSource.DEMO -> "合成演示 · 非真实记忆"
-                        }, color = Color(0xFFB6ACB2), fontSize = 12.sp, lineHeight = 17.sp)
+                        }, color = atlasSecondary(Color(0xFFB6ACB2)), fontSize = 12.sp, lineHeight = 17.sp)
                         Text(when {
                             showDemo -> "56 个合成示例星点，不代表你的记忆"
                             source == OrbisAtlasSource.LOCAL && !knownOwner -> "此 AI 已不存在，未读取其他 AI 的记忆"
@@ -251,20 +272,20 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                             snapshot != null -> "${snapshot!!.stars.size} 个星点 · ${snapshot!!.edges.size} 条关联" +
                                 (if (snapshot!!.truncated) " · 已达到显示上限" else "")
                             else -> "等待连接"
-                        }, color = Color(0xFFB6ACB2), fontSize = 11.sp, lineHeight = 16.sp,
+                        }, color = atlasSecondary(Color(0xFFB6ACB2)), fontSize = 11.sp, lineHeight = 16.sp,
                             modifier = Modifier.padding(top = 3.dp))
                         FlowRow {
                             OrbisAtlasSource.entries.forEach { target ->
                                 TextButton(onClick = { source = target; selected = null }) {
-                                    Text((if (source == target) "● " else "") + target.label, color = AtlasInk)
+                                    Text((if (source == target) "● " else "") + target.label, color = atlasInk())
                                 }
                             }
-                            if (source == OrbisAtlasSource.ST) TextButton(onClick = { configure = true }) { Text("连接设置", color = AtlasInk) }
+                            if (source == OrbisAtlasSource.ST) TextButton(onClick = { configure = true }) { Text("连接设置", color = atlasInk()) }
                             TextButton(onClick = { refresh++ }, enabled = when (source) {
                                 OrbisAtlasSource.LOCAL -> knownOwner && !localLoading
                                 OrbisAtlasSource.ST -> canRead && !loading
                                 OrbisAtlasSource.DEMO -> false
-                            }) { Text("刷新", color = AtlasInk) }
+                            }) { Text("刷新", color = atlasInk()) }
                         }
                     }
                     Row(Modifier.align(Alignment.End).padding(end = 10.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -273,7 +294,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                             displayPreferences.edit().putString("display-mode", displayMode.storedValue).apply()
                             reset()
                         }, modifier = Modifier.semantics { contentDescription = "切换星图外观，当前${if (displayMode == OrbisAtlasDisplayMode.GALAXY) "银河" else "轻量"}" }) {
-                            Text(if (displayMode == OrbisAtlasDisplayMode.GALAXY) "银河 ▾" else "轻量 ▾", color = AtlasInk)
+                            Text(if (displayMode == OrbisAtlasDisplayMode.GALAXY) "银河 ▾" else "轻量 ▾", color = atlasInk())
                         }
                         AtlasControl(if (paused) "▷" else "Ⅱ", if (paused) "继续星盘自转" else "暂停星盘自转",
                             enabled = !reducedMotion && displayMode == OrbisAtlasDisplayMode.LIGHTWEIGHT, onClick = { paused = !paused })
@@ -287,7 +308,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (source == OrbisAtlasSource.LOCAL && pendingDesireCount > 10)
-                        Text("想要的有很多…", color = Color(0xFFFFCAD1), fontSize = 14.sp)
+                        Text("想要的有很多…", color = atlasSecondary(Color(0xFFFFCAD1)), fontSize = 14.sp)
                     selected?.let { index -> graph?.stars?.getOrNull(index)?.let { star ->
                         if (!constrained) AtlasMetadata(star, showDemo, onClose = { selected = null },
                             local = if (source == OrbisAtlasSource.LOCAL) localSnapshot?.metadata?.getOrNull(index) else null, modifier = Modifier
@@ -296,7 +317,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                     composition?.takeIf { it.hasMemories }?.let { profile ->
                         Text(if (source == OrbisAtlasSource.LOCAL) "按当前快照状态配色 · 连线仅为同标签示意，不作语义推断" else if (showDemo) "演示配色 · 星云微光为装饰" else
                             if (profile.sampled) "按已显示记忆配色 · 非全库占比 · 星云微光为装饰" else "按当前快照的记忆类别配色 · 星云微光为装饰",
-                            color = Color(0xFFB6ACB2), fontSize = 10.sp, lineHeight = 15.sp,
+                            color = atlasSecondary(Color(0xFFB6ACB2)), fontSize = 10.sp, lineHeight = 15.sp,
                             modifier = Modifier.padding(horizontal = 18.dp))
                     }
                     FlowRow(Modifier.padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
@@ -304,19 +325,19 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                         (if (source == OrbisAtlasSource.LOCAL) localMemoryAtlasStates else Atlas.SUPPORTED_TYPES)
                             .filter { (composition?.counts?.get(it) ?: 0) > 0 }.forEach { name ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(Modifier.size(5.dp).background(if (source == OrbisAtlasSource.LOCAL) localMemoryAtlasColor(name) else Galaxy.tintForType(name).color(), CircleShape))
-                                Text("${if (source == OrbisAtlasSource.LOCAL) localMemoryStateLabel(name) else name} ${composition?.counts?.get(name) ?: 0}", color = Color(0xFFCFBEC4), fontSize = 11.sp, lineHeight = 16.sp)
+                                Box(Modifier.size(5.dp).background(atlasStateColor(if (source == OrbisAtlasSource.LOCAL) localMemoryAtlasColor(name) else Galaxy.tintForType(name).color()), CircleShape))
+                                Text("${if (source == OrbisAtlasSource.LOCAL) localMemoryStateLabel(name) else name} ${composition?.counts?.get(name) ?: 0}", color = atlasSecondary(Color(0xFFCFBEC4)), fontSize = 11.sp, lineHeight = 16.sp)
                             }
                         }
                     }
-                    Text(motionLabel, color = Color(0xFFB09E92), fontSize = 10.sp, lineHeight = 15.sp,
+                    Text(motionLabel, color = atlasSecondary(Color(0xFFB09E92)), fontSize = 10.sp, lineHeight = 15.sp,
                         modifier = Modifier.padding(horizontal = 14.dp))
                 }
                 if (source == OrbisAtlasSource.LOCAL && localSnapshot?.stars?.isEmpty() == true && localError == null && !localLoading) {
-                    Text("此 AI 暂无本机记忆星点", color = AtlasInk, modifier = Modifier.align(Alignment.Center))
+                    Text("此 AI 暂无本机记忆星点", color = atlasInk(), modifier = Modifier.align(Alignment.Center))
                 }
                 if (source == OrbisAtlasSource.ST && snapshot?.stars?.isEmpty() == true && error == null && !loading) {
-                    Text("此 ST 范围暂无可显示的记忆", color = AtlasInk, modifier = Modifier.align(Alignment.Center))
+                    Text("此 ST 范围暂无可显示的记忆", color = atlasInk(), modifier = Modifier.align(Alignment.Center))
                 }
                 if (constrained) selected?.let { index -> graph?.stars?.getOrNull(index)?.let { star ->
                     Dialog(onDismissRequest = { selected = null }) {
@@ -327,57 +348,58 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                     }
                 } }
             }
+            }
         }
         if (configure) OrbisIntegrationSettingsDialog(OrbisIntegration.ST_ATLAS) { configure = false }
-    }
+    } }
 }
 
 @Composable
-private fun AtlasControl(symbol: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun AtlasControl(symbol: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled,
         modifier = Modifier.size(48.dp).semantics { contentDescription = label }) {
-        Surface(shape = CircleShape, color = Color(0xA6171521),
+        OrbisInterfaceSurface("header", shape = CircleShape, color = if (LocalInterfaceTheme.current != null) OrbisTheme.colors.panel else Color(0xA6171521),
             border = BorderStroke(1.dp, AtlasGold.copy(alpha = if (enabled) .27f else .12f)), modifier = Modifier.size(36.dp)) {
             Box(contentAlignment = Alignment.Center) {
-                Text(symbol, fontSize = 19.sp, color = AtlasInk.copy(alpha = if (enabled) 1f else .3f), fontFamily = FontFamily.Serif)
+                Text(symbol, fontSize = 19.sp, color = atlasInk().copy(alpha = if (enabled) 1f else .3f), fontFamily = FontFamily.Serif)
             }
         }
     }
 }
 
 @Composable
-private fun AtlasMetadata(star: Atlas.Star, demo: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier,
+internal fun AtlasMetadata(star: Atlas.Star, demo: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier,
     local: OrbisMemoryMetadata? = null) {
     val localTime = remember(star.storedAt) {
         DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(star.storedAt))
     }
-    Surface(modifier.fillMaxWidth(), color = Color(0xF21E1A28), shape = RoundedCornerShape(18.dp),
+    OrbisInterfaceSurface("card", modifier.fillMaxWidth(), color = if (LocalInterfaceTheme.current != null) OrbisTheme.colors.panel else Color(0xF21E1A28), shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, AtlasGold.copy(alpha = .34f))) {
         Box(Modifier.padding(start = 18.dp, end = 6.dp, top = 10.dp, bottom = 15.dp)) {
             Column(Modifier.padding(end = 42.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (local != null) "本机记忆元信息 · 不含正文或摘要" else if (demo) "演示星点" else "ST 记忆元信息 · 不含正文", fontSize = 10.sp, lineHeight = 14.sp, color = Color(0xFFB6A78F))
+                Text(if (local != null) "本机记忆元信息 · 不含正文或摘要" else if (demo) "演示星点" else "ST 记忆元信息 · 不含正文", fontSize = 10.sp, lineHeight = 14.sp, color = atlasSecondary(Color(0xFFB6A78F)))
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("记录时间", color = Color(0xFFB6A78F), fontSize = 13.sp, lineHeight = 19.sp)
-                    Text(localTime, color = AtlasInk, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+                    Text("记录时间", color = atlasSecondary(Color(0xFFB6A78F)), fontSize = 13.sp, lineHeight = 19.sp)
+                    Text(localTime, color = atlasInk(), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text(if (local != null) "浮现状态" else "记忆类型", color = Color(0xFFB6A78F), fontSize = 13.sp, lineHeight = 19.sp)
-                    Text(if (local != null) localMemoryStateLabel(local.state) else star.type, color = AtlasInk, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+                    Text(if (local != null) "浮现状态" else "记忆类型", color = atlasSecondary(Color(0xFFB6A78F)), fontSize = 13.sp, lineHeight = 19.sp)
+                    Text(if (local != null) localMemoryStateLabel(local.state) else star.type, color = atlasInk(), fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
                 }
                 if (local != null) {
                     val modifiedTime = remember(local.updatedAt) {
                         DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault())
                             .format(Instant.ofEpochMilli(local.updatedAt))
                     }
-                    Text("修改时间 $modifiedTime", color = AtlasInk, fontSize = 12.sp, lineHeight = 18.sp)
-                    Text("星点 ${local.id.take(8)} · 修订 ${local.revision}", color = AtlasInk, fontSize = 12.sp, lineHeight = 18.sp)
+                    Text("修改时间 $modifiedTime", color = atlasInk(), fontSize = 12.sp, lineHeight = 18.sp)
+                    Text("星点 ${local.id.take(8)} · 修订 ${local.revision}", color = atlasInk(), fontSize = 12.sp, lineHeight = 18.sp)
                     Text("标签族：${local.tags.distinct().joinToString(" · ").ifEmpty { "尚无标签" }}",
-                        color = AtlasInk, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3,
+                        color = atlasInk(), fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
             IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
-                .semantics { contentDescription = "关闭星点信息" }) { Text("×", color = AtlasInk, fontSize = 22.sp) }
+                .semantics { contentDescription = "关闭星点信息" }) { Text("×", color = atlasInk(), fontSize = 22.sp) }
         }
     }
 }

@@ -9,6 +9,8 @@ export function createFullTable(c){
  const icons={clues:'▤',reading:'♧',tasks:'☑',performances:'▷'};
  const labels={table:'圆桌',waiting:'等候入席与准备',claim:'领取角色',dm:'DM 的提醒',log:'全桌发言',compose:'写给圆桌的话',reading:'我的剧本',clues:'线索袋',tasks:'当前任务',search:'搜证与行动点',performances:'查看演绎',private:'局内角色私聊',notes:'自己的笔记',vote:'本幕投票',recap:'结局与复盘',ended:'这一桌，暂时散场',controls:'圆桌控制',reconcile:'核对这次操作'};
  const current=()=>state.status;
+ // Scene updates must not replace an open reader or a focused draft during polling.
+ function refreshScene(){const s=current();if(!s)return;const image=`url('${roomMeta(s.theme).path}')`;app.style.setProperty('--tabletop-room-image',image);const table=app.querySelector('.fs-table');if(table)table.style.backgroundImage=image;}
  const sk=()=>`${state.room}:${state.player.id}:${current().phase_version}`;
  const key=(kind,k=sk())=>'orbis-tabletop-'+kind+':'+k;
  const read=(k,fallback)=>{try{return JSON.parse(localStorage.getItem(k))??fallback;}catch{return fallback;}};
@@ -17,13 +19,21 @@ export function createFullTable(c){
  function confirm(title,message,run){const box=el('div','stack');append(box,el('h2','',title),el('p','',message),append(el('div','row'),btn('再想一下',()=>document.querySelector('#dialog').close()),btn('确认',async()=>{await run();document.querySelector('#dialog').close();},'primary')));modal(box);}
  function quickChat(){if(native)return callNative('quick_chat');toast('在 Orbis 中可从右侧“聊聊”打开所属 AI 的原私人窗口。');}
  const quick=()=>btn('聊聊',quickChat,'fs-quick');
- function top(title,subtitle){return append(el('header','fs-top'),btn('‹',()=>view==='table'?c.setPage('home'):navigate('table'),'fs-round'),append(el('div','fs-title'),el('h1','',title),el('small','',subtitle)),el('span','fs-music-slot'),btn('•••',()=>navigate('controls'),'fs-round'));}
+ function roundIcon(label,kind,action){
+  const button=btn('',action,'fs-round'),ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  button.setAttribute('aria-label',label);button.title=label;svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
+  if(kind==='back'){const path=document.createElementNS(ns,'path');path.setAttribute('d','M15 6 9 12 15 18');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');svg.append(path);}
+  else for(const x of [5,12,19]){const dot=document.createElementNS(ns,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy','12');dot.setAttribute('r','1.8');dot.setAttribute('fill','currentColor');svg.append(dot);}
+  button.append(svg);return button;
+ }
+ function top(title,subtitle){return append(el('header','fs-top'),roundIcon(view==='table'?'返回大厅':'返回圆桌','back',()=>view==='table'?c.setPage('home'):navigate('table')),append(el('div','fs-title'),el('h1','',title),el('small','',subtitle)),el('span','fs-music-slot'),roundIcon('圆桌菜单','menu',()=>navigate('controls')));}
  function pane(title,subtitle){const s=current(),root=el('section','fs-page');append(root,top(title,subtitle||s.phase.name));const body=el('div','fs-body');root.append(body);mount.append(root);return body;}
  function card(title,text){return append(el('article','fs-card'),el('h2','',title),text?el('p','reader',text):null);}
  function pack(...items){return append(el('div','fs-actions'),...items);}
  function same(version,who){return current()?.phase_version===version&&current()?.self===who;}
  function activePhaseAction(action,extra={}){const version=current().phase_version,self=current().self;return async()=>{await pull();if(!same(version,self))throw Error('幕次或角色已变化，请重新核对当前资料');await act(action,extra);};}
  function render(refresh=false){
+  refreshScene();
   const s=current();if(!s)return;if(lastStage!==s.stage){if(s.stage==='ended'){view='ended';document.querySelector('#dialog').close();}else if(view==='waiting'&&s.stage==='claim')view='claim';else if(['waiting','claim'].includes(view)&&s.stage==='playing')view='table';lastStage=s.stage;}const phase=sk();if(lastPhase&&phase!==lastPhase){for(const k of [...scrolls.keys()])if(k!=='reading')scrolls.delete(k);if(document.querySelector('#dialog.cinema-dialog[open]'))document.querySelector('#dialog').close();if(view==='compose')toast('幕次已变化，旧草稿单独保留，请核对本幕再发言。');}lastPhase=phase;
   if(refresh&&renderedView===view&&renderedPhase===phase&&app.firstChild&&['reading','notes','compose','performances'].includes(view))return;
   const focus=document.activeElement;
@@ -64,7 +74,7 @@ export function createFullTable(c){
  function messageBox(x){if(x.kind==='public_message')return c.publicMessage(x);const text=x.text||(x.kind==='phase_open'?'进入：'+x.name:x.kind==='vote_result'?'本轮票数：'+Object.entries(x.counts||{}).map(([k,v])=>k+' '+v+' 票').join(' · '):'');if(!text)return null;const box=el('article','fs-message'+(x.actor===current().self?' mine':''));append(box,el('small','',x.kind==='question'?((current().actors.find(a=>a.id===x.actor)?.name||'同桌')+' · 提问'):x.source==='npc_performance'?'剧中人物的反应':'DM'),el('p','reader',text));if(x.entry)box.append(btn('前往'+(labels[x.entry]||'当前任务'),()=>navigate(x.entry)));return box;}
  function liveFeed(root){const log=el('div','fs-live-feed');log.setAttribute('aria-label','圆桌公屏');log.setAttribute('role','log');const position=scrolls.get('live')||0,stick=follow.get('live')!==false;for(const x of state.events.filter(x=>['public_message','question','question_answer','help_requested','phase_completion','dm_announcement','hint','ending','game_end'].includes(x.kind)).slice(-80)){const m=messageBox(x);if(m)log.append(m);}if(!log.childNodes.length)log.append(notice(current().guide?.text||'等待同桌入席'));root.append(log);requestAnimationFrame(()=>{log.scrollTop=stick?log.scrollHeight:position;followMessages(log,'live');});}
  function followMessages(container,stream){
-  const kinds=stream==='private'?['private_message']:stream==='dm'?['dm_announcement','phase_open','hint','ending','game_end']:['public_message','question','question_answer','help_requested','phase_completion','dm_announcement','hint','ending','game_end'];
+  const kinds=stream==='private'?['private_message','group_message']:stream==='dm'?['dm_announcement','phase_open','hint','ending','game_end']:['public_message','question','question_answer','help_requested','phase_completion','dm_announcement','hint','ending','game_end'];
   const rows=state.events.filter(x=>kinds.includes(x.kind));const latest=rows.slice(-1)[0]?.seq||0;
   const mark=()=>seenSeq.set(stream,latest);
   if(follow.get(stream)!==false)mark();
@@ -146,7 +156,7 @@ export function createFullTable(c){
   if(k==='search')body.append(btn('搜证与行动点',()=>navigate('search'),'primary'));
   if(k==='vote')body.append(btn('打开本幕投票',()=>navigate('vote'),'primary'));
   if(k==='performance')body.append(btn('全屏查看演绎',()=>navigate('performances'),'primary'));
-  if(['game','questions','answers','debrief'].includes(k)){const box=el('div','stack');body.append(box);await c.interactionPane(c.runtimeContext(),box);}
+  if(['game','questions','answers','debrief'].includes(k)||r.mechanics?.length||r.role_resources?.length||r.received_contributions?.length){const box=el('div','stack');body.append(box);await c.interactionPane(c.runtimeContext(),box);}
   body.append(quick());
  }
  async function search(body,valid){
@@ -222,5 +232,5 @@ export function createFullTable(c){
  async function confirmPerformance(version){if(current().phase_version!==version)throw Error('幕次已变化，请返回当前任务核对');confirm('确认本段演绎完成？','只标记本人，其他同桌仍需各自确认。',activePhaseAction('performance_done'));}
  // Only the trusted app host calls this. Back closes overlays first; it never vacates a seat.
  window.tabletopNavigateBack=()=>{if(c.roomChat.close())return;if(state.page==='observe'){c.setPage('home');return;}const d=document.querySelector('#dialog');if(d.open){d.close();return;}if(view!=='table'){navigate('table');return;}if(state.page==='table'){c.setPage('home');return;}if(native)guard(()=>callNative('close'));};
- return {render:()=>render(true),navigate,confirmPerformance,recoverPendingSpeech};
+ return {render:()=>render(true),refreshScene,navigate,confirmPerformance,recoverPendingSpeech};
 }

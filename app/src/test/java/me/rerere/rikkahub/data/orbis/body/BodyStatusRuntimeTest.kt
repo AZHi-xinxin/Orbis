@@ -5,12 +5,84 @@ import kotlinx.serialization.json.*
 import me.rerere.ai.ui.*
 import me.rerere.rikkahub.data.model.orbisVoiceNoteMetadata
 import me.rerere.rikkahub.data.orbis.activities.ActivityStorage
+import me.rerere.rikkahub.data.orbis.voice.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class BodyStatusRuntimeTest {
+    private fun wake(text: String = "休息", original: String = "原始误识别"): Pair<UIMessage, OrbisVoiceCallRecord> {
+        val message = UIMessage.user("锁屏提示、检测词和朗读提示：休息休息休息").let { it.copy(
+            orbisVoiceCallId = "batch", orbisVoiceCallKind = "wake",
+            orbisEvent = OrbisEventMetadata(it.id.toString(), "voice_wake.batch", "event", 1)) }
+        val record = OrbisVoiceCallRecord("batch", "chat", "owner", 1,
+            status = OrbisVoiceCallStatus.ACTIVE, wakePhrase = "休息", wakeEventId = "event",
+            wakeTurns = listOf(OrbisWakeTurn("event", "休息", true, "transcript")),
+            transcript = listOf(OrbisVoiceTranscriptEntry("transcript", "USER", text, 1, originalTranscript = original)))
+        return message to record
+    }
+
+    @Test fun microphoneWakeUsesOnlyThisTurnsCorrectedHumanTranscript() = runBlocking {
+        val f = Fixture(this); val (message, record) = wake()
+        f.runtime.recordVoiceWake("owner", "chat", message, record)
+        val typed = Fixture(this); val h = typed.human(); typed.record(h)
+        assertEquals(typed.turn(h)!!.report, f.turn(message)!!.report)
+        assertEquals(1, f.repo.snapshot().auto.marks.size)
+        val safe = Fixture(this); val (ordinary, raw) = wake("普通内容", "休息休息")
+        safe.runtime.recordVoiceWake("owner", "chat", ordinary, raw.copy(transcript = raw.transcript +
+            OrbisVoiceTranscriptEntry("previous", "USER", "休息", 0)))
+        assertTrue(safe.turn(ordinary)!!.report.contains("\"心情\"：50"))
+        assertTrue(safe.repo.snapshot().auto.marks.isEmpty())
+    }
+
+    @Test fun wakeRetryRestartAndWrongWindowCannotReplayOrBorrowAReceipt() = runBlocking {
+        val f = Fixture(this); val (message, record) = wake()
+        assertNull(f.turn(message)) // Lookup alone never applies old text.
+        // Use a fresh runtime because the preceding negative lookup is deliberately frozen.
+        val runtime = f.newRuntime(this)
+        runtime.recordVoiceWake("owner", "chat", message, record)
+        val first = runtime.begin("owner", "chat", listOf(message))!!.report
+        val revision = f.repo.snapshot().revision
+        f.clock = f.clock.copy(activeMs = 60_000)
+        runtime.recordVoiceWake("owner", "chat", message, record.copy(transcript = record.transcript.map { it.copy(content = "休息休息休息") }))
+        assertEquals(first, runtime.begin("owner", "chat", listOf(message))!!.report)
+        assertEquals(first, f.newRuntime(this).begin("owner", "chat", listOf(message))!!.report)
+        assertNull(f.newRuntime(this).begin("owner", "other", listOf(message)))
+        assertEquals(revision, f.repo.snapshot().revision)
+    }
+
+    @Test fun ordinarySentinelsSummariesAndMismatchedWakeRecordsNeverCountAsHuman() = runBlocking {
+        val (message, record) = wake()
+        val invalid = listOf(
+            message.copy(isSynthetic = true) to record,
+            message.copy(role = me.rerere.ai.core.MessageRole.ASSISTANT) to record,
+            message.copy(orbisVoiceCallKind = "summary_wake") to record,
+            message.copy(orbisEvent = message.orbisEvent!!.copy(source = "external")) to record,
+            message.copy(orbisEvent = message.orbisEvent!!.copy(recordId = "other")) to record,
+            message.copy(parts = listOf(UIMessagePart.Tool("id", "x", "{}"))) to record,
+            message to record.copy(assistantId = "other"), message to record.copy(conversationId = "other"),
+            message to record.copy(id = "other"), message to record.copy(wakeTurns = emptyList()),
+            message to record.copy(transcript = record.transcript.map { it.copy(role = "ASSISTANT") }),
+            message to record.copy(status = OrbisVoiceCallStatus.ENDED),
+            message to record.copy(wakeBoundaryMessageId = "manual"))
+        for ((input, source) in invalid) {
+            val f = Fixture(this); val before = f.storage.text
+            f.runtime.recordVoiceWake("owner", "chat", input, source)
+            assertNull(f.turn(input)); assertEquals(before, f.storage.text)
+        }
+        val f = Fixture(this); f.record(message) // The generic ingress still excludes events.
+        assertNull(f.turn(message)); assertTrue(f.repo.snapshot().auto.marks.isEmpty())
+    }
+
+    @Test fun wakeRespectsBodyOptOutAndDoesNotApplyPastWakesOnReenable() = runBlocking {
+        val f = Fixture(this); val (message, record) = wake(); f.enabled = false
+        val before = f.storage.text
+        f.runtime.recordVoiceWake("owner", "chat", message, record)
+        f.enabled = true
+        assertNull(f.turn(message)); assertEquals(before, f.storage.text)
+    }
+
     private class Storage : ActivityStorage {
         var text: String? = null
         var fail = false

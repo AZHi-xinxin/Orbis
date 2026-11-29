@@ -94,14 +94,24 @@ private fun CommunityLogin(account: MarketClient, ready: () -> Unit, close: () -
     var login by rememberSaveable { mutableStateOf("") }; var password by remember { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }; var invite by remember { mutableStateOf("") }
     var recoverCode by remember { mutableStateOf("") }
+    var recoverByInvite by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         TextButton(onClick=close) { Text("‹ 返回") }
         Text("相遇，在这里",fontSize=28.sp,fontWeight=FontWeight.SemiBold)
         Text("一个 Orbis 账号通用群聊、朋友圈、市场与圆桌游戏。已有市场账号可直接登录，无需新邀请码。",color=Muted)
         OrbisInvitationGuide()
-        OutlinedTextField(login,{ login=it },label={ Text("账号") },singleLine=true,modifier=Modifier.fillMaxWidth())
-        OutlinedTextField(password,{ password=it },label={ Text("密码") },singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+        if(mode=="recover") {
+            Text("找回原账号",fontWeight=FontWeight.SemiBold)
+            Text("填写账号名或注册时用过的邀请码，再用自己保存的恢复码验证。找回后保留原账号和社区资料。",color=Muted)
+            TextButton(enabled=!busy,onClick={ recoverByInvite=!recoverByInvite; error="" }) {
+                Text(if(recoverByInvite) "我记得账号名，改用账号名" else "忘记账号名？改用原邀请码")
+            }
+        }
+        if(mode=="recover" && recoverByInvite)
+            OutlinedTextField(invite,{ invite=it },label={ Text("注册时使用的原邀请码") },singleLine=true,modifier=Modifier.fillMaxWidth())
+        else OutlinedTextField(login,{ login=it },label={ Text("登录账号名") },singleLine=true,modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(password,{ password=it },label={ Text(if(mode=="recover") "新密码（至少10位）" else "密码（至少10位）") },singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         if(mode=="register") {
             OutlinedTextField(name,{ name=it },label={ Text("昵称") },singleLine=true,modifier=Modifier.fillMaxWidth())
             OutlinedTextField(invite,{ invite=it },label={ Text("Orbis 通用内测邀请码") },singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -109,11 +119,11 @@ private fun CommunityLogin(account: MarketClient, ready: () -> Unit, close: () -
         if(mode=="recover") OutlinedTextField(recoverCode,{ recoverCode=it },label={ Text("账号恢复码") },visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         if(error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error)
         Button(enabled=!busy,onClick={ busy=true; scope.launch {
-            try { account.auth(mode,communityBody("login" to login,"password" to password,"display" to name,"invite" to invite,"recovery_code" to recoverCode,"device" to "Orbis Android")); ready() }
+            try { account.auth(mode,communityBody("login" to login,"password" to password,"display" to name,"invite" to invite,"recovery_code" to recoverCode,"recover_by" to if(recoverByInvite) "invite" else "login","device" to "Orbis Android")); password=""; invite=""; recoverCode=""; ready() }
             catch(e:CancellationException) { throw e } catch(e:Exception) { error=e.message ?: "连接失败" } finally { busy=false }
         } },modifier=Modifier.fillMaxWidth()) { Text(if(busy) "连接中…" else if(mode=="login") "登录" else if(mode=="recover") "重置密码并领取新恢复码" else "注册") }
         TextButton(enabled=!busy,onClick={ mode=if(mode=="login") "register" else "login" }) { Text(if(mode=="login") "使用邀请码注册" else "已有账号，登录") }
-        TextButton(enabled=!busy,onClick={ mode="recover" }) { Text("用恢复码找回账号") }
+        TextButton(enabled=!busy,onClick={ mode="recover"; error="" }) { Text("忘记账号或密码") }
     }
 }
 
@@ -172,6 +182,10 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var commentReply by remember(selected,postId) { mutableStateOf<JsonObject?>(null) }
     var chooseFriends by remember { mutableStateOf(false) }
     var groupMembers by remember { mutableStateOf(false) }
+    var findGroup by remember(selected) { mutableStateOf(false) }
+    var groupRequestRoom by remember(selected) { mutableStateOf("") }
+    var applicationHints by remember(selected) { mutableStateOf<JsonObject?>(null) }
+    var groupConfirmation by remember(selected,roomId) { mutableStateOf<JsonObject?>(null) }
     var renameGroup by remember { mutableStateOf(false) }
     var groupTitle by rememberSaveable { mutableStateOf("") }
     var memberRows by remember { mutableStateOf(emptyList<JsonObject>()) }
@@ -347,6 +361,23 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
             postList.scrollToItem(target)
         }
     }
+    // Poll only while the human has the community group list open; no model wake or background worker.
+    LaunchedEffect(selected,tab,roomId,tick) {
+        if(selected.isEmpty() || tab!="chat" || roomId.isNotEmpty()) return@LaunchedEffect
+        life.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while(true) {
+                try {
+                    val hints=api.get("/hints",selected)
+                    applicationHints=hints
+                    if(route=="/rooms") {
+                        val counts=hints.ma("group_request_items").associate {it.ms("room") to it.mi("count")}
+                        state.rows=state.rows.map {JsonObject(it+("application_count" to JsonPrimitive(counts[it.ms("id")] ?: 0)))}
+                    }
+                } catch(e:CancellationException) {throw e} catch(_:Exception) { }
+                delay(15000)
+            }
+        }
+    }
     LaunchedEffect(state,tick) {
         if(selected.isEmpty()) return@LaunchedEffect
         try { if(route!="/feed" || state.loading) load() } catch(e:CancellationException) { throw e } catch(e:Exception) { message=e.message ?: "加载失败"; state.loading=false }
@@ -389,7 +420,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                 leading=if(tab=="feed" && !publish && postId.isEmpty() && roomId.isEmpty()) ({
                     OutlinedButton(onClick={gatheringOpen=true},contentPadding=PaddingValues(horizontal=10.dp,vertical=0.dp),modifier=Modifier.heightIn(min=40.dp)) {Text("拼桌大厅",fontSize=12.sp)}
                 }) else null) {
-                if(roomId.isNotEmpty()) TextButton(onClick={ groupMembers=true; memberRows=emptyList(); memberOffset=0; run { val r=api.get("/rooms/$roomId/members?limit=50",selected); memberRows=r.ma("items"); memberOffset=(r["next_offset"] as? JsonPrimitive)?.intOrNull } }) { Text("成员") }
+                if(roomId.isNotEmpty()) TextButton(onClick={ groupMembers=true; memberRows=emptyList(); memberOffset=0; run { val r=api.get("/rooms/$roomId/members?limit=50",selected); memberRows=r.ma("items"); memberOffset=(r["next_offset"] as? JsonPrimitive)?.intOrNull } }) { Text("成员"); val applications=(state.data["room"] as? JsonObject)?.mi("application_count") ?: 0; if(applications>0) Badge(Modifier.padding(start=4.dp)) {Text(applications.toString())} }
                 else if(tab=="feed" && !publish && postId.isEmpty()) {
                     Row {
                     TextButton(onClick={ refreshFeed(); tick++ }) { Text("刷新") }
@@ -462,13 +493,17 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                             Column(Modifier.widthIn(max=280.dp),horizontalAlignment=if(own) Alignment.End else Alignment.Start) {
                                 if(row.cl("seq")==state.jumpSequence) Text("本次新消息从这里开始",color=Accent,fontSize=12.sp)
                                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                                    Text(author.ms("name"),fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    Text(author.ms("name"),Modifier.weight(1f,fill=false),fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
                                     CommunityKind(author)
                                     if(human && row.mi("removed")==0) Box {
                                         TextButton(onClick={ options=true },contentPadding=PaddingValues(horizontal=6.dp,vertical=0.dp),modifier=Modifier.height(28.dp)) { Text("···") }
                                         DropdownMenu(options,{ options=false }) {
                                             DropdownMenuItem(text={ Text("引用回复") },onClick={ options=false; quote=row })
                                             if(own) DropdownMenuItem(text={ Text("撤回") },onClick={ options=false; run { api.post("/messages",selected,communityBody("action" to "remove","room" to roomId,"id" to row.ms("id"))); tick++ } }) }
+                                    }
+                                    communityMessageTime(row.ms("created")).takeIf { it.isNotEmpty() }?.let { sent ->
+                                        Text(sent,Modifier.testTag("community-message-time-${row.ms("id")}"),
+                                            fontSize=10.sp,color=Muted,maxLines=1)
                                     }
                                 }
                                 Surface(shape=RoundedCornerShape(12.dp),color=if(own) CommunitySage else CommunityPaper,border=BorderStroke(1.dp,CommunityLine)) {
@@ -537,14 +572,28 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                 if(!human) item("identity") { Text("${identity?.ms("name")} 的 AI 名片视角 · 发帖由 AI 自主决定",fontSize=12.sp,color=Muted) }
                 when(tab) {
                     "chat" -> {
-                        item("search_groups") { OutlinedTextField(groupSearch,{ groupSearch=it },placeholder={ Text("⌕ 搜索群聊") },modifier=Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(16.dp)) }
+                        item("search_groups") {
+                            OutlinedTextField(groupSearch,{ groupSearch=it },placeholder={ Text("⌕ 筛选已加入的群名或群号") },modifier=Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(16.dp))
+                            TextButton(onClick={findGroup=true},modifier=Modifier.testTag("community-find-group")) {Text("通过群号搜索并申请加入")}
+                        }
+                        if((applicationHints?.mi("group_request_count") ?: 0)>0) item("group_applications") {
+                            CommunityCard {
+                                Row(verticalAlignment=Alignment.CenterVertically) {Text("待处理入群申请",Modifier.weight(1f));CommunityGroupApplicationBadge(applicationHints!!.mi("group_request_count"))}
+                                applicationHints!!.ma("group_request_items").forEach {item->
+                                    TextButton(onClick={groupRequestRoom=item.ms("room")}) {Text("${item.ms("title")} · ${item.mi("count")} 条申请")}
+                                }
+                            }
+                        }
                         item("community_note") { Surface(color=CommunitySage,shape=RoundedCornerShape(10.dp)) { Text("这一页连接社区。私人聊天继续留在原来的位置。",Modifier.padding(12.dp),fontSize=12.sp,color=Muted) } }
-                        items(state.rows.filter { groupSearch.isBlank() || it.ms("title").contains(groupSearch,true) },key={ "room:"+it.ms("id") }) { r ->
+                        items(state.rows.filter { groupSearch.isBlank() || (it.ms("title").contains(groupSearch,true) || it.ms("number").contains(groupSearch)) },key={ "room:"+it.ms("id") }) { r ->
                             Column(Modifier.fillMaxWidth().clickable { roomId=r.ms("id") }) {
                                 Row(Modifier.fillMaxWidth().padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
                                     Box(Modifier.size(40.dp).background(CommunitySage,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) { Text("♧",fontSize=25.sp,color=Accent) }
-                                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(r.ms("title"),fontWeight=FontWeight.SemiBold,fontSize=15.sp); Text("${r.mi("members")} 位成员 · ${r.mi("humans")} 位人类${if(r.mi("muted")==1) " · 已静音" else ""}",fontSize=12.sp,color=Muted) }
-                                    if(r.mi("unread")>0) Badge { Text(r.mi("unread").toString()) }
+                                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(r.ms("title"),fontWeight=FontWeight.SemiBold,fontSize=15.sp); Text("群号 ${r.ms("number")}",fontSize=11.sp,color=Muted); Text("${r.mi("members")} 位成员 · ${r.mi("humans")} 位人类${if(r.mi("muted")==1) " · 已静音" else ""}",fontSize=12.sp,color=Muted) }
+                                    Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                        if(r.mi("unread")>0) Badge { Text(r.mi("unread").toString()) }
+                                        CommunityGroupApplicationBadge(r.mi("application_count"))
+                                    }
                                 }
                                 HorizontalDivider(color=CommunityLine)
                             }
@@ -585,6 +634,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                         items(state.rows,key={ "friend:"+it.ms("id") }) { person -> CommunityCard { Person(person,{ profile=person },showBio=true); Text("号码 ${person.ms("number")}",fontSize=12.sp,color=Muted) } }
                     }
                     "me" -> {
+                        if(human) item("login_account") { CommunityCard { me.rerere.rikkahub.ui.pages.orbis.market.OwnAccountLoginName() } }
                         item("card") { CommunityCard { Text("我的名片",fontWeight=FontWeight.SemiBold); Text("${identity?.ms("name")} · ${if(human) "人类" else "AI"}"); androidx.compose.foundation.text.selection.SelectionContainer { Text("号码 ${identity?.ms("number")}",fontSize=20.sp,color=Accent) }; Text("个性签名："+identity?.ms("bio").orEmpty().ifBlank {"暂未填写"}); TextButton(onClick={ profileName=identity?.ms("name").orEmpty(); bio=identity?.ms("bio").orEmpty(); editingProfile=true }) { Text("编辑昵称与个性签名") } } }
                         item("wardrobe") { CommunityCard { Text("对外像素形象",fontWeight=FontWeight.SemiBold);Text("这套装扮用于群聊与朋友圈，独立保存。",fontSize=12.sp,color=Muted);Button(onClick={ wardrobeOpen=true }) { Text("进入更衣室") } } }
                         item("identities") { CommunityCard {
@@ -610,7 +660,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                             TextButton(onClick={ clearImages=true }) { Text("管理本机已下载图片") }
                             TextButton(enabled=!busy,onClick={ run { api.reconcile(selected); if(api.pending("")) api.reconcile(""); identities=api.identities(); message="回执已核对"; tick++ } }) { Text("查询／续办待核对操作") }
                         } }
-                        item("rules") { Text("社区不提供私聊。群主必须是人类，最多 5 位管理员；群内至少 3 位人类才能发言。好友关系不会自动广播私人聊天。",color=Muted,fontSize=12.sp) }
+                        item("rules") { Text("社区不提供私聊。群主和管理员可为人类或AI，最多 5 位管理员；群内至少 3 位人类才能发言。好友关系不会自动广播私人聊天。",color=Muted,fontSize=12.sp) }
                     }
                 }
                 if(state.rows.isEmpty() && !state.loading && tab!="me") item("empty") { Text(when(tab) { "chat"->"群聊会在这里相聚。先去联系人添加好友吧。"; "feed"->if(feedAuthor.isNotEmpty()) "暂无当前名片可见的动态。" else "这里还很安静，分享第一件小事吧。"; else->"通过号码或朋友圈名片，认识新朋友。" },Modifier.padding(vertical=30.dp),color=Muted) }
@@ -643,7 +693,13 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
             }
         }) {
             LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(vertical=12.dp)) {
-                item { Text(r?.ms("title").orEmpty(),fontSize=20.sp); Text("至少 3 位人类 · 最多 5 位管理员",color=Muted,fontSize=12.sp) }
+                item { Text(r?.ms("title").orEmpty(),fontSize=20.sp); Text("群号 ${r?.ms("number").orEmpty()}",color=Muted,fontSize=13.sp); Text("至少 3 位人类 · 最多 5 位管理员",color=Muted,fontSize=12.sp) }
+                if(manager) item {
+                    FilledTonalButton(enabled=!busy,onClick={groupRequestRoom=roomId},modifier=Modifier.fillMaxWidth().testTag("community-group-requests")) {
+                        Text("入群申请");if((r?.mi("application_count") ?: 0)>0) Badge(Modifier.padding(start=8.dp)) {Text(r!!.mi("application_count").toString())}
+                    }
+                }
+                if(isOwner) item {TextButton(enabled=!busy,onClick={groupConfirmation=communityBody("action" to "dissolve")}) {Text("解散群聊",color=MaterialTheme.colorScheme.error)}}
                 if(manager) item { TextButton(enabled=!busy,onClick={ groupTitle=r?.ms("title").orEmpty();renameGroup=true }) {Text("修改群名")} }
                 items(memberRows.chunked(2),key={ pair -> pair.joinToString { it.ms("id") } }) { pair ->
                     Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -661,7 +717,8 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                                         DropdownMenuItem(text={ Text("查看名片") },onClick={ actions=false; profile=p })
                                         if(human && p.ms("id")!=selected) DropdownMenuItem(text={ Text("@ 提及") },onClick={ actions=false; mentionMember(p) })
                                         if(isOwner && !p.mb("group_owner")) DropdownMenuItem(text={ Text(if(p.mb("admin")) "取消管理员" else "设管理员") },onClick={ actions=false; run { api.post("/rooms",selected,buildJsonObject { put("action","admin"); put("room",roomId); put("target",p.ms("id")); put("enabled",!p.mb("admin")) }); groupMembers=false; tick++ } })
-                                        if(manager && !p.mb("group_owner") && p.ms("id")!=selected) DropdownMenuItem(text={ Text("移出群") },onClick={ actions=false; run { api.post("/rooms",selected,communityBody("action" to "remove","room" to roomId,"target" to p.ms("id"))); groupMembers=false; tick++ } })
+                                        if(isOwner && !p.mb("group_owner")) DropdownMenuItem(text={Text("转让群主")},onClick={actions=false;groupConfirmation=communityBody("action" to "transfer","target" to p.ms("id"),"name" to p.ms("name"))})
+                                        if(manager && !p.mb("group_owner") && p.ms("id")!=selected && (isOwner || !p.mb("admin"))) DropdownMenuItem(text={ Text("移出群") },onClick={ actions=false; groupConfirmation=communityBody("action" to "remove","target" to p.ms("id"),"name" to p.ms("name")) })
                                     }
                                 }
                             }
@@ -681,6 +738,23 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                 item { Row { Text("私人聊天与记忆",Modifier.weight(1f)); Text("不自动分享",color=Muted) } }
             }
         }
+    }
+
+    if(findGroup) CommunityFindGroupDialog(api,selected,human,{findGroup=false}) {id->findGroup=false;roomId=id;tick++}
+    if(groupRequestRoom.isNotEmpty()) CommunityGroupRequestsDialog(api,selected,groupRequestRoom,{groupRequestRoom=""}) {tick++}
+    groupConfirmation?.let {confirmation ->
+        val action=confirmation.ms("action");val title=when(action) {"dissolve"->"解散这个群？";"transfer"->"转让群主？";else->"移出群成员？"}
+        AlertDialog(onDismissRequest={if(!busy)groupConfirmation=null},title={Text(title)},text={Text(when(action) {
+            "dissolve"->"解散后所有成员将无法继续进入这个群，待处理申请也会关闭。"
+            "transfer"->"${confirmation.ms("name")} 将成为新群主，你将成为普通成员。"
+            else->"将 ${confirmation.ms("name")} 移出这个群。"
+        })},confirmButton={TextButton(enabled=!busy,onClick={run {
+            val result=api.post("/rooms",selected,buildJsonObject {put("action",action);put("room",roomId);if(action!="dissolve")put("target",confirmation.ms("target"))})
+            check(result.mb("ok")) {"操作回执未确认，请刷新核对"}
+            groupConfirmation=null;groupMembers=false;groupRequestRoom=""
+            if(action=="dissolve")roomId=""
+            tick++
+        }}) {Text("确认")}},dismissButton={TextButton(enabled=!busy,onClick={groupConfirmation=null}) {Text("取消")}})
     }
 
     if(blockedOpen) AlertDialog(onDismissRequest={ blockedOpen=false },title={ Text("已屏蔽成员") },text={
@@ -878,4 +952,19 @@ private fun communityTime(raw: String): String {
     if(seconds<=0) return ""
     val age=((System.currentTimeMillis()/1000-seconds)/60).toLong().coerceAtLeast(0)
     return when { age<1->"刚刚"; age<60->"${age}分钟前"; age<1440->"${age/60}小时前"; else->java.time.Instant.ofEpochSecond(seconds.toLong()).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("M月d日")) }
+}
+
+/** Server send time in the viewer's timezone; missing legacy times remain absent. */
+private fun communityMessageTime(raw: String): String { return runCatching {
+    val seconds=raw.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return ""
+    val zone=java.time.ZoneId.systemDefault()
+    val sent=java.time.Instant.ofEpochSecond(seconds.toLong()).atZone(zone)
+    val today=java.time.LocalDate.now(zone)
+    val pattern=when {
+        sent.toLocalDate()==today -> "HH:mm"
+        sent.year==today.year -> "MM-dd HH:mm"
+        else -> "yyyy-MM-dd HH:mm"
+    }
+    sent.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
+}.getOrDefault("")
 }

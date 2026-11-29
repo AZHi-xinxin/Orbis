@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.AppDatabase
@@ -18,12 +19,44 @@ import kotlin.uuid.Uuid
 class AiObservationRuntime(private val context: Context, private val db: AppDatabase,
     private val settings: SettingsStore) {
     suspend fun report(snapshot: Settings, assistant: Assistant, conversation: Uuid?,
-        messages: List<UIMessage>, model: String, modelChanged: Boolean?): String? {
+        messages: List<UIMessage>, model: String, modelChanged: Boolean?): String? =
+        begin(snapshot, assistant, conversation, messages, model, modelChanged)?.report
+
+    /** Timeline is independent of the optional 250 ms overview/statistics report. */
+    internal suspend fun modelTimelineTurn(snapshot: Settings, assistant: Assistant, conversation: Uuid?,
+        receipt: me.rerere.ai.ui.ConfiguredModelReceipt?, scopeSupported: Boolean): ModelTimelineTurn? {
+        if (snapshot.init || !snapshot.aiGlobalObservation || conversation == null) return null
+        return try {
+            withContext(Dispatchers.IO) {
+                fun allowed() = settings.settingsFlow.value.let { current ->
+                    !current.init && current.aiGlobalObservation && current.assistants.any { it.id == assistant.id }
+                }
+                if (!allowed()) return@withContext null
+                val owner = assistant.id.toString()
+                if (db.conversationDao().getSummaryOfAssistant(conversation.toString(), owner) == null)
+                    return@withContext null
+                val queue = ThemeReturnObservationQueue.open(context)
+                queue.initializeConsent(true, settings.settingsFlow.value.readRevision)
+                val epoch = queue.enabledEpoch(settings.settingsFlow.value.readRevision) ?: return@withContext null
+                ModelTimelineTurn(owner, conversation.toString(), receipt, snapshot.aiModelTimelineAwareness,
+                    allowed = { allowed() && withContext(Dispatchers.IO) { queue.isCurrent(epoch) } },
+                    aware = { settings.settingsFlow.value.aiModelTimelineAwareness },
+                    scopeSupported = scopeSupported)
+            }
+        } catch (cancel: CancellationException) { throw cancel
+        } catch (_: Exception) { null }
+    }
+
+    internal suspend fun begin(snapshot: Settings, assistant: Assistant, conversation: Uuid?,
+        messages: List<UIMessage>, model: String, modelChanged: Boolean?): AiObservationTurn? {
         if (snapshot.init || !snapshot.aiGlobalObservation || conversation == null) return null
         return try {
             withTimeoutOrNull(250) {
                 withContext(Dispatchers.IO) {
-                    if (!settings.settingsFlow.value.aiGlobalObservation) return@withContext null
+                    fun allowed() = settings.settingsFlow.value.let { current ->
+                        !current.init && current.aiGlobalObservation && current.assistants.any { it.id == assistant.id }
+                    }
+                    if (!allowed()) return@withContext null
                     val dao = db.conversationDao()
                     val owner = assistant.id.toString()
                     val header = dao.getSummaryOfAssistant(conversation.toString(), owner) ?: return@withContext null
@@ -32,18 +65,46 @@ class AiObservationRuntime(private val context: Context, private val db: AppData
                         dao.getObservationTitle(id)
                     }
                     val lastActive = dao.observationLastActive(owner)
-                    observationReport(ObservationFacts(
+                    val facts = ObservationFacts(
                         header.title.ifBlank { "未命名" }, assistant.name.ifBlank { "未命名" }, model,
                         modelChanged, stats.regenerations(conversation.toString(), latestMemoryHuman(messages)?.id?.toString()),
                         stats.deleted(), db.orbisCompactionDao().observationCount(owner, conversation.toString()),
                         longest, dao.observationWindowCount(owner), snapshot.assistants.size,
                         lastActive?.let { Instant.ofEpochMilli(it).toString() }, observationTts(snapshot),
                         observationToolModels(snapshot),
-                    ))
+                    )
+                    if (!allowed()) return@withContext null
+                    val queue = ThemeReturnObservationQueue.open(context)
+                    queue.initializeConsent(true, settings.settingsFlow.value.readRevision)
+                    // A proactive/event wake must not borrow a previous human message to consume this.
+                    val claim = queue.claim(owner, conversation.toString(), isThemeReturnHumanTurn(messages),
+                        settings.settingsFlow.value.readRevision)
+                        ?: return@withContext null
+                    AiObservationTurn(observationReport(facts.copy(themeReturn = claim.notice))) {
+                        allowed() && withContext(Dispatchers.IO) {
+                            runCatching { queue.isCurrent(claim.epoch) }.getOrDefault(false)
+                        }
+                    }
                 }
             }
         } catch (cancel: CancellationException) { throw cancel
         } catch (_: Exception) { null }
+    }
+}
+
+internal fun isThemeReturnHumanTurn(messages: List<UIMessage>): Boolean {
+    val lastUser = messages.lastOrNull { it.role == MessageRole.USER } ?: return false
+    return latestMemoryHuman(listOf(lastUser)) != null
+}
+
+/** Frozen for one generation. A revoked consent epoch never resumes in the same tool/retry chain. */
+internal class AiObservationTurn(val report: String, private val allowed: suspend () -> Boolean) {
+    private var revoked = false
+    suspend fun project(messages: List<UIMessage>): List<UIMessage> {
+        if (!allowed()) revoked = true
+        // GenerationInputSnapshot already owns placement and rebase. Leave every prepared byte
+        // alone while allowed; revocation removes only its exact host-owned observation parts.
+        return if (revoked) removeObservationProjection(messages) else messages
     }
 }
 

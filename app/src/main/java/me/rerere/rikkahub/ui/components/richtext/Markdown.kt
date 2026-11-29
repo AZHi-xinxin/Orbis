@@ -816,7 +816,7 @@ private fun Paragraph(
             else Modifier
         )
     ) {
-        val annotatedString = remember(content, enableLatexRendering, latexColorArgb) {
+        val annotatedString = remember(content, enableLatexRendering, latexColorArgb, colorScheme, textStyle) {
             buildAnnotatedString {
                 node.children.fastForEach { child ->
                     appendMarkdownNodeContent(
@@ -834,12 +834,10 @@ private fun Paragraph(
                 }
             }
         }
-        Text(
+        EmotionParagraphText(
             text = annotatedString,
             modifier = Modifier,
             inlineContent = inlineContents,
-            softWrap = true,
-            overflow = TextOverflow.Visible,
             style = LocalTextStyle.current.copy(
                 lineHeight = if (hasInlineMath && enableLatexRendering) TextUnit.Unspecified else LocalTextStyle.current.lineHeight
             )
@@ -1169,9 +1167,11 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
                     color = colorScheme.primary,
                 )
             ) {
+                pushStringAnnotation("orbis-code", "literal")
                 append(' ')
                 append(code)
                 append(' ')
+                pop()
             }
         }
 

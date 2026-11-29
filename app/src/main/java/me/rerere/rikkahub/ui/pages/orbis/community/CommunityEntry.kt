@@ -64,7 +64,7 @@ internal fun CommunityEntryButton(unread: Int, onClick: () -> Unit, modifier: Mo
             if(unread>0) Badge(modifier=Modifier.align(Alignment.End).testTag("community-unread-badge")) {
                 Text(if(unread>99) "99+" else unread.toString(),maxLines=1)
             }
-            Text("♧",modifier=Modifier.testTag("community-entry-icon"),fontSize=23.sp,color=OrbisTheme.colors.accent)
+            Text("♧",modifier=Modifier.testTag("community-entry-icon"),fontSize=23.sp,color=me.rerere.rikkahub.ui.pages.orbis.orbisHeaderIconColor())
         }
     }
 }

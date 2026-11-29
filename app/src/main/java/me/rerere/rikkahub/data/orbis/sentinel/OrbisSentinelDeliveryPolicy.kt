@@ -14,6 +14,7 @@ fun sentinelMayDeliver(state: OrbisSentinelState, event: OrbisInboxEvent): Boole
     if (!isNativeSentinelSource(event.source)) return true
     val rule = state.rules.firstOrNull { it.id == event.source.removePrefix("native_sentinel.") } ?: return false
     if (rule.assistantId != event.assistantId || rule.conversationId != event.conversationId) return false
+    if (rule.topicReminder && !topicReminderEventValid(rule,event.text,event.occurredAt ?: event.receivedAt,System.currentTimeMillis())) return false
     if (rule.enabled) return true
     // Successful one-shots auto-disable after durable acceptance. Only that exact receipt can finish.
     return rule.type == OrbisSentinelType.ONCE && state.executions.any {

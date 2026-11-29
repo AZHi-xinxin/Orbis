@@ -42,7 +42,24 @@ import kotlinx.serialization.Serializable
     val path: String, val fill: String? = null, val gradient: ThemeGradient? = null,
     val stroke: String? = null, val strokeWidth: Float = 1f, val opacity: Float = 1f,
     val motion: ThemeMotion? = null,
+    val audioResponse: ThemeAudioResponse? = null,
 )
+/** Additive response to normalized playback amplitude, not a synthetic looping clock. */
+@Serializable internal data class ThemeAudioResponse(
+    val scale: Float = .2f, val x: Float = 0f, val y: Float = 0f,
+    val rotation: Float = 0f, val opacity: Float = 0f, val gain: Float = 3f,
+) {
+    fun validate() {
+        require(scale.isFinite() && scale in 0f.. .75f &&
+            listOf(x, y).all { it.isFinite() && it in -20f..20f } &&
+            rotation.isFinite() && rotation in -30f..30f && opacity.isFinite() && opacity in -1f..0f &&
+            gain.isFinite() && gain in .5f..8f) { "theme_audio_response_invalid" }
+    }
+    fun at(amplitude: Float): ThemeKeyframe {
+        val level = if (amplitude.isFinite()) (amplitude * gain).coerceIn(0f, 1f) else 0f
+        return ThemeKeyframe(0f, x * level, y * level, 1f + scale * level, rotation * level, 1f + opacity * level)
+    }
+}
 @Serializable internal data class ThemeDrawing(
     val outline: String? = null, val gradient: ThemeGradient? = null,
     val stroke: String? = null, val strokeWidth: Float = 1f,
@@ -56,11 +73,17 @@ import kotlinx.serialization.Serializable
             parseThemePath(it.path); it.fill?.let(::themeArgb); it.gradient?.validate(); it.stroke?.let(::themeArgb)
             require((it.fill != null || it.gradient != null || it.stroke != null) && it.strokeWidth.isFinite() &&
                 it.strokeWidth in 0f..8f && it.opacity.isFinite() && it.opacity in 0f..1f) { "theme_layer_invalid" }
-            it.motion?.validate()
+            it.motion?.validate(); it.audioResponse?.validate()
         }
     }
 }
 internal data class ThemePathNode(val op: Char, val values: List<Float>)
+
+internal fun ThemeDrawing.validateContextFrame() {
+    validate()
+    require(layers.isNotEmpty() && outline == null && gradient == null && stroke == null &&
+        layers.none { it.audioResponse != null }) { "theme_context_frame_invalid" }
+}
 
 /** SVG M/L/H/V/Q/C/Z, including lowercase relative coordinates and repeated segments. */
 internal fun parseThemePath(path: String): List<ThemePathNode> {

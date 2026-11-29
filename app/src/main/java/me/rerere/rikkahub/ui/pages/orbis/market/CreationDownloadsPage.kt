@@ -1,0 +1,149 @@
+package me.rerere.rikkahub.ui.pages.orbis.market
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.orbis.market.*
+import me.rerere.rikkahub.ui.pages.orbis.ThemePackageManager
+import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
+
+/** Device-local library, deliberately usable without a market account or network request. */
+@Composable internal fun CreationDownloadsPage(owner: String, close: () -> Unit) {
+    val context = LocalContext.current
+    val library = remember(owner) { CreationLocalLibrary(context, owner) }
+    val management = remember(library) { CreationLocalManagement(library) }
+    val scope = rememberCoroutineScope()
+    var packages by remember(owner) { mutableStateOf(emptyList<CreationLocalDownload>()) }
+    var saved by remember(owner) { mutableStateOf(emptyList<CreationLocalInstallation>()) }
+    var archiveTab by remember(owner) { mutableStateOf(false) }
+    var count by remember(owner, archiveTab) { mutableIntStateOf(40) }
+    var tick by remember(owner) { mutableIntStateOf(0) }
+    var loading by remember(owner) { mutableStateOf(true) }
+    var busy by remember(owner) { mutableStateOf(false) }
+    var error by remember(owner) { mutableStateOf("") }
+    var notice by remember(owner) { mutableStateOf("") }
+    var selected by remember(owner) { mutableStateOf<CreationPreparedPackage?>(null) }
+    var deletePackage by remember(owner) { mutableStateOf<CreationLocalDownload?>(null) }
+    var deleteItem by remember(owner) { mutableStateOf<CreationLocalInstallation?>(null) }
+    var plugins by remember(owner) { mutableStateOf(false) }
+    var themes by remember(owner) { mutableStateOf(false) }
+    fun run(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true; error = ""
+        scope.launch {
+            try { block() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = localCreationError(failure) }
+            finally { busy = false }
+        }
+    }
+    LaunchedEffect(owner, tick) {
+        loading = true
+        try {
+            val result = withContext(Dispatchers.IO) { management.downloads() to management.installed() }
+            packages = result.first; saved = result.second
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = localCreationError(failure) }
+        finally { loading = false }
+    }
+    // Subscribe in the owning composition as well as supplying the Dialog's separate
+    // composition, so an IO result arriving during its first composition is not lost.
+    val visiblePackages = packages
+    val visibleSaved = saved
+    val isLoading = loading
+    CreationDialog("我下载的", close) {
+        Text("保存在这台手机上，归当前 AI 使用。退出市场账号或断网后仍可查看。")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!archiveTab, { archiveTab = false }, label = { Text("素材与插件") })
+            FilterChip(archiveTab, { archiveTab = true }, label = { Text("下载包") })
+            TextButton(enabled = !busy, onClick = { tick++ }) { Text("刷新") }
+        }
+        if (busy || isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (isLoading) Text("正在读取本机作品…", Modifier.testTag("creation-local-loading"))
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (notice.isNotBlank()) Text(notice)
+        val pending = visiblePackages.filter { !it.completed }
+        if (!archiveTab && pending.isNotEmpty()) {
+            Text("待安装或保存", fontWeight = FontWeight.Bold)
+            pending.take(count).forEach { row ->
+                CreationLocalPackageRow(row, busy, open = { run { selected = withContext(Dispatchers.IO) { management.openDownload(row.id, row.expectedSnapshot) } } },
+                    remove = { deletePackage = row })
+            }
+        }
+        if (archiveTab) {
+            Text("删除下载包只清理这份文件；已经保存到素材库或安装的插件仍保留。")
+            if (!isLoading && visiblePackages.isEmpty()) Text("还没有本机下载包。")
+            visiblePackages.take(count).forEach { row ->
+                CreationLocalPackageRow(row, busy, open = { run { selected = withContext(Dispatchers.IO) { management.openDownload(row.id, row.expectedSnapshot) } } },
+                    remove = { deletePackage = row })
+            }
+        } else {
+            Text("已保存到本机", fontWeight = FontWeight.Bold)
+            if (!isLoading && visibleSaved.isEmpty()) Text("还没有保存的素材或安装的插件。")
+            visibleSaved.take(count).forEach { row ->
+                val item = row.installation
+                LetterSheet(modifier = Modifier.testTag("creation-local-item-${item.id}")) {
+                    Text(item.metadata.title, fontWeight = FontWeight.Bold)
+                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
+                    item.source?.let { Text("${it.displayNumber ?: "市场作品"} · v${it.version}") }
+                    if (item.kind == "image" && row.present) AsyncImage(library.themes.asset(item.localId), "本机素材预览",
+                        Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 180.dp), contentScale = ContentScale.Fit)
+                    if (!row.present) Text("本机原件已移除，可清理此记录。")
+                    else if (item.kind in setOf("image", "vector")) Text("当前 AI 可查看此素材，并在制作主题时使用。")
+                    if (row.localChanged) Text("本机副本已有修改。")
+                    if (row.sharedRecordCount > 0) Text("另有下载来源共用这份素材，移除此记录会保留共用文件。")
+                    else if (row.references.isNotEmpty()) Text("仍被主题草稿或保留版本使用，移除引用后才可删除素材。")
+                    when (row.deleteAction) {
+                        "manage_plugin" -> TextButton(onClick = { plugins = true }) { Text("管理插件 · 授权、启用或卸载") }
+                        "manage_theme" -> TextButton(onClick = { themes = true }) { Text("管理主题 · 编辑或删除") }
+                        else -> TextButton(enabled = !busy && row.canDelete, onClick = { deleteItem = row }) { Text(when { row.sharedRecordCount > 0 -> "移除此来源记录"; row.present -> "删除素材"; else -> "清理已移除记录" }) }
+                    }
+                }
+            }
+        }
+        if ((if (archiveTab) visiblePackages.size else maxOf(visibleSaved.size, pending.size)) > count) TextButton(onClick = { count += 40 }) { Text("显示更多") }
+    }
+    selected?.let { CreationImportDialog(owner, null, it, close = { selected = null; tick++ }) }
+    deletePackage?.let { row -> AlertDialog(onDismissRequest = { deletePackage = null }, title = { Text("删除本机下载包？") },
+        text = { Text("删除“${row.title}”的下载文件。已保存的素材、主题和插件仍保留；市场上的公开作品不变。") },
+        confirmButton = { TextButton(enabled = !busy, onClick = { run {
+            withContext(Dispatchers.IO) { management.deleteDownload(row.id, row.expectedSnapshot) }
+            deletePackage = null; notice = "本机下载包已删除。"; tick++
+        } }) { Text("删除下载包") } }, dismissButton = { TextButton({ deletePackage = null }) { Text("保留") } }) }
+    deleteItem?.let { row -> AlertDialog(onDismissRequest = { deleteItem = null }, title = { Text(if (row.present) "删除这项本机素材？" else "清理已移除记录？") },
+        text = { Text(if (row.present) "删除这条素材记录；其他来源或主题仍在使用的文件会保留。市场原件和下载包保持。" else "只清理这条下载来源记录。") },
+        confirmButton = { TextButton(enabled = !busy, onClick = { run {
+            withContext(Dispatchers.IO) { management.deleteInstallation(row.installation.id, row.expectedSnapshot) }
+            deleteItem = null; notice = "本机素材记录已更新。"; tick++
+        } }) { Text("确认删除") } }, dismissButton = { TextButton({ deleteItem = null }) { Text("保留") } }) }
+    if (plugins) PluginLibraryPage(owner, "当前 AI", null, close = { plugins = false; tick++ })
+    if (themes) CreationDialog("管理本机主题", close = { themes = false; tick++ }) { ThemePackageManager(owner) }
+}
+
+@Composable internal fun CreationLocalPackageRow(row: CreationLocalDownload, busy: Boolean, open: () -> Unit, remove: () -> Unit) {
+    LetterSheet(modifier = Modifier.testTag("creation-local-download-${row.id}")) {
+        Text(row.title, fontWeight = FontWeight.Bold)
+        Text("${creationKindLabel(row.kind)} · ${row.itemCount} 项 · ${"%.1f".format(row.bytes / 1048576.0)} MB")
+        Text(if (!row.available) "下载文件暂时不可用，可删除后重新下载。" else if (row.completed) "已保存到本机库" else if (row.kind == "plugin") "已下载 · 待安装到 Orbis" else "已下载 · 待保存到素材库")
+        TextButton(enabled = !busy && row.available, onClick = open) { Text(if (row.kind == "plugin") "查看并安装插件" else "查看并保存") }
+        TextButton(enabled = !busy, onClick = remove) { Text("删除下载包") }
+    }
+}
+
+private fun localCreationError(failure: Exception): String = when (failure.message) {
+    "theme_asset_in_use" -> "这项素材仍在使用中，请先移除主题草稿和保留版本中的引用。"
+    "creation_local_changed" -> "本机内容刚刚发生变化，请刷新后再操作。"
+    "creation_import_pending" -> "有一项导入尚未完成，请先完成或核对原来的导入。"
+    else -> "本机作品暂时未能处理，请刷新后重试；原记录已保留。"
+}

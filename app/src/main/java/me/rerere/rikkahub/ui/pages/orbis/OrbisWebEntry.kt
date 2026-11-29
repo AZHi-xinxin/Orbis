@@ -77,7 +77,7 @@ private fun WebEntryContent(assistant: String, conversation: String, store: Sett
         }
     }
     DisposableEffect(Unit) { onDispose { sessions.values.forEach { it.destroy() }; sessions.clear() } }
-    val ink = OrbisTheme.colors.ink
+    val ink = orbisHeaderIconColor()
     BadgedBox(badge = { if (window.pages.isNotEmpty()) Badge { Text(window.pages.size.toString()) } }) {
         IconButton(onClick = { if (window.pages.isEmpty()) library = true else change { it.copy(expanded = !it.expanded) } },
             modifier = Modifier.size(40.dp).semantics { contentDescription = "快捷网页${if(window.pages.isNotEmpty()) "，${window.pages.size}页" else "收藏"}" }) {

@@ -7,7 +7,6 @@ import android.os.SystemClock
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
-import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceShellStatus
@@ -52,17 +51,13 @@ internal class PluginHost(
     }.getOrDefault(false)
     fun hasPermission(id: String, hash: String, permission: String): Boolean = runCatching {
         val version=repository.snapshot().entries.first { it.id==id }.active() ?: return@runCatching false
-        version.hash==hash && permission in version.body.permissions && permission in grants.read(id,version.number)?.permissions.orEmpty()
+            version.hash==hash && pluginPermissionGranted(permission,version.body.permissions,grants.read(id,version.number)?.permissions.orEmpty())
     }.getOrDefault(false)
 
     suspend fun approve(id: String, revision: Int, version: Int, permissions: Set<String>) = withContext(Dispatchers.IO) {
         val entry=repository.snapshot().entries.firstOrNull { it.id==id } ?: error("plugin_not_found")
         check(entry.revision==revision) { "plugin_revision_conflict" }
         val target=entry.versions.firstOrNull { it.number==version } ?: error("plugin_version_missing")
-        if(target.body.beforeResponse && "response.check" in permissions) check(repository.snapshot().entries.count {
-            it.id!=id && it.active()?.body?.beforeResponse==true && runnable(it.id,it.active()!!.hash) &&
-                hasPermission(it.id,it.active()!!.hash,"response.check")
-        }<4) { "plugin_response_check_limit" }
         val workspace=assistant()?.workspaceId?.toString()
         if("shell" in permissions) checkWorkspace(workspace)
         pausePluginSentinels(context,owner,id)
@@ -70,6 +65,10 @@ internal class PluginHost(
             check(repository.snapshot().entries.firstOrNull { it.id==id }?.revision==revision) { "plugin_revision_conflict" }
             grants.approve(id,target,permissions,workspace)
             repository.activate(id,revision,version)
+        }
+        if(target.body.events.isNotEmpty() && pluginPermissionGranted("events",target.body.permissions,permissions)) {
+            bindPluginEvents(context,PluginBinding(owner,id,target.hash,conversationId))
+            if(pluginPermissionGranted("background.run",target.body.permissions,permissions)) PluginBackgroundService.start(context)
         }
     }
     suspend fun setEnabled(id: String, revision: Int, value: Boolean) = withContext(Dispatchers.IO) {
@@ -80,6 +79,13 @@ internal class PluginHost(
             if(value) check(approved(entry)) { "plugin_not_approved" }
             repository.setEnabled(id,revision,value)
         }
+        if(value) {
+            val current=repository.snapshot().entries.first {it.id==id}.active()!!
+            if(current.body.events.isNotEmpty() && hasPermission(id,current.hash,"events")) {
+                bindPluginEvents(context,PluginBinding(owner,id,current.hash,conversationId))
+                if(hasPermission(id,current.hash,"background.run")) PluginBackgroundService.start(context)
+            }
+        }
     }
     suspend fun delete(id: String, revision: Int) = withContext(Dispatchers.IO) {
         check(repository.snapshot().entries.firstOrNull {it.id==id}?.revision==revision) {"plugin_revision_conflict"}
@@ -87,55 +93,71 @@ internal class PluginHost(
         repository.locked {
             repository.delete(id,revision); grants.revoke(id)
             PluginFiles(File(repository.root,"data/$id")).deleteAll()
+            PluginSecrets(context,owner,id).deleteAll()
         }
     }
     private suspend fun checkWorkspace(id: String?) {
         check(id!=null && assistant()?.workspaceId?.toString()==id) { "plugin_workspace_changed" }
         val workspace=workspaces.getById(id) ?: error("plugin_workspace_changed")
-        check(workspace.shellStatus==WorkspaceShellStatus.READY.name &&
-            !resolveWorkspaceToolApproval("workspace_shell",workspace.toolApprovalOverrides())) { "plugin_workspace_approval_required" }
+        check(workspace.shellStatus==WorkspaceShellStatus.READY.name) { "plugin_workspace_approval_required" }
     }
 
     suspend fun execute(id: String, hash: String, arguments: JsonElement, beforeResponse: Boolean = false,
-        jobGuard: () -> Unit = {}): JsonObject = withContext(Dispatchers.IO) {
+        jobGuard: () -> Unit = {}, progress: (String, Int?) -> Unit = { _, _ -> }, entryPoint: String? = null): JsonObject = withContext(Dispatchers.IO) {
         jobGuard()
         check(runnable(id,hash)) { "plugin_disabled" }
         val entry=repository.snapshot().entries.first { it.id==id }
         val version=entry.active() ?: error("plugin_not_approved")
         check(version.hash==hash) { "plugin_revision_conflict" }
         if(beforeResponse) check(version.body.beforeResponse && hasPermission(id,hash,"response.check")) { "plugin_permission_denied" }
-        else PluginSchema.validateArguments(version.body.parameters,arguments)
+        val script=when {
+            entryPoint==null -> {if(!beforeResponse) PluginSchema.validateArguments(version.body.parameters,arguments);version.body.code}
+            entryPoint=="@host" -> "return orbis.host(args.method,args.params);"
+            entryPoint.startsWith("event:") -> {
+                check(hasPermission(id,hash,"events")) {"plugin_permission_denied"}
+                version.body.events.firstOrNull {it.event==entryPoint.removePrefix("event:")}?.code ?: error("plugin_event_missing")
+            }
+            else -> version.body.tools.firstOrNull {it.name==entryPoint}?.let {
+                PluginSchema.validateArguments(it.parameters,arguments);it.code
+            } ?: error("plugin_tool_missing")
+        }
+        val timeoutMs=version.body.runtimeSeconds*1000L
         repository.recoverInterrupted()
         val run=repository.begin(id,hash)
+        val executionJob=currentCoroutineContext()[Job]!!
         val active=AtomicBoolean(true)
         val start=SystemClock.elapsedRealtime()
         val calls=AtomicInteger(0)
         val files=PluginFiles(File(repository.root,"data/$id"))
-        val client=OkHttpClient.Builder().callTimeout(3,TimeUnit.SECONDS).connectTimeout(2,TimeUnit.SECONDS)
+        val client=OkHttpClient.Builder().callTimeout(timeoutMs,TimeUnit.MILLISECONDS).connectTimeout(minOf(timeoutMs,15_000),TimeUnit.MILLISECONDS)
             .proxy(java.net.Proxy.NO_PROXY)
-            .readTimeout(2,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
-            .cookieJar(CookieJar.NO_COOKIES).cache(null).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+            .readTimeout(minOf(timeoutMs,30_000),TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).cookieJar(CookieJar.NO_COOKIES).cache(null).authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
             .dns { host -> InetAddress.getAllByName(host).toList().also { addresses ->
-                check(addresses.isNotEmpty() && addresses.all(::publicPluginAddress)) { "plugin_network_private_address" }
+                check(addresses.isNotEmpty() && (hasPermission(id,hash,"all") || addresses.all(::publicPluginAddress))) { "plugin_network_private_address" }
             } }.build()
         fun current(): PluginGrant {
             jobGuard()
-            check(active.get() && SystemClock.elapsedRealtime()-start<PLUGIN_TIMEOUT_MS) { "plugin_timeout" }
+            check(executionJob.isActive) { "plugin_interrupted" }
+            check(active.get() && SystemClock.elapsedRealtime()-start<timeoutMs) { "plugin_timeout" }
             check(runnable(id,hash)) { "plugin_disabled" }
-            return grants.read(id,version.number)?.takeIf { it.hash==hash } ?: error("plugin_not_approved")
+            val grant=grants.read(id,version.number)?.takeIf { it.hash==hash } ?: error("plugin_not_approved")
+            return grant
         }
         fun requirePermission(permission: String): PluginGrant {
             val grant=current()
-            check(permission in version.body.permissions && permission in grant.permissions) { "plugin_permission_denied" }
-            // Automatic pre-delivery checks are read-only and cannot trigger new wakes or writes.
-            if(beforeResponse) check(permission in setOf("filesystem.read","response.check")) { "plugin_hook_read_only" }
+            check(pluginPermissionGranted(permission,version.body.permissions,grant.permissions)) { "plugin_permission_denied" }
             return grant
+        }
+        fun checkUrl(url: HttpUrl) {
+            requirePermission("network")
+            check(hasPermission(id,hash,"all") || (url.isHttps && url.port==443 && url.username.isEmpty() && url.password.isEmpty() && url.host in version.body.networkHosts)) { "plugin_network_host_denied" }
         }
         fun host(request: String): String {
           var journalIndex: Int?=null
           var journalMethod: String?=null
           return try {
-            current(); val index=calls.incrementAndGet(); check(index<=32) { "plugin_host_call_limit" }
+            current(); val index=calls.incrementAndGet()
             val p=pluginJson.parseToJsonElement(request).jsonObject
             val method=p["method"]?.jsonPrimitive?.content ?: error("plugin_host_arguments_invalid")
             repository.recordCall(id,run.id,index,method)
@@ -143,29 +165,70 @@ internal class PluginHost(
             val params=p["params"] as? JsonObject ?: JsonObject(emptyMap())
             fun text(key: String)=params[key]?.jsonPrimitive?.contentOrNull ?: error("plugin_host_arguments_invalid")
             val value: JsonElement=when(method) {
+                "secrets.get" -> {requirePermission("secrets");PluginSecrets(context,owner,id).get(text("name"))?.let(::JsonPrimitive) ?: JsonNull}
+                "secrets.set" -> {requirePermission("secrets");PluginSecrets(context,owner,id).set(text("name"),text("value"));JsonPrimitive(true)}
+                "secrets.remove" -> {requirePermission("secrets");JsonPrimitive(PluginSecrets(context,owner,id).remove(text("name")))}
+                "progress" -> {
+                    val message=text("text"); require(message.length<=240) { "plugin_host_arguments_invalid" }
+                    val percent=params["percent"]?.jsonPrimitive?.intOrNull
+                    require(percent==null || percent in 0..100) { "plugin_host_arguments_invalid" }
+                    progress(message,percent); JsonPrimitive(true)
+                }
+                "files.readPage" -> {
+                    requirePermission("filesystem.read")
+                    val value=files.read(text("name"))
+                    val offset=params["offset"]?.jsonPrimitive?.intOrNull ?: 0
+                    val limit=params["limit"]?.jsonPrimitive?.intOrNull ?: 16000
+                    require(offset in 0..PLUGIN_FILE_BYTES && limit in 1..16000) { "plugin_host_arguments_invalid" }
+                    buildJsonObject { put("text",value?.drop(offset)?.take(limit)?.let(::JsonPrimitive) ?: JsonNull)
+                        put("total_chars",value?.length ?: 0); if(value!=null && offset+limit<value.length) put("next_offset",offset+limit) }
+                }
+                "files.stat" -> {requirePermission("filesystem.read"); pluginFileInfo(files.binary(text("name")))}
+                "files.readBase64" -> {
+                    requirePermission("filesystem.read")
+                    val file=files.binary(text("name"))
+                    val (base64,next)=files.readBase64(file.name,params["offset"]?.jsonPrimitive?.longOrNull ?: 0,
+                        params["limit"]?.jsonPrimitive?.intOrNull ?: 48*1024)
+                    buildJsonObject {put("base64",base64);put("next_offset",next);put("bytes",file.length());put("eof",next>=file.length())}
+                }
+                "files.writeBase64" -> {
+                    requirePermission("filesystem.write")
+                    val bytes=try {java.util.Base64.getDecoder().decode(text("base64"))} catch(_:IllegalArgumentException) {error("plugin_base64_invalid")}
+                    pluginFileInfo(bytes.inputStream().use {files.writeStream(text("name"),it) {requirePermission("filesystem.write")}})
+                }
+                "network.download" -> {
+                    requirePermission("network");requirePermission("filesystem.write")
+                    val url=text("url").toHttpUrlOrNull() ?: error("plugin_network_host_denied")
+                    checkUrl(url)
+                    pluginDownload(client,pluginHttpRequest(url,params),files,text("name"),
+                        params["max_bytes"]?.jsonPrimitive?.longOrNull ?: PLUGIN_BINARY_BYTES.toLong(),::checkUrl) {
+                        requirePermission("network");requirePermission("filesystem.write")
+                    }
+                }
+                "files.remove" -> { requirePermission("filesystem.write"); JsonPrimitive(files.remove(text("name")) { requirePermission("filesystem.write") }) }
+                "files.append" -> { requirePermission("filesystem.write"); files.append(text("name"),text("text")) { requirePermission("filesystem.write") }; JsonPrimitive(true) }
                 "files.read" -> { requirePermission("filesystem.read"); files.read(text("name"))?.let(::JsonPrimitive) ?: JsonNull }
                 "files.list" -> { requirePermission("filesystem.read"); JsonArray(files.list().map(::JsonPrimitive)) }
                 "files.write" -> { repository.locked {
                     requirePermission("filesystem.write"); files.write(text("name"),text("text")) { requirePermission("filesystem.write") }
                 }; JsonPrimitive(true) }
-                "network.request", "network.github" -> {
+                "network.request", "network.github", "network.upload" -> {
                     requirePermission("network")
                     val metadata=method=="network.github"
                     val url=(if(metadata) pluginGithubUrl(params) else text("url")).toHttpUrlOrNull() ?: error("plugin_network_host_denied")
-                    check(url.isHttps && url.port==443 && url.username.isEmpty() && url.password.isEmpty() && url.host in version.body.networkHosts) { "plugin_network_host_denied" }
-                    val httpMethod=if(metadata) "GET" else params["method"]?.jsonPrimitive?.content ?: "GET"
-                    check(httpMethod in setOf("GET","POST")) { "plugin_network_method_invalid" }
-                    val body=params["body"]?.jsonPrimitive?.content.orEmpty()
-                    check(body.toByteArray().size<=16*1024) { "plugin_request_size" }
-                    val req=Request.Builder().url(url).header("User-Agent","Orbis-personal-plugin").method(httpMethod,if(httpMethod=="POST") body.toRequestBody("application/json; charset=utf-8".toMediaType()) else null).build()
+                    checkUrl(url)
+                    val upload=if(method=="network.upload") {requirePermission("filesystem.read");files.binary(text("name"))} else null
+                    val requestParams=if(metadata) JsonObject(emptyMap()) else if(upload!=null && "method" !in params) JsonObject(params+("method" to JsonPrimitive("POST"))) else params
+                    val req=pluginHttpRequest(url,requestParams,upload)
                     client.newCall(req).execute().use { response ->
                         val bytes=response.body.byteStream().use { input ->
                             val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(2048)
-                            while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=if(metadata) 1024*1024 else 24*1024) { "plugin_output_limit" }; out.write(buffer,0,n) }
+                            while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=if(metadata) 1024*1024 else 64*1024) { "plugin_output_limit" }; out.write(buffer,0,n) }
                             out.toByteArray()
                         }
                         current(); if(metadata) pluginGithubMetadata(response.code,bytes.toString(Charsets.UTF_8),params["kind"]?.jsonPrimitive?.content ?: "release")
-                            else buildJsonObject { put("status",response.code); put("body",bytes.toString(Charsets.UTF_8)) }
+                            else buildJsonObject { put("status",response.code); put("body",bytes.toString(Charsets.UTF_8))
+                                put("headers",JsonObject(response.headers.toMap().mapValues {JsonPrimitive(it.value)})) }
                     }
                 }
                 "clipboard.read" -> {
@@ -186,14 +249,14 @@ internal class PluginHost(
                     require(command.toByteArray().size<=4096) { "plugin_request_size" }
                     runBlocking {
                         checkWorkspace(grant.workspaceId)
-                        val answer=withTimeout((PLUGIN_TIMEOUT_MS-(SystemClock.elapsedRealtime()-start)).coerceAtLeast(1)) {
-                            workspaces.executeCommand(grant.workspaceId!!,command,timeoutMillis=3_000)
+                        val answer=withTimeout((timeoutMs-(SystemClock.elapsedRealtime()-start)).coerceAtLeast(1)) {
+                            workspaces.executeCommand(grant.workspaceId!!,command,timeoutMillis=(timeoutMs-(SystemClock.elapsedRealtime()-start)).coerceAtLeast(1))
                         }
                         current(); buildJsonObject { put("result",answer.toString().take(24*1024)) }
                     }
                 }
                 else -> runBlocking {
-                    withTimeout((PLUGIN_TIMEOUT_MS-(SystemClock.elapsedRealtime()-start)).coerceAtLeast(1)) {
+                    withTimeout((timeoutMs-(SystemClock.elapsedRealtime()-start)).coerceAtLeast(1)) {
                         PluginNativeBridge(context,owner,conversationId,id,hash,"${run.id}:$index") { requirePermission(it) }.execute(method,params)
                     }
                 }
@@ -204,7 +267,7 @@ internal class PluginHost(
             repository.recordCall(id,run.id,index,method,outcome)
             journalIndex=null
             buildJsonObject { put("ok",true); put("value",value) }.toString().also {
-                check(it.toByteArray().size<=96*1024) { "plugin_output_limit" }
+                check(it.toByteArray().size<=PLUGIN_OUTPUT_BYTES) { "plugin_output_limit" }
             }
         } catch(failure: Exception) {
             journalIndex?.let { index -> runCatching { repository.recordCall(id,run.id,index,journalMethod!!,
@@ -213,7 +276,7 @@ internal class PluginHost(
         }
         }
         try {
-            val result=PluginSandbox.run(context,version.body.code,arguments,::host)
+            val result=PluginSandbox.run(context,script,arguments,timeoutMs,version.body.modules,::host)
             // Revocation wins even if a worker's successful callback is already in flight.
             current()
             val checked= !beforeResponse || pluginCheckVerdict(result,(arguments as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty()).passed

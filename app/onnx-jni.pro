@@ -5,3 +5,7 @@
 # or shrinking here: either can change JNI descriptors even when class names survive.
 # https://onnxruntime.ai/docs/build/android.html#note-proguard-rules-for-r8-minimization-android-app-builds-to-work
 -keep class ai.onnxruntime.** { *; }
+
+# sherpa-onnx JNI resolves configuration/result classes and fields by name.
+# The upstream 2.0.2 AAR has an empty proguard.txt; preserve its JNI contract.
+-keep class com.k2fsa.sherpa.onnx.** { *; }

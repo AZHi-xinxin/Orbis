@@ -69,6 +69,8 @@ import androidx.navigation3.runtime.NavKey
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.context.Navigator
 import coil3.compose.AsyncImage
+import coil3.SingletonImageLoader
+import kotlinx.coroutines.withTimeoutOrNull
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
@@ -89,6 +91,10 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.Avatar
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.layout.ContentScale
 import me.rerere.rikkahub.ui.components.message.MessagePartBlock
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
 import me.rerere.rikkahub.ui.components.message.ChatMessageServerToolStep
@@ -126,6 +132,7 @@ fun ChatExportSheet(
     val density = LocalDensity.current
     val settings = LocalSettings.current
     var imageExportOptions by remember { mutableStateOf(ImageExportOptions()) }
+    var exporting by remember { mutableStateOf(false) }
 
     if (visible) {
         ModalBottomSheet(
@@ -145,7 +152,7 @@ fun ChatExportSheet(
                     stringResource(id = R.string.chat_page_export_success, "Markdown")
                 OutlinedCard(
                     onClick = {
-                        exportToMarkdown(context, conversation, selectedMessages)
+                        exportToMarkdown(context, conversation, selectedMessages, settings, imageExportOptions)
                         toaster.show(
                             markdownSuccessMessage,
                             type = ToastType.Success
@@ -188,7 +195,7 @@ fun ChatExportSheet(
                         HorizontalDivider()
 
                         ListItem(
-                            headlineContent = { Text(stringResource(R.string.chat_page_export_image_expand_reasoning)) },
+                            headlineContent = { Text("包含思考内容（图片与文字导出）") },
                             trailingContent = {
                                 Switch(
                                     checked = imageExportOptions.expandReasoning,
@@ -206,8 +213,10 @@ fun ChatExportSheet(
                             horizontalArrangement = Arrangement.End
                         ) {
                             Button(
+                                enabled = !exporting,
                                 onClick = {
                                     scope.launch {
+                                        exporting = true
                                         runCatching {
                                             exportToImage(
                                                 context = context,
@@ -218,22 +227,22 @@ fun ChatExportSheet(
                                                 settings = settings,
                                                 options = imageExportOptions
                                             )
+                                        }.onSuccess {
+                                            toaster.show(imageSuccessMessage,type=ToastType.Success)
+                                            onDismissRequest()
                                         }.onFailure {
+                                            if(it is kotlinx.coroutines.CancellationException) throw it
                                             it.printStackTrace()
                                             toaster.show(
                                                 message = "Failed to export image: ${it.message}",
                                                 type = ToastType.Error
                                             )
                                         }
+                                        exporting = false
                                     }
-                                    toaster.show(
-                                        imageSuccessMessage,
-                                        type = ToastType.Success
-                                    )
-                                    onDismissRequest()
                                 }
                             ) {
-                                Text(stringResource(R.string.mermaid_export))
+                                Text(if(exporting) "正在生成图片…" else stringResource(R.string.mermaid_export))
                             }
                         }
                     }
@@ -246,7 +255,9 @@ fun ChatExportSheet(
 private fun exportToMarkdown(
     context: Context,
     conversation: Conversation,
-    messages: List<UIMessage>
+    messages: List<UIMessage>,
+    settings: Settings,
+    options: ImageExportOptions = ImageExportOptions()
 ) {
     val filename = "chat-export-${LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))}.md"
 
@@ -254,10 +265,10 @@ private fun exportToMarkdown(
         append("# ${conversation.title}\n\n")
         append("*Exported on ${LocalDateTime.now().toLocalString()}*\n\n")
 
-        messages.map { it.privateRoomSafePresentation() }.forEach { message ->
-            val role = if (message.role == MessageRole.USER) "**User**" else "**Assistant**"
+        messages.map { it.forChatExport(options.expandReasoning) }.filter {it.parts.isNotEmpty()}.forEach { message ->
+            val role = "**${exportSpeakerName(message.role,settings.displaySetting.userNickname,settings.assistants.firstOrNull {it.id==conversation.assistantId}?.name)}**"
             append("$role:\n\n")
-            message.projectHumanThought().parts.forEach { part ->
+            message.parts.forEach { part ->
                 when (part) {
                     is UIMessagePart.Text -> {
                         append(part.text)
@@ -403,6 +414,13 @@ private suspend fun exportToImage(
         return
     }
 
+    // The off-screen compositor captures quickly. Warm the two avatar images first so a
+    // fresh local/remote avatar is not silently replaced by an empty loading box in the PNG.
+    val avatars=listOf(settings.displaySetting.userAvatar,settings.assistants.firstOrNull {it.id==conversation.assistantId}?.avatar)
+        .filterIsInstance<Avatar.Image>().map {it.url}.distinct()
+    for(url in avatars) withTimeoutOrNull(5_000) {
+        SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(url).size(256).allowHardware(false).build())
+    }
     val bitmap = composer.composableToBitmap(
         activity = activity,
         width = 540.dp,
@@ -411,7 +429,7 @@ private suspend fun exportToImage(
             CompositionLocalProvider(LocalSettings provides settings) {
                 ExportedChatImage(
                     conversation = conversation,
-                    messages = messages.map { it.privateRoomSafePresentation() },
+                    messages = messages.map { it.forChatExport(options.expandReasoning) }.filter {it.parts.isNotEmpty()},
                     options = options
                 )
             }
@@ -442,11 +460,6 @@ private suspend fun exportToImage(
             file
         )
         shareFile(context, uri, "image/png")
-    } catch (e: Exception) {
-        e.printStackTrace()
-        withContext(Dispatchers.Main) {
-            Toast.makeText(context, "Failed to export image: ${e.message}", Toast.LENGTH_SHORT).show()
-        }
     } finally {
         bitmap.recycle()
     }
@@ -490,7 +503,7 @@ private fun ExportedChatImage(
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                             )
                             Text(
-                                text = "${LocalDateTime.now().toLocalString()}  rikka-ai.com",
+                                text = "${LocalDateTime.now().toLocalString()}  Orbis",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -508,6 +521,7 @@ private fun ExportedChatImage(
                     messages.forEach { message ->
                         ExportedChatMessage(
                             message = message,
+                            conversation = conversation,
                             options = options,
                             prevMessage = messages.getOrNull(messages.indexOf(message) - 1)
                         )
@@ -529,22 +543,18 @@ private fun ExportedChatImage(
 
 @Suppress("DEPRECATION")
 @Composable
-private fun ExportedChatMessage(
+internal fun ExportedChatMessage(
     message: UIMessage,
+    conversation: Conversation,
     prevMessage: UIMessage? = null,
     options: ImageExportOptions = ImageExportOptions()
 ) {
     if (message.parts.isEmptyUIMessage()) return
     val context = LocalContext.current
     val settings = LocalSettings.current
-    val model = message.modelId?.let { settings.findModelById(it) }
-    // Always show model icon for assistant messages in exported images
-    val showModelIcon = message.role == MessageRole.ASSISTANT && prevMessage?.role == MessageRole.USER
-    val iconLabel = when {
-        model?.modelId?.isNotBlank() == true -> model.modelId
-        model?.displayName?.isNotBlank() == true -> model.displayName
-        else -> "AI"
-    }
+    val assistant=settings.assistants.firstOrNull {it.id==conversation.assistantId}
+    val speaker=exportSpeakerName(message.role,settings.displaySetting.userNickname,assistant?.name)
+    val avatar=if(message.role==MessageRole.USER) settings.displaySetting.userAvatar else assistant?.avatar ?: Avatar.Dummy
     val groupedParts = remember(message.parts) { message.parts.groupMessageParts() }
     val messageContent: @Composable () -> Unit = {
         Column(
@@ -654,25 +664,27 @@ private fun ExportedChatMessage(
         }
     }
 
-    if (showModelIcon) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 8.dp)
-        ) {
-            AutoAIIcon(
-                name = iconLabel,
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .size(36.dp)
-            )
-
-            Text(
-                text = iconLabel,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp)
-            )
+    Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=if(message.role==MessageRole.USER) Arrangement.End else Arrangement.Start,
+        verticalAlignment=Alignment.CenterVertically) {
+        if(message.role==MessageRole.USER) Text(speaker,Modifier.padding(end=8.dp),style=MaterialTheme.typography.titleMedium)
+        Surface(Modifier.size(32.dp),shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.secondaryContainer) {
+            Box(contentAlignment=Alignment.Center) {
+                when(avatar) {
+                    is Avatar.Image -> {
+                        var imageReady by remember(avatar.url) { mutableStateOf(false) }
+                        if (!imageReady) Text(speaker.take(1),fontSize=18.sp)
+                        AsyncImage(
+                            model=ImageRequest.Builder(context).data(avatar.url).allowHardware(false).crossfade(false).build(),
+                            contentDescription=speaker,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
+                            onLoading={ imageReady=false },onSuccess={ imageReady=true },onError={ imageReady=false },
+                        )
+                    }
+                    is Avatar.Emoji -> Text(avatar.content,fontSize=22.sp)
+                    Avatar.Dummy -> Text(speaker.take(1),fontSize=18.sp)
+                }
+            }
         }
+        if(message.role!=MessageRole.USER) Text(speaker,Modifier.padding(start=8.dp),style=MaterialTheme.typography.titleMedium)
     }
     messageContent()
 }

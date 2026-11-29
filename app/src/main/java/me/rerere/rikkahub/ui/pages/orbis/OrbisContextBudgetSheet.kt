@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -60,6 +61,8 @@ import me.rerere.rikkahub.data.model.OrbisBudgetReason
 import me.rerere.rikkahub.data.model.OrbisCompactionEvent
 import me.rerere.rikkahub.data.model.OrbisContextBudget
 import me.rerere.rikkahub.data.model.formatOrbisTokenCount
+import me.rerere.rikkahub.data.orbis.theme.ThemeDrawing
+import me.rerere.rikkahub.ui.components.message.ThemeRingDecoration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -78,11 +81,14 @@ internal fun OrbisContextBudgetButton(
     onOpen: (() -> Unit)? = null,
     onManualContext: (() -> Unit)? = null,
     onOriginalArchives: (() -> Unit)? = null,
+    nativeFrame: ThemeDrawing? = null,
+    nativeMeter: me.rerere.rikkahub.data.orbis.theme.ThemeContextMeter? = null,
 ) {
     if (!BuildConfig.ORBIS_ENABLED) return
     var open by rememberSaveable { mutableStateOf(false) }
     val colors = OrbisTheme.colors
-    Box(Modifier.size(48.dp).clip(CircleShape)
+    val frame=LocalChatTheme.current?.body?.chrome?.contextFrame ?: nativeFrame
+    Box(Modifier.size(48.dp).clip(if(frame==null) CircleShape else RoundedCornerShape(6.dp))
         .clickable(role = Role.Button, onClickLabel = "打开上下文与压缩") {
             onOpen?.invoke()
             open = true
@@ -90,15 +96,10 @@ internal fun OrbisContextBudgetButton(
         .testTag("orbis-context-budget-button")
         .semantics { contentDescription = "上下文，提醒阈值 ${budget.thresholdLabel}，参考用量 ${budget.percentLabel}" },
         contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(44.dp)) {
-            val stroke = 3.dp.toPx()
-            drawCircle(colors.border, radius = size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
-            budget.inputRatio?.let { ratio ->
-                drawArc(colors.onSand, -90f, (360 * ratio.coerceIn(0.0, 1.0)).toFloat(), false,
-                    topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                    size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke), style = Stroke(stroke))
-            }
-        }
+        me.rerere.rikkahub.ui.components.message.ThemeContextMeterView(
+            LocalChatTheme.current?.body?.chrome?.contextMeter ?: nativeMeter,
+            budget.inputRatio, colors.onSand, colors.border, Modifier.size(44.dp))
+        frame?.let {ThemeRingDecoration(it,Modifier.fillMaxSize())}
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(budget.thresholdLabel, fontSize = 7.sp, lineHeight = 9.sp,
                 fontWeight = FontWeight.Medium, color = colors.mutedInk)
@@ -249,10 +250,12 @@ internal fun OrbisContextBudgetSheet(
                             Text("请求准备时间：${formatCompactionTime(it)}", fontSize = 11.sp, color = colors.mutedInk)
                         }
                         budget.bodyUsageTokens?.let {
-                            Text("活动正文单独估算：${formatOrbisTokenCount(it)}（$it tokens）；不是圆环或提醒的分子。",
+                            Text("保留的聊天正文估算：${formatOrbisTokenCount(it)}（$it tokens）；包含聊天中保留的游戏原文，不是圆环或提醒的分子。",
                                 fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
                         }
                         Text(budgetReason(budget.reason), fontSize = 12.sp, lineHeight = 18.sp)
+                        Text("游戏归档保留聊天原文，后续请求排除已确认的详细轮次。可到星夜桌游→对局记录查看是否已归档及未排除原因；AI可用context_compaction_status查看排除数量。",
+                            fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
                         Text("圆环与 AI 提醒共用整次请求估算，包含系统提示、工具定义、注入内容及供应商用量安全参考。每个请求步骤完成后更新；新回复尚未计入下一次请求。正在生成，或整理、修改历史及切换配置后，旧值不继续冒充当前用量。正文另列，两者不可直接相减当作精确开销。阈值不是模型硬上限或计费数。",
                             fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
                     }

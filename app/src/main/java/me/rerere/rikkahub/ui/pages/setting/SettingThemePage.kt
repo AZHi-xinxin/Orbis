@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import me.rerere.rikkahub.data.orbis.theme.isAiNativeTheme
+
 import android.content.ClipData
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -223,7 +225,21 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
                     }
                 }
 
-                items(settings.customThemes, key = { it.id }) { theme ->
+                if(settings.customThemes.any { it.isAiNativeTheme() }) item("aiNativeThemes") {
+                    me.rerere.rikkahub.ui.pages.setting.components.NativeThemePaletteGrid(
+                        settings.customThemes.filter { it.isAiNativeTheme() },
+                        settings.themeId,
+                        onSelect={vm.updateSettings(settings.copy(themeId=it.id))},
+                        onEdit={editingTheme=it.copy(id=Uuid.random().toString());showEditSheet=true},
+                        onExport={theme ->scope.launch {
+                            clipboardManager.setClipEntry(ClipEntry(ClipData.newPlainText("theme",themeJson.encodeToString(theme))))
+                            toaster.show(exportSuccessMsg,type=ToastType.Success)
+                        }},
+                        onDelete={deletingTheme=it},
+                    )
+                }
+
+                items(settings.customThemes.filterNot { it.isAiNativeTheme() }, key = { it.id }) { theme ->
                     CustomThemeItem(
                         theme = theme,
                         isSelected = settings.themeId == theme.id,
@@ -257,7 +273,7 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
             theme = editingTheme,
             onDismiss = { showEditSheet = false },
             onSave = { theme ->
-                val newThemes = if (editingTheme != null) {
+                val newThemes = if (settings.customThemes.any { it.id == theme.id }) {
                     settings.customThemes.map { if (it.id == theme.id) theme else it }
                 } else {
                     settings.customThemes + theme

@@ -44,22 +44,34 @@ import kotlinx.serialization.Serializable
     val drawing: ThemeDrawing? = null,
     val anchor: String = "topEnd",
     val size: Int = 32,
+    val scale: Float = .75f,
+    val inset: Int = 0,
+    val pixelated: Boolean = false,
     val rotation: Float = 0f,
     val opacity: Float = 1f,
+    val travel: ThemeMotion? = null,
+    val audioResponse: ThemeAudioResponse? = null,
 ) {
     fun validate() {
         require((asset != null) xor (drawing != null)) { "theme_sticker_source_invalid" }
         require(anchor in setOf("topStart", "topCenter", "topEnd", "bottomStart", "bottomCenter", "bottomEnd") &&
-            size in 16..48 && rotation.isFinite() && rotation in -45f..45f &&
+            size in 16..112 && inset in 0..(size / 2) && scale.isFinite() && scale in .5f..1f && rotation.isFinite() && rotation in -45f..45f &&
             opacity.isFinite() && opacity in 0f..1f) { "theme_sticker_invalid" }
-        drawing?.validate()
+        drawing?.validate(); travel?.validate(); audioResponse?.validate()
         require(drawing == null || drawing.layers.isNotEmpty()) { "theme_sticker_drawing_empty" }
     }
 }
 
 internal fun ThemeBubble.hasMotion(): Boolean = material?.shimmer == true || (material?.type == "liquid" && material.flow > 0f) ||
     drawing?.layers.orEmpty().any { it.motion != null } ||
-    stickers.any { it.drawing?.layers.orEmpty().any { layer -> layer.motion != null } }
+    stickers.any { it.travel != null || it.drawing?.layers.orEmpty().any { layer -> layer.motion != null } }
+
+/** Logical x in the free edge track, clamped independently of text/bubble width. */
+internal fun ThemeSticker.edgeX(freeWidth: Float, frame: ThemeKeyframe): Float {
+    val width = freeWidth.coerceAtLeast(0f)
+    val origin = when { anchor.endsWith("Start") -> 0f; anchor.endsWith("Center") -> .5f; else -> 1f }
+    return ((origin + frame.x / 100f) * width).coerceIn(0f, width)
+}
 
 /** An optional surface texture, independent of the optical material beneath it. */
 @Serializable internal data class ThemeBubbleTexture(
@@ -85,20 +97,27 @@ internal fun ThemeBubble.hasMotion(): Boolean = material?.shimmer == true || (ma
     val material: ThemeBubbleMaterial? = null,
     val texture: ThemeBubbleTexture? = null,
     val opacity: Float = 1f,
+    val radius: Int? = null,
+    val imageFrame: ThemeImageFrame? = null,
 ) {
     fun validate() {
-        material?.validate();texture?.validate()
+        require(radius == null || radius in 0..40) { "theme_surface_invalid" }
+        material?.validate();texture?.validate();imageFrame?.validate()
+        require(imageFrame == null || (material == null && texture == null)) { "theme_image_frame_conflict" }
         require(opacity.isFinite() && opacity in 0f..1f) { "theme_surface_invalid" }
     }
     fun hasMotion() = material?.shimmer == true || (material?.type == "liquid" && material.flow > 0f)
 }
 internal fun ThemeChrome.surfaceFor(role: String): ThemeSurface? = when(role) {
+    "header" -> headerSurface ?: surface
     "composer" -> composerSurface ?: surface
+    "send" -> sendSurface
     "dock" -> dockSurface ?: surface
     "star" -> starSurface ?: dockSurface ?: surface
     else -> null
 }
-internal fun ThemePackage.hasMaterial() = bubbles.assistant.material != null || bubbles.user.material != null ||
-    listOfNotNull(chrome.surface,chrome.composerSurface,chrome.dockSurface,chrome.starSurface).any { it.material != null }
-internal fun ThemePackage.hasMotion() = bubbles.assistant.hasMotion() || bubbles.user.hasMotion() ||
-    listOfNotNull(chrome.surface,chrome.composerSurface,chrome.dockSurface,chrome.starSurface).any { it.hasMotion() }
+internal fun ThemePackage.surfaces() = listOfNotNull(chrome.surface, chrome.composerSurface, chrome.dockSurface, chrome.starSurface, chrome.headerSurface, chrome.sendSurface) +
+    interfaceTheme?.surfaces()?.values.orEmpty().filterNotNull()
+internal fun ThemePackage.hasMaterial() = bubbles.roles().values.any { it.material != null } || surfaces().any { it.material != null }
+internal fun ThemePackage.hasMotion() = bubbles.roles().values.any { it.hasMotion() } || surfaces().any { it.hasMotion() } || expression?.hasMotion() == true ||
+    chrome.contextFrame?.layers.orEmpty().any {it.motion!=null}

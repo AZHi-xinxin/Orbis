@@ -36,12 +36,12 @@ class PluginJobStoreTest {
         store().finish(j.id,1000,"completed")
         assertEquals("running",store().list().single().status)
     }
-    @Test fun schedulesAreBoundedAndCancelledJobsCanBeRemoved() {
+    @Test fun systemMinimumIntervalIsKeptButJobCountDoesNotPreventNewSchedules() {
         assertThrows(IllegalArgumentException::class.java) {store().add(job(1),0)}
         assertThrows(IllegalArgumentException::class.java) {store().add(job().copy(nextAt=-1),0)}
         repeat(10) {store().add(job(),0)}
-        assertThrows(IllegalStateException::class.java) {store().add(job(),0)}
+        store().add(job(),0)
         store().delete(store().list().first().id)
-        assertEquals(9,store().list().size)
+        assertEquals(10,store().list().size)
     }
 }

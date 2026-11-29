@@ -30,7 +30,10 @@ import kotlin.uuid.Uuid
  */
 internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolean = false, private val modelNotice: String? = null,
     private val observation: String? = null, private val bodyStatus: String? = null,
-    private val communityHint: String? = null) {
+    private val communityHint: String? = null,
+    private val modelTimeline: me.rerere.rikkahub.data.orbis.observation.ModelTimelineTurn? = null,
+    private val toolInitiative: String? = null,
+    private val initialToolNoticeProjection: (List<UIMessage>) -> List<UIMessage> = { it }) {
     private var accepted: List<UIMessage>? = null
     private val continuationToolIds = mutableSetOf<String>()
     private val segmentOwners = mutableMapOf<Uuid, Uuid>()
@@ -42,9 +45,11 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
     suspend fun initializeInput(buildInitial: suspend () -> List<UIMessage>) {
         if (accepted == null) {
             // Publish only after successful transformation; cancellation cannot leave a half input.
-            accepted = me.rerere.rikkahub.data.orbis.community.projectCommunityHint(me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
+            val initial = me.rerere.rikkahub.data.orbis.community.projectCommunityHint(me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
                 me.rerere.rikkahub.data.orbis.observation.projectObservation(
-                    ModelContinuity.project(buildInitial(), modelNotice), observation), bodyStatus),communityHint).map(::copyGenerationMessage)
+                    ModelContinuity.project(initialToolNoticeProjection(buildInitial()), modelNotice), observation), bodyStatus),communityHint)
+            accepted = projectToolInitiative(modelTimeline?.prepare(initial) ?: initial, toolInitiative)
+                .map(::copyGenerationMessage)
             reminderAddedThisWake = accepted!!.any { it.isCompactionReminder() }
         }
     }
@@ -121,9 +126,10 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         }
     }
 
-    fun appendCompletedResponse(response: UIMessage, results: List<UIMessagePart.Tool>, uiMessageId: Uuid = response.id) {
+    fun appendCompletedResponse(response: UIMessage, results: List<UIMessagePart.Tool>, uiMessageId: Uuid = response.id,
+        requestOnlyToolNotices: Map<String, UIMessagePart.Text> = emptyMap()) {
         check(accepted != null) { "Generation input has not been prepared." }
-        val completed = completedResponse(response, results)
+        val completed = projectToolTimingNotices(completedResponse(response, results), requestOnlyToolNotices)
         val responseEstimate = estimateCompactionTokens(listOf(response))
         val completedEstimate = estimateCompactionTokens(listOf(completed))
         // This response is an independent provider segment, never the UI bubble's merged usage.
@@ -164,9 +170,10 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         response: UIMessage,
         results: List<UIMessagePart.Tool>,
         uiMessageId: Uuid,
+        requestOnlyToolNotices: Map<String, UIMessagePart.Text> = emptyMap(),
     ): List<UIMessage> {
         val frozen = checkNotNull(accepted) { "Generation input has not been prepared." }
-        val completed = completedResponse(response, results)
+        val completed = projectToolTimingNotices(completedResponse(response, results), requestOnlyToolNotices)
         val segments = frozen + completed
         val owners = segmentOwners + (completed.id to uiMessageId)
         val systems = frozen.filter { it.role == MessageRole.SYSTEM && !it.isCompactionReminder() }
@@ -193,8 +200,9 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         // Compaction may discard the USER that carried this wake's observation. Re-project
         // only into the request copy (and deduplicate retained projections), never the durable
         // summary/replacement. With no USER, the completed compact tool receipt is the carrier.
-        return me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
+        val projected = me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
             me.rerere.rikkahub.data.orbis.observation.projectObservation(rebased, observation), bodyStatus)
+        return projectToolInitiative(modelTimeline?.prepare(projected) ?: projected, toolInitiative)
             .map(::copyGenerationMessage)
     }
 

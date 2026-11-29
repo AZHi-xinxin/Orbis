@@ -15,6 +15,72 @@ class ThemeRepositoryTest {
     private fun published(s: ThemeRepository, name: String): ThemeRef {
         val d = s.write(json(name)); val e = s.publish(d.id, d.revision); return ThemeRef(e.id, e.revision)
     }
+    @Test fun cleanupProtectsDraftsAndAllPublishedHistoryAndIsOwnerScoped() = fixture { store, root ->
+        val used = store.importAsset(byteArrayOf(31), "png")
+        val unused = store.importAsset(byteArrayOf(32), "png")
+        val draft = store.write(themeJson.encodeToString(ThemePackage(name="synthetic", assets=listOf(used), background=ThemeBackground("image",used))))
+        assertThrows(IllegalStateException::class.java) { store.deleteAsset(used) }
+        store.publish(draft.id,draft.revision)
+        assertTrue(store.assetInventory().toString().contains("in_use"))
+        assertTrue(store.deleteAsset(unused))
+        assertFalse(store.deleteAsset(unused))
+        assertThrows(IllegalArgumentException::class.java) { store.deleteAsset("../outside.png") }
+        val other = ThemeRepository(root.resolve("orbis-themes/other"))
+        val otherCopy = other.importAsset(byteArrayOf(31),"png")
+        assertTrue(other.deleteAsset(otherCopy))
+        assertTrue(store.asset(used).exists())
+        val reopened = ThemeRepository(root.resolve("orbis-themes/owner"))
+        assertThrows(IllegalStateException::class.java) { reopened.deleteAsset(used) }
+    }
+    @Test fun moreThanThirtyWallpapersKeepOldAssetsDraftsAndUndoAfterReopen() = fixture { store, root ->
+        val original = store.importAsset(byteArrayOf(0), "png")
+        val draft = store.write(themeJson.encodeToString(ThemePackage(name="未发布设计",
+            assets=listOf(original),background=ThemeBackground("image",original))))
+        val ref = store.prepareMaterialPreset(MaterialThemePreset.FROSTED, original)
+        store.confirm(ref)
+        store.setMaterialTextColor(ref, MaterialTextTarget.ASSISTANT, "#FFFFFF")
+        val originalStyle = store.snapshot().resolve()!!
+        val assets = mutableListOf(original)
+        repeat(40) { index ->
+            val image = store.importAsset(byteArrayOf((index + 1).toByte()), "png")
+            assets += image
+            store.setMaterialBackground(store.snapshot().active!!, image)
+        }
+        val reopened = ThemeRepository(root.resolve("orbis-themes/owner"))
+        assertEquals(41, reopened.assets().size)
+        assets.forEachIndexed { i, image -> assertArrayEquals(byteArrayOf(i.toByte()), reopened.asset(image).readBytes()) }
+        assertEquals(draft, reopened.snapshot().entries.first { it.id == draft.id })
+        assertEquals(assets.last(), reopened.snapshot().resolve()!!.background.asset)
+        assertEquals(originalStyle.bubbles, reopened.snapshot().resolve()!!.bubbles)
+        assertEquals("#FFFFFF", reopened.snapshot().displayBody()!!.bubbles.assistant.text)
+        reopened.revert()
+        assertEquals(assets[assets.lastIndex - 1], reopened.snapshot().resolve()!!.background.asset)
+        assertEquals(original, reopened.importAsset(byteArrayOf(0), "png"))
+        assertEquals(41, reopened.assets().size)
+    }
+
+    @Test fun insufficientDiskLeavesThemeAndImagesIntactAndExistingAssetStillReusable() = fixture { store, root ->
+        val image = store.importAsset(byteArrayOf(1), "png")
+        val ref = store.prepareMaterialPreset(MaterialThemePreset.FROSTED, image)
+        store.confirm(ref)
+        val before = store.snapshot()
+        val folder = root.resolve("orbis-themes/owner")
+        val oldFiles = folder.listFiles()!!.associate { it.name to it.readBytes().toList() }
+        var free = 64L * 1024 * 1024
+        val lowDisk = ThemeRepository(folder) { free }
+        assertEquals("theme_storage_full", assertThrows(IllegalStateException::class.java) {
+            lowDisk.importAsset(byteArrayOf(2), "png")
+        }.message)
+        assertEquals(before, lowDisk.snapshot())
+        assertEquals(oldFiles, folder.listFiles()!!.associate { it.name to it.readBytes().toList() })
+        free = 0
+        assertEquals(image, lowDisk.importAsset(byteArrayOf(1), "png"))
+        free = 64L * 1024 * 1024 + 1
+        lowDisk.importAsset(byteArrayOf(2), "png")
+        assertEquals(2, lowDisk.assets().size)
+        assertThrows(IllegalArgumentException::class.java) { lowDisk.importAsset(ByteArray(10 * 1024 * 1024 + 1), "png") }
+        assertThrows(IllegalArgumentException::class.java) { lowDisk.importAsset(byteArrayOf(3), "svg") }
+    }
     @Test fun draftPublishConfirmationAndRevertSurviveReopenWithoutChangingOtherOwners() = fixture { store, root ->
         val a = published(store, "雾蓝"); assertFalse(store.requestApply(a)); assertNull(store.snapshot().active)
         assertEquals(a, store.snapshot().pending); store.confirm(a)

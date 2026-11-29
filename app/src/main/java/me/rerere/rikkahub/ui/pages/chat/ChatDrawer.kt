@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.ui.pages.orbis.LocalInterfaceTheme
+import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceOverlayCanvas
+import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceSurface
+
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -237,12 +241,15 @@ fun ChatDrawerContent(
     ModalDrawerSheet(
         modifier = Modifier.width(drawerWidth),
         drawerShape = if (BuildConfig.ORBIS_ENABLED) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
-        drawerContainerColor = colors.page,
+        drawerContainerColor = if (LocalInterfaceTheme.current != null) Color.Transparent else colors.page,
         drawerContentColor = colors.ink,
     ) {
+        OrbisInterfaceOverlayCanvas("drawer", Modifier.fillMaxSize()) {
+        OrbisInterfaceSurface("drawer", Modifier.fillMaxSize(), shape = RoundedCornerShape(0.dp), radius = 0,
+            color = colors.page) {
         Column(
             modifier = Modifier.fillMaxSize()
-                .background(Brush.verticalGradient(listOf(colors.panel, colors.page)))
+                .then(if (LocalInterfaceTheme.current == null) Modifier.background(Brush.verticalGradient(listOf(colors.panel, colors.page))) else Modifier)
                 .padding(horizontal = 12.dp, vertical = if (BuildConfig.ORBIS_ENABLED || compactLayout) 6.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (BuildConfig.ORBIS_ENABLED || compactLayout) 6.dp else 10.dp),
         ) {
@@ -530,6 +537,7 @@ fun ChatDrawerContent(
                 }
             }
         }
+        } }
     }
 
     conversationToRename?.let { target ->

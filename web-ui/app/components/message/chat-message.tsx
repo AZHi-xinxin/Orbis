@@ -557,6 +557,7 @@ export const ChatMessage = React.memo(({
 
   // Same host-provenance field used by the phone. Never infer an event from text
   // or change its stored role/content; this is only a neutral timestamp display.
+  if (message.orbisHidden) return null;
   if (message.recalled) return <RecallNotice role={message.role} />;
   const externalEvent = getOrbisEvent(message);
   if (externalEvent) {

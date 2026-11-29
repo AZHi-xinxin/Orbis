@@ -61,6 +61,7 @@ class LCAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        DeviceForegroundObservation.invalidate(this, "accessibility_reconnected")
         diagnostics().edit()
             .putBoolean("accessibility_connected", true)
             .putLong("accessibility_connected_at", System.currentTimeMillis())
@@ -77,22 +78,15 @@ class LCAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             AppRestRuntime.onWindowEvent(event.packageName?.toString())
         }
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg == packageName) return
-
         // Passive metadata is preserved on every device for Little L reports.
         try {
-            val prefs = getSharedPreferences("lc_config", Context.MODE_PRIVATE)
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                !AppRestRuntime.isSystemWindow(this, pkg) &&
-                prefs.getString("current_foreground_package", "") != pkg) {
-                prefs.edit()
-                    .putString("current_foreground_package", pkg)
-                    .putLong("current_foreground_since", System.currentTimeMillis())
-                    .apply()
-            }
+            val now = System.currentTimeMillis()
+            DeviceForegroundObservation.onWindowEvent(this, event.eventType, event.packageName?.toString(), now)
+            val pkg = event.packageName?.toString() ?: return
+            // Our own app is observable, but never an intervention target or an external window event.
+            if (pkg == packageName) return
             diagnostics().edit()
-                .putLong("accessibility_last_event_at", System.currentTimeMillis())
+                .putLong("accessibility_last_event_at", now)
                 .putString("accessibility_last_event_package", pkg)
                 .apply()
 
@@ -136,6 +130,7 @@ class LCAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         AppRestRuntime.invalidate()
+        DeviceForegroundObservation.invalidate(this, "accessibility_interrupted")
         diagnostics().edit()
             .putLong("accessibility_interrupted_at", System.currentTimeMillis())
             .apply()
@@ -145,6 +140,7 @@ class LCAccessibilityService : AccessibilityService() {
         // Losing the system binding is observable before Android destroys this
         // object. Do not leave the health monitor looking at a stale connection.
         if (instance === this) {
+            DeviceForegroundObservation.invalidate(this, "accessibility_disconnected")
             instance = null
             AppRestRuntime.invalidate()
             diagnostics().edit()
@@ -161,6 +157,7 @@ class LCAccessibilityService : AccessibilityService() {
         // An older service's late destroy must not clear a replacement instance
         // or overwrite its connected=true diagnostic.
         if (instance === this) {
+            DeviceForegroundObservation.invalidate(this, "accessibility_disconnected")
             instance = null
             AppRestRuntime.invalidate()
             diagnostics().edit()

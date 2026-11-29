@@ -11,6 +11,30 @@ import kotlin.time.Instant
 class ThinkTagTransformerTest {
     private val now = Instant.parse("2026-08-20T00:00:00Z")
 
+    @Test fun `Google summary becomes collapsible reasoning while answer and literal tags stay intact`() {
+        val result = transform("  <thought>检查约束。</thought>答案保留 <thought>字面标记")
+        assertEquals("检查约束。", result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+        assertEquals("答案保留 <thought>字面标记", result.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        assertEquals(now, result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
+    }
+
+    @Test fun `Google streaming summary closes only on matching tag`() {
+        val partial = UIMessage.assistant("<thought>summary </think> still summary")
+        val result = listOf(partial).transformThinkTags(now, generationFinished = false).single()
+        assertEquals("summary </think> still summary", result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+        assertNull(result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
+        val completed = transform("<thought>summary </think> still summary</thought>answer")
+        assertEquals("answer", completed.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    }
+
+    @Test fun `Google literal examples and human content are not hidden`() {
+        for (text in listOf("The tag <thought> is literal", "```xml\n<thought>literal</thought>\n```")) {
+            assertEquals(listOf(UIMessagePart.Text(text)), transform(text).parts)
+        }
+        val human = UIMessage.user("<thought>human text</thought>")
+        assertEquals(human, listOf(human).transformThinkTags(now, true).single())
+    }
+
     @Test
     fun `think tag at start should be converted to reasoning`() {
         val result = transform("<think>reason</think>answer")

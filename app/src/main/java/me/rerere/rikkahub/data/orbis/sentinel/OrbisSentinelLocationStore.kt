@@ -168,10 +168,10 @@ fun sentinelHumanReported(messages: List<String>): Boolean {
     return false
 }
 
-fun sentinelLocationFacts(job: SentinelLocationJob, trip: SentinelTrip): String = when (job.kind) {
-    "initial" -> "定位已确认用户离开「${trip.origin}」，当前对话中尚未核对到报备。"
-    "distance" -> "用户仍在外且已越过人类设定的距离，尚未核对到报备；这是本次外出的最后一次距离提醒。"
-    "arrival" -> "用户已到达「${trip.destination}」。"
+fun sentinelLocationFacts(job: SentinelLocationJob, trip: SentinelTrip, address: String = "用户"): String = when (job.kind) {
+    "initial" -> "定位已确认${address}离开「${trip.origin}」，当前对话中尚未核对到报备。"
+    "distance" -> "${address}仍在外且已越过人类设定的距离，尚未核对到报备；这是本次外出的最后一次距离提醒。"
+    "arrival" -> "${address}已到达「${trip.destination}」。"
     "offline" -> "离线期间完成了一次外出，现已到达「${trip.destination}」；已合并为一条播报，不补发过时的离开提醒。"
     "correction" -> "已收到本次外出的补充报备，后续提醒已取消。"
     else -> error("invalid_location_job")

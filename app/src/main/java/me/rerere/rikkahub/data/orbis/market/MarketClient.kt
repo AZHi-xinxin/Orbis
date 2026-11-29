@@ -12,6 +12,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -39,6 +43,7 @@ internal class MarketClient(context: Context) {
     private val pending = File(root, "pending.json")
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+    private val creationDownloadRoots = listOf(context.cacheDir, context.noBackupFilesDir).map { it.canonicalFile }
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return store.getKey("orbis-market-session-v1", null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
@@ -55,10 +60,124 @@ internal class MarketClient(context: Context) {
     }
     fun hasSession(): Boolean = runCatching { credentials()?.ms("token")?.isNotBlank() == true }.getOrDefault(false)
     internal fun communityOwner(): String? = credentials()?.takeIf { it.ms("token").isNotBlank() }?.ms("owner")
+
+    /** Creation-market transports share the account, never expose its token to packages or previews. */
+    internal suspend fun creationJson(owner: String, method: String, path: String,
+        body: JsonObject? = null, requestId: String? = null): JsonObject {
+        creationPath(path)
+        require(method == "GET" || method == "POST" && requestId != null)
+        val identity = creationIdentity(owner)
+        val result = request(method, path, body, requestId, tokenOverride = identity.ms("token"))
+        creationIdentity(owner)
+        return result
+    }
+
+    internal suspend fun creationUpload(owner: String, packageFile: File, requestId: String,
+        packageSha256: String, authorRef: String, creationId: String? = null,
+        expectedVersion: Int? = null): JsonObject = withContext(Dispatchers.IO) {
+        val path = "/creation-submissions"
+        require(runCatching { UUID.fromString(requestId).toString() == requestId }.getOrDefault(false))
+        require(packageSha256.matches(Regex("[a-f0-9]{64}")) && authorRef.matches(Regex("(?:human|ai):[a-f0-9-]{36}")))
+        require(creationId == null && expectedVersion == null || creationId?.matches(Regex("[a-f0-9-]{36}")) == true && (expectedVersion ?: 0) > 0)
+        require(packageFile.isFile && packageFile.canonicalFile == packageFile.absoluteFile &&
+            packageFile.length() in 1..67108864L) { "作品包文件无效或超过64MiB" }
+        val identity = creationIdentity(owner)
+        val request = Request.Builder().url("https://consult.azhi-xinxin.cn/v1/market$path")
+            .header("Authorization", "Bearer ${identity.ms("token")}")
+            .header("Idempotency-Key", requestId)
+            .header("X-Package-SHA256", packageSha256)
+            .header("X-Creation-Consent", "orbis-creations-public-v1")
+            .header("X-Author-Ref", authorRef)
+            .apply { if (creationId != null) {
+                header("X-Creation-Id", creationId); header("X-Expected-Version", expectedVersion.toString())
+            } }
+            .post(object : okhttp3.RequestBody() {
+                override fun contentType() = "application/zip".toMediaType()
+                override fun contentLength() = packageFile.length()
+                override fun writeTo(sink: okio.BufferedSink) {
+                    packageFile.inputStream().use { source ->
+                        val buffer = ByteArray(65536)
+                        while (true) { val count = source.read(buffer); if (count < 0) break; sink.write(buffer, 0, count) }
+                    }
+                }
+            }).build()
+        val call = http.newCall(request).also { it.timeout().timeout(180, TimeUnit.SECONDS) }
+        call.execute().use { response ->
+            val source = response.body?.source() ?: error("服务未返回内容")
+            source.request(512 * 1024L + 1)
+            val bytes = source.readByteArray(minOf(source.buffer.size, 512 * 1024L + 1))
+            check(bytes.size <= 512 * 1024) { "服务返回内容过大；请核对原请求回执" }
+            val result = runCatching { Json.parseToJsonElement(bytes.decodeToString()).jsonObject }
+                .getOrElse { error("上传结果格式异常，请保留原请求编号并核对") }
+            if (!response.isSuccessful) throw MarketProblem(response.code, result)
+            creationIdentity(owner)
+            result
+        }
+    }
+
+    /** Download one explicitly selected immutable resource to a caller-owned staging file. */
+    internal suspend fun creationDownload(owner: String, path: String, destination: File,
+        maximumBytes: Long): MarketBinaryReceipt = withContext(Dispatchers.IO) {
+        creationPath(path)
+        require(maximumBytes in 1..134217728L)
+        val target = destination.absoluteFile
+        require(target.canonicalFile == target && creationDownloadRoots.any { target.toPath().startsWith(it.toPath()) })
+        require(target.parentFile.isDirectory || target.parentFile.mkdirs())
+        val identity = creationIdentity(owner)
+        val request = Request.Builder().url("https://consult.azhi-xinxin.cn/v1/market$path")
+            .header("Authorization", "Bearer ${identity.ms("token")}").get().build()
+        val temporary = File.createTempFile("creation-download-", ".tmp", target.parentFile)
+        try {
+            http.newCall(request).also { it.timeout().timeout(120, TimeUnit.SECONDS) }.execute().use { response ->
+                val body = response.body ?: error("服务未返回内容")
+                if (!response.isSuccessful) {
+                    val source = body.source(); source.request(32769)
+                    val raw = source.readByteArray(minOf(source.buffer.size, 32769))
+                    val detail = runCatching { Json.parseToJsonElement(raw.decodeToString()).jsonObject }.getOrNull()
+                    throw MarketProblem(response.code, detail ?: buildJsonObject { put("message", "作品资源暂不可用") })
+                }
+                check(response.code == 200 && (body.contentLength() == -1L || body.contentLength() in 1..maximumBytes)) {
+                    "作品资源大小或响应无效"
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                var length = 0L
+                FileOutputStream(temporary).use { output -> body.byteStream().use { input ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val count = input.read(buffer); if (count < 0) break
+                        length += count; check(length <= maximumBytes) { "作品资源超过大小限制" }
+                        digest.update(buffer, 0, count); output.write(buffer, 0, count)
+                    }
+                    output.fd.sync()
+                } }
+                check(length > 0 && (body.contentLength() == -1L || body.contentLength() == length)) { "作品下载不完整" }
+                creationIdentity(owner)
+                check(target.canonicalFile == target) { "下载目录已变化" }
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                MarketBinaryReceipt(response.header("Content-Type")?.substringBefore(';').orEmpty(), length,
+                    digest.digest().joinToString("") { "%02x".format(it) })
+            }
+        } finally { temporary.delete() }
+    }
+
+    private fun creationIdentity(owner: String): JsonObject = checkNotNull(credentials()?.takeIf {
+        it.ms("owner") == owner && it.ms("token").isNotBlank()
+    }) { "市场账号已切换或退出，请重新打开作品市场" }
+
+    private fun creationPath(path: String) {
+        require(path.matches(Regex("/(?:creations|creation-submissions)(?:/[A-Za-z0-9_.-]+)*(?:\\?[A-Za-z0-9_=&%+.,-]*)?")) &&
+            path.substringBefore('?').split('/').none { it == "." || it == ".." } ||
+            path.matches(Regex("/receipts/[a-f0-9-]{36}"))) { "作品市场路径无效" }
+    }
     /** Fixed first-party destination. Account credentials never enter the game WebView. */
     internal suspend fun tabletopRequest(owner: String, method: String, path: String, body: JsonObject? = null,
-        ticket: String? = null, upload: File? = null, actor: String? = null, requestId: String? = null): Pair<String, ByteArray> = withContext(Dispatchers.IO) {
+        ticket: String? = null, upload: File? = null, actor: String? = null, requestId: String? = null,
+        quickEnding: Boolean = false): Pair<String, ByteArray> = withContext(Dispatchers.IO) {
         require(path.startsWith("/api/") && !path.contains("..") && path.none { it == '\r' || it == '\n' || it == '#' || it == '\\' })
+        require(!quickEnding || upload == null &&
+            ((method == "GET" && path.substringBefore('?').endsWith("/script_read") &&
+                path.substringAfter('?', "").split('&').contains("kind=events")) ||
+                (method == "POST" && path.endsWith("/script_pass") && body?.ms("action") == "ack_ending")))
         val identity = credentials()
         check(identity?.ms("owner") == owner && identity.ms("token").isNotBlank()) { "社区账号已切换，请重新打开圆桌。" }
         val builder = Request.Builder().url("https://consult.azhi-xinxin.cn/v1/tabletop$path")
@@ -81,7 +200,8 @@ internal class MarketClient(context: Context) {
         val drawingRequest=path=="/api/drawguess/script_pass" && body?.ms("action")=="canvas"
         val requestHttp=if(drawingRequest)
             http.newBuilder().readTimeout(48,TimeUnit.SECONDS).build() else http
-        val call=requestHttp.newCall(builder.build());call.timeout().timeout(if(upload!=null) 120 else if(drawingRequest) 50 else 40,TimeUnit.SECONDS)
+        // The optional ending recap/receipt must not inherit the normal 40-second blocking call.
+        val call=requestHttp.newCall(builder.build());call.timeout().timeout(if(quickEnding) 2 else if(upload!=null) 120 else if(drawingRequest) 50 else 40,TimeUnit.SECONDS)
         call.execute().use { response ->
             val source=response.body?.source() ?: error("服务未返回内容")
             val limit=if(path.startsWith("/api/drawguess/") || path.startsWith("/api/asset?") || path.startsWith("/api/source?") || path.startsWith("/api/werewolf/script_read?") || path.startsWith("/api/werewolf/observe?")) 24*1024*1024L else 1024*1024L
@@ -127,14 +247,28 @@ internal class MarketClient(context: Context) {
         marketAtomic(session, cipher.iv + cipher.doFinal(saved.toString().toByteArray()))
     }
     suspend fun get(path: String): JsonObject = request("GET", path)
+    internal suspend fun authorGet(owner: String, path: String): JsonObject {
+        require(path.startsWith("/authors/"))
+        val identity = credentials()
+        check(identity?.ms("owner") == owner && identity.ms("token").isNotBlank()) { "账号已切换，请重新打开市场。" }
+        return request("GET", path, tokenOverride = identity.ms("token"))
+    }
+    internal suspend fun recordShare(share: MarketShare): JsonObject {
+        val identity = credentials()
+        check(identity?.ms("owner") == share.account && identity.ms("token").isNotBlank())
+        return request("POST", "/shares", buildJsonObject {
+            put("kind", share.kind); put("item", share.item); put("event", share.event)
+        }, share.event, tokenOverride = identity!!.ms("token"))
+    }
     suspend fun auth(action: String, body: JsonObject): JsonObject {
         check(action in setOf("login", "register", "recover"))
         val result = request("POST", "/auth/$action", body, authenticated = false)
         withContext(Dispatchers.IO) { storeSession(result) }; return result
     }
     /** The durable request survives navigation/process loss. Never invent another key on a timeout. */
-    suspend fun post(path: String, body: JsonObject): JsonObject = withContext(Dispatchers.IO) {
+    suspend fun post(path: String, body: JsonObject, expectedOwner: String? = null): JsonObject = withContext(Dispatchers.IO) {
         val operation = synchronized(lock) {
+            check(expectedOwner == null || credentials()?.ms("owner") == expectedOwner) { "账号已切换，请重新打开市场。" }
             check(!pending.exists()) { "有一笔操作结果待核对，请先在消息页查询回执。" }
             buildJsonObject { put("id", UUID.randomUUID().toString()); put("owner", credentials()?.ms("owner") ?: error("请先登录")); put("path", path); put("body", body) }
                 .also { marketAtomic(pending, it.toString().toByteArray()) }
@@ -197,3 +331,4 @@ internal class MarketClient(context: Context) {
     companion object { private val lock = Any() }
 }
 internal class MarketProblem(val status: Int, val details: JsonObject) : Exception(details.ms("message"))
+internal data class MarketBinaryReceipt(val mediaType: String, val bytes: Long, val sha256: String)

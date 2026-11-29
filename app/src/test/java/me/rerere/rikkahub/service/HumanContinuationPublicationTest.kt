@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.checkpoint.GenerationCheckpointJournal
 import me.rerere.rikkahub.data.ai.checkpoint.GenerationCheckpointStore
@@ -16,6 +17,60 @@ import kotlin.uuid.Uuid
 
 /** Production publication ordering and continuation CAS with synthetic, memory-only storage. */
 class HumanContinuationPublicationTest {
+    @Test fun `capacity refusal never publishes oversized history and short retry uses old baseline`() = runBlocking {
+        val f = Fixture()
+        val oversized = f.baseline.copy(messageNodes = f.baseline.messageNodes.dropLast(1) +
+            UIMessage.assistant("x".repeat(800 * 1024)).toMessageNode())
+        val failure = runCatching {
+            commitConversationBeforePublish(commit = {
+                oversized.messageNodes.forEach { me.rerere.rikkahub.data.db.MessageNodeBudget.encodeNode(it.messages) }
+                f.stored = oversized
+            }, publish = { f.published = oversized })
+        }.exceptionOrNull()
+        assertTrue(failure is me.rerere.rikkahub.data.db.MessageNodeCapacityException)
+        assertSame(f.baseline, f.published)
+        assertSame(f.baseline, f.stored)
+        val next = f.published.copy(messageNodes = f.published.messageNodes + UIMessage.user("short retry").toMessageNode())
+        commitConversationBeforePublish(commit = {
+            next.messageNodes.forEach { me.rerere.rikkahub.data.db.MessageNodeBudget.encodeNode(it.messages) }
+            f.stored = next
+        }, publish = { f.published = next })
+        assertSame(next, f.stored)
+        assertSame(next, f.published)
+    }
+
+    @Test fun `late successful ordinary write cannot overwrite the new human lane`() = runBlocking {
+        val f = Fixture()
+        val first = UIMessage.user("first accepted input").toMessageNode()
+        val candidate = f.baseline.copy(messageNodes = f.baseline.messageNodes + first)
+        val handoff = HumanContinuationOrdinaryInputHandoff(f.baseline, candidate, first.currentMessage.id)
+        val fence = ConversationWriteFence()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val writing = launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(fence.context()) {
+                commitConversationBeforePublish(commit = {
+                    entered.complete(Unit)
+                    release.await()
+                    f.stored = candidate
+                }, publish = { f.published = candidate }, mayPublish = fence::isCurrent)
+            }
+        }
+        entered.await()
+        val continued = checkNotNull(handoff.initialFor(f.published)).let { initial ->
+            initial.copy(messageNodes = initial.messageNodes + UIMessage.user("second accepted input").toMessageNode())
+        }
+        fence.revoke()
+        f.published = continued
+        release.complete(Unit)
+        writing.join()
+        assertSame(candidate, f.stored)
+        assertSame(continued, f.published)
+        assertTrue(handoff.provesCommittedInput(f.stored, f.baseline))
+        assertEquals(listOf("first accepted input", "second accepted input"),
+            f.published.currentMessages.takeLast(2).map { it.toText() })
+    }
+
     private class MemoryStore : GenerationCheckpointStore {
         private val records = mutableMapOf<Uuid, ByteArray>()
         override fun read(conversationId: Uuid) = records[conversationId]?.copyOf()

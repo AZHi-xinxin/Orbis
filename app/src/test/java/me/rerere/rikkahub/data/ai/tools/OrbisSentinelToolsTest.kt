@@ -20,6 +20,137 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisSentinelToolsTest {
+    @Test fun `address-only update keeps pending even for overdue once and clear follows human preference`() = runTest {
+        val fixture = Fixture()
+        val old = fixture.store.create(OrbisSentinelRule(id = "address-once", assistantId = AI, conversationId = OLD,
+            type = OrbisSentinelType.ONCE, dueAtMs = 2_000, prompt = "用户原文", enabled = true, createdAtMs = 1_000))
+        fixture.store.reserveFire(old.id, "pending-address", 2_000)
+        fixture.store.stageEventText(old.id, "pending-address", "旧称呼固定正文")
+        fixture.store.setHumanAddress(true, "人类全局称呼")
+        val pending = fixture.store.get(old.id)!!
+        val tools = fixture.tools(editRule = { _, _, _ -> error("wording must not settle pending") })
+        val result = call(tools, "update", buildJsonObject { put("rule_id", old.id); put("custom_address", "单条称呼") })["rule"]!!.jsonObject
+        assertEquals("单条称呼", result["effective_address"]!!.jsonPrimitive.content)
+        assertEquals("rule", result["address_source"]!!.jsonPrimitive.content)
+        assertEquals(pending.copy(customAddress = "单条称呼"), fixture.store.get(old.id))
+        assertEquals(0, fixture.scheduleRequests)
+        fixture.store.setHumanAddress(false, "人类全局称呼")
+        assertEquals("单条称呼", call(tools, "read", id(old.id))["rule"]!!.jsonObject["effective_address"]!!.jsonPrimitive.content)
+        fixture.store.setHumanAddress(true, "人类全局称呼")
+        val cleared = call(tools, "update", buildJsonObject { put("rule_id", old.id); put("custom_address", "") })["rule"]!!.jsonObject
+        assertEquals("人类全局称呼", cleared["effective_address"]!!.jsonPrimitive.content)
+        assertEquals(pending, fixture.store.get(old.id))
+        assertEquals(0, fixture.scheduleRequests)
+    }
+
+    @Test fun `address create supports system rules without giving permission to author facts or global preferences`() = runTest {
+        val fixture = Fixture(); val tools = fixture.tools()
+        val created = call(tools, "create", buildJsonObject { put("type", "geofence"); put("custom_address", "小猫") })["rule"]!!.jsonObject
+        assertEquals("小猫", created["effective_address"]!!.jsonPrimitive.content)
+        val before = fixture.persisted
+        assertTrue(failed { call(tools, "create", buildJsonObject { put("type", "geofence"); put("prompt", "假装到达") }) } is ToolRejectedBeforeExecutionException)
+        assertTrue(failed { call(tools, "update", buildJsonObject { put("rule_id", created["rule_id"]!!.jsonPrimitive.content); put("address_settings", "伪造") }) } is ToolRejectedBeforeExecutionException)
+        assertEquals(before, fixture.persisted)
+    }
+
+    @Test fun `read keeps legacy failure and exposes safe stage without treating staged as accepted`() = runTest {
+        val fixture = Fixture(); val rule = fixture.existing()
+        fixture.store.reserveFire(rule.id, "diagnostic-event", 2_000)
+        fixture.store.stageEventText(rule.id, "diagnostic-event", "synthetic fixed text")
+        val diagnostic = OrbisSentinelDiagnostic(2_100, SentinelFailureStage.ACCEPT, "event_inbox_full")
+        fixture.store.recordFailure(rule.id, rule.binding, "diagnostic-event", diagnostic, "observation_or_delivery_failed")
+        val result = call(fixture.tools(runtimeStatus = {
+            OrbisSentinelRuntimeState(true, "rule_failed_check_execution_records", diagnostic)
+        }), "read", id(rule.id))
+        val saved = result["rule"]!!.jsonObject
+        assertEquals("observation_or_delivery_failed", saved["last_error"]!!.jsonPrimitive.content)
+        assertEquals("accept", saved["last_diagnostic"]!!.jsonObject["stage"]!!.jsonPrimitive.content)
+        assertEquals("event_inbox_full", saved["last_diagnostic"]!!.jsonObject["code"]!!.jsonPrimitive.content)
+        val execution = result["executions"]!!.jsonArray.single().jsonObject
+        assertEquals("staged", execution["status"]!!.jsonPrimitive.content)
+        assertNull(execution["received_at_ms"])
+        assertEquals(saved["last_diagnostic"], execution["diagnostic"])
+        assertEquals("rule_failed_check_execution_records", result["runtime"]!!.jsonObject["error"]!!.jsonPrimitive.content)
+        assertTrue(saved["last_diagnostic"]!!.jsonObject["note"]!!.jsonPrimitive.content.contains("staged仅固定文本"))
+        assertFalse(saved["last_diagnostic"].toString().contains(rule.prompt))
+    }
+    @Test fun `past or current once time is rejected before persistence with clock evidence`() = runTest {
+        for (due in listOf(9_999L, 10_000L)) {
+            val fixture = Fixture()
+            val failure = failed { call(fixture.tools(), "create",
+                JsonObject(createArgs("once") + ("due_at_ms" to JsonPrimitive(due)))) }
+            assertTrue(failure is ToolRejectedBeforeExecutionException)
+            val reason = (failure as ToolRejectedBeforeExecutionException).publicReason
+            assertTrue(reason.contains("now_ms=10000"))
+            assertTrue(reason.contains("due_at_ms=$due"))
+            assertTrue(reason.contains("未来"))
+            assertEquals(0, fixture.writes)
+            assertEquals(0, fixture.scheduleRequests)
+        }
+        val fixture = Fixture()
+        val created = call(fixture.tools(), "create",
+            JsonObject(createArgs("once") + ("timezone" to JsonPrimitive("Asia/Shanghai"))))["rule"]!!.jsonObject
+        assertEquals(20_000L, created["due_at_ms"]!!.jsonPrimitive.long)
+        assertEquals("1970-01-01T08:00:20+08:00[Asia/Shanghai]", created["due_at_local"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `overdue once update and resume reject before pending settlement`() = runTest {
+        val fixture = Fixture()
+        val original = fixture.store.create(OrbisSentinelRule(id = "overdue", assistantId = AI,
+            conversationId = CURRENT, type = OrbisSentinelType.ONCE, dueAtMs = 2_000,
+            prompt = "synthetic", enabled = false, createdAtMs = 1_000))
+        val before = fixture.store.refresh(); val writes = fixture.writes
+        val tools = fixture.tools(editRule = { _, _, _ -> error("must not settle on invalid time") })
+        for ((name, args) in listOf("resume" to id(original.id), "update" to buildJsonObject {
+            put("rule_id", original.id); put("enabled", true)
+        })) {
+            val failure = failed { call(tools, name, args) }
+            assertTrue(failure is ToolRejectedBeforeExecutionException)
+            assertTrue((failure as ToolRejectedBeforeExecutionException).publicReason.contains("now_ms=10000"))
+        }
+        assertEquals(before, fixture.store.refresh()); assertEquals(writes, fixture.writes)
+        assertEquals(0, fixture.scheduleRequests)
+        val renewed = call(fixture.tools(), "update", buildJsonObject {
+            put("rule_id", original.id); put("enabled", true); put("due_at_ms", 30_000L)
+        })["rule"]!!.jsonObject
+        assertEquals(30_000L, renewed["next_due_at_ms"]!!.jsonPrimitive.long)
+    }
+
+    @Test fun `legacy once before scheduling baseline is diagnosed without replay or rewriting`() = runTest {
+        val fixture = Fixture()
+        fixture.store.create(OrbisSentinelRule(id = "legacy", assistantId = AI,
+            conversationId = CURRENT, type = OrbisSentinelType.ONCE, dueAtMs = 1_000,
+            prompt = "synthetic", enabled = true, createdAtMs = 2_000))
+        val before = fixture.store.refresh(); val writes = fixture.writes
+        val tools = fixture.tools()
+        val listed = call(tools, "list")["rules"]!!.jsonArray.single().jsonObject
+        val read = call(tools, "read", id("legacy"))["rule"]!!.jsonObject
+        for (rule in listOf(listed, read)) {
+            assertEquals("expired_without_replay", rule["schedule_status"]!!.jsonPrimitive.content)
+            assertEquals(JsonNull, rule["next_due_at_ms"])
+            assertTrue(rule["next_due_note"]!!.jsonPrimitive.content.contains("早于"))
+        }
+        assertEquals(before, fixture.store.refresh()); assertEquals(writes, fixture.writes)
+        assertTrue(fixture.store.executions().isEmpty()); assertEquals(0, fixture.scheduleRequests)
+    }
+
+    @Test fun `already accepted once is not relabelled expired by a later human resume`() = runTest {
+        val fixture = Fixture()
+        val rule = fixture.store.create(OrbisSentinelRule(id = "accepted", assistantId = AI,
+            conversationId = CURRENT, type = OrbisSentinelType.ONCE, dueAtMs = 2_000,
+            prompt = "synthetic", enabled = true, createdAtMs = 1_000))
+        fixture.store.reserveFire(rule.id, "synthetic-event", 2_000)
+        fixture.store.stageEventText(rule.id, "synthetic-event", "synthetic")
+        fixture.store.completeFire(rule.id, "synthetic-event", 2_001)
+        fixture.store.setHumanEnabled(false, 3_000)
+        fixture.store.setHumanEnabled(true, 4_000)
+        val before = fixture.store.refresh()
+        val result = call(fixture.tools(), "read", id(rule.id))["rule"]!!.jsonObject
+        assertEquals("accepted", result["schedule_status"]!!.jsonPrimitive.content)
+        assertFalse(result["next_due_note"]!!.jsonPrimitive.content.contains("已过期"))
+        assertEquals(before, fixture.store.refresh())
+    }
+
     @Test fun `new window create uses live host ID while old rule remains explicitly unavailable`() = runTest {
         val fixture = Fixture()
         fixture.existing()

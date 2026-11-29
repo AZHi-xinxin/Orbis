@@ -93,6 +93,23 @@ class OrbisEventTargetPersistenceTest {
         orbisPrompt = OrbisConversationPrompt(text = "Initial synthetic prompt", enabled = true),
     )
 
+    @Test fun explicitAssistantMovePreservesHistoryAndRejectsOldOwnerWrites() = runBlocking {
+        val before = withQueuedEvent(original()).copy(folderId = Uuid.random())
+        repository.insertConversation(before)
+        val durableBefore = repository.getConversationById(before.id)!!
+        val rawNodes = database.messageNodeDao().getNodesOfConversation(before.id.toString())
+        repository.moveConversationToAssistant(before.id, owner, otherOwner)
+        val moved = repository.getConversationById(before.id)!!
+        assertEquals(durableBefore.copy(assistantId = otherOwner, folderId = null), moved)
+        assertEquals(rawNodes, database.messageNodeDao().getNodesOfConversation(before.id.toString()))
+        assertTargetRejected { repository.updateConversation(before, requireExistingOwner = owner) }
+        assertTrue(runCatching { repository.moveConversationToAssistant(before.id, owner, Uuid.random()) }.isFailure)
+        assertEquals(moved, repository.getConversationById(before.id))
+        val missing = Uuid.random()
+        assertTrue(runCatching { repository.moveConversationToAssistant(missing, owner, otherOwner) }.isFailure)
+        assertNull(repository.getConversationById(missing))
+    }
+
     private fun withQueuedEvent(conversation: Conversation): Conversation {
         val message = UIMessage(
             id = Uuid.parse("00000000-0000-4000-8000-000000000014"),

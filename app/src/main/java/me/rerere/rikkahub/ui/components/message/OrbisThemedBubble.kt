@@ -35,13 +35,15 @@ import me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme
 import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
 
 @Composable internal fun OrbisThemedBubble(user: Boolean, custom: ThemeBubble, modifier: Modifier,
-    content: @Composable ColumnScope.() -> Unit) {
+    contentPadding: Int = custom.padding, content: @Composable ColumnScope.() -> Unit) {
     val theme = LocalChatTheme.current
     val glassDetails = rememberLiquidGlassDetails(custom.material?.type == "liquid")
     val drawing = custom.drawing
     val outline = remember(drawing?.outline) { drawing?.outline?.let(::parseThemePath) }
     val layers = remember(drawing?.layers) { drawing?.layers.orEmpty().map { parseThemePath(it.path).asThemePath() } }
     val clock = LocalThemeMotionClock.current
+    val audio = LocalThemeAudioLevel.current
+    val transition = themeVisualTransitionModifier()
     val top = if(outline!=null) 0.dp else when(custom.shape) { "cat" -> 12.dp; "rabbit" -> 20.dp; else -> 0.dp }
     // Reserve the tail inside this message's measured bounds, away from text and
     // adjacent messages. It is part of the same fill, never a second alpha layer.
@@ -111,18 +113,26 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
     val foreground = Color(themeArgb(custom.text))
     val texture = themeTextureModifier(custom.texture, theme, custom.bg, custom.opacity,
         optical = custom.material != null && LocalBubbleBackdrop.current != null && android.os.Build.VERSION.SDK_INT >= 33)
-    val topBand = (custom.stickers.filter { it.anchor.startsWith("top") }.maxOfOrNull { it.size } ?: 0).dp / 2
-    val bottomBand = (custom.stickers.filter { it.anchor.startsWith("bottom") }.maxOfOrNull { it.size } ?: 0).dp / 2
+    val topBand = (custom.stickers.filter { it.anchor.startsWith("top") }.maxOfOrNull { it.size - it.inset * 2 } ?: 0).dp / 2
+    val bottomBand = (custom.stickers.filter { it.anchor.startsWith("bottom") }.maxOfOrNull { it.size - it.inset * 2 } ?: 0).dp / 2
+    val innerTopBand = (custom.stickers.filter { it.anchor.startsWith("top") }.maxOfOrNull { it.size / 2f + it.inset } ?: 0f).dp
+    val innerBottomBand = (custom.stickers.filter { it.anchor.startsWith("bottom") }.maxOfOrNull { it.size / 2f + it.inset } ?: 0f).dp
+    // Image frames already reserve paper around the text; decorations share that space.
+    val topContentInset = if (custom.imageFrame != null) maxOf(contentPadding.dp, innerTopBand) else contentPadding.dp + innerTopBand
+    val bottomContentInset = if (custom.imageFrame != null) maxOf(contentPadding.dp, innerBottomBand) else contentPadding.dp + innerBottomBand
     CompositionLocalProvider(LocalLiquidGlassDetails provides glassDetails) {
     BoxWithConstraints(modifier, contentAlignment = if(user) Alignment.TopEnd else Alignment.TopStart) {
         Box(Modifier.widthIn(max = maxWidth * custom.maxWidthRatio)) {
           Box(Modifier.padding(top = topBand, bottom = bottomBand).onGloballyPositioned {
               glassDetails?.laidOut(it.size, it.positionInWindow())
           }) {
-            ThemeBubbleMaterialBackground(custom, shape)
-            Box(Modifier.clip(shape).drawBehind {
-                if(custom.material == null && drawing?.gradient!=null) drawRect(drawing.gradient.brush(custom.opacity,size.width/100,size.height/100))
-                else if(custom.material == null) drawRect(Color(themeArgb(custom.bg)).copy(alpha=custom.opacity))
+            Box(Modifier.matchParentSize().then(transition)) {
+              if (custom.imageFrame != null) ThemeImageFrameBackground(custom.imageFrame, theme,
+                Color(themeArgb(custom.bg)), Modifier.matchParentSize(), custom.opacity)
+              else ThemeBubbleMaterialBackground(custom, shape)
+              Box(Modifier.matchParentSize().then(if (custom.imageFrame == null) Modifier.clip(shape) else Modifier).drawBehind {
+                if(custom.imageFrame == null && custom.material == null && drawing?.gradient!=null) drawRect(drawing.gradient.brush(custom.opacity,size.width/100,size.height/100))
+                else if(custom.imageFrame == null && custom.material == null) drawRect(Color(themeArgb(custom.bg)).copy(alpha=custom.opacity))
                 val tint = foreground.copy(alpha = .075f * custom.opacity)
                 val step = 22.dp.toPx()
                 if(custom.pattern != "none") {
@@ -143,20 +153,30 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
                         y += step
                     }
                 }
-                if(drawing!=null) drawThemeLayers(drawing,layers,clock?.value ?: 0,custom.opacity)
+                if(drawing!=null) drawThemeLayers(drawing,layers,clock?.value ?: 0,custom.opacity,
+                    audioLevel=audio?.value ?: 0f, edgeInset=custom.padding.dp.toPx())
             }.then(texture).then(if(drawing?.stroke!=null && drawing.strokeWidth>0) Modifier.border(drawing.strokeWidth.dp,
-                Color(themeArgb(drawing.stroke)).copy(alpha=custom.opacity),shape) else Modifier)) {
+                Color(themeArgb(drawing.stroke)).copy(alpha=custom.opacity),shape) else Modifier))
+            }
+            if (!user) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene("message", "back", Modifier.matchParentSize().clip(shape))
+            Box(Modifier.then(if (custom.imageFrame == null) Modifier.clip(shape) else Modifier)) {
                 CompositionLocalProvider(LocalContentColor provides foreground, LocalOrbisChatTextColor provides foreground) {
-                    Column(Modifier.widthIn(min = if(custom.stickers.isEmpty()) 0.dp else 112.dp).padding(start = custom.padding.dp, end = custom.padding.dp,
-                        top = custom.padding.dp + top + topBand, bottom = custom.padding.dp + tailHeight + bottomBand + (if(custom.decoration != "none" || custom.decorationAsset != null) 8.dp else 0.dp)),
+                    Column(Modifier.widthIn(min = if(custom.stickers.isEmpty()) 0.dp else 112.dp).padding(start = contentPadding.dp, end = contentPadding.dp,
+                        top = topContentInset + top, bottom = bottomContentInset + tailHeight + (if(custom.decoration != "none" || custom.decorationAsset != null) 8.dp else 0.dp)),
                         verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
                 }
             }
+            if (!user) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene("message", "front", Modifier.matchParentSize().clip(shape))
           }
-            custom.stickers.forEach { sticker -> ThemeBubbleSticker(sticker, theme, clock) }
+            custom.stickers.forEach { sticker -> ThemeBubbleSticker(sticker, theme, clock,
+                (if (sticker.anchor.startsWith("top")) topBand.value * 2 else bottomBand.value * 2).toInt()) }
             val asset = custom.decorationAsset?.let { theme?.assets?.get(it) }
-            if(asset != null) AsyncImage(model = asset, contentDescription = null,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = tailHeight).size(28.dp), onError = { theme?.onImageError?.invoke() })
+            if(asset != null) {
+                val ready = rememberThemeImageReady(asset)
+                AsyncImage(model = asset, contentDescription = null,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = tailHeight).size(28.dp),
+                    onSuccess = { ready() }, onError = { theme?.onImageError?.invoke() })
+            }
             else if(custom.decoration != "none") Text(when(custom.decoration) { "paw" -> "🐾"; "heart" -> "♥"; else -> "✦" },
                 color = foreground.copy(alpha = .65f), fontSize = 17.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 3.dp + tailHeight))
         }

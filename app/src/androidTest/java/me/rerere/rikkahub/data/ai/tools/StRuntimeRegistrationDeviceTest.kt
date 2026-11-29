@@ -72,6 +72,12 @@ class StRuntimeRegistrationDeviceTest {
             val boundary = BoundaryHost.get(context)
             boundary.grant(assistant.id.toString(), BOUNDARY_CATEGORIES)
             val original = catalogue()
+            // Local book reads belong to the ordinary catalogue even without
+            // opting into annotation writes or configuring a cloud library.
+            listOf("orbis_reading_list", "orbis_reading_read_chapter", "orbis_reading_list_annotations").forEach { name ->
+                assertTrue(original.single { it.name == name }.isSelected())
+            }
+            assertFalse(original.any { it.name == "orbis_reading_annotate" })
             val gardenTool = original.single { it.name == "mcp__Garden__read" }
             val otherTool = original.single { it.name == "mcp__GardenOther__read" }
             assertTrue(gardenTool.isSelected()); assertTrue(otherTool.isSelected())

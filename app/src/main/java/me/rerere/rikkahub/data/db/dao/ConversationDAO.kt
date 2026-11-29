@@ -137,6 +137,10 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET folder_id = :folderId WHERE id = :id")
     suspend fun updateFolderId(id: String, folderId: String)
 
+    @Query("UPDATE conversationentity SET assistant_id = :targetAssistantId, folder_id = '' " +
+        "WHERE id = :id AND assistant_id = :expectedAssistantId AND consultation_binding = ''")
+    suspend fun moveAssistantIfOwned(id: String, expectedAssistantId: String, targetAssistantId: String): Int
+
     @Query("UPDATE conversationentity SET folder_id = '' WHERE folder_id = :folderId")
     suspend fun clearFolder(folderId: String)
 

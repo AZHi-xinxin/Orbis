@@ -11,7 +11,13 @@ import kotlinx.serialization.Serializable
     val at: Long, val elements: List<PhoneElement>, val truncated: Boolean = false,
     val snapshotHash: String = "")
 
+internal class PhoneAppNotAllowed(val actualPackage:String,val phase:String,val restricted:Boolean):IllegalStateException("phone_app_not_allowed")
+
 internal object PhoneControlPolicy {
+    fun requireAllowedPackage(pkg:String,allowed:Set<String>,host:String,phase:String) {
+        val restricted=!allowedPackage(pkg,host)
+        if(restricted || pkg !in allowed)throw PhoneAppNotAllowed(pkg.take(180),phase,restricted)
+    }
     const val MAX_AGE_MS = 30_000L
     fun validate(page: PhonePage, token: String, current: PhonePage, allowed: Set<String>, now: Long) {
         check(token == page.token && page.packageName in allowed && current.packageName == page.packageName &&

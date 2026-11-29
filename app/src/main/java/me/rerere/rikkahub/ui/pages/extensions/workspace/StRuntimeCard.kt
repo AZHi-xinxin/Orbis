@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.orbis.st.StRuntimeHost
 import me.rerere.rikkahub.data.orbis.st.StRuntimeState
+import me.rerere.rikkahub.data.orbis.st.StRuntimeFailureStage
 
 @Composable
 internal fun StRuntimeCard(workspace: WorkspaceEntity) {
@@ -43,10 +44,13 @@ internal fun StRuntimeCard(workspace: WorkspaceEntity) {
                 "failed" -> "未正常运行 · ${state.code.orEmpty()}"
                 else -> if (saved.spec == null) "等待 AI 登记实例" else "已配置 · 尚未运行"
             })
+            StRuntimeFailureStage.accept(state.phase, state.code, state.failureStage)?.let { stage ->
+                StRuntimeFailureStage.hint(stage)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
             if (state.phase == "ready") Text("模型回复、记忆存取仍需在聊天中验证。", style = MaterialTheme.typography.bodySmall)
             saved.spec?.let { spec -> Text("实例：${spec.source}", style = MaterialTheme.typography.bodySmall) }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = enabled && !state.active && saved.spec != null, onClick = {
                     scope.launch { runCatching { withContext(Dispatchers.IO) { host.restartSaved(workspace.root) } }
                         .onFailure { error = "暂时无法启动，请确认 Rootfs 和实例文件仍在" } }

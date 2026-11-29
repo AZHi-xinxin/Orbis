@@ -498,7 +498,7 @@ class RouteActivity : ComponentActivity() {
                             slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
                                 slideOutHorizontally { it }
                         },
-                        entryProvider = entryProvider {
+                        entryProvider = entryProvider<NavKey> {
                             entry<Screen.Chat>(
                                 metadata = NavDisplay.transitionSpec { fadeIn() togetherWith fadeOut() }
                                     + NavDisplay.popTransitionSpec { fadeIn() togetherWith fadeOut() }
@@ -790,6 +790,15 @@ class RouteActivity : ComponentActivity() {
 
                             entry<Screen.Stats> {
                                 StatsPage()
+                            }
+                        }.let { provider ->
+                            { route ->
+                                val entry = provider(route)
+                                androidx.navigation3.runtime.NavEntry<NavKey>(entry) { _: NavKey ->
+                                    if (BuildConfig.ORBIS_ENABLED && route is Screen && route !is Screen.Chat) {
+                                        me.rerere.rikkahub.ui.pages.orbis.OrbisRouteTheme(route) { entry.Content() }
+                                    } else entry.Content()
+                                }
                             }
                         }
                     )

@@ -40,6 +40,7 @@ import me.rerere.rikkahub.web.routes.eventsRoutes
 import me.rerere.rikkahub.web.routes.filesRoutes
 import me.rerere.rikkahub.web.routes.folderRoutes
 import me.rerere.rikkahub.web.routes.settingsRoutes
+import me.rerere.rikkahub.web.routes.externalChatRoutes
 import me.rerere.rikkahub.web.routes.orbisEventRoutes
 import me.rerere.rikkahub.web.routes.orbisContextRoutes
 import me.rerere.rikkahub.web.routes.orbisProfileRoutes
@@ -94,9 +95,7 @@ fun Application.configureWebApi(
     }
 
     install(StatusPages) {
-        status(HttpStatusCode.NotFound) { call, status ->
-            call.respond(status, ErrorResponse("Not Found", status.value))
-        }
+        orbisNotFoundFallback()
         exception<ApiException> { call, cause ->
             call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))
         }
@@ -199,6 +198,7 @@ fun Application.configureWebApi(
                     chatArchiveImportRoutes(imports, settingsStore, "kelivo", "application/zip")
                 orbisContextRoutes(chatService, settingsStore)
                 orbisProfileRoutes(settingsStore)
+                    externalChatRoutes(chatService.externalChat)
                     conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore)
                     folderRoutes(chatService, folderRepo, settingsStore)
                     eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore)
@@ -212,7 +212,8 @@ fun Application.configureWebApi(
                 chatArchiveImportRoutes(imports, settingsStore, "codex", "application/x-ndjson")
                 chatArchiveImportRoutes(imports, settingsStore, "operit", "application/json")
                 chatArchiveImportRoutes(imports, settingsStore, "kelivo", "application/zip")
-                conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore)
+                externalChatRoutes(chatService.externalChat)
+                    conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore)
                 folderRoutes(chatService, folderRepo, settingsStore)
                 eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore)
                 settingsRoutes(settingsStore, chatService.boundaryHost)

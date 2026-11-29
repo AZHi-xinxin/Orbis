@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "name": "合成示例·窗边的文字实验",
+  "typography": {
+    "fontFamily": "serif",
+    "fontSizeScale": 1.2,
+    "lineHeight": 1.6
+  },
+  "expression": {
+    "animate": true,
+    "textGlow": "#C46F86",
+    "glowStrength": 0.85,
+    "textStyle": { "scale": 1.8, "opacity": 0.88 },
+    "textStyles": {
+      "quiet": { "scale": 0.65, "opacity": 0.45, "color": "#334455" },
+      "focus": {
+        "scale": 2.3,
+        "opacity": 0.95,
+        "color": "#BE3153",
+        "glow": "#E76C8D",
+        "glowStrength": 0.9,
+        "shake": 0.08
+      }
+    },
+    "textVariation": {
+      "unit": "character",
+      "minScale": 0.85,
+      "maxScale": 1.2,
+      "seed": 17,
+      "refreshMs": 350
+    },
+    "scene": [
+      {
+        "id": "back_echo",
+        "text": "别急，看这里",
+        "scope": "viewport",
+        "plane": "back",
+        "x": 18,
+        "y": 16,
+        "width": 72,
+        "fontSize": 48,
+        "color": "#A76578",
+        "opacity": 0.12,
+        "motion": {
+          "durationMs": 6000,
+          "alternate": true,
+          "frames": [ { "at": 0, "x": -6 }, { "at": 1, "x": 6 } ]
+        }
+      },
+      {
+        "id": "front_noise",
+        "noise": { "alphabet": "01░▒▓", "length": 36, "seed": 23, "refreshMs": 250 },
+        "scope": "viewport",
+        "plane": "front",
+        "x": 15,
+        "y": 72,
+        "width": 70,
+        "fontSize": 18,
+        "color": "#715B89",
+        "opacity": 0.15
+      },
+      {
+        "id": "message_echo",
+        "text": "风经过窗边",
+        "scope": "message",
+        "plane": "front",
+        "x": 20,
+        "y": 82,
+        "width": 65,
+        "fontSize": 28,
+        "color": "#C2687A",
+        "opacity": 0.14
+      }
+    ],
+    "playback": {
+      "target": "visible",
+      "mode": "loop",
+      "durationMs": 8000,
+      "restartOnEnter": true
+    }
+  }
+}

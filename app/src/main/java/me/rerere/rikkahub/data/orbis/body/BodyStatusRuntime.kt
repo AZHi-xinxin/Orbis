@@ -8,6 +8,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.isOrbisVoiceNote
 import me.rerere.rikkahub.data.model.voiceNoteTranscript
+import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRecord
+import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallStatus
 
 data class BodyStatusOptions(val enabled: Boolean, val keywordsEnabled: Boolean)
 
@@ -28,7 +30,25 @@ class BodyStatusRuntime(
 
     /** Register synchronously BEFORE launching generation. Disk work remains off the UI thread. */
     fun recordHuman(owner: String, conversation: String, message: UIMessage) {
-        if (!message.isBodyHuman() || !enabled(owner)) return
+        if (!message.isBodyHuman()) return
+        recordAcceptedHuman(owner, conversation, message, message.bodyHumanText())
+    }
+
+    /** Host-owned microphone record only; never scan the sentinel prompt or a previous turn. */
+    internal fun recordVoiceWake(owner: String, conversation: String, message: UIMessage,
+        record: OrbisVoiceCallRecord) {
+        if (!message.isBodyVoiceWake() || record.id != message.orbisVoiceCallId ||
+            record.assistantId != owner || record.conversationId != conversation ||
+            record.status != OrbisVoiceCallStatus.ACTIVE || record.wakeBoundaryMessageId != null ||
+            record.wakePhrase == null) return
+        val turn = record.wakeTurns.singleOrNull { it.eventId == message.orbisEvent?.eventId } ?: return
+        val text = record.transcript.singleOrNull { it.id == turn.transcriptId && it.role == "USER" }
+            ?.content?.takeIf { it.isNotBlank() } ?: return
+        recordAcceptedHuman(owner, conversation, message, text.take(32000))
+    }
+
+    private fun recordAcceptedHuman(owner: String, conversation: String, message: UIMessage, text: String) {
+        if (!enabled(owner)) return
         val key = Key(owner, conversation, message.id.toString())
         val result = CompletableDeferred<String?>()
         val previous: CompletableDeferred<String?>?
@@ -44,7 +64,7 @@ class BodyStatusRuntime(
                 if (current?.enabled != true) return@launch
                 val repo = open(owner)
                 result.complete(synchronized(repo) {
-                    repo.human(conversation, key.message, message.bodyHumanText(), current.keywordsEnabled)
+                    repo.human(conversation, key.message, text, current.keywordsEnabled)
                     // A duplicate from a fork must not borrow the original window's state.
                     if (repo.receiptSeq("human:${key.message}") != null) repo.statusForHuman(conversation, key.message)
                     else repo.viewSnapshot().let { state ->
@@ -67,7 +87,8 @@ class BodyStatusRuntime(
     /** Never scan old text here: retries, approvals and process recovery are read-only. */
     suspend fun begin(owner: String, conversation: String, messages: List<UIMessage>): BodyStatusTurn? {
         if (!enabled(owner)) return null
-        val human = messages.lastOrNull { it.role == MessageRole.USER }?.takeIf { it.isBodyHuman() } ?: return null
+        val human = messages.lastOrNull { it.role == MessageRole.USER }
+            ?.takeIf { it.isBodyHuman() || it.isBodyVoiceWake() } ?: return null
         val key = Key(owner, conversation, human.id.toString())
         val result = synchronized(reports) {
             reports[key] ?: CompletableDeferred<String?>().also { deferred ->
@@ -95,6 +116,7 @@ class BodyStatusRuntime(
 
 class BodyStatusTurn internal constructor(val report: String, private val enabled: () -> Boolean) {
     private var revoked = false
+    internal fun withPrivateReport(extra: String) = BodyStatusTurn(report + "\n\n" + extra, enabled)
     internal fun project(messages: List<UIMessage>): List<UIMessage> {
         if (!enabled()) revoked = true
         return projectBodyStatus(messages, report.takeUnless { revoked })
@@ -106,6 +128,11 @@ private fun UIMessage.isBodyHuman(): Boolean = role == MessageRole.USER && !isSy
     // The optional model-facing timestamp is a display preference, not proof of human input.
     orbisEvent == null && getTools().isEmpty() &&
     (orbisVoiceCallKind == null || orbisVoiceCallKind == "turn")
+
+/** This only permits an exact stored receipt lookup; it never makes event text human-authored. */
+private fun UIMessage.isBodyVoiceWake(): Boolean = role == MessageRole.USER && !isSynthetic &&
+    getTools().isEmpty() && orbisVoiceCallKind == "wake" && orbisVoiceCallId != null &&
+    orbisEvent?.let { it.recordId == id.toString() && it.source == "voice_wake.$orbisVoiceCallId" } == true
 
 /** Read accepted content, not provider projections: their labels/acoustics are not human words.
  * A voice note keeps the confirmed transcript in its audio part. Never re-transcribe the file,

@@ -1,0 +1,7 @@
+Local keyword spotting: sherpa-onnx v2.0.2, Copyright 2024-2026 Xiaomi Corporation and contributors, Apache-2.0.
+Source: https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.2
+Model: sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20 (chunk 8, int8 encoder/joiner).
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models
+Only microphone-triggered utterances are transcribed using the configured ASR.
+Pinyin4j 2.5.1; https://github.com/belerweb/pinyin4j
+Pinyin4j original source header: GNU GPL version 2 or later (the Maven POM labels BSD inconsistently). Source: https://github.com/belerweb/pinyin4j . The unchanged 2.5.1 library is used; original GPL text is included.

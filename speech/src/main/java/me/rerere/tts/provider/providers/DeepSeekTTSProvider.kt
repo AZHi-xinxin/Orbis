@@ -71,8 +71,9 @@ class DeepSeekTTSProvider : TTSProvider<TTSProviderSetting.DeepSeek> {
                 catch (error: Exception) { close(error); webSocket.cancel() }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val failure = deepSeekSpeechFailure(t, response?.code)
                 response?.close()
-                close(IllegalStateException("DeepSeek 语音连接失败或中断，未自动重试。请检查官方 Key、余额和网络。"))
+                close(failure)
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 if (!frames.finished) close(IllegalStateException("DeepSeek 语音提前结束，未自动重试。"))

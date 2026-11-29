@@ -43,7 +43,7 @@ internal fun OrbisMessageBubble(
 ) {
     val custom = LocalChatTheme.current?.body?.bubbles?.let { if (user) it.user else it.assistant }
     if (custom != null) {
-        OrbisThemedBubble(user, custom, modifier, content)
+        OrbisThemedBubble(user, custom, modifier, content = content)
         return
     }
     val options = appearance.normalized()
@@ -120,6 +120,7 @@ internal fun OrbisMessageBubble(
                 }
             },
     ) {
+        if (!user) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene("message", "back", Modifier.matchParentSize())
         CompositionLocalProvider(
             LocalContentColor provides colors.ink,
             LocalOrbisChatTextColor provides options.chatTextColor?.let { Color(it) },
@@ -130,5 +131,6 @@ internal fun OrbisMessageBubble(
                 content = content,
             )
         }
+        if (!user) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene("message", "front", Modifier.matchParentSize())
     }
 }

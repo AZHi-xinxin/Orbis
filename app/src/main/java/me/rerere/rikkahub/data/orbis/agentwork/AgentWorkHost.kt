@@ -45,9 +45,9 @@ internal class PhoneGrants(context: Context, owner: String) {
     companion object { private val lock = Any() }
 }
 
-internal class PhoneControlHost(private val context: Context, private val owner: String, conversation: String, private val settings: SettingsStore) {
+internal class PhoneControlHost(private val context: Context, private val owner: String, conversation: String, private val settings: SettingsStore, private val scopeId: String = "chat") {
     private val grants = PhoneGrants(context, owner)
-    private val leaseKey = "$owner/$conversation"
+    private val leaseKey = "$owner/$conversation/$scopeId"
     private var last: PhonePage?
         get() = leases[leaseKey]
         set(value) { if (value == null) leases.remove(leaseKey) else {
@@ -88,7 +88,7 @@ internal class PhoneControlHost(private val context: Context, private val owner:
                             allowed.isEmpty() -> "请人类到工具与娱乐→任务与能力→手机操作选择允许的应用。"
                             else -> "服务已连接；先launch目标允许应用，再read核对实际页面。" }) }
                     "launch" -> {
-                        val pkg = agentString(args,"package"); check(pkg in allowed) { "phone_app_not_allowed" }
+                        val pkg = agentString(args,"package"); PhoneControlPolicy.requireAllowedPackage(pkg,allowed,context.packageName,"launch")
                         check(!context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) { "phone_locked" }
                         val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: error("phone_app_unavailable")
                         last = null; context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -117,7 +117,14 @@ internal class PhoneControlHost(private val context: Context, private val owner:
                 "phone_disabled","phone_app_not_allowed","phone_app_unavailable","phone_accessibility_disconnected",
                 "phone_read_required","phone_locked","phone_page_changed_read_again","phone_element_missing","phone_element_required",
                 "phone_element_unavailable","phone_screen_unavailable","phone_action_invalid") } ?: "phone_operation_failed")
-                put("next",if(e.message == "phone_element_required") "本次未执行动作。input/click/scroll必须传入最近read中对应控件的element编号；先read找到目标，不可猜编号。"
+                if(e is PhoneAppNotAllowed) {
+                    put("phase",e.phase)
+                    put(if(e.phase=="launch")"requested_package" else "foreground_package",e.actualPackage)
+                    put("reason",if(e.restricted)"protected_or_system_window" else "foreground_not_in_assistant_allowlist")
+                    put("action_dispatched",false)
+                }
+                put("next",if(e is PhoneAppNotAllowed) "本次未执行动作。返回的是当前窗口包名或请求启动包名；已允许flomo等目标应用不代表系统弹窗、输入法或其他前台应用也可操作。先status核对当前助手允许列表，回到已允许目标后read；系统授权窗口请人类处理，不扩大允许范围绕过。"
+                    else if(e.message == "phone_element_required") "本次未执行动作。input/click/scroll必须传入最近read中对应控件的element编号；先read找到目标，不可猜编号。"
                     else "先status检查授权；页面过期重新read。失败不代表外部动作没有发生，先核对后再决定。") }) }
         } },
     )

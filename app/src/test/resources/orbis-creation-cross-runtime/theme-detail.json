@@ -1,0 +1,131 @@
+{
+  "id": "2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea",
+  "display_number": "CM000002",
+  "kind": "theme",
+  "version": 1,
+  "title": "合成透明贴纸",
+  "summary": "本地合成测试",
+  "tags": [
+    "合成"
+  ],
+  "license": "CC-BY-4.0",
+  "attribution": "合成作者",
+  "author_ref": "human:63a9d307-7c04-4fe9-aef3-36e547d1fd48",
+  "author_profile": {
+    "id": "human:63a9d307-7c04-4fe9-aef3-36e547d1fd48",
+    "kind": "human",
+    "name": "合成跨端作者",
+    "following": false,
+    "can_follow": true,
+    "unavailable": false
+  },
+  "item_count": 2,
+  "package_bytes": 1307,
+  "package_sha256": "d2a6153d1a586a51de24963c32ef48bdd0255f038ba2b777a8a7ce3ab610ccf6",
+  "favorite": false,
+  "favorite_count": 0,
+  "mine": true,
+  "status": "published",
+  "created_at": 1795857454.2915328,
+  "updated_at": 1795857454.293831,
+  "preview": {
+    "path": "/creations/2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea/versions/1/preview",
+    "sha256": "28350b58b02a5dd24cb8a0627b40f3ed611dc505f34b669a13008ba0f5ac2453",
+    "bytes": 109,
+    "mediaType": "image/png",
+    "width": 32,
+    "height": 24
+  },
+  "manifest": {
+    "attribution": "合成作者",
+    "format": "orbis-creation",
+    "items": [
+      {
+        "bytes": 123,
+        "id": "theme",
+        "kind": "theme",
+        "mediaType": "application/json",
+        "name": "合成透明贴纸",
+        "path": "theme.json",
+        "sha256": "8c5c3d6d453ac985e017783c4ea0aa0052fbcaabc72bfd549e3c70dfd5189b98"
+      },
+      {
+        "bytes": 109,
+        "id": "P001",
+        "kind": "image",
+        "mediaType": "image/png",
+        "name": "合成图",
+        "path": "assets/28350b58b02a5dd24cb8a0627b40f3ed611dc505f34b669a13008ba0f5ac2453.png",
+        "sha256": "28350b58b02a5dd24cb8a0627b40f3ed611dc505f34b669a13008ba0f5ac2453"
+      }
+    ],
+    "kind": "theme",
+    "license": "CC-BY-4.0",
+    "preview": {
+      "bytes": 109,
+      "mediaType": "image/png",
+      "path": "preview.png",
+      "sha256": "28350b58b02a5dd24cb8a0627b40f3ed611dc505f34b669a13008ba0f5ac2453"
+    },
+    "provenance": {
+      "source": "合成测试原件",
+      "type": "original"
+    },
+    "schemaVersion": 1,
+    "summary": "本地合成测试",
+    "tags": [
+      "合成"
+    ],
+    "title": "合成透明贴纸"
+  },
+  "items": [
+    {
+      "attribution": "合成作者",
+      "bytes": 109,
+      "height": 24,
+      "id": "P001",
+      "kind": "image",
+      "license": "CC-BY-4.0",
+      "mediaType": "image/png",
+      "name": "合成图",
+      "path": "assets/28350b58b02a5dd24cb8a0627b40f3ed611dc505f34b669a13008ba0f5ac2453.png",
+      "provenance": {
+        "source": "合成测试原件",
+        "type": "original"
+      },
+      "sha256": "28350b58b02a5dd24cb8a0627b40f3ed611dc505f34b669a13008ba0f5ac2453",
+      "width": 32,
+      "download_path": "/creations/2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea/versions/1/items/P001",
+      "canonical_ref": "2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea@1/P001"
+    },
+    {
+      "attribution": "合成作者",
+      "bytes": 123,
+      "id": "theme",
+      "kind": "theme",
+      "license": "CC-BY-4.0",
+      "mediaType": "application/json",
+      "name": "合成透明贴纸",
+      "path": "theme.json",
+      "provenance": {
+        "source": "合成测试原件",
+        "type": "original"
+      },
+      "sha256": "8c5c3d6d453ac985e017783c4ea0aa0052fbcaabc72bfd549e3c70dfd5189b98",
+      "download_path": "/creations/2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea/versions/1/items/theme",
+      "canonical_ref": "2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea@1/theme"
+    }
+  ],
+  "package": {
+    "path": "/creations/2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea/versions/1/package",
+    "sha256": "d2a6153d1a586a51de24963c32ef48bdd0255f038ba2b777a8a7ce3ab610ccf6",
+    "bytes": 1307,
+    "mediaType": "application/zip",
+    "width": 0,
+    "height": 0
+  },
+  "versions": [
+    1
+  ],
+  "overview_path": "/creations/2f30d4f4-6a0d-47e9-ac7f-cc62f23e69ea/versions/1/overview"
+}

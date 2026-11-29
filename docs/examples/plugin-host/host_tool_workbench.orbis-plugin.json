@@ -1,0 +1,17 @@
+{
+  "format": "orbis-plugin",
+  "version": 1,
+  "manifest": {
+    "name": "host_tool_workbench",
+    "title": "当前助手工具工作台",
+    "summary": "无需为每个本机功能写适配，查询并调用实际工具。",
+    "introduction": "供插件作者验证通用工具桥。查看当前助手已开启的真实工具与参数，输入工具名和JSON后执行一次。tools.call是对插件的执行委托；写入、发送等工具会真的执行，请用自己的测试窗口。",
+    "code": "return orbis.tools.list(args);",
+    "permissions": [
+      "tools.call",
+      "runtime.long"
+    ],
+    "runtimeSeconds": 120,
+    "pageHtml": "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{font:16px system-ui;background:#f6f3ed;color:#272c35;padding:20px}h1{font-size:23px}button,input,textarea,select{font:inherit;box-sizing:border-box;max-width:100%;padding:12px;margin:6px 0;border:1px solid #ccc;border-radius:10px}button{background:#354e71;color:white;border:0;cursor:pointer}input,textarea{width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:16px;border-radius:12px}audio{width:100%}.hint{color:#626976;font-size:14px}</style><h1>当前助手工具工作台</h1><p>这里读取 Orbis 的真实工具目录；功能由当前助手的设置决定。</p><input id=\"query\" placeholder=\"工具名称或关键词\"><button id=\"find\">查询工具</button><pre id=\"catalog\">输入关键词后查询</pre><input id=\"name\" placeholder=\"实际工具名称\"><textarea id=\"args\" rows=\"5\">{}</textarea><button id=\"call\">执行一次</button><pre id=\"result\">等待操作</pre><script>const $=s=>document.querySelector(s);$('#find').onclick=async()=>{try{$('#catalog').textContent=JSON.stringify(await orbis.tools.list({query:$('#query').value,limit:8}),null,2)}catch(e){$('#catalog').textContent=e.message}};$('#call').onclick=async()=>{try{$('#result').textContent=JSON.stringify(await orbis.tools.call($('#name').value,JSON.parse($('#args').value)),null,2)}catch(e){$('#result').textContent=e.message}};</script>"
+  }
+}

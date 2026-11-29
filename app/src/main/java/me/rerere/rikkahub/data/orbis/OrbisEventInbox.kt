@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package me.rerere.rikkahub.data.orbis
 
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -7,6 +9,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.util.UUID
+import me.rerere.rikkahub.data.orbis.external.ExternalChatDelivery
+import me.rerere.rikkahub.data.orbis.external.isExternalChatSource
 
 val ORBIS_EVENT_SOURCES = setOf("rikka_sentinel", "lc_sentinel", "self_reminder", "legacy_sentinel")
 
@@ -27,7 +31,15 @@ fun isTabletopEventSource(source:String)=source.startsWith("tabletop.") &&
     source.removePrefix("tabletop.").split('.').let { ids -> ids.size==2 && ids.all { id ->
         runCatching { UUID.fromString(id).toString()==id }.getOrDefault(false)
     } }
-private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
+fun isVoiceArchiveEventSource(source: String): Boolean = source.startsWith("voice_archive.") &&
+    Regex("[A-Za-z0-9_-]{1,128}").matches(source.removePrefix("voice_archive."))
+fun isVoiceWakeEventSource(source: String): Boolean = source.startsWith("voice_wake.") && runCatching {
+    UUID.fromString(source.removePrefix("voice_wake.")).toString() == source.removePrefix("voice_wake.")
+}.getOrDefault(false)
+fun isBodyDriveEventSource(source: String): Boolean = source.startsWith("body_drive.") && runCatching {
+    UUID.fromString(source.removePrefix("body_drive.")).toString() == source.removePrefix("body_drive.")
+}.getOrDefault(false)
+private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isExternalChatSource(source) || isBodyDriveEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
 
 @Serializable
 data class OrbisEventBinding(val assistantId: String, val conversationId: String, val enabled: Boolean = true)
@@ -35,7 +47,9 @@ data class OrbisEventBinding(val assistantId: String, val conversationId: String
 @Serializable
 data class OrbisIncomingEvent(val event_id: String, val source: String, val text: String, val wake: Boolean = true,
     val occurred_at: Long? = null, val localImage: String? = null,
-    val workshopImages: List<String> = emptyList())
+    val workshopImages: List<String> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val externalChat: ExternalChatDelivery? = null)
 
 @Serializable
 data class OrbisInboxEvent(
@@ -60,13 +74,19 @@ data class OrbisInboxEvent(
     val updatedAt: Long? = null,
     // Presentation only: closing a notification never acknowledges or replays its work.
     val notificationDismissed: Boolean = false,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val externalChat: ExternalChatDelivery? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val externalCallbackStatus: String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val externalResult: me.rerere.rikkahub.data.orbis.external.ExternalChatResult? = null,
 )
 
 fun OrbisInboxEvent.needsIndependentDispatch(): Boolean =
     independentDelivery && !attemptStarted && state == "accepted"
 
 fun OrbisInboxEvent.isConversationNotification(assistant: String, conversation: String): Boolean =
-    independentDelivery && !historyCommitted && !notificationDismissed && assistantId == assistant && conversationId == conversation &&
+    !isBodyDriveEventSource(source) && independentDelivery && !historyCommitted && !notificationDismissed && assistantId == assistant && conversationId == conversation &&
         state !in setOf("suppressed", "target_invalid")
 
 @Serializable
@@ -131,36 +151,60 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         independentDelivery: Boolean = false): Pair<OrbisInboxEvent, Boolean> {
         ensureReadable()
         require(validEventSource(input.source)) { "invalid_event_source" }
+        require((input.externalChat != null) == isExternalChatSource(input.source)) { "invalid_external_chat_payload" }
         require(input.localImage == null || (isNativeSentinelSource(input.source) &&
             Regex("[a-f0-9]{64}\\.jpg").matches(input.localImage))) { "invalid_event_attachment" }
         require(input.workshopImages.isEmpty() || (isImageWorkshopSource(input.source) &&
             input.workshopImages.size <= 16 && input.workshopImages.distinct().size == input.workshopImages.size &&
             input.workshopImages.all { Regex("[a-f0-9]{64}\\.(png|jpg|webp)").matches(it) })) { "invalid_event_attachment" }
         require(input.event_id.length in 1..180 && input.event_id.all { it.isLetterOrDigit() || it in ":._-" }) { "invalid_event_id" }
-        require(input.text.isNotBlank() && input.text.toByteArray().size <= 64 * 1024) { "invalid_event_text" }
+        // A trusted body batch can carry all 64 individually bounded private reminders.
+        // ChatService verifies its process-local permit before this storage entry point.
+        val textLimit = if (isExternalChatSource(input.source)) MAX_BYTES else if (isBodyDriveEventSource(input.source)) 1024 * 1024 else 64 * 1024
+        require(input.text.isNotBlank() && input.text.toByteArray().size <= textLimit) { "invalid_event_text" }
         require(input.occurred_at == null || (input.occurred_at in 1L..253402300799999L &&
             input.occurred_at <= now.coerceAtMost(Long.MAX_VALUE - 300_000L) + 300_000L)) { "invalid_event_time" }
         state.value.events.firstOrNull { it.source == input.source && it.eventId == input.event_id }?.let {
             require(it.text == input.text && it.wake == input.wake && it.localImage == input.localImage &&
-                it.workshopImages == input.workshopImages) { "event_id_conflict" }
+                it.workshopImages == input.workshopImages &&
+                it.externalChat?.fingerprint == input.externalChat?.fingerprint) { "event_id_conflict" }
             // Compatibility replays may lack a timestamp. Never backfill or alter the first receipt.
             require(it.occurredAt == null || input.occurred_at == null || it.occurredAt == input.occurred_at) { "event_id_conflict" }
             return it to true
         }
         state.value.historyReceipts.firstOrNull { it.event.source == input.source && it.event.eventId == input.event_id }?.let {
-            require(it.contentHash == contentHash(input.text, input.wake, input.localImage, input.workshopImages)) { "event_id_conflict" }
+            require(it.contentHash == contentHash(input.text, input.wake, input.localImage, input.workshopImages) &&
+                it.event.externalChat?.fingerprint == input.externalChat?.fingerprint) { "event_id_conflict" }
             require(it.event.occurredAt == null || input.occurred_at == null || it.event.occurredAt == input.occurred_at) { "event_id_conflict" }
             return it.event to true
         }
         require(binding(input.source) == expected) { "event_target_changed" }
-        require(state.value.events.size < 2000) { "event_inbox_full" }
+        require(isExternalChatSource(input.source) || state.value.events.size < 2000) { "event_inbox_full" }
         val event = OrbisInboxEvent(eventId = input.event_id, source = input.source,
             text = input.text, wake = input.wake, assistantId = expected.assistantId,
             conversationId = expected.conversationId, receivedAt = now, occurredAt = input.occurred_at,
             localImage = input.localImage, sentinelGeneration = sentinelGeneration,
-            independentDelivery = independentDelivery, workshopImages = input.workshopImages)
+            independentDelivery = independentDelivery, workshopImages = input.workshopImages, externalChat = input.externalChat)
         commit(state.value.copy(events = state.value.events + event))
         return event to false
+    }
+
+    @Synchronized
+    fun saveExternalResult(id: String, result: me.rerere.rikkahub.data.orbis.external.ExternalChatResult) {
+        ensureReadable()
+        val event = state.value.events.firstOrNull { it.id == id } ?: return
+        if (event.externalResult != null || event.externalChat == null) return
+        commit(state.value.copy(events = state.value.events.map {
+            if (it.id == id) it.copy(externalResult = result) else it
+        }))
+    }
+
+    @Synchronized
+    fun markExternalCallback(id: String, status: String) {
+        ensureReadable()
+        commit(state.value.copy(events = state.value.events.map {
+            if (it.id == id && it.externalChat != null) it.copy(externalCallbackStatus = status) else it
+        }))
     }
 
     @Synchronized
@@ -256,7 +300,7 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         val found = candidates(before, historyCutoff(now, keepDays), protectedEventIds)
         val ids = found.map { it.id }.toSet()
         val after = before.copy(events = before.events.filterNot { it.id in ids }, historyReceipts = before.historyReceipts + found.map {
-            OrbisEventHistoryReceipt(it.copy(text = "", error = null), contentHash(it.text, it.wake, it.localImage, it.workshopImages))
+            OrbisEventHistoryReceipt(it.copy(text = "", error = null, externalResult = null, externalChat = it.externalChat?.copy(parts = emptyList(), callbackUrl = null, callbackHeaders = emptyMap())), contentHash(it.text, it.wake, it.localImage, it.workshopImages))
         })
         var result = OrbisHistoryCleanupReceipt(operationId, found.size, after.events.size, before.events.size - found.size,
             json.encodeToString(before).toByteArray().size, 0, now)

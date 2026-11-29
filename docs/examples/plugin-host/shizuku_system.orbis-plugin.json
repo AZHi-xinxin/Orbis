@@ -1,0 +1,75 @@
+{
+  "format": "orbis-plugin",
+  "version": 1,
+  "manifest": {
+    "name": "shizuku_system",
+    "title": "Shizuku 系统工作台",
+    "summary": "直接查询Android身份、执行命令或打开应用。",
+    "introduction": "需手机已安装启动Shizuku并授权Orbis。执行你输入的Android系统命令，会按Shizuku实际权限修改设备；请先用默认id查询身份。与工作区Linux终端不同，不依赖Termux。",
+    "code": "if(args.action==='status')return orbis.shizuku.status();if(args.action==='launch')return orbis.shizuku.launch(args.package?{package:args.package}:{});return orbis.shizuku.exec({command:args.command||'id',timeout_ms:args.timeout_ms===undefined?60000:args.timeout_ms});",
+    "permissions": [
+      "shizuku"
+    ],
+    "runtimeSeconds": 120,
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "exec",
+            "launch"
+          ],
+          "default": "status"
+        },
+        "command": {
+          "type": "string",
+          "default": "id"
+        },
+        "package": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "default": 60000
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "page": {
+      "title": "Shizuku 系统工作台",
+      "description": "先查连接，再用 id 测试Android系统身份。",
+      "fields": [
+        "command",
+        "package",
+        "timeout_ms"
+      ],
+      "actions": [
+        {
+          "id": "status",
+          "label": "连接状态",
+          "arguments": {
+            "action": "status"
+          }
+        },
+        {
+          "id": "exec",
+          "label": "执行命令",
+          "arguments": {
+            "action": "exec"
+          }
+        },
+        {
+          "id": "launch",
+          "label": "打开应用",
+          "arguments": {
+            "action": "launch"
+          }
+        }
+      ]
+    }
+  }
+}

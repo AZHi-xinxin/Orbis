@@ -47,6 +47,8 @@ internal fun OrbisBoardgamesPage(assistantId: String, conversation: String?, clo
     val scroll = rememberScrollState()
     val context = LocalContext.current
     val account = remember { MarketClient(context) }
+    val gameRecords = remember { me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(context) }
+    var autoSummary by remember { mutableStateOf(gameRecords.enabled()) }
     if (selected != null) {
         OrbisTabletopPage(assistantId, conversation, selected!!) { selected = null }
         return
@@ -54,7 +56,7 @@ internal fun OrbisBoardgamesPage(assistantId: String, conversation: String?, clo
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         TabletopEdgeToEdgeBars()
         OrbisInterfaceTheme {
-            OrbisBoardgamesCatalog(onChoose = { selected = it }, onBack = close, scroll = scroll, showInvitationGuide = !account.hasSession())
+            OrbisBoardgamesCatalog(onChoose = { selected = it }, onBack = close, scroll = scroll, showInvitationGuide = !account.hasSession(), autoSummary = autoSummary, onAutoSummary = { autoSummary = it; gameRecords.setEnabled(it) })
         }
     }
 }
@@ -66,6 +68,8 @@ internal fun OrbisBoardgamesCatalog(
     onBack: () -> Unit,
     scroll: ScrollState = rememberScrollState(),
     showInvitationGuide: Boolean = false,
+    autoSummary: Boolean = true,
+    onAutoSummary: (Boolean) -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(Color(0xFF171824))) {
         HallStars(Modifier.matchParentSize())
@@ -93,15 +97,36 @@ internal fun OrbisBoardgamesCatalog(
                     Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)) {
                         Column(Modifier.padding(end = 22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("—  今夜 · 圆桌已备好", color = HallGold, style = MaterialTheme.typography.labelMedium, letterSpacing = 2.sp)
-                            Text("今晚，坐到一起。", color = HallInk, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("今晚，坐到一起。", Modifier.weight(1f), color = HallInk, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
+                                TextButton(onClick = { onChoose("leaderboard") }, modifier = Modifier.testTag("boardgames-leaderboard"), colors = ButtonDefaults.textButtonColors(contentColor = HallGold)) { Text("总积分榜 ↗") }
+                            }
                             Text("和熟悉的助手，一起开启新的故事。", color = HallMuted, style = MaterialTheme.typography.bodySmall)
                         }
                         Text("✦", Modifier.align(Alignment.TopEnd), color = HallGold.copy(alpha = .65f), fontSize = 26.sp)
+                    }
+                    Surface(color = Color(0x332C4447), shape = RoundedCornerShape(16.dp)) {
+                        Column(Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("游戏结束自动总结", color = HallInk)
+                                    Text("原助手总结并确认归档后，详细轮次不再加入后续请求；聊天原文保留，对局记录可查状态。", color = HallMuted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(checked = autoSummary, onCheckedChange = onAutoSummary)
+                            }
+                            TextButton(onClick = { onChoose("game-records") }) { Text("查看当前助手的对局记录", color = HallGold) }
+                        }
                     }
                     if (showInvitationGuide) Surface(color = OrbisTheme.colors.panel,
                         contentColor = OrbisTheme.colors.ink, shape = RoundedCornerShape(16.dp)) {
                         Column(Modifier.padding(16.dp)) { OrbisInvitationGuide() }
                     }
+                    BoardgameRoomCard(
+                        id = "undercover", title = "谁是卧底", hint = "相似的词 · 不同的秘密", seats = "6 / 8 / 10 席",
+                        description = "听懂每一句，也藏好自己的那一个词。", modes = listOf("人机共玩", "纯 AI"),
+                        action = "进入词局", art = "moonlit_whispers.png", tint = Color(0xFF312B40),
+                        onClick = { onChoose("undercover") },
+                    )
                     BoardgameRoomCard(
                         id = "werewolf", title = "狼人杀", hint = "推理 · 隐藏身份", seats = "10 席",
                         description = "灯火将熄，看看谁藏起了秘密。", modes = listOf("人机共玩", "纯 AI"),
@@ -119,6 +144,24 @@ internal fun OrbisBoardgamesCatalog(
                         description = "七位原助手入席，人类全知观战。", modes = listOf("纯 AI"),
                         action = "进入心牢", art = "mist_manor.png", tint = Color(0xFF202D3D),
                         onClick = { onChoose("heartprison") },
+                    )
+                    BoardgameRoomCard(
+                        id = "uno", title = "UNO", hint = "缤纷手牌 · 轻松对战", seats = "2 / 4 / 6 / 8 席",
+                        description = "四种颜色，把快乐一张张传下去。", modes = listOf("人机共玩", "纯 AI"),
+                        action = "进入牌桌", art = "star_party.png", tint = Color(0xFF27394B),
+                        onClick = { onChoose("uno") },
+                    )
+                    BoardgameRoomCard(
+                        id = "mahjong", title = "月下麻将", hint = "简化国标 · 无八番门槛", seats = "4 席",
+                        description = "吃碰之间，等一张恰好的相逢。", modes = listOf("人机共玩", "纯 AI"),
+                        action = "进入牌桌", art = "green_cellar.png", tint = Color(0xFF193D36),
+                        onClick = { onChoose("mahjong") },
+                    )
+                    BoardgameRoomCard(
+                        id = "doudizhu", title = "AI 斗地主", hint = "三席博弈 · 原助手对战", seats = "3 席",
+                        description = "一手好牌，看看谁能笑到最后。", modes = listOf("纯 AI", "全知观战"),
+                        action = "进入牌桌", art = "mist_manor.png", tint = Color(0xFF382C3D),
+                        onClick = { onChoose("doudizhu") },
                     )
                     Text("✦  熟悉的伙伴 · 新的故事  ✦", Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 28.dp),
                         color = HallMuted.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)

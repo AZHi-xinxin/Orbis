@@ -19,12 +19,12 @@ class PhoneControlService : AccessibilityService() {
 
     private fun unlocked() { check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "phone_locked" } }
     @Suppress("DEPRECATION")
-    internal fun page(allowed: Set<String>): PhonePage {
+    internal fun page(allowed: Set<String>,phase:String="read"): PhonePage {
         unlocked()
         val root = rootInActiveWindow ?: error("phone_screen_unavailable")
         try {
             val pkg = root.packageName?.toString().orEmpty()
-            check(pkg in allowed && PhoneControlPolicy.allowedPackage(pkg, packageName)) { "phone_app_not_allowed" }
+            PhoneControlPolicy.requireAllowedPackage(pkg,allowed,packageName,phase)
             val elements = mutableListOf<PhoneElement>()
             var visited = 0
             var truncated = false
@@ -54,7 +54,7 @@ class PhoneControlService : AccessibilityService() {
     @Suppress("DEPRECATION")
     internal fun act(page: PhonePage, token: String, allowed: Set<String>, action: String, id: Int, text: String): Boolean {
         unlocked()
-        val current = page(allowed)
+        val current = page(allowed,"before_$action")
         PhoneControlPolicy.validate(page, token, current, allowed, android.os.SystemClock.elapsedRealtime())
         if (action == "back") return performGlobalAction(GLOBAL_ACTION_BACK)
         val element = page.elements.firstOrNull { it.id == id } ?: error("phone_element_missing")

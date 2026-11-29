@@ -118,6 +118,16 @@ class WorkspaceRepository(
         manager.updateNativeText(workspace.root, path, update)
     }
 
+    suspend fun writeApprovedNativeText(id: String, path: String, text: String, overwrite: Boolean): WorkspaceFileEntry = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: error("workspace_missing")
+        manager.writeApprovedNativeText(workspace.root, path, text, overwrite)
+    }
+
+    suspend fun updateApprovedNativeText(id: String, path: String, update: (String) -> String): WorkspaceTextUpdate = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: error("workspace_missing")
+        manager.updateApprovedNativeText(workspace.root, path, update)
+    }
+
     /** Independent consultation reference reads never create directories or use Rootfs aliases. */
     internal suspend fun readConsultationReference(id: String, arguments: JsonElement): String = withContext(Dispatchers.IO) {
         val workspace = dao.getById(id) ?: error("consultation_workspace_missing")

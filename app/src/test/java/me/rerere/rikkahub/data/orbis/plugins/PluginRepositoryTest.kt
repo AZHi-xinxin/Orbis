@@ -29,6 +29,31 @@ class PluginRepositoryTest {
         assertThrows(IllegalStateException::class.java) {r.propose(body().copy(title="旧请求"),e.id,e.revision)}
         assertEquals("文字小尺",r.snapshot().entries.single().latest().body.title)
     }
+    @Test fun updateWithoutIdHasActionableErrorAndDoesNotCreateOrReplaceAnything() {
+        val r=repo(); val draft=r.propose(body(),null,0)
+        val active=r.activate(draft.id,draft.revision,1)
+        val before=r.snapshot()
+        val failure=assertThrows(IllegalStateException::class.java) {
+            r.propose(body().copy(code="return 2;"),null,active.revision)
+        }
+        assertEquals("plugin_update_id_required",pluginError(failure))
+        assertTrue(pluginErrorText(pluginError(failure)).contains("id"))
+        assertEquals(before,r.snapshot())
+        val update=r.propose(body().copy(code="return 2;"),active.id,active.revision)
+        assertEquals(2,update.latest().number)
+        assertEquals(1,update.activeVersion)
+        assertTrue(update.enabled)
+    }
+    @Test fun latestVersionCannotStandInForRevisionAfterApproval() {
+        val r=repo(); val draft=r.propose(body(),null,0)
+        val active=r.activate(draft.id,draft.revision,1)
+        assertNotEquals(active.revision,active.latest().number)
+        val failure=assertThrows(IllegalStateException::class.java) {
+            r.propose(body().copy(code="return 2;"),active.id,active.latest().number)
+        }
+        assertEquals("plugin_revision_conflict",pluginError(failure))
+        assertEquals(active,r.snapshot().entries.single())
+    }
     @Test fun separateOwnersCannotReadOrMutateEachOther() {
         val e=repo("first").propose(body(),null,0)
         assertTrue(repo("second").snapshot().entries.isEmpty())

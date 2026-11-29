@@ -11,6 +11,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisVoiceCallRepositoryTest {
+    @Test fun `open wake batch survives restart but cannot grow after manual boundary`() = runTest {
+        val storage = MemoryStorage()
+        val repo = OrbisVoiceCallRepository(storage)
+        val original = call().copy(status=OrbisVoiceCallStatus.ACTIVE,connectedAtMs=1000,
+            wakePhrase="阿止",wakeEventId="11111111-1111-4111-8111-111111111111",wakeUntilManualMessage=true,
+            transcript=listOf(entry("one").copy(role="USER")),wakeTurns=listOf(OrbisWakeTurn("11111111-1111-4111-8111-111111111111","阿止",true,"one")))
+        repo.create(original)
+        val restarted = OrbisVoiceCallRepository(storage)
+        restarted.recoverInterrupted()
+        assertEquals(listOf(original.id),restarted.openWakeBatches(original.conversationId, original.assistantId).map { it.id })
+        assertTrue(restarted.openWakeBatches("other-window", original.assistantId).isEmpty())
+        assertTrue(restarted.openWakeBatches(original.conversationId, "other-owner").isEmpty())
+        restarted.update(original.id) { it.copy(transcript=it.transcript+entry("two").copy(role="USER"),
+            wakeTurns=it.wakeTurns+OrbisWakeTurn("event-2","沈止戈",false,"two")) }
+        restarted.update(original.id) { it.copy(wakeBoundaryMessageId="manual",endedAtMs=5000,durationMs=4000) }
+        assertTrue(restarted.openWakeBatches(original.conversationId,original.assistantId).isEmpty())
+        fails { restarted.update(original.id) { it.copy(wakeBoundaryMessageId=null) } }
+        fails { restarted.update(original.id) { it.copy(transcript=it.transcript+entry("three").copy(role="USER"),
+            wakeTurns=it.wakeTurns+OrbisWakeTurn("event-3","阿止",false,"three")) } }
+        assertEquals(2,restarted.get(original.id)!!.transcript.size)
+    }
     @Test fun `archive intent is durable and process interruption never retries or loses raw source`() = runTest {
         val storage = MemoryStorage()
         val repo = OrbisVoiceCallRepository(storage)
@@ -209,7 +230,9 @@ class OrbisVoiceCallRepositoryTest {
         val record = OrbisVoiceCallRepository(storage).get("call-1")!!
         assertNull(record.endReason)
         assertNull(record.endError)
-        assertEquals("old queue paused", record.archiveErrorForDisplay())
+        assertEquals("old queue paused", record.error) // Original diagnostic remains available.
+        assertEquals(OrbisVoiceArchiveStatus.NOT_NEEDED, record.archiveStatus)
+        assertNull(record.archiveErrorForDisplay()) // Empty ended calls no longer advertise pending/failed summary.
         assertEquals(OrbisVoiceOpeningStatus.NONE, record.openingStatus)
         assertEquals(0, storage.writes)
     }

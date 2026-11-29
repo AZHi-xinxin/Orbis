@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
@@ -48,7 +49,13 @@ fun PresetThemeButton(
 ) {
     val darkMode = LocalDarkMode.current
     val scheme = theme.getColorScheme(darkMode)
+    ThemePaletteButton(scheme,selected,modifier,onClick) { theme.name() }
+}
 
+/** Shared by preset and AI-designed native palettes: identical shape, selection and typography. */
+@Composable
+internal fun ThemePaletteButton(scheme: ColorScheme, selected: Boolean, modifier: Modifier = Modifier,
+    onClick: () -> Unit, label: @Composable () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -114,7 +121,7 @@ fun PresetThemeButton(
                 textAlign = TextAlign.Center,
             )
         ) {
-            theme.name()
+            label()
         }
     }
 }

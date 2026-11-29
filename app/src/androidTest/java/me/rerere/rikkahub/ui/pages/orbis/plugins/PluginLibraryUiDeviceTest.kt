@@ -92,6 +92,78 @@ class PluginLibraryUiDeviceTest {
         val dir=File(inst.targetContext.getExternalFilesDir(null),"plugin-design-check");check(dir.isDirectory || dir.mkdirs())
         File(dir,"$name.png").outputStream().use {assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))};bitmap.recycle()
     }
+    @Test fun customHtmlPageCallsNamedToolAndShowsReturnedState() {
+        val entry=runBlocking {
+            val body=PluginManifest("html_probe","自定义界面","真实 HTML 桥接测试","按钮调用包内工具并保存文件。","return true;",
+                permissions=listOf("filesystem.write"),
+                tools=listOf(PluginToolDefinition("save","保存测试","orbis.files.write('html.txt',args.text);return 'HTML bridge passed';")),
+                pageHtml="""<meta name="viewport" content="width=device-width,initial-scale=1"><h1>自定义插件页面</h1><button id="go" onclick="orbis.call('save',{text:'synthetic-html'}).then(x=>document.querySelector('#result').textContent=x).catch(e=>document.querySelector('#result').textContent=e.message)">运行自定义工具</button><pre id="result">等待</pre>""")
+            val e=host.repository.propose(body,null,0);host.approve(e.id,e.revision,1,body.permissions.toSet())
+            host.repository.snapshot().entries.first {it.id==e.id}
+        }
+        show()
+        compose.onNodeWithTag("personal-plugin-page").performScrollToNode(hasTestTag("plugin-card-${entry.id}"))
+        compose.onNodeWithTag("plugin-card-${entry.id}").performClick()
+        compose.onNodeWithTag("personal-plugin-page").performScrollToNode(hasTestTag("plugin-open-page"))
+        compose.onNodeWithTag("plugin-open-page").performClick()
+        // WebView exposes virtual descendants; its provider does not implement the
+        // framework's find-by-text query consistently. Traverse the same visible
+        // accessibility hierarchy that UiAutomator uses instead.
+        fun find(node:android.view.accessibility.AccessibilityNodeInfo?, text:String):android.view.accessibility.AccessibilityNodeInfo? {
+            if(node==null) return null
+            if(node.text?.toString()?.contains(text)==true || node.contentDescription?.toString()?.contains(text)==true) return node
+            for(index in 0 until node.childCount) find(node.getChild(index),text)?.let {return it}
+            return null
+        }
+        fun node(text:String):android.view.accessibility.AccessibilityNodeInfo? {
+            if(android.os.Build.VERSION.SDK_INT>=33) inst.uiAutomation.clearCache()
+            return find(inst.uiAutomation.rootInActiveWindow,text)
+        }
+        compose.waitUntil(15_000) {node("运行自定义工具")!=null}
+        val button=node("运行自定义工具")!!
+        check(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) ||
+            button.parent?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)==true)
+        compose.waitUntil(15_000) {node("HTML bridge passed")!=null}
+        assertEquals("synthetic-html",File(host.repository.root,"data/${entry.id}/html.txt").readText())
+        capture("custom-html-page")
+    }
+    @Test fun notebookPageRunsButtonAndRetainsNotesInOwnFiles() {
+        val entry=runBlocking {
+            val body=pluginJson.decodeFromString<PluginManifest>(PLUGIN_PAGE_EXAMPLE)
+            val draft=host.repository.propose(body,null,0)
+            host.approve(draft.id,draft.revision,1,body.permissions.toSet())
+            host.repository.snapshot().entries.first {it.id==draft.id}
+        }
+        show()
+        compose.onNodeWithTag("personal-plugin-page").performScrollToNode(hasTestTag("plugin-card-${entry.id}"))
+        compose.onNodeWithTag("plugin-card-${entry.id}").performClick()
+        compose.onNodeWithTag("personal-plugin-page").performScrollToNode(hasTestTag("plugin-open-page"))
+        compose.onNodeWithTag("plugin-open-page").performClick()
+        compose.onNodeWithTag("plugin-input-text").performTextInput("合成纸条内容")
+        compose.onNodeWithTag("plugin-action-save").performScrollTo().performClick()
+        compose.waitUntil(15_000) {compose.onAllNodesWithTag("plugin-result").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithTag("plugin-result").performScrollTo().assertTextContains("合成纸条内容",substring=true)
+        assertTrue(File(host.repository.root,"data/${entry.id}/notes.txt").readText().contains("合成纸条内容"))
+        capture("notebook-page")
+    }
+    @Test fun pageCanCancelLongWorkAndRecordCancelledWithoutResult() {
+        val entry=runBlocking {
+            val body=PluginManifest("long_work","较长任务","合成测试","停止按钮验收。","orbis.progress('等待停止',10); while(true){}",
+                permissions=listOf("runtime.long"),runtimeSeconds=120)
+            val draft=host.repository.propose(body,null,0);host.approve(draft.id,draft.revision,1,body.permissions.toSet())
+            host.repository.snapshot().entries.first {it.id==draft.id}
+        }
+        show()
+        compose.onNodeWithTag("personal-plugin-page").performScrollToNode(hasTestTag("plugin-card-${entry.id}"))
+        compose.onNodeWithTag("plugin-card-${entry.id}").performClick()
+        compose.onNodeWithTag("personal-plugin-page").performScrollToNode(hasTestTag("plugin-open-page"))
+        compose.onNodeWithTag("plugin-open-page").performClick()
+        compose.onNodeWithTag("plugin-action-run").performClick()
+        compose.waitUntil(10_000) {compose.onAllNodesWithText("等待停止").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithTag("plugin-cancel").performClick()
+        compose.waitUntil(10_000) {host.repository.snapshot().entries.first {it.id==entry.id}.runs.lastOrNull()?.status=="cancelled"}
+        compose.onNodeWithTag("plugin-progress").assertTextEquals("已停止")
+    }
     @Test fun humanReviewsVersionThenCanDisableAndDeleteWithoutReadingCode() {
         show()
         capture("library")

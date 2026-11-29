@@ -53,6 +53,33 @@ class OrbisConversationPromptSheetTest {
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(isolatedApplication).around(compose)
 
+    @Test fun humanReadReceiptSwitchDefaultsOffAndRequiresSave() {
+        val saved = mutableStateOf(OrbisConversationPrompt(text = "existing", enabled = true))
+        val visible = mutableStateOf(true)
+        compose.setContent {
+            MaterialTheme {
+                if (visible.value) OrbisConversationPromptSheet("synthetic-read-receipts", saved.value,
+                    false, 1f, onSave = { saved.value = it }, onDismiss = { visible.value = false })
+            }
+        }
+        fun toggle() = compose.onNodeWithContentDescription("让 AI 知道我已读").performScrollTo()
+        fun reopen() {
+            compose.onNodeWithTag("orbis-conversation-dismiss").performScrollTo().performClick()
+            compose.runOnIdle { visible.value = true }
+        }
+        toggle().assertIsOff().performClick().assertIsOn()
+        compose.runOnIdle { assertFalse(saved.value.humanReadReceipts) }
+        reopen()
+        toggle().assertIsOff().performClick()
+        compose.onNodeWithTag("orbis-conversation-save").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(saved.value.humanReadReceipts); assertEquals("existing", saved.value.text) }
+        reopen()
+        toggle().assertIsOn().performClick()
+        compose.onNodeWithTag("orbis-conversation-save").performScrollTo().performClick()
+        reopen()
+        toggle().assertIsOff()
+    }
+
     @Test fun historyImagesSwitchRequiresExplicitSaveAndReopensWithSavedChoice() {
         val assistant = mutableStateOf(Assistant(name = "Synthetic image settings", sendHistoryImages = true))
         val visible = mutableStateOf(true)

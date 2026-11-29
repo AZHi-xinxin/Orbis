@@ -9,6 +9,8 @@ data class OrbisConversationPrompt(
     val enabled: Boolean = false,
     val worldBookText: String = "",
     val worldBookEnabled: Boolean = false,
+    /** Human opt-in, scoped to this chat. Kept separate from authored prompt text. */
+    val humanReadReceipts: Boolean = false,
 ) {
     fun effectiveText(): String? = text.takeIf { enabled && it.isNotBlank() }
     fun effectiveWorldBook(): String? = worldBookText.takeIf { worldBookEnabled && it.isNotBlank() }

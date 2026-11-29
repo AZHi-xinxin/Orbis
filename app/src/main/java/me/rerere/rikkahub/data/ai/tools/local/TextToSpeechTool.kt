@@ -18,14 +18,15 @@ internal fun buildTextToSpeechTool(
     eventBus: AppEventBus,
     ttsManager: TTSManager,
     settingsStore: SettingsStore,
+    speakDirectly: (suspend (String) -> Unit)? = null,
 ): Tool = Tool(
     name = "text_to_speech",
-    description = """
+    description = (if (speakDirectly != null) "本次语音唤醒的朗读工具。播放完成后才返回回执，关闭唤醒后不播放旧回复。请提供自然可读的文字。" else """
         Speak text aloud to the user using the device's text-to-speech engine.
         Use this when the user asks you to read something aloud, or when audio output is appropriate.
         The tool returns immediately; audio plays in the background on the device.
         Provide natural, readable text without markdown formatting.
-    """.trimIndent().replace("\n", " "),
+    """.trimIndent().replace("\n", " ")),
     systemPrompt = { _, _ ->
         // 当前选中的 TTS provider 若硬编码了语气标记引导，则注入 system prompt（否则为空）
         settingsStore.settingsFlow.value.getSelectedTTSProvider()
@@ -46,9 +47,10 @@ internal fun buildTextToSpeechTool(
     execute = {
         val text = it.jsonObject["text"]?.jsonPrimitive?.contentOrNull
             ?: error("text is required")
-        eventBus.emit(AppEvent.Speak(text))
+        if (speakDirectly != null) speakDirectly(text) else eventBus.emit(AppEvent.Speak(text))
         val payload = buildJsonObject {
             put("success", true)
+            if (speakDirectly != null) put("playback_completed", true)
         }
         listOf(UIMessagePart.Text(payload.toString()))
     }

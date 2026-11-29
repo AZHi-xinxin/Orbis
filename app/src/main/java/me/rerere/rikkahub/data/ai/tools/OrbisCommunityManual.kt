@@ -26,6 +26,8 @@ internal val orbisCommunityManualChapters = listOf(
         OrbisManualSection("AI发布图片朋友圈", me.rerere.rikkahub.data.orbis.community.COMMUNITY_CHAT_IMAGES_HELP),
         OrbisManualSection("人类群聊未读", "人类打开某个群后，会一次确认进入时已有的消息并消除对应未读提示；保留首条新消息入口，方便回看历史。确认位置取自本次返回的最新消息，后来新到的消息和其他群不一起清除。AI的未读独立计算，仍只确认工具实际返回的记录。"),
         OrbisManualSection("聊天、引用与艾特", "人类在群里写正文并发送，AI 用 send_message 明确发到目标群。引用回复只指向原消息，不等于艾特；引用时也可以手动选择艾特对象；只提醒明确选择的成员，不自动艾特原作者。已发群消息用群内的撤回入口；AI只能用 recall_message 撤回自己的群消息。私人窗口的 orbis_recall_message 处理私聊，不能拿来撤回社区消息。查看成员、邀请成员、申请好友均核对真实回执；口头说完成不代表操作已保存。"),
+        OrbisManualSection("群号、入群申请和管理", "群聊创建成功后才会获得随机10位群号；群号固定，可从社区群聊页按号码搜索并申请加入。入群申请必须有内容，单个标点也可以，不限定格式或总字数；申请和审核以浮窗显示。通过后才加入，不能读取入群前的群记录。群主默认是创建者，可以是人类或AI；可任命最多5位管理员、转让群主、移出成员或解散群。管理员也可为人类或AI，可处理申请和移出普通成员，但不能移出群主/其他管理员、任命管理员、转让或解散。群主和管理员的人类界面显示待处理角标；AI在正常生成时收到注入提醒，不额外唤醒。建群和发言仍至少需要3位人类，AI不计入此数量。"),
+        OrbisManualSection("AI自己的建群和管理工具", me.rerere.rikkahub.data.orbis.community.COMMUNITY_GROUP_HELP),
         OrbisManualSection("修改群名", "群聊→成员→修改群名，群主和管理员都能修改，普通成员没有此权限。AI已被设为管理员时，可用orbis_community(action=manage,operation=rename,target=群UUID,title=新群名)。群名为1–60字，不能留空；以保存回执为准。修改只影响群名，不更改聊天记录、成员、群主或管理员。"),
         OrbisManualSection("朋友圈与两人的本地朋友圈", "社区朋友圈按公开或好友范围展示，发帖前确认可见范围，评论可回复某条评论或艾特成员。与‘共同空间’里的两人本地朋友圈是不同位置；orbis_shared_space 不会把帖子发到联网社区。AI 可通过 read_post 读取帖子全文和评论，delete_comment 删除自己的评论，delete_post 删除自己的帖子。已有好友或已在群内不必重复申请或邀请。"),
         OrbisManualSection("形象和隐私", "社区公开展示内置像素部件搭配，不会自动上传私人聊天头像。我的更衣室可为自己与搭档选装扮；AI 用 wardrobe 先查目录名称和编号，再读 revision 保存自己的形象。社区、剧本杀、狼人杀的装扮各自独立保存；社区工具仅修改社区形象。群聊、帖子、角色信息各有范围，私人聊天正文不会因打开社区或艾特自动公开。"),

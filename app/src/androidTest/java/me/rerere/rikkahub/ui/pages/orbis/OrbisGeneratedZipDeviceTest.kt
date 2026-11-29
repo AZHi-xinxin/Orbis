@@ -9,6 +9,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.cancel
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.files.GeneratedZipArchive
 import me.rerere.rikkahub.data.files.ZipAttachmentArchive
@@ -60,4 +64,29 @@ class OrbisGeneratedZipDeviceTest {
             source.delete(); target.delete() // Only the two exact UUID-owned synthetic files.
         }
     }
+    @Test fun realToolWithoutSuffixPersistsManagedZipAndExportsReadableUtf8() = kotlinx.coroutines.runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, me.rerere.rikkahub.data.db.AppDatabase::class.java).build()
+        val scope = me.rerere.rikkahub.AppScope().also { it.cancel() }
+        val files = me.rerere.rikkahub.data.files.FilesManager(context, me.rerere.rikkahub.data.repository.FilesRepository(db.managedFileDao()), scope)
+        startKoin { modules(module { single { files } }) }
+        try {
+        val tool = me.rerere.rikkahub.data.ai.tools.createOrbisZipCreateTool(context, "synthetic-ai", "synthetic-chat", { true })
+        val result = tool.execute(kotlinx.serialization.json.Json.parseToJsonElement("""{"name":"Orbis-3.0.3-rc.8-反馈","files":[{"path":"Orbis-3.0.3-rc.8-反馈.md","text":"# 反馈\n47秒空通话；中文名称正常。"}]}"""))
+        val doc = result.filterIsInstance<UIMessagePart.Document>().single()
+        assertEquals("Orbis-3.0.3-rc.8-反馈.zip", doc.fileName)
+        val file = File(java.net.URI(doc.url))
+        assertTrue(file.isFile)
+        assertEquals("# 反馈\n47秒空通话；中文名称正常。", ZipAttachmentArchive.readText(file, "Orbis-3.0.3-rc.8-反馈.md").text)
+        val target = File(context.cacheDir, "zip-export-${UUID.randomUUID()}.zip")
+        try {
+            target.outputStream().use { exportCallDocument(doc.url, File(context.filesDir, "upload"), it) }
+            assertArrayEquals(file.readBytes(), target.readBytes())
+        } finally { target.delete() }
+        val stored = files.getByRelativePath(file.relativeTo(context.filesDir).path)!!
+        assertEquals(doc.fileName, stored.displayName)
+        assertTrue(files.delete(stored.id))
+        } finally { stopKoin(); db.close() }
+    }
+
 }

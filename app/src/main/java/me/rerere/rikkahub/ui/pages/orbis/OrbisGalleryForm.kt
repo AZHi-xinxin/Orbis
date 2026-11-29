@@ -32,8 +32,8 @@ private fun formColors(palette: String) = when (palette) {
     else -> FormColors(Color(0xfff1f6f7), Color(0xfffffcf5), Color(0xff213c55), Color(0xff376c98), Color.White)
 }
 
-@Composable internal fun GalleryReadOnlyQuestions(form: GalleryQuestionnaire, modifier: Modifier, fullScreen: Boolean = false) {
-    var index by remember(form) { mutableIntStateOf(0) }
+@Composable internal fun GalleryReadOnlyQuestions(form: GalleryQuestionnaire, modifier: Modifier, fullScreen: Boolean = false, previewPage: Int = 0) {
+    var index by remember(form) { mutableIntStateOf(previewPage.coerceIn(0, (if(form.pages.isEmpty()) (form.questions.size+3)/4 else form.pages.size).coerceAtLeast(1)-1)) }
     val pages = remember(form) {
         if (form.pages.isEmpty()) form.questions.chunked(4).mapIndexed { i, q -> GalleryVisiblePage("$i", "第 ${i + 1} 页", "", q) }
         else form.pages.map { p -> GalleryVisiblePage(p.id, p.title, p.description, form.questions.filter { it.page == p.id }) }
@@ -67,9 +67,9 @@ private fun formColors(palette: String) = when (palette) {
 
 @Composable internal fun GalleryHumanForm(form: GalleryQuestionnaire, item: GalleryItem, revision: Int,
     repo: GalleryRepository, disabled: Boolean, modifier: Modifier,
-    onTask: (suspend () -> String?) -> Unit, onReturn: (String) -> Unit, fullScreen: Boolean = false) {
+    onTask: (suspend () -> String?) -> Unit, onReturn: (String) -> Unit, fullScreen: Boolean = false, previewPage: Int = 0) {
     val values = remember(item.id, revision) { mutableStateMapOf<String, List<String>>() }
-    var pageIndex by remember(item.id, revision) { mutableIntStateOf(0) }
+    var pageIndex by remember(item.id, revision) { mutableIntStateOf(previewPage.coerceAtLeast(0)) }
     var reviewing by remember(item.id, revision) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
