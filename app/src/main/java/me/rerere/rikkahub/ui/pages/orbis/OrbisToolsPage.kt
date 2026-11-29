@@ -27,6 +27,9 @@ import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.Package
 import me.rerere.hugeicons.stroke.Sparkles
+import me.rerere.rikkahub.data.ai.tools.orbisToolGroupsForLauncher
+import me.rerere.rikkahub.data.ai.tools.withStoppedToolGroup
+import androidx.compose.ui.platform.testTag
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.orbis.spaces.CompanionSpaceSection
 import me.rerere.rikkahub.ui.components.ai.OrbisStickerPanel
@@ -49,6 +52,7 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
     val settings by vm.settings.collectAsStateWithLifecycle()
     val ownerScope = orbisToolsScope(settings, ownerAssistantId, conversationId)
     val selected = ownerScope?.assistant
+    var showToolCatalog by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
     var showGames by rememberSaveable { mutableStateOf(false) }
     var showStickers by rememberSaveable { mutableStateOf(false) }
     var showPet by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
@@ -95,16 +99,33 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
                 me.rerere.rikkahub.data.orbis.theme.openThemes(context, it.id.toString())
             } }
             OrbisLauncherGrid(launcher, Modifier.fillMaxSize().padding(innerPadding), header = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OrbisToolsIntroduction(
                         description = if (ownerAssistantId != null || conversationId != null)
                             if (selected == null && !settings.init) "原助手或会话入口不可用，请从原聊天重新打开；没有切换到其他助手。"
                             else "格子、秘密基地与生图作品归当前会话的助手所有；不会更改全局助手。"
                             else "这是通用工具入口，内容归属上方显示的全局助手。",
                     )
+                    OrbisInterfaceActionButton(onClick = { showToolCatalog = true },
+                        enabled = selected != null && !settings.init,
+                        modifier = Modifier.fillMaxWidth().testTag("open-ai-tool-catalog")) {
+                        Text("AI工具目录 · 分组管理")
+                    }
+                    }
             }, footer = {
                 Text("打开入口不代表执行操作；设备权限仍在「后台与权限」管理。",
                     Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
-            }) { id, editing, tileModifier ->
+            }, assistantName = selected?.name.orEmpty(), toolGroupsForEntry = ::orbisToolGroupsForLauncher,
+                onStopToolGroups = if (selected != null && !settings.init) {
+                    { ids: Set<String> ->
+                        val capturedOwner = selected.id.toString()
+                        activitySettings.update { latest ->
+                            ids.fold(latest) { current, group ->
+                                current.withStoppedToolGroup(capturedOwner, group, true)
+                            }
+                        }
+                    }
+                } else null, onOpenToolCatalog = { showToolCatalog = true }) { id, editing, tileModifier ->
                 val item = orbisToolEntries.firstOrNull { it.destination.name == id }
                 if (item != null) {
                     val enabled = item.destination !in setOf(OrbisToolDestination.LOCAL_CAPABILITIES,
@@ -176,6 +197,8 @@ when (item.destination) {
                 }
             }
         }
+        if (showToolCatalog && selected != null)
+            OrbisToolCatalogManager(selected.id.toString()) { showToolCatalog = false }
         if (showGames) OrbisGameSheet(onDismiss = { showGames = false })
         if (showMusic) me.rerere.rikkahub.ui.pages.orbis.music.MusicLibraryLauncher(selected?.name ?: "AI") { showMusic = false }
         if (selected != null) key(selected.id) {

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.ai.tools.mergeAssistantEditPreservingToolGroups
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.files.FilesManager
@@ -169,7 +170,7 @@ class AssistantDetailVM(
                         if (it.id == assistant.id) {
                             checkAvatarDelete(old = it, new = assistant) // 删除旧头像
                             checkBackgroundDelete(old = it, new = assistant) // 删除旧背景
-                            assistant
+                            mergeAssistantEditPreservingToolGroups(it, assistant)
                         } else {
                             it
                         }

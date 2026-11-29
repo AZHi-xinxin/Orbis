@@ -131,6 +131,8 @@ private fun AssistantLocalToolContent(
             .imePadding(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
+            me.rerere.rikkahub.ui.pages.orbis.OrbisToolCatalogSettingsNotice(assistant.id.toString())
         if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.SelfCheckCard(
             assistant.id.toString(), LocalToolOption.SelfCheck in assistant.localTools,
             { toggleLocalTool(LocalToolOption.SelfCheck, it) })

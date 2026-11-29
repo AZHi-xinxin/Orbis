@@ -66,6 +66,8 @@ data class Assistant(
     val customBodies: List<CustomBody> = emptyList(),
     val mcpServers: Set<Uuid> = emptySet(),
     val localTools: List<LocalToolOption> = listOf(LocalToolOption.TimeInfo),
+    // Human-only catalogue restriction. Original permissions remain unchanged; unknown IDs are inert.
+    val stoppedToolGroups: Set<String> = emptySet(),
     val cloudTools: CloudToolSelection = CloudToolSelection(),
     val enableWebSearch: Boolean = false, // 网络搜索开关(每个助手独立)
     val workspaceId: Uuid? = null,

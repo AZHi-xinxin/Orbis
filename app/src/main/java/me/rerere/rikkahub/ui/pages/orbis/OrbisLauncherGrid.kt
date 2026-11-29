@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.orbis.theme.*
+import me.rerere.rikkahub.data.ai.tools.OrbisToolGroup as CatalogToolGroup
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
 
@@ -41,6 +42,10 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
 @Composable internal fun OrbisLauncherGrid(
     store: ThemeRepository?, modifier: Modifier = Modifier,
     header: @Composable () -> Unit, footer: @Composable () -> Unit,
+    assistantName: String = "",
+    toolGroupsForEntry: (String) -> List<CatalogToolGroup> = { emptyList() },
+    onStopToolGroups: (suspend (Set<String>) -> Boolean)? = null,
+    onOpenToolCatalog: (() -> Unit)? = null,
     tile: @Composable (String, Boolean, Modifier) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -49,11 +54,12 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
     var layout by remember(store) { mutableStateOf(cached ?: ThemeLauncherLayout()) }
     var loaded by remember(store) { mutableStateOf(store == null || cached != null) }
     var editing by rememberSaveable(store?.hashCode()) { mutableStateOf(false) }
-    var hiddenOpen by remember { mutableStateOf(false) }
-    var dragging by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var baseRevision by remember { mutableIntStateOf(0) }
+    var hiddenOpen by remember(store) { mutableStateOf(false) }
+    var pendingHide by remember(store) { mutableStateOf<String?>(null) }
+    var dragging by remember(store) { mutableStateOf(false) }
+    var busy by remember(store) { mutableStateOf(false) }
+    var error by remember(store) { mutableStateOf<String?>(null) }
+    var baseRevision by remember(store) { mutableIntStateOf(0) }
     LaunchedEffect(store, signal, dragging, busy) {
         if (store != null && !dragging && !busy) {
             try { layout = withContext(Dispatchers.IO) { store.snapshot().launcher }; loaded = true }
@@ -70,6 +76,34 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "布局未保存，可能已在另一处更新；已重新读取，请再整理一次。" }
             finally { busy = false }
+        }
+    }
+    fun requestHide(id: String) {
+        if (busy || dragging || !loaded) return
+        error = null
+        if (onStopToolGroups != null && toolGroupsForEntry(id).isNotEmpty()) pendingHide = id
+        else save(layout.copy(hidden = layout.hidden + id))
+    }
+    fun hide(id: String, stopRelatedTools: Boolean) {
+        val repository = store ?: return
+        if (!loaded || busy || dragging) return
+        val previous = layout
+        val groupIds = toolGroupsForEntry(id).map { it.id }.toSet()
+        val stop = onStopToolGroups
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val result = persistLauncherHide(stopRelatedTools,
+                    stopTools = { groupIds.isNotEmpty() && stop?.invoke(groupIds) == true },
+                    hideEntry = {
+                        layout = withContext(Dispatchers.IO) {
+                            repository.saveLauncher(previous.copy(hidden = previous.hidden + id), previous.revision)
+                        }
+                    })
+                error = result.message
+                if (result == LauncherHideResult.HIDDEN) pendingHide = null
+            } finally { busy = false }
         }
     }
     BackHandler(editing && !dragging) { editing = false }
@@ -123,11 +157,11 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
                                     val index = sectionItems.indexOf(id)
                                     if (index < sectionItems.lastIndex) save(layout.moved(id, sectionItems[index + 1])); index < sectionItems.lastIndex
                                 },
-                                CustomAccessibilityAction("隐藏入口") { save(layout.copy(hidden = layout.hidden + id)); true },
+                                CustomAccessibilityAction("隐藏入口") { requestHide(id); true },
                             )
                         }) {
                         tile(id, editing, Modifier.fillMaxWidth())
-                        if (editing) IconButton(onClick = { save(layout.copy(hidden = layout.hidden + id)) },
+                        if (editing) IconButton(onClick = { requestHide(id) },
                             enabled = !busy && !dragging, modifier = Modifier.align(Alignment.TopEnd)
                                 .size(48.dp).testTag("hide-shortcut-$id")) {
                             Text("×", color = colors.ink, modifier = Modifier.semantics { contentDescription = "隐藏${themeLauncherCatalog[id]}" })
@@ -164,9 +198,16 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
         }
     }
     }
+    pendingHide?.let { id ->
+        OrbisLauncherHideDialog(id, assistantName, toolGroupsForEntry(id), busy, error,
+            onHideOnly = { hide(id, false) }, onHideAndStop = { hide(id, true) },
+            onOpenCatalog = { pendingHide = null; onOpenToolCatalog?.invoke() },
+            onDismiss = { pendingHide = null })
+    }
     if (hiddenOpen) AlertDialog(onDismissRequest = { hiddenOpen = false }, title = { Text("恢复隐藏入口") },
         text = {
             androidx.compose.foundation.lazy.LazyColumn {
+                item { Text("恢复图标不改变 AI 工具供给；已停用的组请在「AI工具目录」恢复。") }
                 val hidden = themeLauncherCatalog.filterKeys { it in layout.hidden }
                 if (hidden.isEmpty()) item { Text("没有隐藏的入口") }
                 hidden.forEach { (id, label) -> item(id) {

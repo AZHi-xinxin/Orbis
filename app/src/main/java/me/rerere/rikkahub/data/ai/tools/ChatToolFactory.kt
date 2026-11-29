@@ -94,7 +94,9 @@ class ChatToolFactory(
             me.rerere.rikkahub.data.model.OrbisConversationPrompt) -> me.rerere.rikkahub.data.model.OrbisConversationPrompt)? = null,
         expectedTurnEvent: me.rerere.ai.ui.OrbisEventMetadata? = null,
         includePersonalPlugins: Boolean = true,
-    ): List<Tool> = buildList {
+    ): List<Tool> {
+        val personalPluginToolNames = mutableSetOf<String>()
+        return buildList {
         // Wake records share archive storage, but remain ordinary original-window turns.
         val liveVoiceCallId = voiceCallId.takeUnless {
             expectedTurnEvent?.source?.let { me.rerere.rikkahub.data.orbis.isVoiceWakeEventSource(it) } == true
@@ -511,7 +513,8 @@ class ChatToolFactory(
                 fun liveOwner() = (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistant.id)
                 if (includePersonalPlugins && LocalToolOption.PersonalPlugins in assistant.localTools && settingsStore != null) {
                     addAll(me.rerere.rikkahub.data.orbis.plugins.personalPluginTools(
-                        me.rerere.rikkahub.data.orbis.plugins.PluginHost(context, assistant.id.toString(), settingsStore, workspaceRepository, conversationId)))
+                        me.rerere.rikkahub.data.orbis.plugins.PluginHost(context, assistant.id.toString(), settingsStore, workspaceRepository, conversationId))
+                        .also { definitions -> personalPluginToolNames.addAll(definitions.map { it.name }) })
                 }
                 if (LocalToolOption.WebShortcuts in assistant.localTools) {
                     add(me.rerere.rikkahub.data.orbis.webshortcuts.webShortcutTool(assistant.id.toString(), conversationId,
@@ -725,7 +728,12 @@ class ChatToolFactory(
                 withContext(Dispatchers.IO) { OrbisStickers.open(context.applicationContext).readSnapshot() }
             })
         }
-    }.let { builtTools ->
+    }.let { ungroupedTools ->
+        val builtTools = if (BuildConfig.ORBIS_ENABLED) applyOrbisToolGroupPolicy(
+            ungroupedTools, assistant.id.toString(),
+            readAssistant = { if (settingsStore == null) assistant else settingsStore.settingsFlow.value.getAssistantById(assistant.id) },
+            personalPluginToolNames = personalPluginToolNames,
+        ) else ungroupedTools
         requireUniqueMcpModelNames(builtTools.map { it.name })
         val boundary = me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(context)
         val ownerId = assistant.id.toString()
@@ -825,7 +833,9 @@ class ChatToolFactory(
                 result
             })
         }
-    }.let { me.rerere.rikkahub.data.orbis.agentwork.refreshDiscovery(it) }
+    }.let { refreshOrbisHelpForTools(it) }
+        .let { me.rerere.rikkahub.data.orbis.agentwork.refreshDiscovery(it) }
+    }
 
     private suspend fun createWorkspaceToolsIfReady(workspaceId: String?, cwd: String?, consultationReferenceOnly: Boolean): List<Tool> {
         if (workspaceId.isNullOrBlank()) return emptyList()

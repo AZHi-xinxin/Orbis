@@ -851,7 +851,9 @@ private fun ChatPageContent(
             InjectionQuickConfigSheet(
                 conversation = conversation, assistant = assistant, settings = setting,
                 onUpdateAssistant = { updated ->
-                    vm.updateSettings(setting.copy(assistants = setting.assistants.map { if (it.id == updated.id) updated else it }))
+                    vm.updateSettings(setting.copy(assistants = setting.assistants.map {
+                        if (it.id == updated.id) me.rerere.rikkahub.data.ai.tools.mergeAssistantEditPreservingToolGroups(it, updated) else it
+                    }))
                 },
                 onUpdateConversation = { updated -> vm.saveConversationConfiguration(conversation, updated) },
                 onDismiss = { showOrbisExtensions = false },
@@ -920,7 +922,7 @@ private fun ChatFilesPickerSheet(
                     setting.copy(
                         assistants = setting.assistants.map { assistant ->
                             if (assistant.id == it.id) {
-                                it
+                                me.rerere.rikkahub.data.ai.tools.mergeAssistantEditPreservingToolGroups(assistant, it)
                             } else {
                                 assistant
                             }

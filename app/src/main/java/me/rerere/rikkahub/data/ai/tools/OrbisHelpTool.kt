@@ -169,7 +169,8 @@ internal fun orbisPublicStaticManual(): JsonObject = buildJsonObject {
 
 /**
  * Append without sorting or replacing the existing tool prefix. The closure captures only
- * pre-rendered, allowlisted metadata: it cannot execute other tools or inspect live settings.
+ * allowlisted metadata; refreshOrbisHelpForTools binds the final run's live selection callbacks.
+ * Neither path invokes another tool or exposes settings.
  */
 internal fun appendOrbisHelpTool(tools: List<Tool>, build: OrbisHelpBuild, enabled: Boolean): List<Tool> {
     if (!enabled || tools.any { it.name == ORBIS_HELP_TOOL_NAME }) return tools
@@ -179,13 +180,18 @@ internal fun appendOrbisHelpTool(tools: List<Tool>, build: OrbisHelpBuild, enabl
 /** Conversation-scoped tools are attached after the shared factory; describe the final run list. */
 internal fun refreshOrbisHelpForTools(tools: List<Tool>): List<Tool> {
     if (!BuildConfig.ORBIS_ENABLED || tools.none { it.name == ORBIS_HELP_TOOL_NAME }) return tools
-    val refreshed = createOrbisHelpTool(tools.filter { it.isSelected() }.map { it.name }, OrbisHelpBuild(
+    val build = OrbisHelpBuild(
         BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.BUILD_TYPE,
-    ))
-    return tools.map { if (it.name == ORBIS_HELP_TOOL_NAME) it.copy(execute = refreshed.execute) else it }
+    )
+    // Definitions stay frozen for this request; an explicit help call must respect a live human stop.
+    return tools.map { tool -> if (tool.name == ORBIS_HELP_TOOL_NAME) tool.copy(execute = { arguments ->
+        createOrbisHelpTool(tools.filter { it.isSelected() }.map { it.name }, build,
+            catalogScope = "current_run_live_selection").execute(arguments)
+    }) else tool }
 }
 
-internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelpBuild): Tool {
+internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelpBuild,
+    catalogScope: String = "generation_start_registration_snapshot"): Tool {
     val names = registeredNames.toSortedSet()
     val categories = buildJsonArray {
         manualToolCategories.forEach { category ->
@@ -255,7 +261,7 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
             put("manual_version", ORBIS_MANUAL_VERSION)
             put("topic", topic)
             put("host", host)
-            put("scope", "generation_start_registration_snapshot")
+            put("scope", catalogScope)
             put("read_only", true)
             put("network_requested", false)
             put("permissions_checked", false)
@@ -294,7 +300,7 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
                     }
                     "chapters", "guide" -> buildJsonObject {
                         put("ok", true); put("manual_version", ORBIS_MANUAL_VERSION); put("topic", request.topic); put("host", host)
-                        put("scope", "generation_start_registration_snapshot"); put("read_only", true); put("network_requested", false)
+                        put("scope", catalogScope); put("read_only", true); put("network_requested", false)
                         put("permissions_checked", false); put("remote_health_checked", false)
                         put("content", if (request.topic == "chapters") orbisManualChapterIndex(request.query, request.offset, request.limit)
                             else orbisManualReadChapter(request.chapter, names, request.offset, request.limit))
