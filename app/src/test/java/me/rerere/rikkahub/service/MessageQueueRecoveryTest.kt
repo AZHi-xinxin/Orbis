@@ -188,6 +188,18 @@ class MessageQueueRecoveryTest {
         assertNull(queue.takeNext())
     }
 
+    @Test fun `new short call wrapper returns only original human words when held input is edited`() {
+        val queue = MessageQueue()
+        val words = "  我说【人类原话】这个词\n【通话中】也是正文  "
+        val wrapped = me.rerere.rikkahub.data.orbis.voice.voiceTurnForModel(call, words)
+        queue.enqueue(text(wrapped), voiceCallId = call, voiceCallKind = "turn")
+        val original = queue.state.value.messages.single()
+        queue.holdCallInputsForRecovery()
+        assertEquals(text(words), queue.beginEdit(original.id)!!.parts)
+        queue.finishEdit(original.id)
+        assertEquals(text(wrapped), queue.state.value.messages.single().parts)
+    }
+
     @Test fun `explicit confirmation converts held dictation to ordinary input with same identity`() {
         val queue = MessageQueue()
         enqueueTurn(queue)

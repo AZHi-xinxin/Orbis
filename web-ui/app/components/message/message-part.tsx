@@ -2,6 +2,7 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ReasoningPart, ToolPart, UIMessagePart } from "~/types";
+import { isHiddenAudioObservation } from "~/lib/audio-observation-visibility";
 
 import { ChainOfThought } from "./chain-of-thought";
 import { AudioPart } from "./parts/audio-part";
@@ -45,6 +46,7 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
   };
 
   parts.forEach((part, index) => {
+    if (isHiddenAudioObservation(part)) return;
     if (part.type === "reasoning") {
       currentThinkingSteps.push({ type: "reasoning", reasoning: part });
       return;

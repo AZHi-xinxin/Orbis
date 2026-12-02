@@ -38,6 +38,11 @@ import me.rerere.rikkahub.data.model.preserveToolRecordEdits
 import me.rerere.rikkahub.data.model.OrbisToolRecordEdit
 import me.rerere.rikkahub.data.model.withToolRecordEdit
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendRequest
+import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendResult
+import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendException
+import me.rerere.rikkahub.data.db.entity.ExternalAssistantReceiptEntity
+import kotlinx.datetime.toLocalDateTime
 import java.time.Instant
 import kotlin.uuid.Uuid
 
@@ -65,6 +70,62 @@ class ConversationRepository(
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
     }
+
+    /** A retry is a read, including after deletion, compaction or a process restart. */
+    suspend fun externalAssistantReceipt(request: ExternalAssistantAppendRequest): ExternalAssistantAppendResult? =
+        database.withTransaction { externalAssistantReceiptInTransaction(request) }
+
+    private suspend fun externalAssistantReceiptInTransaction(request: ExternalAssistantAppendRequest): ExternalAssistantAppendResult? {
+        val receipt = database.externalAssistantReceiptDao().get(request.callerIdentity,
+            request.conversationId.toString(), request.source, request.requestId) ?: return null
+        if (receipt.textSha256 != request.textSha256)
+            throw ExternalAssistantAppendException("external_assistant_request_id_conflict")
+        val node = messageNodeDAO.getBoundedNodeOfConversation(receipt.conversationId, receipt.nodeId)
+        val messages = node?.let { JsonInstant.decodeFromString<List<UIMessage>>(it.messages) }.orEmpty()
+        val present = messages.any { it.id.toString() == receipt.messageId }
+        val selected = node != null && messages.getOrNull(node.selectIndex)?.id?.toString() == receipt.messageId
+        return receipt.result(duplicate = true, present = present, selected = selected)
+    }
+
+    private fun ExternalAssistantReceiptEntity.result(duplicate: Boolean, present: Boolean, selected: Boolean) =
+        ExternalAssistantAppendResult(requestId, messageId, conversationId, assistantId,
+            Instant.ofEpochMilli(receivedAt).toString(), duplicate, present, selected)
+
+    data class ExternalAssistantCommit(val result: ExternalAssistantAppendResult, val conversation: Conversation?)
+
+    /** The message, search index and hash-only receipt commit together, or none commit.
+     * A duplicate never publishes an old snapshot and never resurrects a deleted message. */
+    suspend fun appendExternalAssistant(expected: Conversation, request: ExternalAssistantAppendRequest): ExternalAssistantCommit =
+        database.withTransaction {
+            require(expected.id == request.conversationId)
+            externalAssistantReceiptInTransaction(request)?.let { return@withTransaction ExternalAssistantCommit(it, null) }
+            val entity = conversationDAO.getConversationById(expected.id.toString())
+                ?: throw ExternalAssistantAppendException("external_assistant_conversation_missing")
+            val current = conversationEntityToConversation(entity, loadMessageNodes(entity.id))
+            if (current.assistantId != expected.assistantId)
+                throw ExternalAssistantAppendException("external_assistant_conversation_owner_changed")
+            if (current.compactionEpoch != expected.compactionEpoch || current.consultation != expected.consultation ||
+                current.messageNodes.size != expected.messageNodes.size || current.messageNodes.zip(expected.messageNodes).any { (a, b) ->
+                    a.id != b.id || a.selectIndex != b.selectIndex || a.messages != b.messages
+                }) throw ExternalAssistantAppendException("external_assistant_history_conflict")
+            val receivedAt = System.currentTimeMillis()
+            val localTime = kotlin.time.Instant.fromEpochMilliseconds(receivedAt)
+                .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+            val message = UIMessage(role = me.rerere.ai.core.MessageRole.ASSISTANT,
+                parts = listOf(me.rerere.ai.ui.UIMessagePart.Text(request.text)),
+                createdAt = localTime, finishedAt = localTime,
+                orbisExternalAssistant = me.rerere.ai.ui.ExternalAssistantMetadata(request.source, request.requestId, receivedAt))
+            try { MessageNodeBudget.measureNode(listOf(message)) }
+            catch (_: MessageNodeCapacityException) { throw ExternalAssistantAppendException("external_assistant_content_too_large") }
+            val node = MessageNode.of(message)
+            val receipt = ExternalAssistantReceiptEntity(request.callerIdentity, current.id.toString(), request.source,
+                request.requestId, request.textSha256, message.id.toString(), node.id.toString(), current.assistantId.toString(), receivedAt)
+            val candidate = current.copy(messageNodes = current.messageNodes + node, updateAt = Instant.ofEpochMilli(receivedAt))
+            updateConversation(candidate, requireExistingOwner = current.assistantId)
+            database.externalAssistantReceiptDao().insert(receipt)
+            ExternalAssistantCommit(receipt.result(duplicate = false, present = true, selected = true),
+                checkNotNull(getConversationById(current.id)))
+        }
 
     suspend fun hasFileReference(fileUrl: String): Boolean =
         messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl)) ||

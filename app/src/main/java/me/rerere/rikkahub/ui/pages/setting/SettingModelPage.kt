@@ -50,6 +50,7 @@ import me.rerere.hugeicons.stroke.AiEditing
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.model.audioAnalysisProviders
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.ui.components.ai.ModelListSheet
@@ -113,6 +114,8 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
 
 @Composable
 private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding: PaddingValues) {
+    var audioAnalysisError by remember { mutableStateOf<String?>(null) }
+    var audioAnalysisSaving by remember { mutableStateOf(false) }
     var archiveChoice by remember { mutableStateOf<Pair<Model, Boolean>?>(null) }
     var archiveError by remember { mutableStateOf<String?>(null) }
     archiveChoice?.let { (model, fallback) ->
@@ -182,6 +185,24 @@ private fun ModelSettingsPage(settings: Settings, vm: SettingVM, contentPadding:
                 providers = settings.providers,
                 onSelect = { vm.updateSettings(settings.copy(compressModelId = it.id)) },
             )
+        }
+        if (BuildConfig.ORBIS_ENABLED) item {
+            ModelSettingItem(title = "原声分析模型 · 支持音频",
+                description = "选择 Qwen Omni 或 Google Gemini 原声模型。为已开启的 AI 分析新发送的语音条、音频附件和通话句子，不带聊天或 ST 人格。留空不使用；不会替换聊天、语音识别或朗读模型。",
+                modelId = settings.orbisAudioAnalysisModelId,
+                providers = settings.audioAnalysisProviders(),
+                onSelect = { selected -> if (!audioAnalysisSaving) {
+                    audioAnalysisSaving = true
+                    vm.setAudioAnalysisModel(selected.id) { audioAnalysisError = it; audioAnalysisSaving = false }
+                } })
+            TextButton(enabled = !settings.init && !audioAnalysisSaving && settings.orbisAudioAnalysisModelId != null,
+                onClick = {
+                    audioAnalysisSaving = true
+                    vm.setAudioAnalysisModel(null) { audioAnalysisError = it; audioAnalysisSaving = false }
+                }) { Text("不使用原声分析模型") }
+            if (settings.audioAnalysisProviders().isEmpty()) Text("暂无可用的原声模型，请先在连接中添加受支持的模型。",
+                style = MaterialTheme.typography.bodySmall)
+            audioAnalysisError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
         if (BuildConfig.ORBIS_ENABLED) item {
             ModelSettingItem(title = "语音通话外部兜底模型",

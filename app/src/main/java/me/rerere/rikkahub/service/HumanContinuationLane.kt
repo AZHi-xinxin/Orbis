@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
@@ -125,6 +126,7 @@ internal class HumanContinuationLane(
     private val inputReceipts = mutableMapOf<kotlin.uuid.Uuid, Pair<UIMessage, (Boolean) -> Unit>>()
     private var committedInjections: me.rerere.rikkahub.data.model.ConversationInjectionSelection? = null
     private var committedPrompt: me.rerere.rikkahub.data.model.OrbisConversationPrompt? = null
+    private val preparedAudioInputs = mutableListOf<PreparedHumanAudioInput>()
 
     @Synchronized fun acceptPrompt(prompt: me.rerere.rikkahub.data.model.OrbisConversationPrompt) {
         committedPrompt = prompt
@@ -165,6 +167,7 @@ internal class HumanContinuationLane(
     /** Storage observers can hold snapshots captured just before a local compact. */
     @Synchronized fun projectContext(snapshot: Conversation): Conversation? {
         var projected = snapshot
+        preparedAudioInputs.forEach { projected = it.applyTo(projected) }
         for (enrichment in streamEnrichments) {
             if (projected.compactionEpoch == enrichment.baseline.compactionEpoch)
                 projected = enrichment.project(projected) ?: return null
@@ -435,6 +438,7 @@ internal class HumanContinuationLane(
 
     @Synchronized fun send(input: UIMessage?, answer: Boolean = true,
         onInputPersisted: ((Boolean) -> Unit)? = null,
+        prepareInput: (suspend (UIMessage) -> UIMessage)? = null,
         generate: suspend (Conversation, Long, (Conversation) -> Unit) -> Unit,
     ): Job {
         check(!retired) { "续聊通道已交回历史管理，请重新发送。" }
@@ -457,7 +461,23 @@ internal class HumanContinuationLane(
         notice.value = "独立续聊中；尚未确认保存。请勿清除数据，重要内容可先复制。"
         val nextJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (answer) generate(next, owner) { publish(owner, it) }
+                val prepared = if (input != null && prepareInput != null) {
+                    val observed = prepareInput(input)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    synchronized(this@HumanContinuationLane) {
+                        if (!isCurrent(owner)) throw CancellationException("已由新的人类消息接替")
+                        if (observed != input) {
+                            val edit = PreparedHumanAudioInput(input, observed)
+                            preparedAudioInputs += edit
+                            inputReceipts[input.id]?.let { inputReceipts[input.id] = observed to it.second }
+                            val updated = edit.applyTo(next)
+                            publish(owner, updated)
+                            requestSave()
+                            updated
+                        } else next
+                    }
+                } else next
+                if (answer) generate(prepared, owner) { publish(owner, it) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

@@ -845,6 +845,11 @@ private fun ChatPageContent(
                 model = promptModel,
                 provider = promptModel?.findProvider(setting.providers),
                 onSaveGenerationParameters = vm::saveOrbisGenerationParameters,
+                audioAnalysisContent = {
+                    promptAssistant?.let {
+                        me.rerere.rikkahub.ui.components.ai.OrbisAudioAnalysisAssistantSetting(it.id, setting)
+                    }
+                },
             )
         }
         if (BuildConfig.ORBIS_ENABLED && showOrbisExtensions) {

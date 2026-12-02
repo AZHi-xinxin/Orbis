@@ -109,6 +109,7 @@ class SettingsStore(
         val DEEPSEEK_ATTACHMENTS = stringPreferencesKey("deepseek_attachments")
         val OCR_PROMPT = stringPreferencesKey("ocr_prompt")
         val COMPRESS_MODEL = stringPreferencesKey("compress_model")
+        val ORBIS_AUDIO_ANALYSIS_MODEL = stringPreferencesKey("orbis_audio_analysis_model")
         val ORBIS_VOICE_ARCHIVE_MODEL = stringPreferencesKey("orbis_voice_archive_model")
         val ORBIS_VOICE_ARCHIVE_FALLBACK_MODEL = stringPreferencesKey("orbis_voice_archive_fallback_model")
         val COMPRESS_PROMPT = stringPreferencesKey("compress_prompt")
@@ -239,6 +240,8 @@ class SettingsStore(
                 preferences[OCR_PROMPT] = settings.ocrPrompt
                 preferences[DEEPSEEK_ATTACHMENTS] = JsonInstant.encodeToString(settings.deepSeekAttachments)
                 preferences[COMPRESS_MODEL] = settings.compressModelId.toString()
+                settings.orbisAudioAnalysisModelId?.let { preferences[ORBIS_AUDIO_ANALYSIS_MODEL] = it.toString() }
+                    ?: preferences.remove(ORBIS_AUDIO_ANALYSIS_MODEL)
                 settings.orbisVoiceArchiveModelId?.let { preferences[ORBIS_VOICE_ARCHIVE_MODEL] = it.toString() }
                     ?: preferences.remove(ORBIS_VOICE_ARCHIVE_MODEL)
                 settings.orbisVoiceArchiveFallbackModelId?.let { preferences[ORBIS_VOICE_ARCHIVE_FALLBACK_MODEL] = it.toString() }
@@ -328,6 +331,7 @@ class SettingsStore(
                 ocrPrompt = preferences[OCR_PROMPT] ?: DEFAULT_OCR_PROMPT,
                 deepSeekAttachments = preferences[DEEPSEEK_ATTACHMENTS]?.let { runCatching { JsonInstant.decodeFromString<me.rerere.rikkahub.data.ai.transformers.DeepSeekAttachmentSettings>(it) }.getOrNull() } ?: me.rerere.rikkahub.data.ai.transformers.DeepSeekAttachmentSettings(),
                 compressModelId = preferences[COMPRESS_MODEL]?.let { Uuid.parse(it) } ?: DEFAULT_AUTO_MODEL_ID,
+                orbisAudioAnalysisModelId = preferences[ORBIS_AUDIO_ANALYSIS_MODEL]?.let { runCatching { Uuid.parse(it) }.getOrNull() },
                 orbisVoiceArchiveModelId = preferences[ORBIS_VOICE_ARCHIVE_MODEL]?.let { Uuid.parse(it) },
                 orbisVoiceArchiveFallbackModelId = preferences[ORBIS_VOICE_ARCHIVE_FALLBACK_MODEL]?.let { Uuid.parse(it) },
                 compressPrompt = preferences[COMPRESS_PROMPT] ?: DEFAULT_COMPRESS_PROMPT,
@@ -759,6 +763,7 @@ data class Settings(
     val deepSeekAttachments: me.rerere.rikkahub.data.ai.transformers.DeepSeekAttachmentSettings = me.rerere.rikkahub.data.ai.transformers.DeepSeekAttachmentSettings(),
     val compressModelId: Uuid = Uuid.random(),
     // Explicit opt-in; never inherit the active chat or the generic fast model.
+    val orbisAudioAnalysisModelId: Uuid? = null,
     val orbisVoiceArchiveModelId: Uuid? = null,
     val orbisVoiceArchiveFallbackModelId: Uuid? = null,
     val compressPrompt: String = DEFAULT_COMPRESS_PROMPT,

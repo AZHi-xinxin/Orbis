@@ -1,0 +1,8 @@
+{
+  "name": "月下星笺 · 系统色盘",
+  "primaryColorArgb": 4283777899,
+  "secondaryColorArgb": 4287459395,
+  "tertiaryColorArgb": 4282870389,
+  "contextFrameJson": "{\"layers\":[{\"path\":\"M 50 3 C 76 3 97 24 97 50 C 97 76 76 97 50 97 C 24 97 3 76 3 50 C 3 24 24 3 50 3 Z\",\"stroke\":\"#B69A5E\",\"strokeWidth\":1.2,\"opacity\":0.7}]}",
+  "contextMeterJson": "{\"color\":\"#55436B\",\"trackColor\":\"#C8BED2\",\"opacity\":1.0,\"trackOpacity\":0.6,\"width\":2.5,\"cap\":\"round\",\"segments\":12,\"gap\":0.16}"
+}

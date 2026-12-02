@@ -131,9 +131,13 @@ internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRep
     val context = LocalContext.current
     val store = remember(context, owner) { openThemes(context, owner) }
     var market by rememberSaveable(owner) { mutableStateOf(false) }
+    var localImport by rememberSaveable(owner) { mutableStateOf(false) }
+    if (localImport) ThemeLocalImportDialog(owner) { localImport = false }
     if (market) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(
         owner = owner, conversation = null, close = { market = false }, initialCategory = "design")
-    ThemePackageManagerContent(store, browseMarket = { market = true }, importImage = { onBytes ->
+    ThemePackageManagerContent(store, browseMarket = { market = true }, importTheme = {
+        OutlinedButton(onClick = { localImport = true }, modifier = Modifier.fillMaxWidth().testTag("theme-local-import-entry")) { Text("导入主题（JSON / ZIP）") }
+    }, importImage = { onBytes ->
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) onBytes { context.contentResolver.openInputStream(uri)?.use { it.bounded(10 * 1024 * 1024) } ?: error("theme_asset_invalid") }
         }
@@ -143,6 +147,7 @@ internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRep
 
 @Composable internal fun ThemePackageManagerContent(store: ThemeRepository,
     browseMarket: (() -> Unit)? = null,
+    importTheme: @Composable () -> Unit = {},
     importImage: @Composable (((() -> ByteArray) -> Unit)) -> Unit = {}) {
     val signal by store.changes.collectAsState()
     var state by remember(store) { mutableStateOf(ThemeState()) }
@@ -199,6 +204,7 @@ internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRep
             Text("主题工作室", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             Text("让伙伴布置你们的聊天空间", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
         }
+        importTheme()
         if (browseMarket != null) OutlinedButton(onClick = browseMarket,
             modifier = Modifier.fillMaxWidth().testTag("theme-browse-market")) { Text("去市场找素材与主题") }
         val active = state.resolve()

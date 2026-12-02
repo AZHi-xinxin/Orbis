@@ -109,6 +109,7 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
     var showEditSheet by remember { mutableStateOf(false) }
     var editingTheme by remember { mutableStateOf<CustomTheme?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var importOwner by remember { mutableStateOf<String?>(null) }
     var deletingTheme by remember { mutableStateOf<CustomTheme?>(null) }
 
     Scaffold(
@@ -188,11 +189,14 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(
-                                onClick = { showImportDialog = true }
+                                onClick = {
+                                    importOwner = settings.assistants.firstOrNull { it.id == settings.assistantId }?.id?.toString()
+                                    showImportDialog = true
+                                }
                             ) {
                                 Icon(HugeIcons.FileImport, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.setting_theme_page_import_theme))
+                                Text(if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED) "导入主题（JSON / ZIP）" else stringResource(R.string.setting_theme_page_import_theme))
                             }
                             FilledTonalButton(
                                 onClick = {
@@ -289,7 +293,9 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
         )
     }
 
-    if (showImportDialog) {
+    if (showImportDialog && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED) {
+        me.rerere.rikkahub.ui.pages.orbis.ThemeLocalImportDialog(importOwner) { showImportDialog = false }
+    } else if (showImportDialog) {
         ImportThemeDialog(
             onDismiss = { showImportDialog = false },
             onImport = { theme ->

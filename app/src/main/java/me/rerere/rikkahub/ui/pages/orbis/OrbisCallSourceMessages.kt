@@ -32,6 +32,8 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.orbis.privateroom.privateRoomSafePresentation
 import me.rerere.rikkahub.data.orbis.privateroom.isPrivateRoomToolPart
 import me.rerere.rikkahub.data.orbis.privateroom.PRIVATE_ROOM_CONTENT_HIDDEN
+import me.rerere.rikkahub.ui.components.message.phoneVoiceCallPresentation
+import me.rerere.rikkahub.ui.components.message.isHiddenAudioObservation
 
 private const val SOURCE_PREVIEW_CHARS = 16 * 1024
 private const val SOURCE_PARTS_PER_NODE = 64
@@ -57,7 +59,7 @@ internal fun OrbisCallSourceMessages(nodes: List<MessageNode>, modifier: Modifie
         // Include the index so a damaged duplicate node ID cannot crash this recovery-style viewer.
         items(count = nodes.size, key = { index -> "$index:${nodes[index].id}" }) { index ->
             val node = nodes[index]
-            val message = node.messages.getOrNull(node.selectIndex)?.privateRoomSafePresentation()
+            val message = node.messages.getOrNull(node.selectIndex)?.privateRoomSafePresentation()?.phoneVoiceCallPresentation()
             Column(
                 modifier = Modifier.fillMaxWidth().testTag("orbis-call-source-node-$index"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -91,6 +93,7 @@ internal fun OrbisCallSourceMessages(nodes: List<MessageNode>, modifier: Modifie
 @Suppress("DEPRECATION")
 @Composable
 private fun SourcePart(part: UIMessagePart, tag: String) {
+    if (part.isHiddenAudioObservation()) return
     if (part.isPrivateRoomToolPart()) {
         Text(PRIVATE_ROOM_CONTENT_HIDDEN)
         return

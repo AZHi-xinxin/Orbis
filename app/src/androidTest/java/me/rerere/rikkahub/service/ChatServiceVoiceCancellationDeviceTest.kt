@@ -138,6 +138,16 @@ class ChatServiceVoiceCancellationDeviceTest {
         }
     }
 
+    @Test fun externalAssistantHttpAppendsOnceWithoutGeneratingAndKeepsAuthentication() = runBlocking {
+        fixture(maxRequests = 0, connectCall = false) { it.assertExternalAssistantHttp() }
+    }
+    @Test fun externalAssistantCancelledCommitReleasesFlagsAndPreservesRetriedHumanInput() = runBlocking {
+        fixture(maxRequests = 0, connectCall = false) { it.assertExternalAssistantCancelledCommit() }
+    }
+    @Test fun externalAssistantNextHumanKeepsExactHistoryAndBusyAppendDoesNotWrite() = runBlocking {
+        fixture(maxRequests = 1, connectCall = false) { it.assertExternalAssistantNextHuman() }
+    }
+
     @Test fun externalChatRichInputUsesOriginalHistoryWithoutHumanActivityOrSentinelSwitch() = runBlocking {
         fixture(maxRequests=1,connectCall=false,initialCompactionEpoch=1) { it.assertExternalChatRich() }
     }
@@ -828,6 +838,199 @@ class ChatServiceVoiceCancellationDeviceTest {
     }
 
     private class Fixture(maxRequests: Int) {
+        suspend fun assertExternalAssistantHttp() {
+            settings.settingsFlow.value = settings.settingsFlow.value.copy(
+                webServerJwtEnabled = true, webServerAccessPassword = "synthetic-append-password",
+                enableSuggestion = true, fastModelId = model.id)
+            val original = repository.getConversationById(conversationId)!!
+            val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+                install(SSE)
+                configureWebApi(context, service, repository,
+                    FolderRepository(database.folderDao(), gatedDao), settings, files)
+            }.start(wait = false)
+            try {
+                val url = "http://127.0.0.1:${server.engine.resolvedConnectors().single().port}/api"
+                val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).callTimeout(20, TimeUnit.SECONDS).build()
+                fun post(path: String, body: String, token: String? = null): Pair<Int, String> {
+                    val builder = okhttp3.Request.Builder().url(url + path)
+                        .post(body.toRequestBody("application/json".toMediaType()))
+                    token?.let { builder.header("Authorization", "Bearer $it") }
+                    return http.newCall(builder.build()).execute().use { it.code to it.body.string() }
+                }
+                val text = "  ALREADY GENERATED\n保留原文与空格  "
+                fun payload(value: String = text) = buildJsonObject {
+                    put("text", value); put("source", "synthetic-vps"); put("request_id", "native-append-1")
+                }.toString()
+                val path = "/conversations/$conversationId/assistant-message"
+                assertEquals(401, post(path, payload()).first)
+                assertEquals(0, peer.requests.get())
+                assertTrue(repository.getConversationById(conversationId)!!.currentMessages.isEmpty())
+                val login = post("/auth/token", """{"password":"synthetic-append-password"}""")
+                assertEquals(login.toString(), 200, login.first)
+                val token = Json.parseToJsonElement(login.second).jsonObject.getValue("token").jsonPrimitive.content
+                assertEquals(400, post(path, payload(" \n "), token).first)
+                assertEquals(400, post(path, """{"text":"hello","role":"USER"}""", token).first)
+                val first = post(path, payload(), token)
+                assertEquals(first.toString(), 201, first.first)
+                val result = Json.parseToJsonElement(first.second).jsonObject
+                assertEquals("committed", result.getValue("status").jsonPrimitive.content)
+                assertEquals("ASSISTANT", result.getValue("role").jsonPrimitive.content)
+                assertEquals("native-append-1", result.getValue("request_id").jsonPrimitive.content)
+                assertEquals(conversationId.toString(), result.getValue("conversation_id").jsonPrimitive.content)
+                assertEquals(assistant.id.toString(), result.getValue("assistant_id").jsonPrimitive.content)
+                assertFalse(result.getValue("duplicate").jsonPrimitive.boolean)
+                assertTrue(result.getValue("message_present").jsonPrimitive.boolean)
+                assertTrue(result.getValue("message_selected").jsonPrimitive.boolean)
+                assertTrue(result.getValue("created_at").jsonPrimitive.content.isNotBlank())
+                val id = result.getValue("message_id").jsonPrimitive.content
+                val persisted = repository.getConversationById(conversationId)!!.currentMessages.single()
+                assertEquals(id, persisted.id.toString())
+                assertEquals(MessageRole.ASSISTANT, persisted.role)
+                assertEquals(listOf(UIMessagePart.Text(text)), persisted.parts)
+                assertEquals("synthetic-vps", persisted.orbisExternalAssistant!!.source)
+                assertEquals("native-append-1", persisted.orbisExternalAssistant!!.requestId)
+                assertNull(persisted.orbisEvent); assertNull(persisted.modelId)
+                assertNull(persisted.configuredModelReceipt); assertNull(persisted.usage)
+                assertTrue(persisted.getTools().isEmpty())
+                val duplicate = post(path, payload(), token)
+                assertEquals(duplicate.toString(), 200, duplicate.first)
+                val repeated = Json.parseToJsonElement(duplicate.second).jsonObject
+                assertTrue(repeated.getValue("duplicate").jsonPrimitive.boolean)
+                assertEquals(result.getValue("message_id"), repeated.getValue("message_id"))
+                assertEquals(409, post(path, payload("changed text"), token).first)
+                assertEquals(1, repository.getConversationById(conversationId)!!.currentMessages.size)
+                assertEquals(404, post("/conversations/${Uuid.random()}/assistant-message", payload(), token).first)
+                val generated = post(path, """{"text":"without client request id"}""", token)
+                assertEquals(generated.toString(), 201, generated.first)
+                assertTrue(Json.parseToJsonElement(generated.second).jsonObject
+                    .getValue("request_id").jsonPrimitive.content.isNotBlank())
+                assertEquals(2, repository.getConversationById(conversationId)!!.currentMessages.size)
+                withContext(Dispatchers.Main) {
+                    service.editMessage(conversationId, persisted.id, listOf(UIMessagePart.Text("HUMAN EDITED EXTERNAL REPLY")))
+                }
+                val editedConversation = repository.getConversationById(conversationId)!!
+                val edited = editedConversation.messageNodes.single { node -> node.messages.any { it.id == persisted.id } }.currentMessage
+                assertNotEquals(persisted.id, edited.id)
+                assertEquals(persisted.orbisExternalAssistant, edited.orbisExternalAssistant)
+                val afterEdit = post(path, payload(), token)
+                assertEquals(200, afterEdit.first)
+                val editReceipt = Json.parseToJsonElement(afterEdit.second).jsonObject
+                assertTrue(editReceipt.getValue("duplicate").jsonPrimitive.boolean)
+                assertTrue(editReceipt.getValue("message_present").jsonPrimitive.boolean)
+                assertFalse(editReceipt.getValue("message_selected").jsonPrimitive.boolean)
+                assertEquals(editedConversation.messageNodes, repository.getConversationById(conversationId)!!.messageNodes)
+                withContext(Dispatchers.Main) { service.deleteMessage(conversationId, persisted.id) }
+                val afterDelete = repository.getConversationById(conversationId)!!
+                val retryDeleted = post(path, payload(), token)
+                assertEquals(200, retryDeleted.first)
+                val deletedReceipt = Json.parseToJsonElement(retryDeleted.second).jsonObject
+                assertEquals(JsonPrimitive(id), deletedReceipt.getValue("message_id"))
+                assertTrue(deletedReceipt.getValue("duplicate").jsonPrimitive.boolean)
+                assertFalse(deletedReceipt.getValue("message_present").jsonPrimitive.boolean)
+                assertFalse(deletedReceipt.getValue("message_selected").jsonPrimitive.boolean)
+                assertEquals(afterDelete.messageNodes, repository.getConversationById(conversationId)!!.messageNodes)
+                assertEquals(original.title, afterDelete.title)
+                assertEquals(original.chatSuggestions, afterDelete.chatSuggestions)
+                assertEquals(0, peer.requests.get())
+                assertNull(service.getGenerationJobStateFlow(conversationId).first())
+                assertTrue(service.orbisEvents.inbox.state.value.events.isEmpty())
+                assertTrue(fixtureBodyRepo.snapshot().auto.marks.isEmpty())
+            } finally { server.stop(0, 1000) }
+        }
+
+        suspend fun assertExternalAssistantCancelledCommit() = coroutineScope {
+            pauseExternalAppend.set(true)
+            val writer = async {
+                service.appendExternalAssistantMessage(conversationId, "cancelled-http-result", "COMMITTED EXTERNAL TEXT")
+            }
+            try {
+                withTimeout(10_000) { appendUpdateEntered.await() }
+                withContext(Dispatchers.Main) {
+                    assertTrue(session().externalAssistantAppendInProgress)
+                    assertTrue(session().manualContextWriteInProgress)
+                    assertFalse(service.sendMessage(conversationId, listOf(UIMessagePart.Text("RETRIED HUMAN DRAFT")), answer = false))
+                    assertTrue(session().state.value.currentMessages.isEmpty())
+                    assertNull(service.getGenerationJobStateFlow(conversationId).first())
+                }
+                writer.cancel()
+            } finally { allowAppendUpdate.complete(Unit) }
+            withTimeout(10_000) { writer.join() }
+            assertTrue(writer.isCancelled)
+            withContext(Dispatchers.Main) {
+                assertFalse(session().externalAssistantAppendInProgress)
+                assertFalse(session().manualContextWriteInProgress)
+            }
+            val committed = repository.getConversationById(conversationId)!!.currentMessages.single()
+            assertEquals("COMMITTED EXTERNAL TEXT", committed.toText())
+            assertEquals(MessageRole.ASSISTANT, committed.role)
+            assertEquals(committed, session().state.value.currentMessages.single())
+            val receipt = service.appendExternalAssistantMessage(conversationId,
+                "cancelled-http-result", "COMMITTED EXTERNAL TEXT")
+            assertTrue(receipt.duplicate)
+            assertEquals(committed.id.toString(), receipt.messageId)
+            withContext(Dispatchers.Main) {
+                assertTrue(service.sendMessage(conversationId, listOf(UIMessagePart.Text("RETRIED HUMAN DRAFT")), answer = false))
+            }
+            withTimeout(10_000) {
+                while (repository.getConversationById(conversationId)!!.currentMessages.size != 2) kotlinx.coroutines.delay(25)
+            }
+            val messages = repository.getConversationById(conversationId)!!.currentMessages
+            assertEquals(listOf(MessageRole.ASSISTANT, MessageRole.USER), messages.map { it.role })
+            assertEquals(listOf("COMMITTED EXTERNAL TEXT", "RETRIED HUMAN DRAFT"), messages.map { it.toText() })
+            assertEquals(0, peer.requests.get())
+        }
+
+        suspend fun assertExternalAssistantNextHuman() = coroutineScope {
+            val text = "  EXACT OUTSIDE REPLY\n<think>literal text, never reinterpret</think>\n  "
+            val results = List(2) { async {
+                service.appendExternalAssistantMessage(conversationId, "concurrent-append", text,
+                    source = "LOCAL_PROVENANCE_NOT_PROVIDER")
+            } }.awaitAll()
+            assertEquals(1, results.map { it.messageId }.toSet().size)
+            assertEquals(1, results.count { it.duplicate })
+            assertEquals(0, peer.requests.get())
+            val saved = repository.getConversationById(conversationId)!!.currentMessages.single()
+            assertEquals(listOf(UIMessagePart.Text(text)), saved.parts)
+            assertNull(saved.orbisEvent); assertNull(saved.configuredModelReceipt); assertNull(saved.usage)
+            peer.holdBoundaryRequest.set(true)
+            try {
+                withContext(Dispatchers.Main) {
+                    assertTrue(service.sendMessage(conversationId, listOf(UIMessagePart.Text("NEXT REAL HUMAN"))))
+                }
+                withTimeout(10_000) { peer.boundaryRequestHeld.await() }
+                val before = repository.getConversationById(conversationId)!!
+                assertTrue(runCatching {
+                    service.appendExternalAssistantMessage(conversationId, "busy-append", "MUST NOT WRITE")
+                }.isFailure)
+                val after = repository.getConversationById(conversationId)!!
+                assertEquals(before.messageNodes, after.messageNodes)
+                val body = Json.parseToJsonElement(peer.requestBodies.single()).jsonObject
+                val messages = body.getValue("messages").jsonArray
+                fun strings(value: JsonElement): List<String> = when (value) {
+                    is JsonPrimitive -> listOf(value.content)
+                    is JsonArray -> value.flatMap(::strings)
+                    is JsonObject -> value.values.flatMap(::strings)
+                }
+                val external = messages.singleOrNull { message -> strings(message).contains(text) }
+                assertNotNull("Synthetic next-human provider request: $body", external)
+                assertEquals(JsonPrimitive("assistant"), external!!.jsonObject["role"])
+                assertEquals(JsonPrimitive("user"), messages.last().jsonObject["role"])
+                assertTrue(strings(messages.last()).contains("NEXT REAL HUMAN"))
+                assertFalse(body.toString().contains("LOCAL_PROVENANCE_NOT_PROVIDER"))
+                assertFalse(body.toString().contains("concurrent-append"))
+                assertFalse(body.toString().contains("orbisExternalAssistant"))
+                assertEquals(1, peer.requests.get())
+            } finally { peer.releaseBoundaryRequest.countDown() }
+            withTimeout(15_000) {
+                while (repository.getConversationById(conversationId)!!.currentMessages.none { it.toText() == ANSWER } ||
+                    service.getGenerationJobStateFlow(conversationId).first() != null) kotlinx.coroutines.delay(25)
+            }
+            val reloaded = repository.getConversationById(conversationId)!!.currentMessages.single { it.id == saved.id }
+            assertEquals(saved.parts, reloaded.parts)
+            assertEquals(saved.orbisExternalAssistant, reloaded.orbisExternalAssistant)
+            assertEquals(1, peer.requests.get())
+        }
+
         suspend fun assertExternalChatRich() {
             val sentinels = me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context)
             sentinels.rules.setHumanEnabled(false, System.currentTimeMillis())
@@ -1405,6 +1608,9 @@ class ChatServiceVoiceCancellationDeviceTest {
                     db.execSQL("CREATE TABLE message_fts (text TEXT, node_id TEXT, message_id TEXT, conversation_id TEXT, title TEXT, update_at TEXT)")
                 }
             }).build()
+        private val pauseExternalAppend = AtomicBoolean(false)
+        private val appendUpdateEntered = CompletableDeferred<Unit>()
+        private val allowAppendUpdate = CompletableDeferred<Unit>()
         val pauseNextHistorySave = AtomicBoolean(false)
         val failNextHistorySave = AtomicBoolean(false)
         val historyChecksBeforeGate = AtomicInteger(0)
@@ -1412,6 +1618,13 @@ class ChatServiceVoiceCancellationDeviceTest {
         private val allowHistorySave = CompletableDeferred<Unit>()
         private val actualDao = database.conversationDao()
         private val gatedDao = object : ConversationDAO by actualDao {
+            override suspend fun update(conversation: me.rerere.rikkahub.data.db.entity.ConversationEntity) {
+                if (pauseExternalAppend.compareAndSet(true, false)) {
+                    appendUpdateEntered.complete(Unit)
+                    allowAppendUpdate.await() // The real append Room transaction is suspended here.
+                }
+                actualDao.update(conversation)
+            }
             override suspend fun existsById(id: String): Boolean {
                 if (failNextHistorySave.compareAndSet(true, false)) error("Synthetic one-time input save failure")
                 if (pauseNextHistorySave.get() && historyChecksBeforeGate.getAndDecrement() <= 0 &&
@@ -1459,7 +1672,7 @@ class ChatServiceVoiceCancellationDeviceTest {
                 readRecallState = { owner, id ->
                 repository.getConversationById(id)?.takeIf { it.assistantId == owner }?.currentMessages.orEmpty()
             }), TranslationHandler(manager),
-            TemplateTransformer(PebbleEngine.Builder().loader(AssistantTemplateLoader(settings)).build(), settings),
+            TemplateTransformer(PebbleEngine.Builder().loader(AssistantTemplateLoader(settings)).autoEscaping(false).build(), settings),
             manager, tools, mcp, files, workspace, FolderRepository(database.folderDao(), gatedDao),
             OrbisCompactionRepository(database, fts), client, bodyStatus = fixtureBodyRuntime)
         val journal = GenerationCheckpointJournal(AndroidGenerationCheckpointStore.create(context.noBackupFilesDir))
@@ -2716,6 +2929,7 @@ class ChatServiceVoiceCancellationDeviceTest {
         }
 
         suspend fun close() {
+            allowAppendUpdate.complete(Unit)
             allowHistorySave.complete(Unit)
             releaseSnapshot.countDown()
             val job = withContext(Dispatchers.Main) {

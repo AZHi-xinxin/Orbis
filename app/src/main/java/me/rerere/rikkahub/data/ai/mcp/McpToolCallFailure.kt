@@ -11,19 +11,23 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerializationException
 import java.io.IOException
 
-/** Only closed diagnostic facts cross into chat/checkpoints. Never retain an upstream body,
- * URL, credential, arguments or the original exception as a cause. No automatic tool replay. */
+/** Only classified facts and a bounded, redacted RPC message cross into chat/checkpoints.
+ * Never retain RPC data, HTTP bodies or the original exception as a cause. No tool replay. */
 internal class McpToolCallFailure(
     val code: String,
     val httpStatus: Int?,
     val elapsedMs: Long,
+    val rpcCode: Int? = null,
+    val rpcMessage: String? = null,
 ) : IllegalStateException(buildString {
     append("MCP 工具调用未完成 [").append(code).append("]")
     httpStatus?.let { append("，HTTP ").append(it) }
+    rpcCode?.let { append("，RPC ").append(it) }
+    rpcMessage?.let { append("；服务返回：").append(it) }
     append("；等待 ").append(elapsedMs / 1000.0).append(" 秒。是否执行未知，请核对结果后再操作。")
 })
 
-internal suspend fun <T> callMcpToolOnce(block: suspend () -> T): T {
+internal suspend fun <T> callMcpToolOnce(sensitiveValues: List<String> = emptyList(), block: suspend () -> T): T {
     val started = System.nanoTime()
     try {
         return block()
@@ -31,11 +35,11 @@ internal suspend fun <T> callMcpToolOnce(block: suspend () -> T): T {
         // An SDK-owned timeout/cancel must not masquerade as the human stopping generation.
         // Real parent cancellation still propagates unchanged and cannot trigger a retry.
         currentCoroutineContext().ensureActive()
-        throw classifyMcpToolFailure(error, (System.nanoTime() - started) / 1_000_000)
+        throw classifyMcpToolFailure(error, (System.nanoTime() - started) / 1_000_000, sensitiveValues)
     }
 }
 
-internal fun classifyMcpToolFailure(error: Throwable, elapsedMs: Long): McpToolCallFailure {
+internal fun classifyMcpToolFailure(error: Throwable, elapsedMs: Long, sensitiveValues: List<String> = emptyList()): McpToolCallFailure {
     if (error is McpToolCallFailure) return error
     val chain = mutableListOf<Throwable>()
     var current: Throwable? = error
@@ -62,5 +66,7 @@ internal fun classifyMcpToolFailure(error: Throwable, elapsedMs: Long): McpToolC
         chain.any { it is IOException } -> "mcp_network_failed"
         else -> "mcp_call_failed"
     }
-    return McpToolCallFailure(code, status, elapsedMs.coerceIn(0, 86_400_000))
+    return McpToolCallFailure(code, status, elapsedMs.coerceIn(0, 86_400_000),
+        rpcCode = rpc?.code,
+        rpcMessage = safeMcpRpcMessage(rpc?.message, sensitiveValues))
 }

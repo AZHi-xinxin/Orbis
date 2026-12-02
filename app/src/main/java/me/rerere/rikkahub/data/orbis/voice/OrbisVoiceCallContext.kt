@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.orbis.voice
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.orbis.audioanalysis.hasUsableCallObservation
 
 /** Request-only acoustics for the currently owned live utterance; historical calls add nothing. */
 internal suspend fun projectActiveVoiceCallAcoustics(
@@ -14,6 +15,7 @@ internal suspend fun projectActiveVoiceCallAcoustics(
     val index = messages.indexOfLast { it.role == MessageRole.USER }
     if (index < 0) return messages
     val utterance = messages[index]
+    if (utterance.hasUsableCallObservation()) return messages
     if (utterance.orbisVoiceCallKind != "turn") return messages
     val callId = utterance.orbisVoiceCallId ?: return messages
     val record = readRecord(callId) ?: return messages

@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.model.OrbisChatFlowSettings
+import me.rerere.rikkahub.data.model.withAudioAnalysisModel
 import me.rerere.rikkahub.data.model.withAppearanceForStyle
 
 class SettingVM(
@@ -25,6 +26,19 @@ class SettingVM(
     fun updateSettings(settings: Settings) {
         viewModelScope.launch {
             settingsStore.update(settings)
+        }
+    }
+
+    /** Selection only: no probing, generation or historical audio work. */
+    fun setAudioAnalysisModel(modelId: kotlin.uuid.Uuid?, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    check(settingsStore.update { it.withAudioAnalysisModel(modelId) })
+                }
+                onResult(null)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { onResult("原声分析模型未保存，请确认模型仍可用后重试。") }
         }
     }
 

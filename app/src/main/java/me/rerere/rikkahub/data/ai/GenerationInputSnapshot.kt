@@ -33,6 +33,7 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
     private val communityHint: String? = null,
     private val modelTimeline: me.rerere.rikkahub.data.orbis.observation.ModelTimelineTurn? = null,
     private val toolInitiative: String? = null,
+    private val voiceCallPrompt: me.rerere.rikkahub.data.orbis.voice.VoiceCallPromptTurn? = null,
     private val initialToolNoticeProjection: (List<UIMessage>) -> List<UIMessage> = { it }) {
     private var accepted: List<UIMessage>? = null
     private val continuationToolIds = mutableSetOf<String>()
@@ -48,7 +49,8 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
             val initial = me.rerere.rikkahub.data.orbis.community.projectCommunityHint(me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
                 me.rerere.rikkahub.data.orbis.observation.projectObservation(
                     ModelContinuity.project(initialToolNoticeProjection(buildInitial()), modelNotice), observation), bodyStatus),communityHint)
-            accepted = projectToolInitiative(modelTimeline?.prepare(initial) ?: initial, toolInitiative)
+            val withCallRules = voiceCallPrompt?.project(initial) ?: initial
+            accepted = projectToolInitiative(modelTimeline?.prepare(withCallRules) ?: withCallRules, toolInitiative)
                 .map(::copyGenerationMessage)
             reminderAddedThisWake = accepted!!.any { it.isCompactionReminder() }
         }
@@ -202,7 +204,8 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         // summary/replacement. With no USER, the completed compact tool receipt is the carrier.
         val projected = me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
             me.rerere.rikkahub.data.orbis.observation.projectObservation(rebased, observation), bodyStatus)
-        return projectToolInitiative(modelTimeline?.prepare(projected) ?: projected, toolInitiative)
+        val withCallRules = voiceCallPrompt?.project(projected) ?: projected
+        return projectToolInitiative(modelTimeline?.prepare(withCallRules) ?: withCallRules, toolInitiative)
             .map(::copyGenerationMessage)
     }
 

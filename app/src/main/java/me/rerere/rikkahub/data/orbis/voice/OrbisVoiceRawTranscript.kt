@@ -60,7 +60,14 @@ internal fun strictVoiceCallReadableTranscript(record: OrbisVoiceCallRecord): Li
                 }.getOrDefault(false)
             } }.mapNotNull { tool -> (tool.inputAsJson() as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
             else emptyList()
-        val readableText = (spoken + listOfNotNull(message.privateRoomPublicReplyText()))
+        // A legacy/missing independent ASR entry must not turn a known host wrapper into speech.
+        // This is a read projection; the exact source node and existing captured ASR remain intact.
+        val humanFirst = if (message.role == MessageRole.USER && message.orbisVoiceCallKind == "turn")
+            (message.parts.firstOrNull() as? UIMessagePart.Text)?.let { first ->
+                OrbisVoiceCallProtocol.humanTurnText(record.id, first.text)?.let { first.copy(text = it) }
+            } else null
+        val readable = if (humanFirst == null) message else message.copy(parts = listOf(humanFirst) + message.parts.drop(1))
+        val readableText = (spoken + listOfNotNull(readable.privateRoomPublicReplyText()))
             .filter { it.isNotBlank() }.distinct().joinToString("\n").takeIf { it.isNotBlank() } ?: continue
         val index = entries.indexOfFirst { it.messageId == message.id.toString() }
         // Accepted ASR is stored before the host CALL_MODE wrapper is added. Keep its captured

@@ -144,6 +144,16 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
                                 chatService.enqueueVoiceCallUtterance(conversation.id, call.id, transcript.corrected,
                                     originalTranscript = transcript.original.takeIf { transcript.changed })
                             },
+                            audioAnalysisConfig = {
+                                val latest = settingsStore.settingsFlow.value
+                                latest.assistants.firstOrNull { it.id.toString() == call.assistantId }?.let {
+                                    me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis.captureCallConfig(latest, it)
+                                }
+                            },
+                            enqueueObservedMessage = { transcript, audio ->
+                                chatService.enqueueVoiceCallUtterance(conversation.id, call.id, transcript.corrected,
+                                    originalTranscript = transcript.original.takeIf { transcript.changed }, originalAudio = audio)
+                            },
                             cancelPendingReply = { chatService.cancelVoiceCallReply(conversation.id, call.id, it) },
                             checkReplyResume = { chatService.canResumeVoiceCallReplies(conversation.id, call.id) },
                             speak = { reply ->

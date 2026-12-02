@@ -26,7 +26,22 @@ object OrbisVoiceCallProtocol {
     internal const val VOICE_STYLE_HINT = "【语音通话中】仅转写文字；回复会朗读。用短句，不写代码块或动作。"
     private val json = Json { encodeDefaults = false }
 
+    internal const val TURN_MARKER = "【通话中】"
+    internal const val HUMAN_WORDS_MARKER = "【人类原话】"
+    internal const val OPENING_RULES = """你正在和人类通话，你的回复会被朗读。保持你平时的身份和语气，自然交谈，以适合听的短句为主，不写代码块或动作旁白。
+“人类原话”是这次说话的转写。若附有“声音补充”，它只是针对本句的声音线索，可能不准确，不是人类说的话，也不能直接当作确定的情绪或心理。主要回应人类原话，声音线索只作辅助；没有声音补充时，不猜测声音。若声音补充与原话看起来不一致，先考虑观察可能有误，必要时温和询问，不据此判定人类隐瞒或替人类下情绪结论。
+不要复述或朗读这些提示和标记。"""
+    internal const val VIDEO_RULES = "画面由相机定期抽帧提供，并非连续视频流；可用 orbis_video_frame_now 即时看一帧。"
+
+    internal fun openingRules(video: Boolean = false): String =
+        (if (video) "【视频通话已接通】\n$VIDEO_RULES" else "【语音通话已接通】") + "\n" + OPENING_RULES
+
     fun begin(id: String, video: Boolean = false): String {
+        validateVoiceCallId(id)
+        return encode(OrbisVoiceCallMarker(OrbisVoiceCallMarkerKind.BEGIN, id)) + "\n" + openingRules(video)
+    }
+
+    internal fun legacyBegin(id: String, video: Boolean = false): String {
         validateVoiceCallId(id)
         return encode(OrbisVoiceCallMarker(OrbisVoiceCallMarkerKind.BEGIN, id)) +
             (if (video) "\n【已进入视频通话】\n画面由相机定期抽帧提供，并非连续视频流；可用 orbis_video_frame_now 即时看一帧。" else "\n【已进入语音通话】") +
@@ -38,6 +53,36 @@ object OrbisVoiceCallProtocol {
         require(text.isNotBlank()) { "empty_voice_call_turn" }
         val metadata = buildJsonObject { put("active", true); put("callId", id) }
         return CALL_MODE_PREFIX + metadata.toString() + "\n" + text
+    }
+
+    /** Versioned exact wrapper keeps marker-like human words distinguishable from host text. */
+    internal fun promptTurn(id: String, text: String): String {
+        validateVoiceCallId(id)
+        require(text.isNotBlank()) { "empty_voice_call_turn" }
+        return promptTurnHeader(id) + "\n" + TURN_MARKER + "\n" + HUMAN_WORDS_MARKER + text
+    }
+
+    internal fun promptTurnHeader(id: String): String = CALL_MODE_PREFIX + buildJsonObject {
+        put("active", true); put("callId", id); put("promptVersion", 2)
+    }.toString()
+
+    /** Exact leading host serialization only; never scan or trim the spoken body. */
+    internal fun humanTurnText(id: String, text: String): String? {
+        if (!runCatching { validateVoiceCallId(id) }.isSuccess) return null
+        val split = text.indexOf('\n')
+        if (split < 0) return null
+        val header = text.substring(0, split).removeSuffix("\r")
+        val body = text.substring(split + 1)
+        if (header == promptTurnHeader(id)) {
+            val end = body.indexOf('\n')
+            if (end < 0 || body.substring(0, end).removeSuffix("\r") != TURN_MARKER) return null
+            return body.substring(end + 1).takeIf { it.startsWith(HUMAN_WORDS_MARKER) }
+                ?.removePrefix(HUMAN_WORDS_MARKER)
+        }
+        if (header != userTurn(id, "_").substringBefore('\n')) return null
+        val end = body.indexOf('\n')
+        return if (end >= 0 && body.substring(0, end).removeSuffix("\r") == VOICE_STYLE_HINT)
+            body.substring(end + 1) else body
     }
 
     fun end(record: OrbisVoiceCallRecord): String =

@@ -179,6 +179,7 @@ internal fun OrbisVoiceNoteBubble(
     createdAt: LocalDateTime? = null,
     saveFavorite: (suspend (UIMessagePart.Audio, String, String) -> Boolean)? = null,
 ) {
+    if (audio.isHiddenAudioObservation()) return
     val context = LocalContext.current.applicationContext
     val key = remember(audio.metadata, messageKey, occurrenceKey) { audio.voiceNotePlaybackKey(messageKey, occurrenceKey) }
     // Read the previous URL-based key for an existing installation. New state uses persistent identity.

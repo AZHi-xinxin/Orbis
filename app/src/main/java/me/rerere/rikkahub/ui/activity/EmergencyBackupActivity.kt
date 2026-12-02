@@ -36,6 +36,11 @@ import me.rerere.rikkahub.data.recovery.emergencyExportDestinationRejection
 import me.rerere.rikkahub.data.recovery.emergencyDestinationDiagnostic
 import me.rerere.rikkahub.data.recovery.EmergencyMediaStoreDownload
 import me.rerere.rikkahub.data.recovery.saveEmergencyDownload
+import me.rerere.rikkahub.data.recovery.EmergencyCrashReportExport
+import me.rerere.rikkahub.data.recovery.EmergencyDownloadKind
+import me.rerere.rikkahub.data.recovery.readEmergencySavedCrashReport
+import me.rerere.rikkahub.data.recovery.formatEmergencyCrashDiagnostics
+import me.rerere.rikkahub.data.recovery.saveEmergencyCrashReportDownload
 import me.rerere.rikkahub.utils.EmergencyProcessGate
 import java.io.File
 import java.text.SimpleDateFormat
@@ -52,6 +57,8 @@ class EmergencyBackupActivity : Activity() {
     private var exportFile: File? = null
     private var pendingRequest = 0
     private var pendingExport: File? = null
+    // Diagnostic text stays in memory only, never saved into Bundle/preferences or a backup.
+    private var pendingCrashReport: EmergencyCrashReportExport? = null
     private lateinit var statusPanel: EmergencyBackupStatusPanel
     private lateinit var statusDetails: TextView
     private var operationStage = "prepare"
@@ -67,7 +74,7 @@ class EmergencyBackupActivity : Activity() {
         exportFile = savedInstanceState?.getString("preparedExport")?.let { name ->
             if (name.matches(Regex("Orbis-emergency-[A-Za-z0-9_.-]+\\.zip"))) File(root, "exports/$name") else null
         }?.takeIf { it.isFile }
-        pendingRequest = savedInstanceState?.getInt("pendingRequest", 0)?.takeIf { it in setOf(EXPORT) } ?: 0
+        pendingRequest = savedInstanceState?.getInt("pendingRequest", 0)?.takeIf { it in setOf(EXPORT, DIAGNOSTIC_EXPORT) } ?: 0
         pendingExport = savedInstanceState?.getString("pendingExport")?.let { name ->
             if (name.matches(Regex("Orbis-emergency-[A-Za-z0-9_.-]+\\.zip"))) File(root, "exports/$name") else null
         }?.takeIf { it.isFile }
@@ -105,35 +112,17 @@ class EmergencyBackupActivity : Activity() {
             val button = Button(this).apply { this.text = label; setOnClickListener { action() } }
             controls += button; column.addView(button)
         }
-        button("查看系统退出诊断（不打开聊天）") {
-            runWork("正在读取系统保留的退出原因……", stage = "exit_diagnostics") {
+        button("查看/导出闪退诊断（不打开聊天）") {
+            runWork("正在读取已保存异常和系统退出摘要……", stage = "exit_diagnostics") {
                 // No business-process pause, database access, restoration, or network request.
-                val report = me.rerere.rikkahub.data.recovery.collectEmergencyExitDiagnostics(this)
+                val saved = readEmergencySavedCrashReport(File(applicationInfo.dataDir, "shared_prefs"))
+                val system = me.rerere.rikkahub.data.recovery.collectEmergencyExitDiagnostics(this)
+                val report = EmergencyCrashReportExport.fromDiagnostics(formatEmergencyCrashDiagnostics(saved, system),
+                    formatEmergencyCrashDiagnostics(saved, system, includeRawFiles = false))
                 runOnUiThread {
                     if (isDestroyed || isFinishing) return@runOnUiThread
-                    setStatus("系统退出诊断报告已生成，是否取到记录以报告状态为准。聊天与备份没有被修改。没有记录不代表未发生闪退。")
-                    val body = TextView(this).apply {
-                        text = report; textSize = 13f; setTextIsSelectable(true)
-                        val inset = (16 * resources.displayMetrics.density).toInt()
-                        setPadding(inset, inset, inset, inset)
-                    }
-                    val dialog = AlertDialog.Builder(this)
-                        .setTitle("系统退出诊断")
-                        .setView(ScrollView(this).apply { addView(body) })
-                        .setPositiveButton("复制诊断", null)
-                        .setNegativeButton("关闭", null).create()
-                    dialog.setOnShowListener {
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                            try {
-                                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                    .setPrimaryClip(ClipData.newPlainText("Orbis 系统退出诊断", report))
-                                dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = "已复制"
-                            } catch (_: Exception) {
-                                dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = "无法复制，可长按文本"
-                            }
-                        }
-                    }
-                    dialog.show()
+                    setStatus("诊断已生成，是否捕获异常以报告状态为准。未打开聊天、未暂停业务或修改数据。异常文字可能含私人输入，请先查看，仅私发开发者。")
+                    showCrashDiagnostics(report)
                 }
             }
         }
@@ -187,7 +176,7 @@ class EmergencyBackupActivity : Activity() {
                 leaveBackup()
             }
         }
-        text("此包只提供本地备份导出，不检查修复会话、不替换数据库、不恢复旧任务。导出成功不代表故障已修复；原始数据和已导出的备份不会自动删除。外部附件、Android 密钥库中的密钥及尚未落盘内容可能不在包内。请另存一份到电脑。", 14f)
+        text("此入口提供本地诊断与备份导出，不检查修复会话、不替换数据库、不恢复旧任务。导出成功不代表故障已修复；原始数据和已导出的备份不会自动删除。外部附件、Android 密钥库中的密钥及尚未落盘内容可能不在包内。请另存一份到电脑。", 14f)
         controls.forEach { it.isEnabled = pendingRequest == 0 }
         if (savedInstanceState != null) {
             val previous = emergencyBackupRebuiltPresentation(
@@ -198,6 +187,57 @@ class EmergencyBackupActivity : Activity() {
             setStatus(previous.message, failed = previous.failed, diagnostic = previous.diagnostic)
         } else if (pendingRequest != 0) setStatus(EMERGENCY_PICKER_WAITING_MESSAGE)
     }
+
+    private fun showCrashDiagnostics(report: EmergencyCrashReportExport) {
+        val inset = (16 * resources.displayMetrics.density).toInt()
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val body = TextView(this).apply {
+            text = report.previewText; textSize = 13f; setTextIsSelectable(true)
+            setPadding(inset, inset, inset, inset)
+        }
+        content.addView(ScrollView(this).apply { addView(body) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.45f).toInt()))
+        val dialog = AlertDialog.Builder(this).setTitle("闪退诊断（请先查看再私发）")
+            .setView(content).setPositiveButton(if (report.previewText != report.text) "复制概要" else "复制诊断", null)
+            .setNeutralButton("保存诊断 TXT", null).setNegativeButton("关闭", null).create()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            content.addView(Button(this).apply {
+                text = "直接保存诊断到本机下载"
+                setOnClickListener {
+                    if (busy || pendingRequest != 0) return@setOnClickListener
+                    dialog.dismiss()
+                    runWork("正在保存诊断并读回校验……", stage = "save") {
+                        val receipt = saveEmergencyCrashReportDownload(report,
+                            EmergencyMediaStoreDownload(contentResolver, crashDiagnosticFilename(), EmergencyDownloadKind.CRASH_REPORT))
+                        progress("诊断已保存到本机“下载/Orbis Diagnostics”，完整读回校验通过。\n文件：${receipt.displayName}\nSHA-256：${receipt.archive.sha256}\n请先查看，仅私发开发者；未修改原数据。")
+                    }
+                }
+            })
+        }
+        dialog.setOnShowListener {
+            // Keep long reports scrollable without putting the export controls below the text.
+            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.85f).toInt())
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("Orbis 闪退诊断", report.previewText))
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = if (report.previewText != report.text) "概要已复制；请保存完整 TXT" else "已复制"
+                } catch (_: Exception) { dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = "无法复制，请保存诊断 TXT" }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                if (busy || pendingRequest != 0) return@setOnClickListener
+                dialog.dismiss()
+                pendingCrashReport = report
+                launchPicker(DIAGNOSTIC_EXPORT, Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE); type = EmergencyCrashReportExport.MIME_TYPE
+                    putExtra(Intent.EXTRA_TITLE, crashDiagnosticFilename()); putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                })
+            }
+        }
+        dialog.show()
+    }
+
+    private fun crashDiagnosticFilename() = "Orbis-crash-diagnostic-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}-${UUID.randomUUID()}.txt"
 
     private fun leaveBackup() {
         runWork("正在退出救援保护……", stage = "resume") {
@@ -246,7 +286,7 @@ class EmergencyBackupActivity : Activity() {
         controls.forEach { it.isEnabled = false }
         setStatus(EMERGENCY_PICKER_WAITING_MESSAGE)
         try { startActivityForResult(intent, code) } catch (_: Exception) {
-            pendingRequest = 0; pendingExport = null
+            pendingRequest = 0; pendingExport = null; pendingCrashReport = null
             controls.forEach { it.isEnabled = !busy }
             setStatus("无法打开系统文件选择器。原数据和应用内副本仍保留；请确认系统文件管理器可用。",
                 failed = true, diagnostic = "ORBIS_RECOVERY_PICKER_UNAVAILABLE · picker")
@@ -256,13 +296,18 @@ class EmergencyBackupActivity : Activity() {
     @Deprecated("Native isolated rescue deliberately uses Activity results without Compose dependencies")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != pendingRequest || requestCode !in setOf(EXPORT)) return
+        if (requestCode != pendingRequest || requestCode !in setOf(EXPORT, DIAGNOSTIC_EXPORT)) return
         val selectedExport = pendingExport
-        pendingRequest = 0; pendingExport = null
+        val selectedCrashReport = pendingCrashReport
+        pendingRequest = 0; pendingExport = null; pendingCrashReport = null
         controls.forEach { it.isEnabled = !busy }
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) {
-            setStatus("已取消文件选择。应用内副本若已生成仍保留，但尚未确认保存到应用外。")
+            setStatus(if (requestCode == DIAGNOSTIC_EXPORT) "已取消诊断保存，未修改原数据。" else "已取消文件选择。应用内副本若已生成仍保留，但尚未确认保存到应用外。")
+            return
+        }
+        if (requestCode == DIAGNOSTIC_EXPORT && selectedCrashReport == null) {
+            setStatus("诊断预览已因页面重建失效，请重新读取并确认后保存。未用新报告替换原选择，也未宣称已保存。")
             return
         }
         if (uri.scheme != "content" || uri.authority?.startsWith(packageName) == true) {
@@ -274,9 +319,18 @@ class EmergencyBackupActivity : Activity() {
                 runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull(), packageName)
         if (destinationRejection != null) {
             setStatus("请另存到系统文件管理器的手机“下载”或外置存储普通目录。为防卸载时一起删除，不接受应用专属目录；也不向无法确认是本机存储的第三方文件服务写入。" +
-                ("应用内原始包仍保留。" +
+                (if (requestCode == DIAGNOSTIC_EXPORT) "可重新查看诊断并选择“直接保存诊断到本机下载”。" else "应用内原始包仍保留。" +
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "也可返回本页点“选择器失败？直接保存到本机下载”。" else ""),
                 failed = true, diagnostic = emergencyDestinationDiagnostic(destinationRejection))
+            return
+        }
+        if (requestCode == DIAGNOSTIC_EXPORT) {
+            runWork("正在写入诊断并读回校验……", stage = "save") {
+                val receipt = checkNotNull(selectedCrashReport).saveVerified(
+                    openDestination = { checkNotNull(contentResolver.openOutputStream(uri, "wt")) },
+                    reopenDestination = { checkNotNull(contentResolver.openInputStream(uri)) })
+                progress("诊断已保存到所选位置并读回校验通过。\nSHA-256：${receipt.sha256}\n请先查看，仅私发开发者；未修改原数据。")
+            }
             return
         }
         runWork("正在写入所选位置并读回校验……") {
@@ -372,7 +426,7 @@ class EmergencyBackupActivity : Activity() {
         super.onDestroy()
     }
 
-    companion object { private const val EXPORT = 7401 }
+    companion object { private const val EXPORT = 7401; private const val DIAGNOSTIC_EXPORT = 7402 }
 }
 
 /** Native presentation only; constructing this panel cannot start recovery or any app service. */

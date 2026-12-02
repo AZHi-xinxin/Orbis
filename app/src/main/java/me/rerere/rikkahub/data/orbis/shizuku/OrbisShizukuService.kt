@@ -31,6 +31,11 @@ class OrbisShizukuService(context: Context) : IOrbisShizuku.Stub() {
         return me.rerere.rikkahub.data.orbis.health.MiFitnessRootReader.readFromService(serviceContext, fromDate, throughDate)
     }
 
+    override fun readMiFitnessBound(fromDate: String, throughDate: String, expectedBinding: String): String {
+        checkCaller()
+        return me.rerere.rikkahub.data.orbis.health.MiFitnessRootReader.readFromService(serviceContext, fromDate, throughDate, expectedBinding)
+    }
+
     override fun execute(id: String, command: String, output: ParcelFileDescriptor) {
         checkCaller()
         require(command.isNotBlank()) { "shizuku_command_required" }

@@ -211,6 +211,9 @@ internal fun AssistantBasicContent(
             )
         }
 
+        if (!identityOnly && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
+            me.rerere.rikkahub.ui.components.ai.OrbisAudioAnalysisAssistantSetting(assistant.id, settings)
+
         if (!identityOnly) Card(
             colors = CustomColors.cardColorsOnSurfaceContainer
         ) {

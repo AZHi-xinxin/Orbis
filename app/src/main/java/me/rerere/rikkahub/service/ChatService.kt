@@ -1,8 +1,13 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.callAudioAnalysisEnabled
+
 import me.rerere.rikkahub.data.model.withMessageRecall
 import me.rerere.rikkahub.data.orbis.boundary.BoundaryWakePermit
 import me.rerere.rikkahub.data.model.recallableAiReplies
+import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendRequest
+import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendResult
+import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendException
 
 import android.app.Application
 import android.util.Log
@@ -13,6 +18,7 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Dispatchers
@@ -484,7 +490,8 @@ class ChatService(
         kind: String = "turn", answer: Boolean = true, messageId: Uuid = Uuid.random(),
         shouldEnqueue: () -> Boolean = { true },
         orbisUserMessageTime: me.rerere.ai.ui.OrbisUserMessageTime? = null,
-        freshHumanInputPermit: FreshHumanInputPermit? = null): Deferred<String?> {
+        freshHumanInputPermit: FreshHumanInputPermit? = null,
+        originalAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null): Deferred<String?> {
         require(kind !in setOf("archive", "restore")) { "归档只能使用独立记录整理入口，不能进入聊天队列。" }
         val session = getOrCreateSession(conversationId)
         val reply = CompletableDeferred<String?>()
@@ -501,7 +508,9 @@ class ChatService(
             session.messageQueue.enqueue(listOf(UIMessagePart.Text(if (kind == "turn") voiceTurnForModel(callId, text) else text)),
                 answer = answer, reply = reply, id = messageId, voiceCallId = callId, voiceCallKind = kind,
                 orbisUserMessageTime = if (kind == "turn") orbisUserMessageTime else null,
-                freshHumanInputPermit = freshHumanInputPermit)
+                freshHumanInputPermit = freshHumanInputPermit,
+                audioAnalysisConfig = originalAudio?.config,
+                originalVoiceAudio = originalAudio)
             dispatchNextQueuedMessage(conversationId)
         }
         return reply
@@ -546,7 +555,8 @@ class ChatService(
 
     /** Human speech is accepted in memory immediately; archive saving never gates the next turn. */
     fun enqueueVoiceCallUtterance(conversationId: Uuid, callId: String, text: String,
-        originalTranscript: String? = null): Deferred<String?> {
+        originalTranscript: String? = null,
+        originalAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null): Deferred<String?> {
         val binding = newVoiceReplyBinding(conversationId, callId)
         val acceptingSession = getOrCreateSession(conversationId)
         binding.cancelled = false // A queue reset is not a lock on a new human utterance.
@@ -557,15 +567,18 @@ class ChatService(
             record.assistantId == acceptingSession.state.value.assistantId.toString() &&
             record.status == OrbisVoiceCallStatus.ACTIVE) { "通话所属窗口或状态已改变，未发送给其他 AI。" }
         check(text.isNotBlank()) { context.getString(R.string.chat_page_voice_empty) }
+        val scopedAudio = originalAudio?.takeIf { it.callId == callId &&
+            it.config.assistantId == record.assistantId }
         val reply = synchronized(acceptingSession) {
             if (needsHumanContinuation(acceptingSession)) {
                 val result = CompletableDeferred<String?>()
                 startHumanContinuation(acceptingSession, QueuedMessage(
                     id = binding.messageId, parts = listOf(UIMessagePart.Text(voiceTurnForModel(callId, text))),
-                    voiceCallId = callId, voiceCallKind = "turn", reply = result, orbisUserMessageTime = capturedTime), record)
+                    voiceCallId = callId, voiceCallKind = "turn", reply = result, orbisUserMessageTime = capturedTime,
+                    audioAnalysisConfig = scopedAudio?.config, originalVoiceAudio = scopedAudio), record)
                 result
             } else enqueueCallMessage(conversationId, callId, text, messageId = binding.messageId,
-                orbisUserMessageTime = capturedTime)
+                orbisUserMessageTime = capturedTime, originalAudio = scopedAudio)
         }
         voiceReplyBindings[reply] = binding
         reply.invokeOnCompletion { voiceReplyBindings.remove(reply, binding) }
@@ -1353,7 +1366,8 @@ class ChatService(
         if (me.rerere.rikkahub.data.orbis.isVoiceArchiveEventSource(input.source)) {
             val call = checkNotNull(voiceCalls.get(input.source.removePrefix("voice_archive.")))
             require(call.summaryWakeId == input.event_id && call.assistantId == binding.assistantId &&
-                call.conversationId == binding.conversationId && input.text == voiceArchiveRequest(call, OrbisVoiceArchiveAuthor.ASSISTANT)) {
+                call.conversationId == binding.conversationId && (input.text == voiceArchiveRequest(call, OrbisVoiceArchiveAuthor.ASSISTANT) ||
+                    input.text == legacyVoiceArchiveRequest(call, OrbisVoiceArchiveAuthor.ASSISTANT))) {
                 "voice_summary_wake_not_owned"
             }
         }
@@ -2331,7 +2345,8 @@ class ChatService(
                 if (!freshHumanReady(session)) return
                 issueFreshHumanPermit(session, messageId)
             } else null
-            session.messageQueue.finishEdit(messageId, parts, permit)?.let(::cleanupQueuedAttachments)
+            session.messageQueue.finishEdit(messageId, parts, permit,
+                audioAnalysisConfig = parts?.let { captureAudioAnalysisConfig(session, it) })?.let(::cleanupQueuedAttachments)
             if (permit != null) session.messageQueue.resume()
         }
         dispatchNextQueuedMessage(conversationId)
@@ -3371,15 +3386,95 @@ class ChatService(
         return me.rerere.rikkahub.data.ai.transformers.captureOrbisUserMessageTime(assistant.enableUserMessageTime, epochMillis)
     }
 
+    private fun captureAudioAnalysisConfig(session: ConversationSession, parts: List<UIMessagePart>):
+        me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig? {
+        if (!BuildConfig.ORBIS_ENABLED || session.state.value.isConsultation ||
+            parts.none { it is UIMessagePart.Audio }) return null
+        val settings = settingsStore.settingsFlow.value
+        val assistant = settings.getAssistantById(session.state.value.assistantId) ?: return null
+        return me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis.captureConfig(settings, assistant)
+    }
+
+    /** Only the newly accepted input reaches this hook. Playback, retry and tool steps never do. */
+    private suspend fun prepareHumanAudioInput(session: ConversationSession, input: QueuedMessage,
+        message: UIMessage): UIMessage {
+        val config = input.audioAnalysisConfig ?: return message
+        if (!BuildConfig.ORBIS_ENABLED || message.role != MessageRole.USER || message.id != input.id ||
+            input.orbisEventId != null || session.state.value.isConsultation ||
+            config.assistantId != session.state.value.assistantId.toString() ||
+            input.voiceCallKind !in setOf(null, "turn")) return message
+        val packet = input.originalVoiceAudio?.takeIf { it.callId == input.voiceCallId &&
+            it.config === config && input.voiceCallKind == "turn" }
+        if (packet == null && message.parts.none { it is UIMessagePart.Audio }) return message
+        fun requireCurrent() {
+            check(session.state.value.assistantId.toString() == config.assistantId) { "原声所属 AI 已变化" }
+            if (packet != null) {
+                val call = liveVoiceContexts[packet.callId]
+                if (call?.status != OrbisVoiceCallStatus.ACTIVE || call.assistantId != config.assistantId ||
+                    call.conversationId != session.id.toString()) throw CancellationException("通话已经结束")
+                // Recheck both before dispatch and after the optional result. Disabling call
+                // analysis must keep the accepted human words, not cancel their main reply.
+                check(settingsStore.settingsFlow.value.callAudioAnalysisEnabled(config.assistantId)) {
+                    "call_audio_analysis_disabled"
+                }
+            }
+        }
+        var newAudio: UIMessagePart.Audio? = null
+        try {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            requireCurrent()
+            val source = if (packet == null) message else {
+                val saved = me.rerere.rikkahub.data.orbis.voice.OrbisVoiceNotes(context, filesManager)
+                    .save(packet.wavBytes, "wav", transcript = "", durationMs = packet.durationMs)
+                newAudio = saved
+                message.copy(parts = message.parts + saved.copy(metadata = kotlinx.serialization.json.JsonObject(
+                    saved.metadata.orEmpty() + ("orbis_audio_observation_only" to kotlinx.serialization.json.JsonPrimitive(true)))))
+            }
+            requireCurrent()
+            val prepared = withContext(me.rerere.ai.provider.ModelAccessContext { modelId ->
+                requireCurrent()
+                check(boundaryHost.permits(config.assistantId, "model", modelId)) { "原声分析模型已停用" }
+            }) {
+                me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis.prepare(
+                    context, config, session.id, source)
+            }
+            kotlin.coroutines.coroutineContext.ensureActive()
+            requireCurrent()
+            return prepared
+        } catch (cancelled: CancellationException) {
+            newAudio?.let { saved ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { filesManager.deleteChatFiles(listOf(saved.url.toUri())) }
+                }
+            }
+            throw cancelled
+        } catch (_: Exception) {
+            // Analysis is optional; neither a provider failure nor WAV persistence blocks speech.
+            newAudio?.let { saved ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { filesManager.deleteChatFiles(listOf(saved.url.toUri())) }
+                }
+            }
+            Log.w(TAG, "Audio preparation unavailable; original human input kept")
+            return message
+        }
+    }
+
     fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true,
         orbisQuote: me.rerere.ai.ui.OrbisMessageQuote? = null): Boolean {
         if (content.isEmptyInputMessage()) return false
         val session = getOrCreateSession(conversationId)
         if (boundaryPaused(session) || (answer && boundaryModelDisabled(session))) return false
         synchronized(session) {
+            if (session.externalAssistantAppendInProgress) {
+                addError(IllegalStateException("外部消息正在保存，请稍后重试；输入草稿仍保留。"),
+                    conversationId, title = "消息未发送，草稿保留")
+                return false
+            }
             if (needsHumanContinuation(session, freshHumanInput = true)) {
                 startHumanContinuation(session, QueuedMessage(parts = content.toList(), answer = answer,
-                    orbisQuote = orbisQuote, orbisUserMessageTime = captureHumanMessageTime(session)))
+                    orbisQuote = orbisQuote, orbisUserMessageTime = captureHumanMessageTime(session),
+                    audioAnalysisConfig = captureAudioAnalysisConfig(session, content)))
                 return true
             }
             val messageId = Uuid.random()
@@ -3391,7 +3486,8 @@ class ChatService(
             if (freshPermit != null || session.messageQueue.state.value.paused) prepareExplicitFreshInput(session)
             else if (session.messageQueue.state.value.messages.isEmpty()) session.messageQueue.resume()
             session.messageQueue.enqueue(content, answer, id = messageId, orbisQuote = orbisQuote,
-                orbisUserMessageTime = captureHumanMessageTime(session), freshHumanInputPermit = freshPermit)
+                orbisUserMessageTime = captureHumanMessageTime(session), freshHumanInputPermit = freshPermit,
+                audioAnalysisConfig = captureAudioAnalysisConfig(session, content))
             dispatchNextQueuedMessage(conversationId)
         }
         return true
@@ -3409,6 +3505,7 @@ class ChatService(
     private fun humanContinuationFor(session: ConversationSession,
         recovered: me.rerere.rikkahub.data.ai.checkpoint.HumanContinuationJournal.Recovery? = null,
     ): HumanContinuationLane = synchronized(session) {
+        check(!session.externalAssistantAppendInProgress) { "外部消息正在保存，请稍后重试；原输入未修改。" }
         session.humanContinuation.value ?: run {
             session.writeFence.revoke()
             val baseline = recovered?.baseline ?: session.state.value
@@ -3495,7 +3592,10 @@ class ChatService(
      */
     fun interruptGenerationForHuman(conversationId: Uuid) {
         val session = sessions[conversationId] ?: return
-        synchronized(session) { humanContinuationFor(session).stop() }
+        synchronized(session) {
+            if (session.externalAssistantAppendInProgress) return
+            humanContinuationFor(session).stop()
+        }
     }
 
     /** Register before generation; accepting/saving input never waits for simulator disk I/O. */
@@ -3526,7 +3626,10 @@ class ChatService(
             orbisQuote = input.orbisQuote, orbisUserMessageTime = input.orbisUserMessageTime,
             orbisVoiceCallId = input.voiceCallId, orbisVoiceCallKind = input.voiceCallKind)
         recordBodyHuman(session.state.value, userMessage)
-        val generation = lane.send(userMessage, input.answer, onInputPersisted) { snapshot, owner, publish ->
+        val generation = lane.send(userMessage, input.answer, onInputPersisted,
+            prepareInput = if (input.audioAnalysisConfig == null) null else ({ accepted ->
+                prepareHumanAudioInput(session, input, accepted)
+            })) { snapshot, owner, publish ->
             try {
                 expectedAssistantId?.let { requireGardenQuickChatTarget(session.id, it) }
                 input.boundaryRecoveryAssistantId?.let { expected ->
@@ -4216,8 +4319,7 @@ class ChatService(
 
                 // 添加消息到列表
                 if (withdrawInactiveVideoFrame(session, queued)) return@launchGenerationJob
-                val newConversation = currentConversation.copy(
-                    messageNodes = currentConversation.messageNodes + UIMessage(
+                val acceptedMessage = UIMessage(
                         id = queued.id,
                         role = if (queued.voiceCallKind == "opening") MessageRole.SYSTEM else MessageRole.USER,
                         parts = processedContent,
@@ -4228,7 +4330,9 @@ class ChatService(
                         orbisQuote = queued.orbisQuote,
                         orbisUserMessageTime = if (event == null && queued.voiceCallKind in setOf(null, "turn"))
                             queued.orbisUserMessageTime else null,
-                    ).toMessageNode(),
+                    )
+                var newConversation = currentConversation.copy(
+                    messageNodes = currentConversation.messageNodes + acceptedMessage.toMessageNode(),
                 )
                 inputSaveAttempted = true
                 attemptedInputConversation = newConversation
@@ -4240,6 +4344,22 @@ class ChatService(
                 saveConversation(conversationId, newConversation)
                 newConversation.currentMessages.lastOrNull { it.id == queued.id }?.let { recordBodyHuman(newConversation, it, callRecord) }
                 eventInputCommitted = true
+                // Persist the original first. Stopping or interrupting a slow optional analysis
+                // must retain the accepted human input and its ordinary-continuation handoff.
+                val preparedInput = prepareHumanAudioInput(session, queued, acceptedMessage)
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (preparedInput != acceptedMessage) {
+                    val enriched = PreparedHumanAudioInput(acceptedMessage, preparedInput).applyTo(newConversation)
+                    saveConversation(conversationId, enriched)
+                    newConversation = enriched
+                    attemptedInputConversation = enriched
+                    synchronized(session) {
+                        if (ordinaryInputHandoff != null && session.ordinaryInputSaveHandoff === ordinaryInputHandoff) {
+                            ordinaryInputHandoff = HumanContinuationOrdinaryInputHandoff(currentConversation, enriched, queued.id)
+                            session.ordinaryInputSaveHandoff = ordinaryInputHandoff
+                        }
+                    }
+                }
                 if (event == null && queued.voiceCallId == null && queued.voiceCallKind == null && !currentConversation.isConsultation) {
                     // Only local durable boundary writes are awaited; the external model runs in appScope.
                     try { closeMicrophoneWakeBatches(newConversation, newConversation.currentMessages.last { it.id == queued.id }) }
@@ -6527,6 +6647,73 @@ class ChatService(
 
     // ---- 翻译消息 ----
 
+    /** Already-generated text is one ordinary assistant node. No generation/completion hook,
+     * title, suggestion, body event, tool conversion or old queue dispatch is involved. */
+    suspend fun appendExternalAssistantMessage(
+        conversationId: Uuid,
+        requestId: String?,
+        text: String,
+        source: String = "external",
+        callerIdentity: String = "web-access",
+    ): ExternalAssistantAppendResult = withContext(Dispatchers.Main.immediate) {
+        val request = ExternalAssistantAppendRequest(callerIdentity, conversationId, source,
+            requestId ?: Uuid.random().toString(), text)
+        withContext(Dispatchers.IO) { conversationRepo.externalAssistantReceipt(request) }
+            ?.let { return@withContext it }
+        if (withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) } == null)
+            throw ExternalAssistantAppendException("external_assistant_conversation_missing")
+        val session = getOrCreateSession(conversationId)
+        session.withRefSuspend {
+            initializeConversation(conversationId, selectAssistant = false)
+            session.orbisPromptEditMutex.withLock {
+                // A parallel first writer may have committed while we waited for this lock.
+                withContext(Dispatchers.IO) { conversationRepo.externalAssistantReceipt(request) }
+                    ?.let { return@withLock it }
+                synchronized(session) {
+                    if (session.hasUnfinishedJobs() || session.submittingMessage != null || session.manualContextWriteInProgress ||
+                        session.humanContinuation.value?.communityIdleAndSaved() == false ||
+                        (session.humanContinuation.value == null && session.generationRecoveryBlocked) ||
+                        session.gatewayRecoveryBlocked ||
+                        gatewayStopInFlight.contains(session.id) || queueControls.isResetting(session.id) ||
+                        session.state.value.currentMessages.any { message -> message.getTools().any { !it.isExecuted } })
+                        throw ExternalAssistantAppendException("external_assistant_history_busy")
+                    session.externalAssistantAppendInProgress = true
+                    session.manualContextWriteInProgress = true
+                }
+                try {
+                    // Reserve before journal/idle-lane admission also suspends. Ordinary
+                    // generation waits on this mutex; fresh-human takeovers retain their draft.
+                    try { requireWritableHistoryLocked(session, reservedExternalAppend = true) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: IllegalStateException) {
+                        throw ExternalAssistantAppendException("external_assistant_history_busy")
+                    }
+                    val expected = synchronized(session) {
+                        if (session.hasUnfinishedJobs() || session.submittingMessage != null ||
+                            session.humanContinuation.value != null || session.generationRecoveryBlocked)
+                            throw ExternalAssistantAppendException("external_assistant_history_busy")
+                        session.state.value
+                    }
+                    // Cancellation after SQLite commit must not skip publication. If HTTP loses
+                    // its response, retrying the same key reads the committed durable receipt.
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        val committed = withContext(Dispatchers.IO) { conversationRepo.appendExternalAssistant(expected, request) }
+                        committed.conversation?.let {
+                            session.state.value = it
+                            session.isInitialized = true
+                        }
+                        committed.result
+                    }
+                } finally {
+                    synchronized(session) {
+                        session.manualContextWriteInProgress = false
+                        session.externalAssistantAppendInProgress = false
+                    }
+                }
+            }
+        }
+    }
+
     /** History changes cannot invalidate the protected prefix of an in-flight or retained journal. */
     private suspend fun <T> withWritableHistory(
         conversationId: Uuid,
@@ -6543,11 +6730,15 @@ class ChatService(
     }
 
     /** Caller retains the edit mutex through the following write; new jobs wait for that mutex. */
-    private suspend fun requireWritableHistoryLocked(session: ConversationSession, allowPendingApprovals: Boolean = false) {
+    private suspend fun requireWritableHistoryLocked(session: ConversationSession, allowPendingApprovals: Boolean = false,
+        reservedExternalAppend: Boolean = false,
+    ) {
+        fun otherManualWrite() = session.manualContextWriteInProgress &&
+            !(reservedExternalAppend && session.externalAssistantAppendInProgress)
         session.humanContinuation.value?.let { lane ->
             val expected = lane.state.value
             fun quiet() = session.submittingMessage == null &&
-                !session.manualContextWriteInProgress && !queueControls.isResetting(session.id)
+                !otherManualWrite() && !queueControls.isResetting(session.id)
             check(quiet()) { "旧轮仍在收尾，请稍后整理历史；新消息仍可发送。" }
             val stored = withContext(Dispatchers.IO) {
                 // Serialize the visible state first. A stale database version is not an
@@ -6572,7 +6763,7 @@ class ChatService(
             }
         }
         fun busy() = synchronized(session) {
-            session.getJob()?.isActive == true || session.submittingMessage != null || session.manualContextWriteInProgress
+            session.getJob()?.isActive == true || session.submittingMessage != null || otherManualWrite()
         }
         requireHistoryMutationReady(busy(), session.generationRecoveryBlocked) {
             withContext(Dispatchers.IO) { generationJournal.hasCheckpoint(session.id) }
@@ -6672,6 +6863,7 @@ class ChatService(
                         parts = processedParts,
                         orbisQuote = node.messages.first { it.id == messageId }.orbisQuote,
                         orbisUserMessageTime = node.messages.first { it.id == messageId }.orbisUserMessageTime,
+                        orbisExternalAssistant = node.messages.first { it.id == messageId }.orbisExternalAssistant,
                     ),
                     selectIndex = node.messages.size
                 )

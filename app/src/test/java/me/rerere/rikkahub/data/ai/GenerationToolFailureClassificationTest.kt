@@ -14,6 +14,20 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GenerationToolFailureClassificationTest {
+    @Test fun `RPC message reaches ordinary payload and checkpoint exception without declaring nonexecution`() {
+        val failure = classifyMcpToolFailure(io.modelcontextprotocol.kotlin.sdk.types.McpException(-32031,
+            "请先完成支付，api_key=synthetic-secret"), 400)
+        val payload = generationToolFailurePayload(failure)
+        assertEquals(-32031, payload["rpc_code"]!!.jsonPrimitive.int)
+        assertTrue(payload["rpc_message"]!!.jsonPrimitive.content.contains("请先完成支付"))
+        assertEquals(JsonNull, payload["execution_performed"])
+        assertFalse(payload["automatic_retry"]!!.jsonPrimitive.boolean)
+        assertFalse(payload.toString().contains("synthetic-secret"))
+        val terminal = GenerationToolOutcomeUnknownException(failure)
+        assertTrue(terminal.message!!.contains("RPC -32031"))
+        assertTrue(terminal.message!!.contains("请先完成支付"))
+        assertFalse(terminal.stackTraceToString().contains("synthetic-secret"))
+    }
     @Test fun `capacity rejection after dispatch remains unknown and retains only typed safe cause`() {
         val cause = me.rerere.rikkahub.data.db.MessageNodeCapacityException("message_node_capacity")
         assertTrue(toolOutcomeIsUnknown(true, false, cause))

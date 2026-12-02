@@ -21,8 +21,8 @@ android {
         applicationId = "org.orbis.agent"
         minSdk = 26
         targetSdk = 37
-        versionCode = 319
-        versionName = "3.0.4"
+        versionCode = 320
+        versionName = "3.0.5"
 
         // Public and ordinary local builds keep consultation closed, including old saved settings.
         buildConfigField("boolean", "ORBIS_CONSULTATION_ENABLED", "false")
@@ -344,6 +344,8 @@ dependencies {
 
     // mcp
     implementation(libs.modelcontextprotocol.kotlin.sdk)
+    // SDK 0.15 transport base exposes KLogger; match its existing runtime dependency.
+    implementation("io.github.oshai:kotlin-logging:8.0.4")
 
     // jmDNS (mDNS/Bonjour for .local hostname)
     implementation(libs.jmdns)

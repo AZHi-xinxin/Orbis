@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.model.withVoiceNoteTranscripts
 
 import android.content.Context
 import android.util.Log
+import me.rerere.rikkahub.data.ai.mcp.withMcpFailureDiagnostic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
@@ -139,6 +140,8 @@ internal fun generationToolFailurePayload(failure: Throwable): JsonObject {
             put("reason_code", JsonPrimitive(failure.code))
             put("phase", JsonPrimitive("mcp_tools_call"))
             put("http_status", failure.httpStatus?.let(::JsonPrimitive) ?: JsonNull)
+            put("rpc_code", failure.rpcCode?.let(::JsonPrimitive) ?: JsonNull)
+            put("rpc_message", failure.rpcMessage?.let(::JsonPrimitive) ?: JsonNull)
             put("elapsed_ms", JsonPrimitive(failure.elapsedMs))
             put("execution_performed", JsonNull)
             put("automatic_retry", JsonPrimitive(false))
@@ -276,6 +279,11 @@ class GenerationLoop(
             me.rerere.rikkahub.data.orbis.community.CommunityRuntime.begin(context,assistant.id.toString()) else null
         var communityCompleted = false
         val gatewayImageTurn = me.rerere.ai.util.GatewayImageTurn()
+        val voiceCallPrompt = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
+            me.rerere.rikkahub.data.orbis.voice.captureVoiceCallPromptTurn(messages, assistant.id.toString(),
+                conversationId.toString()) { callId ->
+                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
+            } else null
         val inputSnapshot = GenerationInputSnapshot(enableUserMessageTime = assistant.enableUserMessageTime,
             modelNotice = if (settings.aiGlobalObservation) null else ModelContinuity.notice(modelReceipt, previousModel),
             observation = observationTurn?.report, bodyStatus = bodyStatusTurn?.report, communityHint = communityTurn?.report, modelTimeline = modelTimelineTurn,
@@ -284,7 +292,7 @@ class GenerationLoop(
             // It neither grants a tool nor changes any dispatch/approval guard.
             toolInitiative = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory)
                 settings.toolInitiative.prompt else null,
-            initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it })
+            initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it }, voiceCallPrompt = voiceCallPrompt)
         val screenShareTurn = if (allowLocalMemory && !readOnlyLocalMemory) me.rerere.rikkahub.data.ai.transformers.ScreenShareTurn.bind(
             me.rerere.rikkahub.service.OrbisScreenShareRuntime.getIfInitialized()?.state?.value,
             assistant.id.toString(), conversationId?.toString()) else null
@@ -713,6 +721,15 @@ class GenerationLoop(
                             if (it is CancellationException) throw it
                             if (it is GenerationDurabilityException) throw it
                             if (toolOutcomeIsUnknown(executionStarted, stopOnUnknownToolOutcome, it)) {
+                                if (it is me.rerere.rikkahub.data.ai.mcp.McpToolCallFailure) {
+                                    val previous = withCurrentToolResults()
+                                    val diagnosticSnapshot = previous.dropLast(1) + previous.last()
+                                        .withMcpFailureDiagnostic(tool.toolCallId, tool.toolName, it)
+                                    // Metadata only: preserve the existing STARTED transition and
+                                    // publish only after its journal acknowledgement. Never replay.
+                                    durableBoundary(diagnosticSnapshot)
+                                    emit(GenerationChunk.Messages(diagnosticSnapshot, contextEpoch))
+                                }
                                 // A transport/implementation exception after dispatch is not proof
                                 // that the external effect failed. Keep STARTED, never synthesize
                                 // a completed receipt or advance to another external action.

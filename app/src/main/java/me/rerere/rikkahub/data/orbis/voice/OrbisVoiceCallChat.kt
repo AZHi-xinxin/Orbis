@@ -28,14 +28,22 @@ internal fun collapseVoiceCallNodes(
     }
 }
 
-/** Every turn explains text-only input, even when a finite context limit drops the start marker. */
-internal fun voiceTurnForModel(callId: String, text: String): String =
-    OrbisVoiceCallProtocol.userTurn(callId, text).let {
-        val line = it.indexOf('\n')
-        it.take(line + 1) + OrbisVoiceCallProtocol.VOICE_STYLE_HINT + "\n" + it.substring(line + 1)
-    }
+/** The full spoken-chat rule is carried once by BEGIN, with request-only restoration if lost. */
+internal fun voiceTurnForModel(callId: String, text: String): String = OrbisVoiceCallProtocol.promptTurn(callId, text)
 
 internal fun voiceArchiveRequest(record: OrbisVoiceCallRecord,
+    author: OrbisVoiceArchiveAuthor = OrbisVoiceArchiveAuthor.FALLBACK): String =
+    if (record.isVoiceWake) wakeArchiveRequest(record, author) else
+    OrbisVoiceCallProtocol.end(record) + "\n【语音通话已结束】\n" +
+        "本次通话已经挂断，收音和播放已停止；后续回复不再由本次通话自动朗读，其他行为按普通聊天设置处理。\n" +
+        (if (author == OrbisVoiceArchiveAuthor.ASSISTANT)
+            "你是刚才参与这次通话的当前助手，请保持自己的身份，用自己的口吻写一份本次通话总结，保留重要内容、双方实际表达的感受和约定。只输出总结正文，不用 JSON、不逐字重抄；系统会把正文放进通话记录卡片。"
+        else "你是独立的兜底记录整理器，不扮演通话中的任何一方，不冒充当前助手本人。只输出一个 JSON 对象，两个字符串字段：summary（仅据原文归纳本次通话），transcript（按顺序写出本次通话的文字记录，标明说话者；不虚构未说过的话）。") +
+        "只写本次通话，不混入此前聊天；工具回执、系统提示和声音补充不是双方亲口说的话。" +
+        "原始通话记录已另行保存。之后收到人类新消息，按普通聊天自然回应。通话记录 ID：${record.id}。"
+
+/** Compatibility for exact historical host notices; never emitted by new calls. */
+internal fun legacyVoiceArchiveRequest(record: OrbisVoiceCallRecord,
     author: OrbisVoiceArchiveAuthor = OrbisVoiceArchiveAuthor.FALLBACK): String =
     if (record.isVoiceWake) wakeArchiveRequest(record, author) else
     OrbisVoiceCallProtocol.end(record) + "\n【已结束语音通话】收音和播放已经停止，后续回复不会自动朗读。" +

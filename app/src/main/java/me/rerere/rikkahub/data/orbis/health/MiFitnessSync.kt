@@ -59,7 +59,7 @@ internal object MiFitnessSync {
         allowed();save(c,grant.copy(lastAttempt=System.currentTimeMillis(),status="正在读取小米本机记录…",errorCode=""))
         try {
             val now=ZonedDateTime.now();val through=now.toLocalDate();val from=through.minusDays(6)
-            val raw=withTimeout(25_000){OrbisRoot.readMiFitness(c,from.toString(),through.toString(),::allowed)}
+            val raw=withTimeout(25_000){OrbisRoot.readMiFitness(c,from.toString(),through.toString(),grant.binding,::allowed)}
             val batch=parseMiFitnessData(raw,from,through,now.zone,Instant.now())
             check(batch.binding==grant.binding){"health_mi_binding_changed"};allowed()
             val repo=openHealth(c);var changed=0;var protected=0
@@ -110,11 +110,12 @@ internal class MiFitnessSyncWorker(c:Context,p:WorkerParameters):CoroutineWorker
     }
 }
 internal fun miFitnessFailureMessage(code:String)=when(code){
-    "health_mi_source_missing"->"未找到小米运动健康本机记录；请先安装并登录小米运动健康。"
-    "health_mi_multiple_accounts","health_mi_binding_changed"->"小米账号或地区来源有变化，未混合导入；请核对后重新连接。"
+    "health_mi_source_missing"->"未找到小米健康或小米运动健康的本机汇总记录；请先登录应用并完成设备同步。"
+    "health_mi_multiple_accounts"->"发现多个小米应用、账号或地区来源，未自动选择或混合导入；请核对来源后再连接。"
+    "health_mi_binding_changed"->"原先连接的小米本机来源已不可用，未自动切换；请核对账号和地区后重新连接。"
     "health_mi_ambiguous_day","health_mi_sleep_incomplete"->"小米这批汇总仍有重复或未完成的记录，原记录保留，等待来源更新。"
     "health_mi_clock"->"来源记录时间不一致，未当作实时数据导入；请检查手机时间。"
-    "health_mi_format"->"当前小米数据格式暂不兼容，原记录保留。"
+    "health_mi_format"->"当前小米本机汇总格式暂不兼容，未导入这批数据，原记录保留。"
     "health_mi_timeout"->"读取小米记录超时，原记录保留，稍后可重试。"
     else->"小米本机读取暂不可用，请检查Orbis的Root授权和小米运动健康连接；原记录保留。"
 }

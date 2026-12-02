@@ -61,6 +61,7 @@ internal fun OrbisConversationPromptSheet(
     onSaveGenerationParameters: (suspend (OrbisGenerationParameterEdit) -> OrbisGenerationParameters)? = null,
     model: Model? = null,
     provider: ProviderSetting? = null,
+    audioAnalysisContent: (@Composable () -> Unit)? = null,
 ) {
     var text by rememberSaveable(conversationId) { mutableStateOf(prompt.text) }
     var enabled by rememberSaveable(conversationId) { mutableStateOf(prompt.enabled) }
@@ -188,6 +189,11 @@ internal fun OrbisConversationPromptSheet(
                     }
                 }, enabled = editable && !promptAlreadySaved) {
                     Text(if (promptSaving) "保存中…" else "保存本会话内容")
+                }
+                if (assistant != null && audioAnalysisContent != null) {
+                    HorizontalDivider()
+                    Text("原声开关立即保存，从下一条新音频生效。", style = MaterialTheme.typography.bodySmall)
+                    audioAnalysisContent()
                 }
                 if (assistant != null && onSaveGenerationParameters != null) {
                     HorizontalDivider()

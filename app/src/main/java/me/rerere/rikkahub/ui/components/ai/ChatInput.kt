@@ -563,7 +563,7 @@ fun ChatInput(
                                 if (next != OrbisComposerPanel.VOICE) closeManualDictation()
                                 composerPanel = next
                             },
-                            onPrompt = onOrbisPromptClick?.let { open -> {
+                            onPrompt = onOrbisPromptClick?.let { open -> { 
                                 closeManualDictation()
                                 focusManager.clearFocus(force = true)
                                 keyboardController?.hide()

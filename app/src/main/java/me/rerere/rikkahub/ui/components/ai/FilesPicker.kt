@@ -129,9 +129,10 @@ internal fun FilesPicker(
 
             ImagePickButton(onClick = onPickImage)
 
-            if (provider != null && provider is ProviderSetting.Google) {
+            if (me.rerere.rikkahub.data.model.canPickVideoAttachment(provider)) {
                 VideoPickButton(onClick = onPickVideo)
-
+            }
+            if (me.rerere.rikkahub.data.model.canPickAudioAttachment(provider, settings, assistant)) {
                 AudioPickButton(onClick = onPickAudio)
             }
 

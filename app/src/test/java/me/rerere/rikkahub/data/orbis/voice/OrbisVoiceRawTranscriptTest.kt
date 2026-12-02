@@ -96,6 +96,23 @@ class OrbisVoiceRawTranscriptTest {
         assertEquals("正文", voiceCallReadableTranscript(source).single().content.trim())
         assertFalse(voiceCallReadableTranscript(source).toString().contains("PRIVATE_"))
     }
+    @Test fun `missing independent ASR entry projects new and old host wrappers without changing raw nodes`() {
+        val words = "  原话\n【通话中】这是我自己说的\n  "
+        val texts = listOf(voiceTurnForModel("call-1", words),
+            OrbisVoiceCallProtocol.userTurn("call-1", OrbisVoiceCallProtocol.VOICE_STYLE_HINT + "\n" + words))
+        for (text in texts) {
+            val message = UIMessage.user(text).copy(orbisVoiceCallId = "call-1", orbisVoiceCallKind = "turn")
+            val nodes = listOf(message.toMessageNode())
+            val source = call().copy(sourceNodesJson = JsonInstant.encodeToString(nodes))
+            assertEquals(words, strictVoiceCallReadableTranscript(source).single().content)
+            assertEquals(JsonInstant.encodeToString(nodes), source.sourceNodesJson)
+            assertTrue(source.transcript.isEmpty())
+        }
+        val literal = UIMessage.user("CALL_MODE_V1 不是宿主JSON\n这也是原话").copy(orbisVoiceCallId = "call-1", orbisVoiceCallKind = "turn")
+        assertEquals(literal.toText(), strictVoiceCallReadableTranscript(call().copy(
+            sourceNodesJson = JsonInstant.encodeToString(listOf(literal.toMessageNode())))).single().content)
+    }
+
     @Test fun `foreign call and owner nodes cannot enter archive snapshot`() {
         val foreign = assistant("PRIVATE_OTHER_CALL").copy(orbisVoiceCallId = "call-2")
         val result = captureVoiceCallSource(call(), conversation.copy(messageNodes = listOf(foreign.toMessageNode())), true, 4)

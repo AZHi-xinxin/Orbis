@@ -1,10 +1,12 @@
 package me.rerere.rikkahub.data.orbis.health
 
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteCantOpenDatabaseException
+import android.database.sqlite.SQLiteException
+import android.database.DatabaseErrorHandler
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.ZoneOffset
 import android.content.Context
@@ -17,12 +19,13 @@ internal object MiFitnessRootReader {
     /** libsu services retain the app mount namespace. SQLite canonicalizes /proc/1/root
      * paths back to /data, so use a short-lived child in init's mount namespace instead
      * of copying live WAL files or changing the shared root service's namespace. */
-    fun readFromService(context: Context, from: String, through: String): String {
+    fun readFromService(context: Context, from: String, through: String, expectedBinding: String = ""): String {
+        validateMiFitnessBinding(expectedBinding)
         check(android.os.Process.myUid() == 0) { "health_mi_root_required" }
         val start=LocalDate.parse(from);val end=LocalDate.parse(through)
         require(start<=end&&end.toEpochDay()-start.toEpochDay()<=6){"health_mi_format"}
         val process=ProcessBuilder("/system/bin/nsenter","-t","1","-m","/system/bin/app_process",
-            "/system/bin",MiFitnessReadProcess::class.java.name,from,through)
+            "/system/bin",MiFitnessReadProcess::class.java.name,from,through,expectedBinding)
             .apply { environment()["CLASSPATH"]=context.applicationInfo.sourceDir;redirectError(File("/dev/null")) }.start()
         val executor=Executors.newSingleThreadExecutor()
         try {
@@ -39,25 +42,32 @@ internal object MiFitnessRootReader {
         finally {if(process.isAlive)process.destroyForcibly();process.inputStream.close();executor.shutdownNow()}
     }
 
-    fun read(from: String, through: String): String {
+    fun read(from: String, through: String, expectedBinding: String = ""): String {
         check(android.os.Process.myUid() == 0) { "health_mi_root_required" }
-        val roots = listOf("/proc/1/root/data/data/com.xiaomi.wearable/databases", "/data/data/com.xiaomi.wearable/databases")
-        val root = roots.map(::File).firstOrNull { it.isDirectory && it.canRead() } ?: error("health_mi_source_missing")
-        val files = root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[0-9]{1,24}")) }
-            .flatMap { account -> account.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[A-Za-z0-9_-]{1,16}")) }.map { File(it, "fitness_summary") } }
-            .filter { it.isFile }
-        check(files.size == 1) { if (files.isEmpty()) "health_mi_source_missing" else "health_mi_multiple_accounts" }
-        val file = files.single()
-        val identity = "com.xiaomi.wearable/${file.parentFile!!.parentFile!!.name}/${file.parentFile!!.name}"
-        val binding = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
-        return readDatabase(file, from, through, binding)
+        validateMiFitnessBinding(expectedBinding)
+        val roots = miFitnessPackages.flatMap { packageName ->
+            listOf("/proc/1/root/data/data", "/data/data").map { base ->
+                MiFitnessSourceRoot(packageName, File("$base/$packageName/databases"))
+            }
+        }
+        val source = selectMiFitnessSource(discoverMiFitnessSources(roots), expectedBinding)
+        return readDatabase(source.file, from, through, source.binding)
     }
 
     internal fun readDatabase(file: File, from: String, through: String, binding: String): String {
         val start = LocalDate.parse(from); val end = LocalDate.parse(through)
         require(start <= end && end.toEpochDay() - start.toEpochDay() <= 6) { "health_mi_format" }
-        val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+        validateMiFitnessBinding(binding)
+        val db = try {
+            SQLiteDatabase.openDatabase(file.path, null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                // Android's default corruption handler may delete databases, even when the
+                // caller only intended to read. This source belongs to another application.
+                DatabaseErrorHandler { /* Report the SQLite error; never repair or delete. */ })
+        } catch (_: SQLiteCantOpenDatabaseException) { error("health_mi_unavailable") }
+          catch (_: SQLiteException) { error("health_mi_format") }
         try {
+            requireKnownSummarySchema(db)
             // Extract only the three requested categories and their timestamps. Exclude device IDs,
             // oxygen, stress, menstruation, diagnoses and the unneeded raw time series.
             val sql = """SELECT dataType,timeInZero,updateTime,
@@ -82,7 +92,27 @@ internal object MiFitnessRootReader {
                 }
             }
             return JSONObject().put("binding", binding).put("rows", rows).toString().also { check(it.length <= 256 * 1024) { "health_mi_format" } }
-        } finally { db.close() }
+        } catch (_: SQLiteCantOpenDatabaseException) { error("health_mi_unavailable") }
+          catch (_: SQLiteException) { error("health_mi_format") }
+          catch (_: org.json.JSONException) { error("health_mi_format") }
+        finally { db.close() }
+    }
+
+    /** Metadata only. Unknown schemas must not look like a successfully connected empty source.
+     * Extra columns are allowed, but only this known table and projection are ever read. */
+    private fun requireKnownSummarySchema(db: SQLiteDatabase) {
+        val table = db.rawQuery("SELECT type FROM sqlite_master WHERE name='daily_report'", null).use { c ->
+            c.moveToFirst() && c.getString(0) == "table" && !c.moveToNext()
+        }
+        check(table) { "health_mi_format" }
+        val columns = db.rawQuery("PRAGMA table_info(daily_report)", null).use { c ->
+            val names = mutableSetOf<String>()
+            while (c.moveToNext()) names += c.getString(c.getColumnIndexOrThrow("name"))
+            names
+        }
+        check(columns.containsAll(setOf("dataType", "timeInZero", "updateTime", "value", "viewTag", "isDeleted"))) {
+            "health_mi_format"
+        }
     }
 }
 
@@ -91,8 +121,8 @@ internal object MiFitnessRootReader {
 internal object MiFitnessReadProcess {
     @JvmStatic fun main(args:Array<String>){
         val output=try {
-            require(args.size==2){"health_mi_format"}
-            MiFitnessRootReader.read(args[0],args[1])
+            require(args.size in 2..3){"health_mi_format"}
+            MiFitnessRootReader.read(args[0],args[1],args.getOrElse(2){""})
         }catch(e:Exception){JSONObject().put("error",e.message?.takeIf{it.matches(Regex("health_mi_[a-z_]+"))}?:"health_mi_unavailable").toString()}
         System.out.print(output)
     }

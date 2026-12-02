@@ -152,7 +152,7 @@ internal class McpSessionRegistry(
         val config = session.connectedConfig ?: session.config
         Log.i(TAG, "Calling tool $toolName on $serverId (${config.commonOptions.name})")
         return try {
-            callMcpToolOnce { sdkClient.callTool(
+            callMcpToolOnce(sensitiveValues = mcpRpcRedactionValues(config)) { sdkClient.callTool(
                 request = CallToolRequest(
                     params = CallToolRequestParams(name = toolName, arguments = args),
                 ),
@@ -235,7 +235,10 @@ internal class McpSessionRegistry(
             oldClient?.let { closeClient(it, config.commonOptions.name) }
 
             val sdkClient = createSdkClient(config)
-            val transport = createMcpTransport(config, if(config.commonOptions.strictEndpoint) strictHttpClient else httpClient)
+            // POST-only is an explicit compatibility choice, never a reason to replay a
+            // business POST or follow a credential-bearing endpoint to another location.
+            val transport = createMcpTransport(config,
+                if (config.commonOptions.strictEndpoint || config.usesPostOnly()) strictHttpClient else httpClient)
             installTransportCallbacks(config, sdkClient, transport)
 
             try {
@@ -466,6 +469,7 @@ internal data class McpConnectionKey(
     val clientName: String,
     val headers: List<Pair<String, String>>,
     val strictEndpoint: Boolean = false,
+    val postOnly: Boolean = false,
 )
 
 internal fun McpServerConfig.connectionKey(): McpConnectionKey = McpConnectionKey(
@@ -477,7 +481,11 @@ internal fun McpServerConfig.connectionKey(): McpConnectionKey = McpConnectionKe
     clientName = commonOptions.name,
     headers = resolvedHeaders(),
     strictEndpoint = commonOptions.strictEndpoint,
+    postOnly = usesPostOnly(),
 )
+
+internal fun McpServerConfig.usesPostOnly(): Boolean =
+    this is McpServerConfig.StreamableHTTPServer && commonOptions.postOnly
 
 private fun hasSameConnectionParameters(
     left: McpServerConfig?,
@@ -492,16 +500,25 @@ internal fun createMcpTransport(config: McpServerConfig, httpClient: HttpClient)
         requestBuilder = { appendMcpHeaders(config) },
     )
     is McpServerConfig.StreamableHTTPServer -> {
-        val reconnectGuard = McpStreamReconnectGuard()
-        StreamableHttpClientTransport(
+        if (config.usesPostOnly()) PostOnlyMcpTransport(
             url = config.url,
             client = httpClient,
             requestBuilder = {
-                if (method == HttpMethod.Get) reconnectGuard.beforeGet()
                 appendMcpHeaders(config)
                 applyMcpLegacyHeaderCompatibility(config.url)
             },
-        )
+        ) else {
+            val reconnectGuard = McpStreamReconnectGuard()
+            StreamableHttpClientTransport(
+                url = config.url,
+                client = httpClient,
+                requestBuilder = {
+                    if (method == HttpMethod.Get) reconnectGuard.beforeGet()
+                    appendMcpHeaders(config)
+                    applyMcpLegacyHeaderCompatibility(config.url)
+                },
+            )
+        }
     }
 }
 

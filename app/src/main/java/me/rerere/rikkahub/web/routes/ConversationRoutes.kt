@@ -310,6 +310,18 @@ fun Route.conversationRoutes(
             call.respond(mapOf("message" to result))
         }
 
+        externalAssistantMessageRoute { id, request ->
+            val result = chatService.appendExternalAssistantMessage(
+                conversationId = id, requestId = request.request_id, text = request.text, source = request.source,
+            )
+            me.rerere.rikkahub.web.dto.ExternalAssistantMessageResponse(
+                request_id = result.requestId, message_id = result.messageId,
+                conversation_id = result.conversationId, assistant_id = result.assistantId,
+                created_at = result.createdAt, duplicate = result.duplicate,
+                message_present = result.messagePresent, message_selected = result.messageSelected,
+            )
+        }
+
         // POST /api/conversations/{id}/messages - Send a message
         post("/{id}/messages") {
             val uuid = call.parameters["id"].toUuid("conversation id")

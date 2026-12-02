@@ -84,6 +84,7 @@ internal fun themeTool(open: () -> ThemeRepository, enabled: () -> Boolean,
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "read", "guide", "write", "patch", "publish", "apply", "revert", "delete", "import_asset", "assets", "assets_catalog", "assets_download", "delete_asset", "layout_read", "layout_restore", "express", "clear_expression", "body_follow_read", "body_follow_write", "native_list", "native_read", "native_write").map(::JsonPrimitive))) })
         listOf("id", "body", "path", "asset", "scope", "asset_id", "catalog_version").forEach { key -> put(key, buildJsonObject { put("type", "string") }) }
+        put("topic", buildJsonObject { put("type", "string"); put("enum", JsonArray(themeAuthoringTopics.keys.map(::JsonPrimitive))); put("description", "guide可选专题；overview看入口，formats/palette/design/zip区分格式；省略保留原完整guide") })
         put("page", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "assets_catalog的编号概览页，0为第一页；用返回的next_page继续，不下载整套原图") })
         put("expected_revision", buildJsonObject { put("type", "integer"); put("description", "publish/patch/delete和修改已有草稿必填；body_follow_write使用body_follow_read中的独立revision；其他用最新read/write/patch返回的revision值") })
         put("revision", buildJsonObject { put("type", "integer"); put("description", "apply/express使用：已发布版本号；publish请改用expected_revision") })
@@ -178,7 +179,8 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
     val action = (args["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         ?: throw ThemeParameterException("action", listOf("action"), "请填写action。")
     val allowed = when (action) {
-        "list", "guide", "revert", "assets", "layout_read", "body_follow_read" -> setOf("action")
+        "list", "revert", "assets", "layout_read", "body_follow_read" -> setOf("action")
+        "guide" -> setOf("action", "topic")
         "body_follow_write" -> setOf("action", "body", "expected_revision")
         "express" -> setOf("action", "id", "revision", "scope")
         "clear_expression" -> setOf("action", "scope")
@@ -196,6 +198,7 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
     if (args.keys.any { it !in allowed }) invalid("arguments")
     fun text(key: String) = (args[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalid(key)
     fun number(key: String) = (args[key] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid(key)
+    if (action == "guide" && "topic" in args) return themeAuthoringTopicGuide(text("topic"))
     return buildJsonObject {
         put("ok", true)
         when (action) {
@@ -237,6 +240,8 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
                 put("status", "shortcut_visible"); put("capability_permissions_changed", false)
             }
             "guide" -> {
+                put("authoring_topics", JsonObject(themeAuthoringTopics.mapValues { JsonPrimitive(it.value) }))
+                put("format_handoff", "guide(topic=overview)看制作流程；formats/palette/design/zip分别讲两类JSON与图片资源包。人类可在导入主题（JSON / ZIP）窗口离线导出指南示例给外界AI；返回文件先预览，再仅保存或明确应用。")
                 put("expression_capabilities", themeExpressionCapabilities())
                 put("expression_example", themeJson.encodeToJsonElement(themeExpressionExample()))
                 put("expression_example_usage", "此示例仅演示机制；请自行命名textStyles中的key并设计数值。发布后express应用，AI正文写[fx=quiet_custom]这段用自定轻字[/fx]、[fx=flare_custom]这段用自定强表现[/fx]。textStyle是全段默认，textVariation改变字或词的显示比例，scene画在viewport/message前后层，不写入聊天。")

@@ -31,6 +31,7 @@ import type {
 
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { convertMessageToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
+import { humanVisibleAudioParts, isHiddenAudioObservation } from "~/lib/audio-observation-visibility";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import {
@@ -64,6 +65,7 @@ interface ChatMessageProps {
 }
 
 function hasRenderablePart(part: UIMessagePart): boolean {
+  if (isHiddenAudioObservation(part)) return false;
   switch (part.type) {
     case "text":
       return part.metadata?.orbis_human_thought === true || part.text.trim().length > 0;
@@ -101,7 +103,7 @@ function formatPartForCopy(part: UIMessagePart, t: TFunction): string | null {
 }
 
 function buildCopyText(parts: UIMessagePart[], t: TFunction): string {
-  return parts
+  return humanVisibleAudioParts(parts)
     .map((part) => formatPartForCopy(part, t))
     .filter((value): value is string => Boolean(value && value.trim().length > 0))
     .join("\n\n")

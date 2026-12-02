@@ -15,6 +15,8 @@ data class McpCommonOptions(
     val strictEndpoint: Boolean = false,
     /** Human-facing title, independent of the stable ASCII tool namespace in name. */
     val displayName: String = "",
+    /** Streamable HTTP only: do not open an independent GET notification stream. */
+    val postOnly: Boolean = false,
 ) {
     val displayTitle: String get() = displayName.ifBlank { name }
 }

@@ -50,8 +50,8 @@ import kotlin.uuid.Uuid
     val phoneEnabled = assistant?.localTools?.contains(LocalToolOption.PhoneControl) == true
     fun perform(block: suspend () -> Unit) {
         if (busy) return
+        busy = true; error = null
         scope.launch {
-            busy = true; error = null
             try { block() }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "操作未完成或记录已更新，请重新查看后再试。原记录保留。" }
@@ -60,6 +60,9 @@ import kotlin.uuid.Uuid
     }
     fun toggle(option: LocalToolOption, enabled: Boolean) = perform {
         settings.update { it.withNativeToolSelection(Uuid.parse(owner), option, enabled) }
+    }
+    fun selectApps(packages: Set<String>, selected: Boolean) = perform {
+        allowed = withContext(Dispatchers.IO) { grants.updateSelection(packages, selected) }
     }
     LaunchedEffect(owner, change) {
         try {
@@ -138,7 +141,7 @@ import kotlin.uuid.Uuid
                         }
                         items(allowed.sorted()) { pkg -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(pkg,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall)
-                            TextButton(enabled = !busy,onClick = { perform { withContext(Dispatchers.IO) { grants.set(allowed - pkg) }; allowed = grants.read() } }) { Text("移除") }
+                            TextButton(enabled = !busy,onClick = { selectApps(setOf(pkg), false) }) { Text("移除") }
                         } }
                         item { Text("先用计算器等简单应用验证。页面变化或票据过期时，AI需要重新读屏；系统接受点击不代表目标已完成。锁屏、密码、系统授权页面不支持。", style = MaterialTheme.typography.bodySmall) }
                     }
@@ -150,12 +153,10 @@ import kotlin.uuid.Uuid
         text = { Text("开启并选择应用、完成系统授权后，AI可按需读取这些应用的界面并执行点击、输入、滚动。读到的内容会交给你配置的模型服务；执行沿用你的工具确认设置。不会持续记录屏幕，你可以随时关闭。") },
         confirmButton = { TextButton(onClick = { phoneConsent = false; toggle(LocalToolOption.PhoneControl,true) }) { Text("了解并开启") } },
         dismissButton = { TextButton(onClick = { phoneConsent = false }) { Text("取消") } })
-    if (showApps) AlertDialog(onDismissRequest = { showApps = false }, title = { Text("选择允许的应用") },
-        text = { LazyColumn(Modifier.heightIn(max = 500.dp)) { items(apps,key = { it.first }) { (pkg,label) ->
-            Row(Modifier.fillMaxWidth()) { Checkbox(pkg in allowed, enabled = !busy, onCheckedChange = { value -> perform {
-                withContext(Dispatchers.IO) { grants.set(if(value) allowed + pkg else allowed - pkg) }; allowed = grants.read()
-            } }); Column { Text(label); Text(pkg,style = MaterialTheme.typography.labelSmall) } }
-        } } }, confirmButton = { TextButton(onClick = { showApps = false }) { Text("完成") } })
+    if (showApps) PhoneAppSelectionDialog(
+        apps = apps, allowed = allowed, busy = busy, error = error,
+        select = ::selectApps, close = { showApps = false },
+    )
 }
 
 @Composable private fun AgentSwitch(title: String, hint: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {

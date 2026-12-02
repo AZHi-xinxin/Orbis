@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
 import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
+import me.rerere.rikkahub.data.ai.mcp.mcpFailureDiagnostic
 
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -54,11 +55,20 @@ enum class HostToolFailure(
 /** Keep completed results and existing call identity/approval/metadata intact. */
 fun UIMessagePart.Tool.withHostToolFailure(reason: HostToolFailure): UIMessagePart.Tool {
     if (isExecuted) return this
+    val diagnostic = if (reason == HostToolFailure.INTERRUPTED && !isPending) mcpFailureDiagnostic() else null
     val result = buildJsonObject {
         put("status", "failed")
         put("reason_code", reason.code)
         put("message", reason.message)
         put("execution_performed", reason.executionPerformed?.let(::JsonPrimitive) ?: JsonNull)
+        diagnostic?.let {
+            put("mcp_reason_code", it.code)
+            put("http_status", it.httpStatus?.let(::JsonPrimitive) ?: JsonNull)
+            put("rpc_code", it.rpcCode?.let(::JsonPrimitive) ?: JsonNull)
+            put("rpc_message", it.rpcMessage?.let(::JsonPrimitive) ?: JsonNull)
+            put("elapsed_ms", it.elapsedMs)
+            put("automatic_retry", false)
+        }
     }
     return copy(
         output = listOf(UIMessagePart.Text(result.toString())),

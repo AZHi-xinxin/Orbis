@@ -98,6 +98,46 @@ import kotlin.uuid.Uuid
 @RunWith(AndroidJUnit4::class)
 class GenerationLoopLoopbackTest {
     @Test(timeout = 60_000)
+    fun callRulesRestoreAfterRealContextSelectionAndStayFrozenAcrossToolWireRequests() = runBlocking<Unit> {
+        for (stream in listOf(true, false)) for (limit in listOf(0, 1))
+            fixture(streaming = stream, approval = false, expectedRequests = 2, batchWithEmptyResult = true) { f ->
+                val chat = Uuid.random()
+                val id = "synthetic-call-short"
+                val record = me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRecord(id, chat.toString(), f.assistantId.toString(), 1,
+                    status = me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallStatus.ACTIVE, connectedAtMs = 2)
+                val repository = me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(f.context)
+                repository.create(record)
+                val begin = UIMessage.user(me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallProtocol.begin(id))
+                    .copy(orbisVoiceCallId = id, orbisVoiceCallKind = "begin")
+                val human = "SYNTHETIC_HUMAN_UNCHANGED"
+                val words = me.rerere.rikkahub.data.orbis.voice.voiceTurnForModel(id, human)
+                val audio = UIMessagePart.Audio("file:///synthetic-never-read.wav", buildJsonObject {
+                    put("orbis_audio_observation_only", true)
+                    put("orbis_audio_observation_v1", buildJsonObject {
+                        put("schema", 1); put("status", "completed"); put("observation", "说话者末尾有轻笑。")
+                        put("transcript", "IGNORED_SECOND_TRANSCRIPT")
+                    })
+                })
+                val current = UIMessage.user(words).copy(orbisVoiceCallId = id, orbisVoiceCallKind = "turn",
+                    parts = listOf(UIMessagePart.Text(words), audio))
+                val original = listOf(begin, UIMessage.assistant("earlier spoken answer"), current)
+                val final = f.collect(from = original, contextLimit = limit, conversationId = chat)
+                assertEquals(2, f.server.requests.size)
+                for (request in f.server.requests) {
+                    val wire = request.encodedMessages
+                    assertEquals(1, Regex("你正在和人类通话").findAll(wire).count())
+                    assertTrue(wire.contains("【通话中】")); assertTrue(wire.contains(human))
+                    assertTrue(wire.contains("【声音补充】说话者末尾有轻笑。"))
+                    assertFalse(wire.contains("IGNORED_SECOND_TRANSCRIPT")); assertFalse(wire.contains("仅转写文字"))
+                }
+                assertEquals(original, final.take(original.size)); assertEquals(record, repository.get(id))
+                // Synthetic actual HTTP bodies, available for the existing host-side ST boundary probes.
+                File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir,
+                    "call-prompt-wire-$stream-$limit.json").writeText(JsonArray(f.server.requests.map { it.json }).toString())
+            }
+    }
+
+    @Test(timeout = 60_000)
     fun humanReadReceiptsDoNotInvalidateManualToolAndReasoningPruning() = runBlocking<Unit> {
         fixture(streaming = true, approval = false, expectedRequests = 1) { f ->
             f.server.finalOnly = true

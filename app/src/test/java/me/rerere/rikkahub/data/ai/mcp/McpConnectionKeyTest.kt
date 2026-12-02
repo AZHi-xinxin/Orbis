@@ -3,12 +3,40 @@ package me.rerere.rikkahub.data.ai.mcp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.Json
 
 class McpConnectionKeyTest {
     private val base = McpServerConfig.StreamableHTTPServer(
         commonOptions = McpCommonOptions(name = "demo"),
         url = "https://example.com/mcp",
     )
+
+    @Test
+    fun `legacy saved servers keep GET mode and explicit POST mode survives persistence`() {
+        val json = Json { encodeDefaults = true }
+        val legacy = Json.decodeFromString<McpServerConfig>("""{"type":"streamable_http","url":"https://example.com/mcp","commonOptions":{"name":"legacy"}}""")
+        assertFalse(legacy.commonOptions.postOnly)
+        assertFalse(legacy.usesPostOnly())
+        val changed = base.copy(commonOptions = base.commonOptions.copy(postOnly = true))
+        val restored = json.decodeFromString<McpServerConfig>(json.encodeToString<McpServerConfig>(changed))
+        assertTrue(restored.usesPostOnly())
+        assertEquals(changed, restored)
+    }
+
+    @Test
+    fun `POST mode changes only HTTP connection identity and preserves every other field`() {
+        val changed = base.copy(commonOptions = base.commonOptions.copy(postOnly = true))
+        assertNotEquals(base.connectionKey(), changed.connectionKey())
+        assertEquals(base.id, changed.id)
+        assertEquals(base, changed.copy(commonOptions = changed.commonOptions.copy(postOnly = false)))
+        val sse = McpServerConfig.SseTransportServer(id = base.id, commonOptions = base.commonOptions, url = base.url)
+        val retainedFlag = sse.copy(commonOptions = sse.commonOptions.copy(postOnly = true))
+        assertFalse(retainedFlag.usesPostOnly())
+        assertEquals(sse.connectionKey(), retainedFlag.connectionKey())
+        assertEquals(base.connectionKey(), base.copy(commonOptions = base.commonOptions.copy(displayName = "显示名")).connectionKey())
+    }
 
     @Test
     fun `tool metadata does not affect connection key`() {

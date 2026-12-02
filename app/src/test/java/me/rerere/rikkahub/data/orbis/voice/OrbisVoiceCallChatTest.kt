@@ -35,25 +35,26 @@ class OrbisVoiceCallChatTest {
     private fun summary() = UIMessage.assistant(OrbisVoiceCallProtocol.summary(record))
         .copy(orbisVoiceCallId = callId, orbisVoiceCallKind = "summary")
 
-    @Test fun `begin and archive request explicitly enter and leave text only voice mode`() {
+    @Test fun `begin and archive request distinguish original words and sound notes then leave voice mode`() {
         val begin = OrbisVoiceCallProtocol.begin(callId)
         assertEquals(OrbisVoiceCallMarkerKind.BEGIN, OrbisVoiceCallProtocol.parse(begin)!!.kind)
-        assertTrue(begin.contains("【已进入语音通话】"))
-        assertTrue(begin.contains("仅转写文字"))
+        assertTrue(begin.contains("【语音通话已接通】"))
+        assertFalse(begin.contains("仅转写文字"))
+        assertTrue(begin.contains("声音线索只作辅助"))
         val end = voiceArchiveRequest(record)
         assertEquals(OrbisVoiceCallMarkerKind.END, OrbisVoiceCallProtocol.parse(end)!!.kind)
         assertTrue(end.contains("CALL_MODE_V1 {\"active\":false}"))
-        assertTrue(end.contains("【已结束语音通话】"))
-        assertTrue(end.contains("收音和播放已经停止"))
-        assertTrue(end.contains("后续回复不会自动朗读"))
+        assertTrue(end.contains("【语音通话已结束】"))
+        assertTrue(end.contains("收音和播放已停止"))
+        assertTrue(end.contains("后续回复不再由本次通话自动朗读"))
         assertTrue(end.contains("独立的兜底记录整理器，不扮演通话中的任何一方"))
         assertTrue(end.contains("summary") && end.contains("transcript"))
         assertTrue(end.contains("只写本次通话"))
-        assertTrue(end.contains("工具回执、系统提示不是任何一方亲口说的话"))
+        assertTrue(end.contains("工具回执、系统提示和声音补充不是双方亲口说的话"))
         assertTrue(end.contains(callId))
     }
 
-    @Test fun `each latest turn retains metadata and speaking instructions after finite context drops begin`() {
+    @Test fun `each latest turn retains short marker and exact words without repeating opening rules`() {
         val history = mutableListOf(UIMessage.user(OrbisVoiceCallProtocol.begin(callId)))
         repeat(12) { index ->
             val original = "这是第 $index 句。\n我还没说完。"
@@ -65,9 +66,9 @@ class OrbisVoiceCallChatTest {
                 .removePrefix(OrbisVoiceCallProtocol.CALL_MODE_PREFIX)).jsonObject
             assertTrue(metadata.getValue("active").jsonPrimitive.boolean)
             assertEquals(callId, metadata.getValue("callId").jsonPrimitive.content)
-            assertTrue(text.contains("仅转写文字"))
-            assertTrue(text.contains("回复会朗读"))
-            assertTrue(text.contains("不写代码块或动作"))
+            assertTrue(text.contains("\n【通话中】\n【人类原话】"))
+            assertFalse(text.contains("仅转写文字"))
+            assertFalse(text.contains("回复会朗读"))
             assertTrue(text.endsWith(original))
             assertFalse(text.contains("【已进入语音通话】"))
             history += UIMessage.assistant("我明白了。")

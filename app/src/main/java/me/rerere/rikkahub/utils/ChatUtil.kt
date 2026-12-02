@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.utils
 
 import me.rerere.rikkahub.data.orbis.privateroom.privateRoomSafePresentation
+import me.rerere.rikkahub.ui.components.message.phoneVoiceCallPresentation
 
 import android.content.Context
 import android.net.Uri
@@ -31,7 +32,7 @@ fun navigateToChatPage(
 }
 
 fun Context.copyMessageToClipboard(message: UIMessage) {
-    this.writeClipboardText(message.privateRoomSafePresentation().toText())
+    this.writeClipboardText(message.privateRoomSafePresentation().phoneVoiceCallPresentation().toText())
 }
 
 private val ALLOWED_MIME_TYPES = setOf(

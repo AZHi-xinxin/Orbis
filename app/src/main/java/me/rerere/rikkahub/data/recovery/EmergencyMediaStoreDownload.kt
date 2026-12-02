@@ -10,18 +10,24 @@ import androidx.annotation.RequiresApi
 import java.io.InputStream
 import java.io.OutputStream
 
+internal enum class EmergencyDownloadKind(val filename: Regex, val mimeType: String, val folder: String) {
+    ARCHIVE(Regex("Orbis-emergency-[A-Za-z0-9_.-]+\\.zip"), "application/zip", "Orbis Backups"),
+    CRASH_REPORT(Regex("Orbis-crash-diagnostic-[A-Za-z0-9_.-]+\\.txt"), "text/plain", "Orbis Diagnostics"),
+}
+
 /** Android-owned local Downloads collection; does not use or trust the failed picker provider. */
 @RequiresApi(Build.VERSION_CODES.Q)
-internal class EmergencyMediaStoreDownload(private val resolver: ContentResolver, private val name: String) : EmergencyDownloadDestination {
+internal class EmergencyMediaStoreDownload(private val resolver: ContentResolver, private val name: String,
+    private val kind: EmergencyDownloadKind = EmergencyDownloadKind.ARCHIVE) : EmergencyDownloadDestination {
     private var created: Uri? = null
     private val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    private val relative = "${Environment.DIRECTORY_DOWNLOADS}/Orbis Backups/"
+    private val relative = "${Environment.DIRECTORY_DOWNLOADS}/${kind.folder}/"
 
     override fun openNew(): OutputStream {
-        check(created == null && name.matches(Regex("Orbis-emergency-[A-Za-z0-9_.-]+\\.zip"))) { "emergency_download_name" }
+        check(created == null && name.matches(kind.filename)) { "emergency_download_name" }
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+            put(MediaStore.Downloads.MIME_TYPE, kind.mimeType)
             put(MediaStore.Downloads.RELATIVE_PATH, relative)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }

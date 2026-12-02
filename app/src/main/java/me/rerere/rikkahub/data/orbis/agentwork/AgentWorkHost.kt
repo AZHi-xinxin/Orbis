@@ -35,12 +35,18 @@ internal class PhoneGrants(context: Context, owner: String) {
         if (!file.exists()) emptySet() else Json.decodeFromString<List<String>>(file.readText()).toSet()
     }
     fun set(packages: Set<String>) = synchronized(lock) {
-        require(packages.size <= 50)
         file.parentFile.mkdirs()
         val atomic = android.util.AtomicFile(file)
         val stream = atomic.startWrite()
         try { stream.write(Json.encodeToString(packages.sorted()).toByteArray()); atomic.finishWrite(stream) }
         catch (e: Exception) { atomic.failWrite(stream); throw e }
+    }
+    /** Change only the chosen packages against the latest saved grants, including off-screen apps. */
+    fun updateSelection(packages: Set<String>, selected: Boolean): Set<String> = synchronized(lock) {
+        val current = read()
+        val updated = if (selected) current + packages else current - packages
+        if (updated != current) set(updated)
+        updated
     }
     companion object { private val lock = Any() }
 }

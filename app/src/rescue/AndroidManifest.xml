@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <provider android:name=".data.provider.WorkspaceDocumentsProvider"
+            android:enabled="false" />
         <activity android:name=".ui.activity.EmergencyBackupActivity"
             android:process=":recovery" android:exported="true"
             android:label="Orbis 紧急备份" android:taskAffinity="${applicationId}.recovery"

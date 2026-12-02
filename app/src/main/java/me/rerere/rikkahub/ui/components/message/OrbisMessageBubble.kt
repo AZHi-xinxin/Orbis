@@ -86,7 +86,7 @@ internal fun OrbisMessageBubble(
     }
     // No fixed HTML dimensions and no horizontal scrolling on the entire message: the
     // existing Markdown/code/WebView renderers retain their own sizing and gestures.
-    Box(
+    SafeDecorationBox(
         modifier = modifier
             .then(if (alpha > 0f && !deepSeek) Modifier.shadow(2.dp * alpha, shape, clip = false,
                 ambientColor = Color.Black.copy(alpha = alpha),

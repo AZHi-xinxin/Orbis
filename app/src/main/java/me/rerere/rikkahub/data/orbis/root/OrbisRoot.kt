@@ -122,10 +122,11 @@ internal object OrbisRoot {
     }
 
     /** Native opt-in health sync only; not exposed as an AI command or arbitrary database reader. */
-    internal suspend fun readMiFitness(context: Context, from: String, through: String, allowed: () -> Unit): String {
+    internal suspend fun readMiFitness(context: Context, from: String, through: String, expectedBinding: String = "", allowed: () -> Unit): String {
+        me.rerere.rikkahub.data.orbis.health.validateMiFitnessBinding(expectedBinding)
         allowed()
         val remote = service(context)
         allowed()
-        return withContext(Dispatchers.IO) { remote.readMiFitness(from, through) }.also { allowed() }
+        return withContext(Dispatchers.IO) { remote.readMiFitnessBound(from, through, expectedBinding) }.also { allowed() }
     }
 }

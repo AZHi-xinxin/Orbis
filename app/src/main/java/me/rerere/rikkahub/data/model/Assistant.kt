@@ -36,6 +36,13 @@ data class Assistant(
     // Save an independent local chat at AI compaction commit, never a new tool.
     val preserveCompactionBranch: Boolean = true,
     val streamOutput: Boolean = true,
+    // Human opt-in. Only newly submitted human audio is analysed; old records are unchanged.
+    val orbisAudioAnalysisEnabled: Boolean = false,
+    // Existing enabled users retain call analysis; the master switch remains opt-in.
+    val orbisCallAudioAnalysisEnabled: Boolean = true,
+    // Optional speaker label only; never voice identification or an ASR correction.
+    val orbisAudioSpeakerNameEnabled: Boolean = false,
+    val orbisAudioSpeakerName: String = "",
     val enableMemory: Boolean = false,
     // Orbis notes are independent of legacy/global RikkaHub memory. Light never injects.
     val orbisMemoryMode: me.rerere.rikkahub.data.orbis.memory.OrbisMemoryMode =

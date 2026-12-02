@@ -33,6 +33,9 @@ data class QueuedMessage(
     // Only a freshly claimed, human-requested boundary continuation. Never restored or queued for replay.
     val boundaryRecoveryRevision: Long? = null,
     val boundaryRecoveryAssistantId: Uuid? = null,
+    // Frozen only for a newly accepted human audio input; never serialized with credentials.
+    val audioAnalysisConfig: me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig? = null,
+    val originalVoiceAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null,
 )
 
 data class MessageQueueState(
@@ -78,7 +81,9 @@ class MessageQueue(
         id: Uuid = Uuid.random(), orbisEventId: String? = null,
         voiceCallId: String? = null, voiceCallKind: String? = null,
         orbisUserMessageTime: OrbisUserMessageTime? = null, orbisQuote: OrbisMessageQuote? = null,
-        freshHumanInputPermit: FreshHumanInputPermit? = null) {
+        freshHumanInputPermit: FreshHumanInputPermit? = null,
+        audioAnalysisConfig: me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig? = null,
+        originalVoiceAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null) {
         if (state.value.messages.any { it.id == id }) {
             reply?.completeExceptionally(IllegalStateException("duplicate_queue_id"))
             return
@@ -100,6 +105,8 @@ class MessageQueue(
                 orbisQuote = orbisQuote,
                 freshHumanInputPermit = freshHumanInputPermit,
                 acknowledgeSafetyHold = freshHumanInputPermit == null,
+                audioAnalysisConfig = audioAnalysisConfig,
+                originalVoiceAudio = originalVoiceAudio,
             ),
         )
     }
@@ -188,7 +195,8 @@ class MessageQueue(
 
     @Synchronized
     fun finishEdit(id: Uuid, parts: List<UIMessagePart>? = null,
-        freshHumanInputPermit: FreshHumanInputPermit? = null): QueuedMessage? {
+        freshHumanInputPermit: FreshHumanInputPermit? = null,
+        audioAnalysisConfig: me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig? = null): QueuedMessage? {
         if (parts != null && parts.isEmptyInputMessage()) return null
         val previous = state.value.messages.find { it.id == id && it.orbisEventId == null } ?: return null
         if (previous.recoveryHeldReason != null && parts != null &&
@@ -202,6 +210,8 @@ class MessageQueue(
                     parts = parts?.toList() ?: it.parts,
                     freshHumanInputPermit = if (parts != null) freshHumanInputPermit else it.freshHumanInputPermit,
                     acknowledgeSafetyHold = if (parts != null) freshHumanInputPermit == null else it.acknowledgeSafetyHold,
+                    audioAnalysisConfig = if (parts != null) audioAnalysisConfig else it.audioAnalysisConfig,
+                    originalVoiceAudio = if (parts != null) null else it.originalVoiceAudio,
                     isEditing = false
                 ) else it
             },
@@ -241,7 +251,6 @@ class MessageQueue(
 private fun QueuedMessage.humanTurnDraft(): QueuedMessage? {
     val callId = voiceCallId ?: return null
     val text = parts.singleOrNull() as? UIMessagePart.Text ?: return null
-    val prefix = runCatching { OrbisVoiceCallProtocol.userTurn(callId, "_").removeSuffix("_") }.getOrNull() ?: return null
-    if (!text.text.startsWith(prefix)) return null
-    return copy(parts = listOf(UIMessagePart.Text(text.text.removePrefix(prefix))))
+    val human = OrbisVoiceCallProtocol.humanTurnText(callId, text.text) ?: return null
+    return copy(parts = listOf(text.copy(text = human)))
 }

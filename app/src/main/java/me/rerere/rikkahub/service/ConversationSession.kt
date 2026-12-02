@@ -62,6 +62,11 @@ class ConversationSession(
     var manualContextWriteInProgress: Boolean = false
         internal set
 
+    // Only the external append transaction uses this reservation. A fresh-human lane
+    // must not take a pre-commit snapshot while Room is suspended.
+    @Volatile
+    internal var externalAssistantAppendInProgress: Boolean = false
+
     // 从队列取出到写入会话历史之间，附件仍需作为有效引用保留。
     @Volatile
     var submittingMessage: QueuedMessage? = null

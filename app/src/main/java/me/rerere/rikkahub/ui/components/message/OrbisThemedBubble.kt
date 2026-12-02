@@ -122,10 +122,10 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
     val bottomContentInset = if (custom.imageFrame != null) maxOf(contentPadding.dp, innerBottomBand) else contentPadding.dp + innerBottomBand
     CompositionLocalProvider(LocalLiquidGlassDetails provides glassDetails) {
     BoxWithConstraints(modifier, contentAlignment = if(user) Alignment.TopEnd else Alignment.TopStart) {
-        Box(Modifier.widthIn(max = maxWidth * custom.maxWidthRatio)) {
-          Box(Modifier.padding(top = topBand, bottom = bottomBand).onGloballyPositioned {
+        SafeDecorationBox(Modifier.widthIn(max = maxWidth * custom.maxWidthRatio)) {
+          SafeDecorationBox(Modifier.padding(top = topBand, bottom = bottomBand).onGloballyPositioned {
               glassDetails?.laidOut(it.size, it.positionInWindow())
-          }) {
+          }, oversizedBackground = Color(themeArgb(custom.bg)).copy(alpha = custom.opacity)) {
             Box(Modifier.matchParentSize().then(transition)) {
               if (custom.imageFrame != null) ThemeImageFrameBackground(custom.imageFrame, theme,
                 Color(themeArgb(custom.bg)), Modifier.matchParentSize(), custom.opacity)

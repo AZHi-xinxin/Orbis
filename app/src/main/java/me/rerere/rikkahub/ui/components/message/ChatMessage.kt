@@ -167,17 +167,20 @@ fun ChatMessage(
     val privateOperation = originalMessage.hasPrivateRoomToolContent()
     // Render public prose, but keep mutations/branch selection attached to the ORIGINAL node.
     // Saving a presentation copy would erase the assistant's tool context.
-    val message = originalMessage.privateRoomSafePresentation()
+    val presentationSource = originalMessage.privateRoomSafePresentation()
+    val message = presentationSource.phoneVoiceCallPresentation()
     // A private tool anywhere in a long chain changes ONLY the content projection, not
     // the toolbar/layout. Actions below keep the original node and sanitize exports.
-    val pruning = remember(message, contextPruningState) {
+    val pruning = remember(presentationSource, contextPruningState) {
         if (privateOperation) null else contextPruningState?.let {
-            me.rerere.rikkahub.data.ai.contextpruning.projectContextPruningForDisplay(message, it)
+            me.rerere.rikkahub.data.ai.contextpruning.projectContextPruningForDisplay(presentationSource, it)
         }
     }
     val currentOnVoiceNotePlayed by rememberUpdatedState(onVoiceNotePlayed)
-    if (message.orbisVoiceCallKind in setOf("begin", "archive", "summary", "ended_notice")) {
-        me.rerere.rikkahub.ui.pages.orbis.OrbisVoiceCallMessageCard(message, modifier)
+    if (showPhoneVoiceCallControlCard(presentationSource, message)) {
+        // The card reads its structured marker; only prose/clipboard views use the projection.
+        // Unrecognized/edited control text must remain ordinary visible prose.
+        me.rerere.rikkahub.ui.pages.orbis.OrbisVoiceCallMessageCard(presentationSource, modifier)
         return
     }
     val settings = LocalSettings.current.displaySetting
@@ -221,7 +224,7 @@ fun ChatMessage(
                         nodeId = node.id,
                         messageId = message.id,
                         expected = externalEvent,
-                        originalText = message.toText(),
+                        originalText = presentationSource.toText(),
                         read = metadata.read,
                         collapsed = metadata.collapsed,
                     ))
@@ -514,7 +517,7 @@ internal fun MessagePartsBlock(
     }
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
-    val groupedParts = remember(parts) { parts.groupMessageParts() }
+    val groupedParts = remember(parts) { parts.humanVisibleAudioParts().groupMessageParts() }
     groupedParts.fastForEach { block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
@@ -718,6 +721,7 @@ internal fun MessagePartsBlock(
                         if (part.isOrbisVoiceNote()) {
                             OrbisVoiceNoteBubble(part, messageKey, user = role == MessageRole.USER)
                         } else {
+                        Column {
                         Surface(
                             tonalElevation = 2.dp,
                             onClick = {
@@ -748,6 +752,7 @@ internal fun MessagePartsBlock(
                                     )
                                 }
                             }
+                        }
                         }
                     }
 

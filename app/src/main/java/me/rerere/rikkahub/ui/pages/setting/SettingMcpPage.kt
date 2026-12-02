@@ -721,6 +721,16 @@ private fun McpCommonOptionsConfigure(
 
         HorizontalDivider()
 
+        if (config is McpServerConfig.StreamableHTTPServer) {
+            FormItem(label = { Text("仅请求模式（兼容连接）") }, description = {
+                Text("继续接收工具结果和流式回复，关闭服务主动推送的通知。适合不支持独立通知连接的服务。保存后生效。")
+            }) {
+                Switch(checked = config.commonOptions.postOnly, onCheckedChange = { enabled ->
+                    update(config.copy(commonOptions = config.commonOptions.copy(postOnly = enabled)))
+                })
+            }
+        }
+
         // 请求头配置
         FormItem(
             label = {

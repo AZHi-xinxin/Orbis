@@ -13,6 +13,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceArchiveAuthor
+import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRecord
+import me.rerere.rikkahub.data.orbis.voice.voiceArchiveRequest
+import me.rerere.rikkahub.data.orbis.voice.voiceTurnForModel
 import me.rerere.rikkahub.testutil.createShellComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -24,6 +28,33 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class OrbisCallSourceMessagesUiTest {
     @get:Rule val compose = createShellComposeRule()
+
+    @Test fun humanTranscriptIsVisibleWithoutHostCallEnvelopeAndOriginalNodeIsUnchanged() {
+        val human = "人类原话；CALL_MODE_V1 是我在正文里说的。"
+        val source = UIMessage.user(voiceTurnForModel("synthetic-call", human)).copy(
+            orbisVoiceCallId = "synthetic-call", orbisVoiceCallKind = "turn")
+        val node = source.toMessageNode()
+        compose.setContent { MaterialTheme { OrbisCallSourceMessages(listOf(node)) } }
+        compose.onNodeWithText(human).assertExists()
+        compose.onNodeWithText("【语音通话中】", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("\"active\":true", substring = true).assertDoesNotExist()
+        compose.runOnIdle { assertSame(source, node.currentMessage) }
+    }
+
+    @Test fun summaryWakeEndPromptIsStatusWhileActualAssistantSummaryRemains() {
+        val record = OrbisVoiceCallRecord("synthetic-call", "conversation", "assistant", 1, durationMs = 407_000)
+        val end = UIMessage.user(voiceArchiveRequest(record, OrbisVoiceArchiveAuthor.ASSISTANT)).copy(
+            orbisVoiceCallId = record.id, orbisVoiceCallKind = "summary_wake")
+        val summary = UIMessage.assistant("我记得我们约好了明天见。").copy(
+            orbisVoiceCallId = record.id, orbisVoiceCallKind = "summary_wake")
+        compose.setContent { MaterialTheme { OrbisCallSourceMessages(listOf(end.toMessageNode(), summary.toMessageNode())) } }
+        compose.onNodeWithText("通话已结束 · 通话时长 6:47").assertExists()
+        compose.onNodeWithText("ORBIS_VOICE_CALL_V1", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("保持自己的身份", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("orbis-call-source-list").performScrollToIndex(2)
+        compose.onNodeWithText("我记得我们约好了明天见。").assertExists()
+        compose.runOnIdle { assertEquals(voiceArchiveRequest(record, OrbisVoiceArchiveAuthor.ASSISTANT), end.toText()) }
+    }
 
     @Test fun pendingToolOnlyExpandsLiteralHistoryAndCannotApproveOrExecute() {
         val tool = UIMessagePart.Tool("synthetic-tool", "workspace_write_file", "{\"text\":\"<script>not executed</script>\"}",

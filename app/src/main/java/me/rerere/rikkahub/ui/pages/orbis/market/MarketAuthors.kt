@@ -141,3 +141,4 @@ internal class MarketAuthorsState(val api: MarketAuthorsApi) {
         }
     }
 }
+

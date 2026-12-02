@@ -75,6 +75,13 @@ __pycache__/
 *.tar
 *.tar.gz
 
+# Reviewed public theme authoring kit and synthetic import fixtures.
+!app/src/main/assets/orbis/theme-authoring-kit.zip
+!app/src/test/resources/orbis-creation-cross-runtime/sticker.zip
+!app/src/test/resources/orbis-creation-cross-runtime/theme.zip
+!app/src/test/resources/orbis-creation-cross-runtime/plugin.zip
+!app/src/test/resources/theme-guide-examples/moon-letter.zip
+
 # Do not ignore Gradle wrapper JARs, Room JSON schemas, dependency lockfiles,
 # public source assets, or LICENSE / NOTICE files.
 # Example environment files must contain placeholders only, never live values.

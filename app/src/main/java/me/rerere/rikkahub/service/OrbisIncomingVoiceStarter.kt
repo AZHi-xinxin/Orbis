@@ -87,6 +87,16 @@ internal suspend fun startIncomingVoice(context: Context, lifecycle: Lifecycle, 
                 chat.enqueueVoiceCallUtterance(conversationId, call.id, transcript.corrected,
                     originalTranscript = transcript.original.takeIf { transcript.changed })
             },
+            audioAnalysisConfig = {
+                val latest = koin.get<SettingsStore>().settingsFlow.value
+                latest.assistants.firstOrNull { it.id.toString() == call.assistantId }?.let {
+                    me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis.captureCallConfig(latest, it)
+                }
+            },
+            enqueueObservedMessage = { transcript, audio ->
+                chat.enqueueVoiceCallUtterance(conversationId, call.id, transcript.corrected,
+                    originalTranscript = transcript.original.takeIf { transcript.changed }, originalAudio = audio)
+            },
             cancelPendingReply = { chat.cancelVoiceCallReply(conversationId, call.id, it) },
             checkReplyResume = { chat.canResumeVoiceCallReplies(conversationId, call.id) },
             speak = { text ->

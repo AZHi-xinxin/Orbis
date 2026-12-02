@@ -84,12 +84,12 @@ fun externalChatFinished(event: OrbisInboxEvent): Boolean = event.state in
     setOf("replied", "failed", "skipped", "suppressed", "target_invalid", "unknown") ||
     event.state == "displayed" && !event.wake
 
-/** Stop at the next input: a later human message or another external request is not this reply. */
+/** An input or independently appended assistant reply starts a different result boundary. */
 fun externalChatResult(event: OrbisInboxEvent, messages: List<UIMessage>, duplicate: Boolean = false): ExternalChatResult {
     val delivery = requireNotNull(event.externalChat)
     val index = messages.indexOfFirst { it.id.toString() == event.id && it.orbisEvent?.recordId == event.id }
     val replies = if (index < 0) emptyList() else messages.drop(index + 1)
-        .takeWhile { it.role != MessageRole.USER }
+        .takeWhile { it.role != MessageRole.USER && it.orbisExternalAssistant == null }
         .filter { it.role == MessageRole.ASSISTANT && !it.orbisBodyDriveReply && !it.orbisRecalled }
         .map { message -> ExternalChatReply(message.id.toString(), message.parts.filter {
             it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Document ||

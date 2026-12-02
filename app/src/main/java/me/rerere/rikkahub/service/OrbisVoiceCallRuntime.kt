@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.callAudioAnalysisEnabled
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -26,6 +28,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRCorrectionResult
+import me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig
+import me.rerere.rikkahub.data.orbis.audioanalysis.hasSupportedAudioAnalysisModel
+import me.rerere.rikkahub.data.orbis.voice.ObservedVoiceUtteranceAsr
+import me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio
 import me.rerere.rikkahub.ui.pages.chat.VoiceSessionController
 import me.rerere.rikkahub.ui.pages.chat.VoiceAudioFocusState
 import me.rerere.rikkahub.ui.pages.chat.VoiceAudioFocusEvent
@@ -79,7 +85,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
     private var acoustics: me.rerere.rikkahub.data.orbis.voice.LiveCallAcoustics? = null
     fun acousticNote(callId: String, messageId: String): String? =
         acoustics?.takeIf { it.callId == callId && mutableCallState.value.isActive }?.claim(messageId)
-    fun resetAcousticWindow() { acoustics?.routeChanged() }
+    fun resetAcousticWindow() { current?.audioCapture?.invalidate(); acoustics?.routeChanged() }
     private var displayedToken: String? = null
 
     /** Presentation only. Never cancel archiving or reopen the microphone from the return screen. */
@@ -111,6 +117,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         var service: OrbisVoiceCallForegroundService? = null
         var connectedAtMillis: Long? = null
         var connectedElapsedMillis: Long? = null
+        var audioCapture: ObservedVoiceUtteranceAsr? = null
         var ending = false
         var focus: AudioFocusRequest? = null
         var audioRouting: AndroidVoiceCallAudioRouting? = null
@@ -143,6 +150,8 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         correctTranscript: (String) -> ASRCorrectionResult = { ASRCorrectionResult(it, it) },
         enqueueRecognizedMessage: ((ASRCorrectionResult) -> Deferred<String?>)? = null,
         checkReplyResume: suspend () -> Boolean = { false },
+        audioAnalysisConfig: () -> AudioAnalysisConfig? = { null },
+        enqueueObservedMessage: ((ASRCorrectionResult, VoiceUtteranceAudio?) -> Deferred<String?>)? = null,
     ): Boolean {
         if (current != null) return false
         val session = Session(callId, conversationId, enqueueMessage, onEnded, checkReplyResume)
@@ -195,6 +204,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                     mayUpdate = { current === session && !session.ending && session.focusState == VoiceAudioFocusState.AVAILABLE },
                     microphoneMuted = { !voiceSession.state.value.microphoneEnabled },
                     onWaiting = {
+                        session.audioCapture?.invalidate()
                         acoustics?.routeChanged()
                         if (current === session && !session.ending) {
                             voiceSession.setAudioFocusSuspended(true)
@@ -220,8 +230,23 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                 startupFailure = "语音识别或通话初始化失败，请检查语音设置。[CALL_VOICE_SESSION_START_FAILED]"
                 voiceSession.start(
                     freshHumanReplies = true,
-                    createAsr = { val recorder = createAsr(); runCatching { acoustics?.bind(recorder) }; recorder },
-                    speak = speak,
+                    createAsr = {
+                        session.audioCapture?.invalidate()
+                        session.audioCapture = null
+                        val raw = createAsr()
+                        val config = runCatching(audioAnalysisConfig).getOrNull()?.takeIf { it.errorCode == null }
+                        val recorder = if (config != null && enqueueObservedMessage != null) {
+                            ObservedVoiceUtteranceAsr(raw, session.callId, Uuid.random().toString(), config,
+                                allowed = { audioCaptureAllowed(session, config) }).also { session.audioCapture = it }
+                        } else raw
+                        runCatching { acoustics?.bind(recorder) }
+                        recorder
+                    },
+                    speak = speak?.let { original -> { text ->
+                        // Fence even the interval before the public phase becomes Speaking.
+                        session.audioCapture?.invalidate()
+                        original(text)
+                    } },
                     stopSpeaking = stopSpeaking,
                     initialMicrophoneEnabled = initialMicrophoneEnabled,
                     initialSpeakerEnabled = initialSpeakerEnabled,
@@ -239,7 +264,11 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                         check(current === session && !session.ending && session.connectedAtMillis != null) {
                             "Voice call has ended"
                         }
-                        enqueueRecognizedMessage?.invoke(transcript) ?: session.enqueueMessage(transcript.corrected)
+                        val originalAudio = session.audioCapture?.take(transcript.original)
+                        session.audioCapture?.invalidate()
+                        session.audioCapture = null
+                        enqueueObservedMessage?.invoke(transcript, originalAudio)
+                            ?: enqueueRecognizedMessage?.invoke(transcript) ?: session.enqueueMessage(transcript.corrected)
                     },
                     isHeadsetConnected = { confirmedHeadsetRoute(audio) },
                     onConnected = {
@@ -276,6 +305,20 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         return true
     }
 
+    private fun audioCaptureAllowed(session: Session, config: AudioAnalysisConfig): Boolean {
+        if (current !== session || session.ending || session.focusState != VoiceAudioFocusState.AVAILABLE) return false
+        val call = mutableCallState.value
+        val voice = voiceSession.state.value
+        if (!call.isActive || call.callId != session.callId || call.audioInterruption != null ||
+            !voice.microphoneEnabled || voice.audioFocusSuspended || voice.reconnecting || voice.replyBlocked ||
+            voice.phase == me.rerere.rikkahub.ui.pages.chat.VoicePhase.Speaking || voice.playbackToken != null) return false
+        val settings = org.koin.core.context.GlobalContext.get()
+            .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+        return !settings.init && settings.orbisAudioAnalysisModelId?.toString() == config.modelId &&
+            settings.callAudioAnalysisEnabled(config.assistantId) &&
+            hasSupportedAudioAnalysisModel(settings)
+    }
+
     @MainThread
     fun hangUp() {
         current?.let { finish(it, OrbisVoiceCallEndReason.USER) }
@@ -299,6 +342,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
             if (session.service?.enableMicrophone(session.token) != true) return false
         }
+        if (!enabled) session.audioCapture?.invalidate()
         voiceSession.setMicrophoneEnabled(enabled)
         return true
     }
@@ -375,6 +419,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
 
     private fun publishFocusPause(session: Session, message: String, manual: Boolean) {
         if (current !== session || session.ending) return
+        session.audioCapture?.invalidate()
         if (manual) session.focusState = VoiceAudioFocusState.MANUAL_PAUSE
         session.audioResumeJob?.cancel()
         session.audioResumeJob = null
@@ -446,6 +491,8 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         endReasonText: String? = null) {
         if (current !== session || session.ending) return
         session.ending = true
+        session.audioCapture?.invalidate()
+        session.audioCapture = null
         val endedAt = System.currentTimeMillis()
         val duration = session.connectedElapsedMillis?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) }
         val cleanup = VoiceCallCleanup()

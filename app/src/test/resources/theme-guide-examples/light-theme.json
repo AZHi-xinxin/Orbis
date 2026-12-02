@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "name": "月下星笺 · 晨光（无资源）",
+  "basedOn": "builtin:default",
+  "colors": {
+    "background": "#F6F1E8",
+    "surface": "#FFFCF6",
+    "primary": "#55436B",
+    "onPrimary": "#FFFFFF",
+    "text": "#2C2836",
+    "textSecondary": "#675D70"
+  },
+  "typography": {
+    "fontFamily": "default",
+    "fontSizeScale": 1.0,
+    "lineHeight": 1.6,
+    "weight": 400,
+    "italic": false,
+    "letterSpacing": 0.01
+  },
+  "bubbles": {
+    "assistant": {
+      "bg": "#FFF9EE",
+      "text": "#2C2836",
+      "radius": 24,
+      "padding": 16,
+      "maxWidthRatio": 0.92,
+      "tail": "none",
+      "shape": "round",
+      "pattern": "none",
+      "decoration": "none",
+      "opacity": 1.0,
+      "drawing": {
+        "stroke": "#B6A586",
+        "strokeWidth": 0.6,
+        "layers": [
+          {
+            "path": "M 10 9 Q 50 4 90 9",
+            "stroke": "#A08BA9",
+            "strokeWidth": 0.7,
+            "opacity": 0.5
+          }
+        ]
+      },
+      "stickers": [
+        {
+          "drawing": {
+            "layers": [
+              {
+                "path": "M 50 6 L 58 39 L 91 50 L 58 60 L 50 94 L 41 60 L 9 50 L 41 39 Z",
+                "fill": "#B69A5E"
+              }
+            ]
+          },
+          "anchor": "topEnd",
+          "size": 32,
+          "scale": 0.75,
+          "inset": 14,
+          "rotation": 8.0,
+          "opacity": 0.75
+        }
+      ]
+    },
+    "user": {
+      "bg": "#EEE7F7",
+      "text": "#2C2836",
+      "radius": 24,
+      "padding": 16,
+      "maxWidthRatio": 0.9,
+      "tail": "none",
+      "shape": "round",
+      "pattern": "none",
+      "decoration": "none",
+      "opacity": 1.0
+    },
+    "voiceAssistant": {
+      "bg": "#FFF9EE",
+      "text": "#2C2836",
+      "radius": 24,
+      "padding": 14,
+      "maxWidthRatio": 0.9,
+      "tail": "none",
+      "shape": "round",
+      "pattern": "none",
+      "decoration": "star"
+    },
+    "voiceUser": {
+      "bg": "#EEE7F7",
+      "text": "#2C2836",
+      "radius": 24,
+      "padding": 14,
+      "maxWidthRatio": 0.9,
+      "tail": "none",
+      "shape": "round",
+      "pattern": "none",
+      "decoration": "none"
+    }
+  },
+  "background": {
+    "type": "solid",
+    "asset": null,
+    "dim": 0.0,
+    "scroll": "fixed"
+  },
+  "assets": [],
+  "chrome": {
+    "dock": "#FFFCF6",
+    "onDock": "#2C2836",
+    "star": "#8D7043",
+    "composer": "#FFFCF6",
+    "onComposer": "#2C2836",
+    "headerIcon": "#55436B",
+    "contextFrame": {
+      "layers": [
+        {
+          "path": "M 50 3 C 76 3 97 24 97 50 C 97 76 76 97 50 97 C 24 97 3 76 3 50 C 3 24 24 3 50 3 Z",
+          "stroke": "#B69A5E",
+          "strokeWidth": 1.2,
+          "opacity": 0.7
+        }
+      ]
+    },
+    "contextMeter": {
+      "color": "#55436B",
+      "trackColor": "#C8BED2",
+      "opacity": 1.0,
+      "trackOpacity": 0.6,
+      "width": 2.5,
+      "cap": "round",
+      "segments": 12,
+      "gap": 0.16
+    }
+  },
+  "interface": {
+    "colors": {
+      "background": "#F6F1E8",
+      "surface": "#FFFCF6",
+      "primary": "#55436B",
+      "onPrimary": "#FFFFFF",
+      "text": "#2C2836",
+      "textSecondary": "#675D70"
+    },
+    "background": {
+      "type": "solid",
+      "asset": null,
+      "dim": 0.0,
+      "scroll": "fixed"
+    },
+    "surface": {
+      "opacity": 1.0,
+      "radius": 22
+    }
+  },
+  "expression": null
+}
