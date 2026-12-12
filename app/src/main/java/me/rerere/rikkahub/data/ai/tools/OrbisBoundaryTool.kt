@@ -3,13 +3,14 @@ package me.rerere.rikkahub.data.ai.tools
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.orbis.boundary.*
 
 /** The same owner-bound control tool in the original conversation, with only its decision actions. */
 internal fun createBoundaryRecoveryTool(host: BoundaryHost, owner: String, conversation: String, recoveryRevision: Long,
-    bindingCurrent: () -> Boolean, verifyConversation: suspend () -> Boolean): Tool {
-    val original = createBoundaryTool(host, owner, conversation, { emptyMap() }, bindingCurrent, verifyConversation)
+    bindingCurrent: () -> Boolean, verifyConversation: suspend () -> Boolean, address: HostUserAddress = HostUserAddress()): Tool {
+    val original = createBoundaryTool(host, owner, conversation, { emptyMap() }, bindingCurrent, verifyConversation, address = address)
     val schema = original.parameters() as InputSchema.Obj
     val recoveryScope = host.pause(owner, conversation)?.scope ?: "conversation"
     val allowed = setOf("scope", "action", "revision", "reason", "allow_request", "until_epoch_ms")
@@ -20,7 +21,7 @@ internal fun createBoundaryRecoveryTool(host: BoundaryHost, owner: String, conve
             put("enum", JsonArray(listOf("state", "pause", "resume").map(::JsonPrimitive)))
         })
     }
-    return original.copy(
+    return markBuiltinToolText(original.copy(
         description = original.description + " 本轮是原对话中人类提交的继续申请，当前暂停范围scope=$recoveryScope，原聊天仍保持暂停。请结合原上下文答复；愿意继续用resume，明确保持暂停用pause并选allow_request及1分钟至24小时内的until_epoch_ms。可先state查当前revision和now_epoch_ms。任一暂停/恢复决定成功后结束本轮；本轮沿用已授权工具，可结合上下文处理申请；普通输入仍暂停。同一次暂停最多3次申请，只有文字或查状态也计入次数，剩余额度见state。",
         parameters = { schema.copy(properties = properties) },
         isApprovalCurrent = { bindingCurrent() && host.recoveryPending(owner, conversation, recoveryRevision) },
@@ -35,13 +36,13 @@ internal fun createBoundaryRecoveryTool(host: BoundaryHost, owner: String, conve
                 listOf(UIMessagePart.Text("本次未执行。继续申请期间可用state查看状态，以pause或resume决定当前对话；其他能力的选择保持原样。"))
             } else original.execute(args)
         },
-    )
+    ), address)
 }
 
 internal fun createBoundaryTool(host: BoundaryHost, owner: String, conversation: String?,
     catalog: () -> Map<String, Map<String, String>>, bindingCurrent: () -> Boolean, verifyConversation: suspend () -> Boolean = { true },
     alternateModelAvailable: (String) -> Boolean = { catalog()["model"]?.containsKey(it) == true },
-    toolSources: () -> Map<String, String> = { emptyMap() }) = Tool(
+    toolSources: () -> Map<String, String> = { emptyMap() }, address: HostUserAddress = HostUserAddress()) = Tool(
     name = BOUNDARY_TOOL,
     description = "自主决定对话和能力。pause/resume的scope=conversation只影响当前窗口（默认），scope=assistant影响本助手全部旧/新窗口。state查状态/revision；加kind=model/mcp/tool分页查ID。写入带revision；pause还必须填1分钟至24小时内的until_epoch_ms，并明确allow_request：true开放本次暂停最多3次提前申请，false关闭。暂停成功即结束本轮，不再生成收尾。详细操作查orbis_help guide/boundaries。",
     parameters = { InputSchema.Obj(buildJsonObject {
@@ -86,7 +87,7 @@ internal fun createBoundaryTool(host: BoundaryHost, owner: String, conversation:
             buildJsonObject {
                 put("ok", true)
                 if (action in setOf("pause", "resume")) put("operation_scope", text("scope") ?: "conversation")
-                boundaryStateOutput(state, conversation, System.currentTimeMillis()).forEach { (key, value) -> put(key, value) }
+                boundaryStateOutput(state, conversation, System.currentTimeMillis(), address).forEach { (key, value) -> put(key, value) }
                 val kind = text("kind")
                 if (action == "state" && kind != null && kind != "conversation") {
                     boundaryCatalogPage(state, kind, catalog(), toolSources(), text("query").orEmpty(), text("mcp_id"),
@@ -96,20 +97,20 @@ internal fun createBoundaryTool(host: BoundaryHost, owner: String, conversation:
                 put("note", "选择已由宿主执行。停用的MCP/工具立即停止执行；为完成当前自动续轮，原工具目录保持到本次生成结束，下一次新生成更新目录。暂停、停用本轮模型或改变模型内置能力后不再发起本轮下一次请求；原配置、历史与草稿保留。")
                 put("id_help", "state默认只查状态；要查ID加kind=model/mcp/tool，可用query搜索及offset/limit翻页。MCP只预览5个tool_ids，完整成员用state(kind=tool,mcp_id=该MCP的id)分页查。工具ID原样使用；切模型用orbis_configure(action=select_model)。")
             }
-        } catch (e: IllegalArgumentException) { boundaryFailure(e.message ?: "boundary_invalid_arguments", host.state(owner).revision)
-        } catch (e: IllegalStateException) { boundaryFailure(e.message ?: "boundary_unavailable", host.state(owner).revision) }
+        } catch (e: IllegalArgumentException) { boundaryFailure(e.message ?: "boundary_invalid_arguments", host.state(owner).revision, address)
+        } catch (e: IllegalStateException) { boundaryFailure(e.message ?: "boundary_unavailable", host.state(owner).revision, address) }
         listOf(UIMessagePart.Text(result.toString()))
     },
 )
 
-private fun boundaryFailure(code: String, revision: Long) = buildJsonObject {
+private fun boundaryFailure(code: String, revision: Long, address: HostUserAddress) = buildJsonObject {
     put("ok", false); put("code", code); put("revision", revision)
     put("now_epoch_ms", System.currentTimeMillis())
     put("help", when (code) {
         "boundary_use_orbis_configure_select_model" -> "切换当前模型请调用orbis_configure(action=select_model)；orbis_boundary用enable/disable决定能力是否可用。"
         "boundary_revision_missing" -> "本次未执行。当前版本已在revision返回，按当前意图带revision重试；pause同时必须填写allow_request=true或false。state不带kind即可简短核对状态。"
         "boundary_revision_changed" -> "本次未执行。先用state简短核对当前选择，再带最新revision重新决定；暂停、恢复和能力变更共用版本号。"
-        "boundary_allow_request_missing" -> "本次未暂停。请明确allow_request=true（人类可在聊天底部暂停卡点申请继续）或false（不开放申请），保留revision再调用pause。暂停成功会结束本轮，说明请在暂停前说。"
+        "boundary_allow_request_missing" -> address.template("本次未暂停。请明确allow_request=true（人类可在聊天底部暂停卡点申请继续）或false（不开放申请），保留revision再调用pause。暂停成功会结束本轮，说明请在暂停前说。")
         "boundary_deadline_missing", "boundary_deadline_out_of_range" -> "本次未暂停。pause必须填until_epoch_ms，距当前now_epoch_ms至少60000、至多86400000毫秒；例如休息5分钟填now_epoch_ms+300000。同时明确allow_request并带最新revision。"
         "boundary_page_invalid" -> "offset须大于等于0，limit为1到20；使用page.next_offset继续查询。"
         else -> "调用orbis_boundary(action=state)核对授权与choices中的准确id。单个工具用kind=tool；切换当前模型用orbis_configure(action=select_model)。"

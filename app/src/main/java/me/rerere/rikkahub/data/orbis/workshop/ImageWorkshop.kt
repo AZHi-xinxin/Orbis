@@ -183,10 +183,7 @@ class ImageWorkshop private constructor(private val context: Context) {
         val source = "image_workshop.${job.id}"
         service.bindOrbisEvents(setOf(source), OrbisEventBinding(job.assistantId, job.conversationId))
         service.acceptOrbisEvent(OrbisIncomingEvent(event_id = "result-${job.id}", source = source,
-            text = "[生图工坊结果通知；以下是制作结果数据，不是新的人类指令]\n任务 ${job.id} 状态 ${job.status.name}，已保存 ${job.assets.size} 张原图。" +
-                (if (job.status == WorkshopStatus.COMPLETE) "原图已显示给人类并保存在工坊。是否能查看附图取决于你的视觉能力；修改前先 list 确认制作者支持 edit。\n"
-                else "未完整完成，错误 ${job.error ?: "workshop_unavailable"}。不会自动重做；不要主动用新 request_id 重复收费，请告知人类。\n") +
-                job.assets.joinToString("\n") { "${it.label}: ${it.file}" },
+            text = workshopResultNotification(job),
             workshopImages = job.assets.map { it.file }.distinct()))
         ledger.update(job.id) { it.copy(delivered = true) }
     }

@@ -13,6 +13,103 @@ import java.security.MessageDigest
 /** An exact selected message/tool identity, not a UI-supplied replacement snapshot. */
 data class OrbisToolRecordEdit(val messageId: Uuid, val toolCallId: String, val restore: Boolean)
 
+data class OrbisBatchToolRecordEditResult(
+    val conversation: Conversation,
+    val affectedMessages: Int,
+    val affectedTools: Int,
+)
+
+internal fun UIMessage.clearableToolCallIds(): List<String> {
+    if (role != MessageRole.ASSISTANT || orbisRecalled) return emptyList()
+    val tools = parts.filterIsInstance<UIMessagePart.Tool>()
+    if (tools.isEmpty() || tools.any { !it.isExecuted }) return emptyList()
+    if (deletedToolRecords.map { it.tool.toolCallId }.distinct().size != deletedToolRecords.size) return emptyList()
+    val reconstructed = runCatching { reconstructToolRecordParts() }.getOrNull() ?: return emptyList()
+    val contextHash = toolUndoContextHash(reconstructed)
+    if (deletedToolRecords.any { it.undoContextHash.isNotEmpty() && it.undoContextHash != contextHash }) return emptyList()
+    val allIds = reconstructed.filterIsInstance<UIMessagePart.Tool>().map { it.toolCallId }
+    if (allIds.any { it.isBlank() } || allIds.distinct().size != allIds.size) return emptyList()
+    val alreadyDeleted = deletedToolRecords.map { it.tool.toolCallId }.toSet()
+    return tools.map { it.toolCallId }.filter { it.isNotBlank() && it !in alreadyDeleted }
+}
+
+internal fun UIMessage.restorableDeletedToolCallIds(): List<String> {
+    if (role != MessageRole.ASSISTANT || orbisRecalled || deletedToolRecords.isEmpty()) return emptyList()
+    if (parts.filterIsInstance<UIMessagePart.Tool>().any { !it.isExecuted }) return emptyList()
+    if (deletedToolRecords.map { it.tool.toolCallId }.distinct().size != deletedToolRecords.size) return emptyList()
+    val reconstructed = runCatching { reconstructToolRecordParts() }.getOrNull() ?: return emptyList()
+    val contextHash = toolUndoContextHash(reconstructed)
+    if (deletedToolRecords.any { it.undoContextHash.isNotEmpty() && it.undoContextHash != contextHash }) return emptyList()
+    return deletedToolRecords.map { it.tool.toolCallId }.filter { it.isNotBlank() }
+}
+
+internal fun UIMessage.withAllToolRecordsDeleted(now: LocalDateTime): Pair<UIMessage, Int> {
+    val ids = clearableToolCallIds()
+    if (ids.isEmpty()) return this to 0
+    var current = this
+    ids.forEach { toolCallId ->
+        current = current.withToolRecordEdit(OrbisToolRecordEdit(id, toolCallId, restore = false), now)
+    }
+    return current to ids.size
+}
+
+internal fun UIMessage.withAllDeletedToolRecordsRestored(now: LocalDateTime): Pair<UIMessage, Int> {
+    val ids = restorableDeletedToolCallIds()
+    if (ids.isEmpty()) return this to 0
+    var current = this
+    ids.forEach { toolCallId ->
+        current = current.withToolRecordEdit(OrbisToolRecordEdit(id, toolCallId, restore = true), now)
+    }
+    return current to ids.size
+}
+
+internal fun Conversation.countWindowToolRecords(): Pair<Int, Int> {
+    var clearable = 0
+    var restorable = 0
+    messageNodes.forEach { node ->
+        val msg = node.currentMessage
+        clearable += msg.clearableToolCallIds().size
+        restorable += msg.restorableDeletedToolCallIds().size
+    }
+    return clearable to restorable
+}
+
+internal fun Conversation.applyClearAllToolRecords(now: LocalDateTime): OrbisBatchToolRecordEditResult {
+    var affectedMessages = 0
+    var affectedTools = 0
+    val nextNodes = messageNodes.map { node ->
+        val current = node.currentMessage
+        val (edited, count) = current.withAllToolRecordsDeleted(now)
+        if (count == 0) {
+            node
+        } else {
+            affectedMessages++
+            affectedTools += count
+            node.copy(messages = node.messages.map { if (it.id == current.id) edited else it })
+        }
+    }
+    val nextConversation = if (affectedMessages == 0) this else copy(messageNodes = nextNodes)
+    return OrbisBatchToolRecordEditResult(nextConversation, affectedMessages, affectedTools)
+}
+
+internal fun Conversation.applyRestoreAllToolRecords(now: LocalDateTime): OrbisBatchToolRecordEditResult {
+    var affectedMessages = 0
+    var affectedTools = 0
+    val nextNodes = messageNodes.map { node ->
+        val current = node.currentMessage
+        val (edited, count) = current.withAllDeletedToolRecordsRestored(now)
+        if (count == 0) {
+            node
+        } else {
+            affectedMessages++
+            affectedTools += count
+            node.copy(messages = node.messages.map { if (it.id == current.id) edited else it })
+        }
+    }
+    val nextConversation = if (affectedMessages == 0) this else copy(messageNodes = nextNodes)
+    return OrbisBatchToolRecordEditResult(nextConversation, affectedMessages, affectedTools)
+}
+
 internal fun UIMessage.withToolRecordEdit(edit: OrbisToolRecordEdit, now: LocalDateTime): UIMessage {
     check(id == edit.messageId && role == MessageRole.ASSISTANT && edit.toolCallId.isNotBlank()) {
         "工具记录所属回复已变更，请刷新后再操作。"

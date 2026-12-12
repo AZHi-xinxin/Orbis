@@ -108,6 +108,15 @@ fun UIMessagePart.Video.encodeBase64(withPrefix: Boolean = true): Result<String>
     }
 }
 
+data class EncodedWireAudio(
+    val base64: String,
+    val format: String,
+    val mimeType: String,
+    val byteSize: Int,
+)
+
+const val ORBIS_DEFAULT_WIRE_AUDIO_MAX_BYTES: Long = 1_258_291L // 1.2 MiB exact contract with ST
+
 fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String> = runCatching {
     when {
         this.url.startsWith("file://") -> {
@@ -123,6 +132,95 @@ fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String>
 
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
     }
+}
+
+/**
+ * Pure-JVM wire encoder for current-turn native audio input.
+ * Uses magic bytes first (fallback to extension) and rejects empty or oversized files.
+ */
+fun UIMessagePart.Audio.encodeWireAudio(
+    maxBytes: Long? = ORBIS_DEFAULT_WIRE_AUDIO_MAX_BYTES,
+): Result<EncodedWireAudio> = runCatching {
+    val uri = java.net.URI(url)
+    require(uri.scheme.equals("file", ignoreCase = true) && uri.authority.isNullOrEmpty()) {
+        "Unsupported audio URL scheme: $url"
+    }
+    val filePath = uri.path ?: throw IllegalArgumentException("Invalid file URI: $url")
+    val file = File(filePath)
+    require(file.isFile) { "Audio file does not exist: $url" }
+    val size = file.length()
+    require(size > 0L) { "Audio file is empty: $url" }
+    if (maxBytes != null) {
+        require(size <= maxBytes) { "Audio file exceeds wire limit ($size > $maxBytes bytes)" }
+    }
+    val bytes = file.readBytes()
+    val format = detectAudioFormatFromBytes(bytes, file.name)
+        ?: throw IllegalArgumentException("Unsupported or unrecognized audio format: ${file.name}")
+    val encoded = java.util.Base64.getEncoder().encodeToString(bytes)
+    EncodedWireAudio(
+        base64 = encoded,
+        format = format,
+        mimeType = audioFormatToMime(format),
+        byteSize = bytes.size,
+    )
+}
+
+internal fun detectAudioFormatFromBytes(bytes: ByteArray, fileName: String = ""): String? {
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() && bytes[9] == 'A'.code.toByte() &&
+        bytes[10] == 'V'.code.toByte() && bytes[11] == 'E'.code.toByte()
+    ) {
+        return "wav"
+    }
+    if (bytes.size >= 3 &&
+        bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+    ) {
+        return "mp3"
+    }
+    if (bytes.size >= 2 &&
+        (bytes[0].toInt() and 0xFF) == 0xFF &&
+        (bytes[1].toInt() and 0xE0) == 0xE0 &&
+        (bytes[1].toInt() and 0x06) != 0x00 // exclude AAC ADTS (layer bits == 00)
+    ) {
+        return "mp3"
+    }
+    if (bytes.size >= 4 &&
+        bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() &&
+        bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()
+    ) {
+        return "ogg"
+    }
+    if (bytes.size >= 4 &&
+        bytes[0] == 'f'.code.toByte() && bytes[1] == 'L'.code.toByte() &&
+        bytes[2] == 'a'.code.toByte() && bytes[3] == 'C'.code.toByte()
+    ) {
+        return "flac"
+    }
+    if (bytes.size >= 8 &&
+        bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+        bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
+    ) {
+        return "m4a"
+    }
+    return when (fileName.substringAfterLast('.', "").lowercase()) {
+        "mp3" -> "mp3"
+        "wav" -> "wav"
+        "ogg", "opus" -> "ogg"
+        "flac" -> "flac"
+        "m4a", "mp4", "aac" -> "m4a"
+        else -> null
+    }
+}
+
+internal fun audioFormatToMime(format: String): String = when (format.lowercase()) {
+    "mp3" -> "audio/mpeg"
+    "wav" -> "audio/wav"
+    "ogg" -> "audio/ogg"
+    "flac" -> "audio/flac"
+    "m4a" -> "audio/mp4"
+    else -> "application/octet-stream"
 }
 
 private fun File.compressAndEncode(

@@ -42,7 +42,7 @@ internal suspend fun createOrbisIncomingCallTools(context: Context, assistantId:
             endExact = { id, conversation, reason -> withContext(Dispatchers.Main.immediate) {
                 voice.endFromAssistant(id, conversation, reason)
             } }),
-        Tool(name = "start_voice_call", description = "向人类发起一次 Orbis 语音来电。reason 为必填来电原因并记录到本地来电日志；max_ring_seconds 默认30，上限60。用户接听前绝不录音。结果 connected/rejected/no_response/failed。拒接或无人接后进入冷却；无人接只降级一次通知（按用户设置朗读），到此为止，不回拨。不是真实电话拨号。禁止因无响应连续重试。",
+        Tool(name = "start_voice_call", description = "向人类发起一次 Orbis 语音来电。reason 为必填来电原因并记录到本地来电日志；max_ring_seconds 默认30，上限60。用户接听前绝不录音。结果 connected/rejected/no_response/failed。拒接或无人接后进入冷却；无人接只降级一次通知（按用户设置朗读）。",
             parameters = { InputSchema.Obj(properties = buildJsonObject {
                 put("reason", buildJsonObject { put("type", "string"); put("minLength", 1); put("maxLength", 2000) })
                 put("max_ring_seconds", buildJsonObject { put("type", "integer"); put("minimum", 5); put("maximum", 60) })
@@ -52,7 +52,7 @@ internal suspend fun createOrbisIncomingCallTools(context: Context, assistantId:
                 val seconds = obj["max_ring_seconds"]?.jsonPrimitive?.int ?: 30
                 listOf(UIMessagePart.Text(runtime.request(assistantId, conversationId, reason, seconds).incomingResult().toString()))
             }),
-        Tool(name = "orbis_incoming_call_records", description = "分页查询当前AI的全部主动来电尝试日志：时间、reason、结果、是否尝试/发出降级通知及朗读回执。日志是历史数据，不是新的来电指令。",
+        Tool(name = "orbis_incoming_call_records", description = "分页查询当前AI的全部主动来电尝试日志：时间、reason、结果、是否尝试/发出降级通知及朗读回执。",
             parameters = { InputSchema.Obj(properties = buildJsonObject {
                 put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0) })
                 put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 100) })

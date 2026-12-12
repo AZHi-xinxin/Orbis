@@ -321,4 +321,20 @@ class BodyStatusRuntimeTest {
         val noCarrier = listOf(UIMessage.system("stable"), UIMessage.assistant("summary"))
         assertEquals(noCarrier, projectBodyStatus(noCarrier, "status"))
     }
+
+    @Test fun assistantOwnershipHeaderAndPanelTitleHandleNamedBlankAndControlCharacters() = runBlocking {
+        assertEquals("巴子此刻的身体状态", bodyStatusPanelTitle("巴子"))
+        assertEquals("此刻的身体状态", bodyStatusPanelTitle(""))
+        assertEquals("此刻的身体状态", bodyStatusPanelTitle("   \n\t "))
+        assertEquals("阿止 正常此刻的身体状态", bodyStatusPanelTitle("阿止\n\r正常"))
+        assertEquals("【巴子此刻的身体状态】", bodyStatusOwnershipHeader("巴子"))
+        assertEquals("【当前AI此刻的身体状态】", bodyStatusOwnershipHeader(""))
+        assertEquals("【当前AI此刻的身体状态】", bodyStatusOwnershipHeader("   "))
+
+        val f = Fixture(this); val h = f.human(); f.record(h)
+        val turn = f.runtime.begin("owner", "chat", listOf(h), assistantName = "阿止")!!
+        assertTrue(turn.report.startsWith("【阿止此刻的身体状态】\n【当前身体状态："))
+        assertFalse(turn.report.contains("【当前AI身体数据】"))
+        assertEquals(turn.report, addressBodyStatusReport(turn.report, HostUserAddress(), "阿止"))
+    }
 }

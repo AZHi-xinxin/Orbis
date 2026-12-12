@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.contextpruning
 
 import kotlinx.serialization.encodeToString
+import me.rerere.rikkahub.data.model.isClearedToolSummaryPart
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.Rule
@@ -155,7 +156,10 @@ class ContextPruningRepositoryTest {
         val thoughts = repo.preview(messages, ContextPruningMode.REASONING, 100)
         assertEquals(1, thoughts.reasoningCount)
         repo.apply(messages, ContextPruningMode.REASONING, 100, thoughts.planId)
-        assertEquals(1, projectContextPruningForRequest(messages, repo.snapshot())[1].parts.size)
+        val prunedParts = projectContextPruningForRequest(messages, repo.snapshot())[1].parts
+        assertEquals(1, prunedParts.filterNot { it.isClearedToolSummaryPart() }.size)
+        assertTrue((prunedParts.single { it.isClearedToolSummaryPart() } as me.rerere.ai.ui.UIMessagePart.Text)
+            .text.contains("workspace_read_file(成功)"))
         repo.restore(toolBatch.id)
         assertSame(messages, projectContextPruningForRequest(messages, repo.snapshot()))
         assertTrue(projectContextPruningForDisplay(messages[1], repo.snapshot()).hiddenReasoningIndexes.isEmpty())

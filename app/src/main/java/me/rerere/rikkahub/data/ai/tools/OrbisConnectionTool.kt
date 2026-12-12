@@ -4,20 +4,22 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.orbis.integration.*
 
-internal fun connectionProposalTool(store: SettingsStore, owner: String,
+internal fun connectionProposalTool(store: SettingsStore, owner: String, address: HostUserAddress = HostUserAddress(),
     onSetupNeeded: (ConnectionProposal?, Boolean) -> Unit = { _, _ -> }) =
     createConnectionProposalTool(owner, { store.settingsFlow.value }, { transform -> store.update(transform) }, verified = { p -> AiConfigurationChecks.proposalVerified(store.settingsFlow.value, p) },
-        onSetupDismissed = { id -> connectionSetupQueue.closeSetup(owner, id) }, onSetupNeeded = onSetupNeeded)
+        onSetupDismissed = { id -> connectionSetupQueue.closeSetup(owner, id) }, onSetupNeeded = onSetupNeeded, address = address)
 
 internal fun createConnectionProposalTool(owner: String, snapshot: () -> Settings,
     update: suspend ((Settings) -> Settings) -> Boolean,
     verified: (ConnectionProposal) -> Boolean = { false },
     onSetupDismissed: (String?) -> Unit = {},
+    address: HostUserAddress = HostUserAddress(),
     onSetupNeeded: (ConnectionProposal?, Boolean) -> Unit = { _, _ -> }) = Tool(
     name = "orbis_propose_connection",
     description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_propose_connection"),
@@ -89,14 +91,14 @@ internal fun createConnectionProposalTool(owner: String, snapshot: () -> Setting
                     if (p.draft.kind.startsWith("mcp_")) put("enabled", snapshot().mcpServers
                         .firstOrNull { it.id.toString() == p.id }?.commonOptions?.enable == true)
                 } }))
-                put("completion_help", "确认连通：check/check_status 后 verified=true 才能 complete(id)。只关闭提示（包括已删测试服务、离线或未验证）：dismiss_setup(id)；省略 id 关闭本助手全部连接提示，不影响其他助手。它不删除/停用连接、不切模型、不保存输入密钥，也不表示验证成功。人类可点‘关闭这条建议’或‘关闭建议列表’；后台设置保留，‘查看已关闭’或 open_setup 可再打开。界面‘密钥已保存’不等于已验证连通。")
-                put("note", "配置建议已处理；pending仅在设置页待确认，不用等候。已保存也不代表连接测试成功。可以继续当前回复。")
+                put("completion_help", "确认连通：check/check_status 后 verified=true 才能 complete(id)。只关闭提示（包括已删测试服务、离线或未验证）：dismiss_setup(id)；省略 id 关闭本助手全部连接提示，不影响其他助手。${address.human}可点‘关闭这条建议’或‘关闭建议列表’；后台设置保留，‘查看已关闭’或 open_setup 可再打开。")
+                put("note", "配置建议已处理；pending在设置页待确认。")
             }
-        } } } catch(e: TimeoutCancellationException) { buildJsonObject { put("ok", false); put("status", "save_unconfirmed"); put("note", "本次保存未及时确认；不要重复创建，稍后在原生配置页查看，继续正常对话。") } }
+        } } } catch(e: TimeoutCancellationException) { buildJsonObject { put("ok", false); put("status", "save_unconfirmed"); put("note", "本次保存未及时确认；稍后在原生配置页查看。") } }
         catch(e: CancellationException) { throw e }
         catch(_: Exception) { buildJsonObject {
             put("ok", false); put("status", "not_saved")
-            put("help", "只关弹窗请用dismiss_setup，可省略id关闭本助手全部提示，不需要验证；id若提供必须属于本助手。complete需本助手已保存、启用且通过当前配置检查的id；rename需本助手创建的MCP的id/name。propose需kind(tts_openai/model_openai/mcp_http/mcp_sse)、name、endpoint、auth(none/bearer)；模型连接需model，TTS另需voice。不要传密钥或脚本；查询参数仅允许mcp_http的tool_profile=daily日常精简档。原配置保留，可继续回复。")
+            put("help", "只关弹窗请用dismiss_setup，可省略id关闭本助手全部提示，不需要验证；id若提供必须属于本助手。complete需本助手已保存、启用且通过当前配置检查的id；rename需本助手创建的MCP的id/name。propose需kind(tts_openai/model_openai/mcp_http/mcp_sse)、name、endpoint、auth(none/bearer)；模型连接需model，TTS另需voice。不要传密钥或脚本；查询参数仅允许mcp_http的tool_profile=daily日常精简档。")
         } }
         listOf(UIMessagePart.Text(result.toString()))
     },

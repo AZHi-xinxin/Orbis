@@ -246,6 +246,7 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
         discardDraft?.let { draft -> AlertDialog(onDismissRequest = { discardDraft = null }, title = { Text("丢弃这个草稿？") }, text = { Text("${draft.title}\n只删除尚未发布的草稿，不动已有作品、版本或答案。") },
             confirmButton = { TextButton(onClick = { discardDraft = null; task { withContext(Dispatchers.IO) { repo.discardDraftByHuman(draft.id) }; pendingDrafts = withContext(Dispatchers.IO) { repo.drafts() }; "草稿已丢弃。" } }) { Text("确认丢弃") } },
             dismissButton = { TextButton(onClick = { discardDraft = null }) { Text("取消") } }) }
+        OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = assistantId)
     }
 }
 

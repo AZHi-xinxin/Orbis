@@ -38,7 +38,7 @@ internal fun createOrbisZipCreateTool(
     discard: suspend (SavedGeneratedZip) -> Unit,
 ): Tool = Tool(
     name = "orbis_zip_create",
-    description = "把你写好的文字文件打包为真实 ZIP 附件，成功后人类可在聊天中打开或保存。name 为 ZIP 文件名，省略 .zip 会自动补全，支持中文；files 为 [{path,text}]，path 仅为包内相对路径，支持 txt/md/html/json/code 等 UTF-8 文本，不读取手机路径，不执行内容、不上传、不自动写公共目录。最多128项、单项2MiB、总正文及ZIP各8MiB。成功后不用再贴文件正文或虚构下载链接。",
+    description = "把你写好的文字文件打包为真实 ZIP 附件，成功后人类可在聊天中打开或保存。name 为 ZIP 文件名，省略 .zip 会自动补全，支持中文；files 为 [{path,text}]，path 仅为包内相对路径，支持 txt/md/html/json/code 等 UTF-8 文本。最多128项、单项2MiB、总正文及ZIP各8MiB。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("name", buildJsonObject { put("type", "string"); put("maxLength", 128) })
         put("files", buildJsonObject {

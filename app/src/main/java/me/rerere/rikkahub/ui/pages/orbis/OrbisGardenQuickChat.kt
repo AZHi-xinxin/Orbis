@@ -46,7 +46,7 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.hooks.ChatInputState
-import me.rerere.rikkahub.ui.pages.chat.conversationComposerWithModel
+import me.rerere.rikkahub.ui.pages.chat.conversationComposerCanSelectModel
 import coil3.compose.AsyncImage
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -85,132 +85,52 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.uuid.Uuid
 
-/** Local AND self-hosted garden: native overlay, deliberately no JavaScript message bridge. */
+/**
+ * Local AND self-hosted garden / community / tabletop right-edge floating split-window entry.
+ * Replaces the stripped-down side quick-chat drawer with Orbis's full-featured floating window.
+ */
 @Composable
-internal fun OrbisGardenQuickChat(visible: Boolean, ownerAssistantId: String? = null, openRequest: Int = 0, initialConversationId: String? = null, onConversationSelected: ((Conversation) -> Unit)? = null, tabletopPresentation: Boolean = false, onOpenChanged: ((Boolean) -> Unit)? = null) {
+internal fun OrbisGardenQuickChat(
+    visible: Boolean,
+    ownerAssistantId: String? = null,
+    openRequest: Int = 0,
+    initialConversationId: String? = null,
+    onConversationSelected: ((Conversation) -> Unit)? = null,
+    tabletopPresentation: Boolean = false,
+    onOpenChanged: ((Boolean) -> Unit)? = null,
+    localDialogHost: Boolean = false,
+) {
+    val workspace = LocalOrbisWorkspace.current
+    if (!localDialogHost && workspace != null) {
+        val settingsStore = koinInject<SettingsStore>()
+        val storedSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+        val owner = if (ownerAssistantId == null) storedSettings.assistantId
+        else runCatching { Uuid.parse(ownerAssistantId) }.getOrNull() ?: return
+        val assistant = storedSettings.getAssistantById(owner) ?: return
+        val reportOpen by rememberUpdatedState(onOpenChanged)
+        val workspaceOpen = visible && (workspace.floatingTarget != null || workspace.pickerMode != null)
+        LaunchedEffect(workspaceOpen) { reportOpen?.invoke(workspaceOpen) }
+        DisposableEffect(Unit) { onDispose { reportOpen?.invoke(false) } }
+        LaunchedEffect(openRequest) {
+            if (openRequest > 0 && visible) {
+                workspace.openChatPicker(assistant.id.toString())
+            }
+        }
+        // The unified right-edge pull handle is now rendered globally by OrbisInAppWorkspaceHost
+        // for all non-chat routes (including Garden), so avoid drawing a duplicate handle here.
+        return
+    }
     val settingsStore = koinInject<SettingsStore>()
     val storedSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
-    val owner = if (ownerAssistantId == null) storedSettings.assistantId
-        else runCatching { Uuid.parse(ownerAssistantId) }.getOrNull() ?: return
-    val settings = storedSettings.copy(assistantId = owner)
-    val assistant = settings.getAssistantById(settings.assistantId) ?: return
-    val repository = koinInject<ConversationRepository>()
-    // Survives closing/changing the inner drawer. A receipt can clear only its own unchanged draft.
-    val submissionScope = rememberCoroutineScope()
-    var open by rememberSaveable { mutableStateOf(false) }
-    val reportOpen by rememberUpdatedState(onOpenChanged)
-    LaunchedEffect(open,visible) { reportOpen?.invoke(open && visible) }
-    DisposableEffect(Unit) { onDispose { reportOpen?.invoke(false) } }
-    var picking by rememberSaveable { mutableStateOf(true) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedOwner by rememberSaveable { mutableStateOf<String?>(null) }
-    var title by rememberSaveable { mutableStateOf("") }
-    // One bounded draft, not one full ChatVM/history per visited window. Closing never clears it.
-    var draft by rememberSaveable { mutableStateOf("") }
-    var imageDraft by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var draftRevision by rememberSaveable { mutableIntStateOf(0) }
-    var pendingSelection by remember { mutableStateOf<Conversation?>(null) }
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    fun close() { focus.clearFocus(); keyboard?.hide(); open = false }
-    fun select(value: Conversation) {
-        selected = value.id.toString(); selectedOwner = value.assistantId.toString()
-        title = value.title.ifBlank { "未命名聊天" }; draft = ""; imageDraft = emptyList(); draftRevision++; picking = false
-        onConversationSelected?.invoke(value)
-    }
-    LaunchedEffect(initialConversationId, assistant.id) {
-        if(selected==null && initialConversationId!=null) {
-            repository.getConversationById(Uuid.parse(initialConversationId))?.takeIf { it.assistantId==assistant.id }?.let(::select)
-        }
-    }
-    LaunchedEffect(openRequest) { if (openRequest > 0 && visible) { picking = selected == null || selectedOwner != assistant.id.toString(); open = true } }
-    LaunchedEffect(visible) { if (!visible) close() }
-    BackHandler(visible && open) { close() }
-    if (!visible) return
-    Box(Modifier.fillMaxSize().zIndex(3f)) {
-        if (!open) Surface(
-            modifier = Modifier.align(Alignment.CenterEnd).safeDrawingPadding(),
-            shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = .91f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 2.dp,
-        ) {
-            Box(Modifier.width(28.dp).height(48.dp).testTag("garden-quick-chat-handle")
-                .semantics { contentDescription = "展开与当前 AI 的快捷聊天" }
-                .clickable(role = androidx.compose.ui.semantics.Role.Button) {
-                    picking = selected == null || selectedOwner != assistant.id.toString(); open = true
-                }, contentAlignment = Alignment.Center) {
-                Text("‹", fontSize = 26.sp)
-            }
-        }
-        AnimatedVisibility(open, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .19f))
-                .clickable { close() }.testTag("garden-quick-chat-scrim"))
-        }
-        AnimatedVisibility(open, modifier = Modifier.align(Alignment.CenterEnd),
-            enter = slideInHorizontally { it } + fadeIn(), exit = slideOutHorizontally { it } + fadeOut()) {
-            GardenQuickChatTheme(settings,assistant.id) {
-            val shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
-            Surface(onClick = {}, modifier = Modifier.fillMaxHeight().fillMaxWidth(.92f).widthIn(max = 600.dp)
-                .safeDrawingPadding().clip(shape)
-                .testTag("garden-quick-chat-panel"), shape = shape,
-                color = MaterialTheme.colorScheme.background,
-                contentColor = OrbisTheme.colors.ink,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)),
-            ) {
-                // The same appearance/background resolution as the main chat. Never capture
-                // the Android WebView underneath into a live blur layer: that invalidates its
-                // hardware surface every frame on some devices, even after closing the drawer.
-                OrbisCommunityBackdrop(settings, hostVisible = open) {
-                Column(Modifier.fillMaxSize().imePadding()) {
-                    Surface(color = OrbisTheme.colors.raisedPanel.copy(alpha = .72f),
-                        contentColor = OrbisTheme.colors.ink) {
-                    Column {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("快捷聊天", style = MaterialTheme.typography.titleMedium)
-                            Text(if (picking) assistant.name.ifBlank { "当前 AI" } else title,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (!picking) TextButton(onClick = { picking = true }) { Text("换窗口") }
-                        TextButton(onClick = { close() }) { Text("收起") }
-                    }
-                    Text("消息存回原窗口 · 只发送你输入的内容", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall)
-                    HorizontalDivider()
-                    }
-                    }
-                    Box(Modifier.weight(1f)) {
-                        if (picking) GardenChatPicker(assistant.id, repository, selected,
-                            onSelect = { item ->
-                                if (selected == item.id.toString()) picking = false
-                                else if (draft.isNotBlank() || imageDraft.isNotEmpty()) pendingSelection = item else select(item)
-                            }, onCancel = if (selectedOwner == assistant.id.toString() && selected != null) ({ picking = false }) else null)
-                        else selected?.let { id -> key(id) {
-                            val revision = draftRevision
-                            GardenChatConversation(Uuid.parse(id), Uuid.parse(checkNotNull(selectedOwner)),
-                                settings, draft, imageDraft, submissionScope, tabletopPresentation,
-                                onImages = { if (selected == id) { imageDraft = it; draftRevision++ } },
-                                onDraft = { if (selected == id) { draft = it; draftRevision++ } },
-                                onCommitted = { text, sentImages ->
-                                    if (canClearGardenQuickChatDraft(selected, id, draftRevision, revision, draft, text, sentImages.isNotEmpty()) && imageDraft == sentImages) {
-                                        draft = ""; imageDraft = emptyList(); draftRevision++
-                                    }
-                                })
-                        } }
-                    }
-                }
-                }
-            }
-            }
-        }
-    }
-    pendingSelection?.let { item -> AlertDialog(
-        onDismissRequest = { pendingSelection = null }, title = { Text("切换聊天窗口？") },
-        text = { Text("当前窗口有未发送的文字或图片。切换会丢弃这份草稿，已发送的聊天不受影响。") },
-        confirmButton = { TextButton(onClick = { select(item); pendingSelection = null }) { Text("丢弃草稿并切换") } },
-        dismissButton = { TextButton(onClick = { pendingSelection = null }) { Text("保留草稿") } },
-    ) }
+    if (!storedSettings.displaySetting.enableInAppGlobalFloatingChat && openRequest <= 0) return
+    OrbisStandaloneFloatingChatHost(
+        visible = visible,
+        ownerAssistantId = ownerAssistantId,
+        openRequest = openRequest,
+        initialConversationId = initialConversationId,
+        onConversationSelected = onConversationSelected,
+        onOpenChanged = onOpenChanged,
+    )
 }
 
 @Composable
@@ -384,8 +304,17 @@ private fun GardenChatConversation(id: Uuid, owner: Uuid, settings: Settings, dr
             ModelSelector(modelId = model?.id, providers = settings.providers, type = ModelType.CHAT,
                 modifier = Modifier.padding(horizontal = 12.dp).testTag("garden-quick-chat-model")) { chosen ->
                 scope.launch {
-                    service.requireGardenQuickChatTarget(id, owner)
-                    settingsStore.update { current -> conversationComposerWithModel(current, owner, chosen.id) }
+                    try {
+                        service.requireGardenQuickChatTarget(id, owner)
+                        settingsStore.updateAssistantModel(owner, chosen.id) { current ->
+                            current.assistantId == owner && conversationFlow.value.assistantId == owner &&
+                                conversationComposerCanSelectModel(current, owner, chosen.id)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        notice = "聊天模型未能保存，请回原窗口核对。"
+                    }
                 }
             }
         }

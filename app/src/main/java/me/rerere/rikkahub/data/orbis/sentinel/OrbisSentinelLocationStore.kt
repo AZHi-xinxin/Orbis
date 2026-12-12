@@ -25,9 +25,16 @@ private data class SentinelLocationState(
 )
 
 /** Coordinate-free local replacement for the old remote trip/report/distance jobs. */
-class OrbisSentinelLocationStore(private val read: () -> String?, private val write: (String) -> Unit) {
+class OrbisSentinelLocationStore(
+    private val read: () -> String?,
+    private val write: (String) -> Unit,
+    private val fingerprint: (() -> Any?)? = null,
+) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private var existed = false
+    private var cachedFingerprint: Any? = null
+    private var cachedRaw: String? = null
+    private var cachedState: SentinelLocationState? = null
 
     @Synchronized fun accept(ruleId: String, raw: String, now: Long, allowNotices: Boolean): Boolean {
         val event = json.parseToJsonElement(raw).jsonObject
@@ -127,17 +134,40 @@ class OrbisSentinelLocationStore(private val read: () -> String?, private val wr
     }
 
     private fun load(): SentinelLocationState {
-        val raw = read() ?: run { check(!existed) { "sentinel_locations_disappeared" }; return SentinelLocationState() }
+        val fp = fingerprint?.invoke()
+        val cached = cachedState
+        if (fp != null && fp == cachedFingerprint && cached != null) return cached
+        val raw = read() ?: run {
+            check(!existed) { "sentinel_locations_disappeared" }
+            cachedFingerprint = null
+            cachedRaw = null
+            cachedState = null
+            return SentinelLocationState()
+        }
+        if (cached != null && raw == cachedRaw) {
+            cachedFingerprint = fp
+            return cached
+        }
         val state = json.decodeFromString<SentinelLocationState>(raw)
-        require(state.version == 1 && state.jobs.map { it.eventId }.distinct().size == state.jobs.size)
+        val seenJobs = HashSet<String>(state.jobs.size + 1)
+        require(state.version == 1 && state.jobs.all { seenJobs.add(it.eventId) })
         existed = true
+        cachedRaw = raw
+        cachedState = state
+        cachedFingerprint = fp
         return state
     }
     private fun save(state: SentinelLocationState) {
         val encoded = json.encodeToString(state)
+        cachedFingerprint = null
+        cachedRaw = null
+        cachedState = null
         write(encoded)
         check(read() == encoded) { "sentinel_locations_write_unverified" }
         existed = true
+        cachedRaw = encoded
+        cachedState = state
+        cachedFingerprint = fingerprint?.invoke()
     }
     companion object {
         const val SECOND_DELAY = 15 * 60_000L
@@ -168,11 +198,28 @@ fun sentinelHumanReported(messages: List<String>): Boolean {
     return false
 }
 
-fun sentinelLocationFacts(job: SentinelLocationJob, trip: SentinelTrip, address: String = "用户"): String = when (job.kind) {
+fun sentinelLocationFacts(job: SentinelLocationJob, trip: SentinelTrip, address: String = "用户",
+    hostAddress: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): String = when (job.kind) {
     "initial" -> "定位已确认${address}离开「${trip.origin}」，当前对话中尚未核对到报备。"
-    "distance" -> "${address}仍在外且已越过人类设定的距离，尚未核对到报备；这是本次外出的最后一次距离提醒。"
+    "distance" -> "${address}仍在外且已越过${hostAddress.human}设定的距离，尚未核对到报备；这是本次外出的最后一次距离提醒。"
     "arrival" -> "${address}已到达「${trip.destination}」。"
     "offline" -> "离线期间完成了一次外出，现已到达「${trip.destination}」；已合并为一条播报，不补发过时的离开提醒。"
     "correction" -> "已收到本次外出的补充报备，后续提醒已取消。"
     else -> error("invalid_location_job")
+}
+
+/**
+ * Dynamic notification title for geofence deliveries based on the actual triggered zone/event,
+ * instead of a static rule name that may still reference a previously deleted fence (e.g. "到学校了").
+ */
+fun sentinelLocationNotificationTitle(job: SentinelLocationJob, trip: SentinelTrip): String {
+    val origin = trip.origin.ifBlank { "安全区域" }
+    val destination = trip.destination.ifBlank { "安全区域" }
+    return when (job.kind) {
+        "initial" -> "已离开「$origin」"
+        "distance" -> "外出距离提醒"
+        "arrival", "offline" -> "已到达「$destination」"
+        "correction" -> "已收到外出报备"
+        else -> "位置围栏播报"
+    }
 }

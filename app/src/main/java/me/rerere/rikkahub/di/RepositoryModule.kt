@@ -29,6 +29,13 @@ val repositoryModule = module {
             onMessagesDeleted = { count ->
                 if (observationSettings.settingsFlow.value.aiGlobalObservation)
                     me.rerere.rikkahub.data.orbis.observation.ObservationMeter(observationContext).delete(count)
+            },
+            onConversationDeleted = { assistantId, conversationId ->
+                me.rerere.rikkahub.data.orbis.body.OrbisBody.pruneConversationIfExists(
+                    observationContext,
+                    assistantId.toString(),
+                    conversationId.toString(),
+                )
             })
     }
 

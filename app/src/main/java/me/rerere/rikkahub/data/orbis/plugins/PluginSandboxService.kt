@@ -59,14 +59,14 @@ class PluginSandboxService : Service() {
         val payload=pluginJson.parseToJsonElement(request).jsonObject
         val timeout=payload["timeout_ms"]?.jsonPrimitive?.longOrNull?.takeIf { it in 1_000..3_600_000 } ?: PLUGIN_TIMEOUT_MS
         timer.schedule({ exitWorker() },timeout,TimeUnit.MILLISECONDS)
+        val logs=StringBuilder()
+        var logsOverflow=false
         try {
             PluginWire.call(callback,PluginWire.HELLO,"ready")
             QuickJSLoader.init()
             val code=payload.getValue("code").jsonPrimitive.content
             val arguments=payload.getValue("arguments").toString()
             val modules=payload["modules"] ?: JsonObject(emptyMap())
-            val logs=StringBuilder()
-            var logsOverflow=false
             QuickJSContext.create().use { js ->
                 js.setMemoryLimit(24*1024*1024); js.setMaxStackSize(256*1024)
                 fun appendLog(value: String?) {
@@ -90,9 +90,34 @@ class PluginSandboxService : Service() {
                     (function(nativeCall, input) {
                       'use strict';
                       const parse = JSON.parse, stringify = JSON.stringify;
+                      const hostFailures = new WeakMap();
+                      const runnerErrors = new WeakMap();
                       const call = (method, params={}) => {
-                        const result=parse(nativeCall(stringify({method,params})));
-                        if(!result.ok) throw new Error(result.error || 'plugin_host_failed');
+                        const encoded=stringify({method,params});
+                        let raw;
+                        try {
+                          raw=nativeCall(encoded);
+                        } catch (bridgeErr) {
+                          const msg=bridgeErr instanceof Error ? String(bridgeErr.message || '') : String(bridgeErr);
+                          if(bridgeErr && typeof bridgeErr==='object') {
+                            if(msg.indexOf('plugin_request_size')>=0) runnerErrors.set(bridgeErr, 'plugin_request_size');
+                            else if(msg.indexOf('plugin_host_request_invalid')>=0) runnerErrors.set(bridgeErr, 'plugin_host_request_invalid');
+                          }
+                          throw bridgeErr;
+                        }
+                        const result=parse(raw);
+                        if(!result.ok) {
+                          const code=result.error || 'plugin_host_failed';
+                          const err=new Error(code);
+                          err.code=code;
+                          err.method=result.method || method;
+                          if(typeof result.call_index==='number') err.call_index=result.call_index;
+                          if(result.call_outcome) err.call_outcome=result.call_outcome;
+                          if(result.message) err.reason=result.message;
+                          if(result.call_outcome==='not_started') err.execution_performed=false;
+                          if(typeof result.call_index==='number') hostFailures.set(err, {index:result.call_index, code});
+                          throw err;
+                        }
                         return result.value;
                       };
                       delete globalThis.__orbisHost;
@@ -125,32 +150,79 @@ class PluginSandboxService : Service() {
                       });
                       const sources=$modules, loaded=Object.create(null);
                       const require=name=>{
-                        if(!Object.prototype.hasOwnProperty.call(sources,name)) throw new Error('plugin_module_missing');
+                        if(!Object.prototype.hasOwnProperty.call(sources,name)) {
+                          const err=new Error('plugin_module_missing');
+                          runnerErrors.set(err, 'plugin_module_missing');
+                          throw err;
+                        }
                         if(Object.prototype.hasOwnProperty.call(loaded,name)) return loaded[name].exports;
                         const module={exports:{}}; loaded[name]=module;
                         new Function('module','exports','require','orbis',sources[name])(module,module.exports,require,orbis);
                         return module.exports;
                       };
-                      const result=(function(args,orbis,require) {
-                        $code
-                      })(parse(input),orbis,require);
-                      if(result && typeof result.then==='function') throw new Error('plugin_async_not_supported');
+                      let result;
+                      try {
+                        result=(function(args,orbis,require) {
+                          $code
+                        })(parse(input),orbis,require);
+                      } catch (thrown) {
+                        const detail=thrown instanceof Error
+                          ? String(thrown.name || 'Error') + ': ' + String(thrown.message || '')
+                          : String(thrown);
+                        if(thrown && typeof thrown==='object' && hostFailures.has(thrown)) {
+                          const meta=hostFailures.get(thrown);
+                          return stringify({__orbis_sandbox_error:true, source:'host', error_code:meta.code, host_call_index:meta.index, detail});
+                        }
+                        if(thrown && typeof thrown==='object' && runnerErrors.has(thrown)) {
+                          return stringify({__orbis_sandbox_error:true, source:'runner', error_code:runnerErrors.get(thrown), host_call_index:null, detail});
+                        }
+                        return stringify({__orbis_sandbox_error:true, source:'script', error_code:'plugin_script_error', host_call_index:null, detail});
+                      }
+                      if(result && typeof result.then==='function') {
+                        return stringify({__orbis_sandbox_error:true, source:'runner', error_code:'plugin_async_not_supported', host_call_index:null, detail:'Error: plugin_async_not_supported'});
+                      }
                       const output=stringify(result===undefined?null:result);
-                      if(output.length>$PLUGIN_OUTPUT_BYTES) throw new Error('plugin_output_limit');
-                      return output;
+                      if(output.length>$PLUGIN_OUTPUT_BYTES) {
+                        return stringify({__orbis_sandbox_error:true, source:'runner', error_code:'plugin_output_limit', host_call_index:null, detail:'Error: plugin_output_limit'});
+                      }
+                      return stringify({__orbis_sandbox_error:false, output});
                     })(__orbisHost,${JsonPrimitive(arguments)});
                 """.trimIndent()
-                val result=js.evaluate(wrapper) as? String ?: "null"
-                check(result.toByteArray().size<=PLUGIN_OUTPUT_BYTES) { "plugin_output_limit" }
-                PluginWire.call(callback,PluginWire.DONE,buildJsonObject {
-                    put("ok",true); put("result",pluginJson.parseToJsonElement(result)); put("logs",logs.toString()); put("logs_truncated",logsOverflow)
-                }.toString())
+                val rawEnvelope=js.evaluate(wrapper) as? String ?: """{"__orbis_sandbox_error":false,"output":"null"}"""
+                val envelope=pluginJson.parseToJsonElement(rawEnvelope).jsonObject
+                if(envelope["__orbis_sandbox_error"]?.jsonPrimitive?.booleanOrNull==true) {
+                    val detail=envelope["detail"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val source=envelope["source"]?.jsonPrimitive?.contentOrNull ?: "script"
+                    val rawCode=envelope["error_code"]?.jsonPrimitive?.contentOrNull
+                    val hostIndex=if(source=="host") envelope["host_call_index"]?.jsonPrimitive?.intOrNull else null
+                    val errorCode=when(source) {
+                        "host" -> rawCode?.takeIf { it.matches(Regex("(?:plugin|external_chat|event)_[a-z0-9_]{1,100}")) } ?: "plugin_execution_failed"
+                        "runner" -> rawCode?.takeIf { it in PLUGIN_RUNNER_ERROR_CODES } ?: "plugin_script_error"
+                        else -> "plugin_script_error"
+                    }
+                    PluginWire.call(callback,PluginWire.DONE,buildJsonObject {
+                        put("ok",false); put("error",errorCode); put("error_source",source)
+                        put("detail",detail.take(600))
+                        put("logs",logs.toString()); put("logs_truncated",logsOverflow)
+                        hostIndex?.let { put("host_call_index",it) }
+                    }.toString())
+                } else {
+                    val result=envelope["output"]?.jsonPrimitive?.content ?: "null"
+                    check(result.toByteArray().size<=PLUGIN_OUTPUT_BYTES) { "plugin_output_limit" }
+                    PluginWire.call(callback,PluginWire.DONE,buildJsonObject {
+                        put("ok",true); put("result",pluginJson.parseToJsonElement(result)); put("logs",logs.toString()); put("logs_truncated",logsOverflow)
+                    }.toString())
+                }
             }
         } catch (failure: Throwable) {
-            val known=Regex("plugin_[a-z0-9_]{1,80}").find(failure.message.orEmpty())?.value ?: "plugin_script_error"
+            val runnerCode=if(failure is IllegalStateException || failure is IllegalArgumentException)
+                failure.message?.takeIf { it in PLUGIN_RUNNER_ERROR_CODES } else null
+            val errorCode=runnerCode ?: "plugin_script_error"
+            val source=if(runnerCode!=null) "runner" else "script"
             runCatching { PluginWire.call(callback,PluginWire.DONE,buildJsonObject {
-                put("ok",false); put("error",known)
+                put("ok",false); put("error",errorCode); put("error_source",source)
                 put("detail",failure.message.orEmpty().take(600))
+                put("logs",logs.toString()); put("logs_truncated",logsOverflow)
             }.toString()) }
         } finally { exitWorker() }
     }

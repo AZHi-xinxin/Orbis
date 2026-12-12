@@ -107,8 +107,6 @@ internal fun OrbisStickerMessageText(
                                 onError = { imageFailed = true }, onSuccess = { imageFailed = false },
                                 modifier = Modifier.sizeIn(minWidth = 96.dp, maxWidth = 180.dp).height(144.dp))
                             if (imageFailed) Text("表情图片暂时无法显示。", fontSize = 11.sp, lineHeight = 16.sp)
-                            Text(tags.joinToString(" · "), fontSize = 10.sp, lineHeight = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

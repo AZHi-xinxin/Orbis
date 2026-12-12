@@ -16,19 +16,17 @@ import me.rerere.ai.ui.UIMessagePart
 internal fun buildJavascriptTool(): Tool = Tool(
     name = "eval_javascript",
     description = """
-        Execute JavaScript code using QuickJS engine (ES2020).
-        The result is the value of the last expression in the code.
-        For calculations with decimals, use toFixed() to control precision.
-        Console output (log/info/warn/error) is captured and returned in 'logs' field.
-        No DOM or Node.js APIs available.
-        Example: '1 + 2' returns 3; 'const x = 5; x * 2' returns 10.
+        用 QuickJS 引擎执行 JavaScript（ES2020），返回代码最后一个表达式的值。
+        小数计算可用 toFixed() 控制精度。
+        console 的 log/info/warn/error 输出收集在 logs 字段。
+        示例：'1 + 2' 返回3；'const x = 5; x * 2' 返回10。
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 put("code", buildJsonObject {
                     put("type", "string")
-                    put("description", "The JavaScript code to execute")
+                    put("description", "要执行的 JavaScript 代码")
                 })
             },
             required = listOf("code")

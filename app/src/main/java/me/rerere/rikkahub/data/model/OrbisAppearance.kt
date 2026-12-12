@@ -23,6 +23,10 @@ data class OrbisAppearance(
     val reduceMotion: Boolean = false,
     /** Opaque ARGB for chat prose only; null preserves theme-driven text colors. */
     val chatTextColor: Int? = null,
+    /** Optional opaque ARGB for reasoning text only; null follows prose text color. */
+    val reasoningTextColor: Int? = null,
+    /** Opacity/depth multiplier for reasoning text (0.35..1.0); defaults softer than prose. */
+    val reasoningTextAlpha: Float = 0.72f,
     /** Global external-event detail backdrop only; never fades text or the collapsed control. */
     val eventOpacity: Float = .22f,
     /** Paragraph bubbles and optional action styling; never rewritten into chat text. */
@@ -44,6 +48,8 @@ data class OrbisAppearance(
         composerOpacity = if (composerOpacity.isFinite()) composerOpacity.coerceIn(.15f, 1f) else 1f,
         headerOpacity = if (headerOpacity.isFinite()) headerOpacity.coerceIn(0f, 1f) else .75f,
         chatTextColor = chatTextColor?.or(0xFF000000.toInt()),
+        reasoningTextColor = reasoningTextColor?.or(0xFF000000.toInt()),
+        reasoningTextAlpha = if (reasoningTextAlpha.isFinite()) reasoningTextAlpha.coerceIn(0.35f, 1f) else 0.72f,
         eventOpacity = if (eventOpacity.isFinite()) eventOpacity.coerceIn(0f, 1f) else .22f,
     )
 }

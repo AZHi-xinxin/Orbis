@@ -19,6 +19,7 @@ data class CustomTheme(
     val tertiaryColorArgb: Long? = null,
     val contextFrameJson: String? = null,
     val contextMeterJson: String? = null,
+    val backgroundColorArgb: Long? = null,
 ) {
     fun generateColorScheme(dark: Boolean): ColorScheme {
         val sourceHct = Hct.fromInt(primaryColorArgb.toInt())
@@ -44,6 +45,21 @@ data class CustomTheme(
                 Variant.TONAL_SPOT, sourceHct, dark, platform, contrastLevel,
             )
         }
+        val bgHct = backgroundColorArgb?.let { Hct.fromInt(it.toInt()) }
+        val neutralPalette = if (bgHct != null) {
+            TonalPalette.fromHueAndChroma(bgHct.hue, bgHct.chroma.coerceIn(0.0, 24.0))
+        } else {
+            colorSpec.getNeutralPalette(
+                Variant.TONAL_SPOT, sourceHct, dark, platform, contrastLevel,
+            )
+        }
+        val neutralVariantPalette = if (bgHct != null) {
+            TonalPalette.fromHueAndChroma(bgHct.hue, bgHct.chroma.coerceIn(0.0, 28.0))
+        } else {
+            colorSpec.getNeutralVariantPalette(
+                Variant.TONAL_SPOT, sourceHct, dark, platform, contrastLevel,
+            )
+        }
 
         val scheme = DynamicScheme(
             sourceHct,
@@ -55,12 +71,8 @@ data class CustomTheme(
             primaryPalette,
             secondaryPalette,
             tertiaryPalette,
-            colorSpec.getNeutralPalette(
-                Variant.TONAL_SPOT, sourceHct, dark, platform, contrastLevel,
-            ),
-            colorSpec.getNeutralVariantPalette(
-                Variant.TONAL_SPOT, sourceHct, dark, platform, contrastLevel,
-            ),
+            neutralPalette,
+            neutralVariantPalette,
             colorSpec.getErrorPalette(
                 Variant.TONAL_SPOT, sourceHct, dark, platform, contrastLevel,
             ),

@@ -85,6 +85,8 @@ internal fun OrbisChatPreferencesPage(vm: SettingVM) {
             onObservationChange = { checked -> updateSettings { it.copy(aiGlobalObservation = checked) } },
             modelTimelineAwareness = settings.aiModelTimelineAwareness,
             onModelTimelineAwarenessChange = { checked -> updateSettings { it.copy(aiModelTimelineAwareness = checked) } },
+            toolTimingHintsEnabled = settings.toolTimingHintsEnabled,
+            onToolTimingHintsChange = { checked -> updateSettings { it.copy(toolTimingHintsEnabled = checked) } },
             modifier = Modifier.fillMaxSize().padding(padding),
         )
     }
@@ -107,6 +109,8 @@ internal fun OrbisChatPreferencesGrid(
     onObservationChange: (Boolean) -> Unit = {},
     modelTimelineAwareness: Boolean = false,
     onModelTimelineAwarenessChange: (Boolean) -> Unit = {},
+    toolTimingHintsEnabled: Boolean = true,
+    onToolTimingHintsChange: (Boolean) -> Unit = {},
 ) {
     val colors = OrbisTheme.colors
     BoxWithConstraints(modifier) {
@@ -132,6 +136,11 @@ internal fun OrbisChatPreferencesGrid(
                 OrbisPreferenceTile("AI 建议回复", "聊天底部的预制回复。关闭后立即隐藏，并停止后续生成；X 只收起当前一组。",
                     suggestionsEnabled, enabled, onSuggestionsChange,
                     Modifier.testTag("chat-preference-suggestions"))
+            }
+            item("tool-timing-hints") {
+                OrbisPreferenceTile("工具计时提示", "工具完成后，向 AI 提供调用用时、本轮经过时间和回执时间。",
+                    toolTimingHintsEnabled, enabled, onToolTimingHintsChange,
+                    Modifier.testTag("chat-preference-tool-timing"))
             }
             item("ai-observation", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

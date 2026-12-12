@@ -22,7 +22,7 @@ internal fun createOrbisEndVoiceCallTool(
     endExact: suspend (String, String, String?) -> Boolean,
 ): Tool = Tool(
     name = "end_voice_call",
-    description = "结束本轮宿主绑定的 Orbis 语音通话。call_id 可省略（当前绑定通话）；reason 可选。只允许当前AI和当前聊天的该通话，不能操作其他App的电话或其他通话。返回 ended/already_ended/failed；挂断停止收音播放，但不重发旧消息或工具。若已换成新通话，旧工具调用会拒绝，不追踪新通话。结束后的摘要是独立步骤，不能把挂断成功说成归档已完成。",
+    description = "结束本轮绑定的Orbis语音通话，并停止收音与播放。call_id可省略以使用当前通话；reason可选。返回ended/already_ended/failed。结束后另行生成摘要。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("call_id", buildJsonObject { put("type", "string"); put("maxLength", 128) })
         put("reason", buildJsonObject { put("type", "string"); put("maxLength", 2000) })

@@ -33,7 +33,9 @@ import kotlin.math.pow
     // Existing documents remain manual until the assistant explicitly publishes an auto definition.
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val triggerMode: String = "manual",
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val cooling: BodyCooling = BodyCooling(),
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val autoPolicy: BodyAutoPolicy = BodyAutoPolicy())
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val autoPolicy: BodyAutoPolicy = BodyAutoPolicy(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val deviceEffects: List<BodyDeviceEffect> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val deviceEvents: List<BodyDeviceEvent> = emptyList())
 @Serializable data class BodyVersion(val version: Int, val effectiveAt: Long, val definition: BodyDefinition)
 @Serializable data class BodyClock(val process: String = "", val activeMs: Long = 0, val wallMs: Long = 0)
 /** Durable elapsed-time origin; session clocks never borrow another chat's human activity. */
@@ -44,11 +46,15 @@ import kotlin.math.pow
     val privateShared: Boolean = false)
 @Serializable data class BodySnapshot(val persistent: Map<String, Double> = emptyMap(),
     val peaks: Map<String, Double> = emptyMap(), val sessions: Map<String, BodySession> = emptyMap())
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class BodyLog(val seq: Long, val at: Long, val version: Int, val conversation: String,
     val event: String, val strength: Int = 0, val gapMs: Long = 0,
-    val values: Map<String, Double> = emptyMap(), val concentration: Double? = null)
+    val values: Map<String, Double> = emptyMap(), val concentration: Double? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val injection: BodyInjectionReceipt? = null)
 @Serializable data class BodyUndo(val seq: Long, val version: Int, val conversation: String,
     val before: BodySnapshot, val clock: BodyClock, val timeline: BodyTimeline? = null)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class BodyState(val schema: Int = 1, val revision: Long = 0, val running: Boolean = false,
     val versions: List<BodyVersion> = emptyList(), val draft: BodyDefinition? = null,
     val clock: BodyClock = BodyClock(), val snapshot: BodySnapshot = BodySnapshot(),
@@ -60,11 +66,18 @@ import kotlin.math.pow
     val privateDimensionIds: Set<String> = emptySet(),
     val auto: BodyAutoState = BodyAutoState(),
     val timeline: BodyTimeline? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val injectionVersions: List<BodyInjectionVersion> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val injectionBaselines: Map<String, BodyInjectionBaseline> = emptyMap(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val deviceEventProgress: Map<String, BodyDeviceEventProgress> = emptyMap(),
 )
 
 object BodyRules {
     val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
     const val MAX_BYTES = 4 * 1024 * 1024
+    const val MAX_SESSIONS = 128
     private val safeId = Regex("[A-Za-z0-9_-]{1,80}")
     private val sha256 = Regex("[a-f0-9]{64}")
     fun id(value: String) = safeId.matches(value)
@@ -104,6 +117,8 @@ object BodyRules {
             def.cooling.cooldownMinutes in 1..1440) { "body_cooling_invalid" }
         require(def.cooling.keywords.size <= 8 && def.cooling.synonyms.size <= 24 &&
             (def.cooling.keywords + def.cooling.synonyms).all { it.isNotBlank() && it.length <= 64 && it.none(Char::isISOControl) }) { "body_keyword_limit" }
+        BodyDeviceRules.validateEffects(def.deviceEffects, def.dimensions)
+        BodyDeviceRules.validateEvents(def.deviceEvents, def.rules)
     }
     fun decay(value: Double, dim: BodyDimension, activeMs: Long): Double {
         require(value.isFinite()) { "body_nonfinite" }
@@ -136,7 +151,7 @@ object BodyRules {
     }
     fun apply(snapshot: BodySnapshot, conversation: String, def: BodyDefinition, deltas: Map<String, Double>): BodySnapshot {
         require(id(conversation)) { "body_conversation_invalid" }
-        require(conversation in snapshot.sessions || snapshot.sessions.size < 128) { "body_session_limit" }
+        require(conversation in snapshot.sessions || snapshot.sessions.size < MAX_SESSIONS) { "body_session_limit" }
         val current = snapshot.sessions[conversation] ?: BodySession()
         val persistent = snapshot.persistent.toMutableMap(); val peaks = snapshot.peaks.toMutableMap()
         val local = current.values.toMutableMap(); val localPeaks = current.peaks.toMutableMap()
@@ -149,8 +164,105 @@ object BodyRules {
         return snapshot.copy(persistent = persistent, peaks = peaks,
             sessions = snapshot.sessions + (conversation to current.copy(values = local, peaks = localPeaks)))
     }
+
+    /**
+     * Ensures [conversation] can be inserted into `snapshot.sessions`, `timeline.humanAt`, and
+     * `injectionBaselines` without exceeding [maxSessions], evicting the least-recently-active
+     * historical conversation(s) while leaving persistent dimensions and active windows untouched.
+     */
+    fun makeRoomForSession(state: BodyState, conversation: String, maxSessions: Int = MAX_SESSIONS): BodyState {
+        require(id(conversation)) { "body_conversation_invalid" }
+        require(maxSessions >= 1) { "body_storage_invalid" }
+        val timeline = state.timeline
+        val sessionsNeed = conversation !in state.snapshot.sessions && state.snapshot.sessions.size >= maxSessions
+        val timelineNeed = timeline != null && conversation !in timeline.humanAt && timeline.humanAt.size >= maxSessions
+        val baselinesNeed = conversation !in state.injectionBaselines && state.injectionBaselines.size >= maxSessions
+        if (!sessionsNeed && !timelineNeed && !baselinesNeed) return state
+
+        val lastLogAt = HashMap<String, Long>()
+        val lastLogSeq = HashMap<String, Long>()
+        state.logs.forEach { log ->
+            val prevAt = lastLogAt[log.conversation] ?: 0L
+            if (log.at > prevAt) lastLogAt[log.conversation] = log.at
+            val prevSeq = lastLogSeq[log.conversation] ?: 0L
+            if (log.seq > prevSeq) lastLogSeq[log.conversation] = log.seq
+        }
+        val orderIndex = LinkedHashMap<String, Int>()
+        fun registerOrder(keys: Iterable<String>) {
+            keys.forEach { k -> if (k !in orderIndex) orderIndex[k] = orderIndex.size }
+        }
+        registerOrder(state.snapshot.sessions.keys)
+        timeline?.humanAt?.keys?.let(::registerOrder)
+        registerOrder(state.injectionBaselines.keys)
+
+        fun rankOldest(candidates: Iterable<String>, preferAbsentFrom: Set<String> = emptySet()): List<String> =
+            candidates.filter { it != conversation }.sortedWith(
+                compareBy<String>(
+                    { if (preferAbsentFrom.isNotEmpty() && it in preferAbsentFrom) 1 else 0 },
+                    { maxOf(timeline?.humanAt?.get(it) ?: 0L, lastLogAt[it] ?: 0L) },
+                    { maxOf(lastLogSeq[it] ?: 0L, state.injectionBaselines[it]?.seq ?: 0L) },
+                    { orderIndex[it] ?: Int.MAX_VALUE },
+                )
+            )
+
+        val evictedSessions = if (sessionsNeed) {
+            rankOldest(state.snapshot.sessions.keys).take(state.snapshot.sessions.size - (maxSessions - 1)).toSet()
+        } else emptySet()
+        val nextSessions = if (evictedSessions.isEmpty()) state.snapshot.sessions else state.snapshot.sessions - evictedSessions
+
+        val nextTimeline = timeline?.let { t ->
+            var humanAt = if (evictedSessions.isEmpty()) t.humanAt else t.humanAt - evictedSessions
+            if (conversation !in humanAt && humanAt.size >= maxSessions) {
+                val extra = rankOldest(humanAt.keys, preferAbsentFrom = nextSessions.keys)
+                    .take(humanAt.size - (maxSessions - 1)).toSet()
+                humanAt = humanAt - extra
+            }
+            if (humanAt === t.humanAt) t else t.copy(humanAt = humanAt)
+        }
+
+        var nextBaselines = if (evictedSessions.isEmpty()) state.injectionBaselines else state.injectionBaselines - evictedSessions
+        if (conversation !in nextBaselines && nextBaselines.size >= maxSessions) {
+            val extra = rankOldest(nextBaselines.keys, preferAbsentFrom = nextSessions.keys)
+                .take(nextBaselines.size - (maxSessions - 1)).toSet()
+            nextBaselines = nextBaselines - extra
+        }
+
+        return state.copy(
+            snapshot = if (nextSessions === state.snapshot.sessions) state.snapshot else state.snapshot.copy(sessions = nextSessions),
+            timeline = nextTimeline,
+            injectionBaselines = nextBaselines,
+        )
+    }
+
+    /** Removes a deleted conversation's session slot across all bounded conversation maps. */
+    fun pruneConversation(state: BodyState, conversation: String): BodyState {
+        if (!id(conversation)) return state
+        val inSessions = conversation in state.snapshot.sessions
+        val inTimeline = state.timeline?.humanAt?.containsKey(conversation) == true
+        val inBaselines = conversation in state.injectionBaselines
+        val inUndo = state.undo?.conversation == conversation
+        if (!inSessions && !inTimeline && !inBaselines && !inUndo) return state
+        return state.copy(
+            snapshot = if (inSessions) state.snapshot.copy(sessions = state.snapshot.sessions - conversation) else state.snapshot,
+            timeline = if (inTimeline) state.timeline?.copy(humanAt = state.timeline.humanAt - conversation) else state.timeline,
+            injectionBaselines = if (inBaselines) state.injectionBaselines - conversation else state.injectionBaselines,
+            undo = if (inUndo) null else state.undo,
+        )
+    }
+    fun applyPersistentOnly(snapshot: BodySnapshot, def: BodyDefinition, deltas: Map<String, Double>): BodySnapshot {
+        val persistent = snapshot.persistent.toMutableMap()
+        val peaks = snapshot.peaks.toMutableMap()
+        def.dimensions.filter { it.scope == "persistent" }.forEach { d ->
+            val value = delta(persistent[d.id] ?: d.baseline, deltas[d.id] ?: 0.0, d)
+            persistent[d.id] = value
+            peaks[d.id] = maxOf(peaks[d.id] ?: d.baseline, value)
+        }
+        return snapshot.copy(persistent = persistent, peaks = peaks)
+    }
     fun validate(state: BodyState) {
         BodyAutoTrigger.validate(state.auto)
+        BodyInjectionRules.validate(state)
+        BodyDeviceRules.validateProgress(state.deviceEventProgress)
         require(state.schema == 1 && state.revision >= 0 && state.versions.size <= 64 && state.receipts.size <= 16000 &&
             state.logs.size <= 2000 && state.snapshot.sessions.size <= 128) { "body_storage_invalid" }
         require(state.versions.map { it.version } == (1..state.versions.size).toList()) { "body_version_invalid" }

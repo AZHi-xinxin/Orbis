@@ -10,6 +10,9 @@ internal fun orbisRouteThemeOwner(route: Screen, settings: Settings): String? {
     val owner = when (route) {
         is Screen.OrbisConversationTools -> route.assistantId
         is Screen.OrbisConversationMcpSettings -> route.assistantId
+        is Screen.OrbisToolTarget -> route.assistantId ?: settings.assistantId.toString()
+        is Screen.OrbisSettingTarget -> route.ownerAssistantId ?: settings.assistantId.toString()
+        is Screen.OrbisAppearance -> route.assistantId ?: settings.assistantId.toString()
         is Screen.OrbisWebShortcuts -> route.assistantId
         is Screen.ImageWorkshop -> route.assistantId ?: settings.assistantId.toString()
         else -> settings.assistantId.toString()

@@ -92,13 +92,25 @@ import kotlin.uuid.Uuid
                     if (tab == 0) {
                         item { AgentSwitch("允许工具发现与任务卡", "开启后，AI可按用途查找真实工具、检查故障，并记录多步任务；不会因此打开其他工具权限。",
                             agentEnabled, !busy && assistant != null) { toggle(LocalToolOption.AgentWork,it) } }
+                        item { AgentSwitch(
+                            "低频工具按需折叠（省 Token 模式）",
+                            "开启后保留全部已选工具可用，每轮仅直出核心工具与 StillerBrain，其余通过 orbis_tool_discover + orbis_tool_call 按需调用；目录固定不破缓存，可大幅减少输入 Token。",
+                            assistant?.orbisDeferredToolsEnabled == true,
+                            !busy && assistant != null,
+                        ) { enabled ->
+                            perform {
+                                settings.update { current ->
+                                    orbisSettingsWithDeferredToolsEnabled(current, owner, enabled)
+                                }
+                            }
+                        } }
                         item { SelfCheckCard(owner, LocalToolOption.SelfCheck in assistant?.localTools.orEmpty(),
                             { toggle(LocalToolOption.SelfCheck,it) }) }
                         item {
                             Text("最近一次生成准备的工具目录", style = MaterialTheme.typography.titleMedium)
                             Text(catalog?.let { "${it.names.size} 项 · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.at))}。${it.scope}。设置变化以后，以新一轮记录为准。" }
                                 ?: "尚无目录记录。开启工具发现后，在此助手的聊天发起一轮生成即可记录。", style = MaterialTheme.typography.bodySmall)
-                            if ((catalog?.names?.size ?: 0) > 128) Text("目录超过128项，部分服务商可能拒绝。可在当前助手设置中收起暂不用的工具；目录查询不会绕过服务商上限。", color = MaterialTheme.colorScheme.error)
+                            if ((catalog?.names?.size ?: 0) > 128) Text("目录超过128项，部分服务商可能拒绝且输入 Token 开销高。建议开启上方「低频工具按需折叠（省 Token 模式）」，或在助手设置中收起暂不用的工具。", color = MaterialTheme.colorScheme.error)
                             OutlinedTextField(filter,{ filter = it.take(80) },label = { Text("筛选工具名") },modifier = Modifier.fillMaxWidth())
                         }
                         items(catalog?.names.orEmpty().filter { it.contains(filter,true) }.take(300)) { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -148,6 +160,7 @@ import kotlin.uuid.Uuid
                 }
             }
         }
+        OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = owner)
     }
     if (phoneConsent) AlertDialog(onDismissRequest = { phoneConsent = false }, title = { Text("允许这位助手操作手机？") },
         text = { Text("开启并选择应用、完成系统授权后，AI可按需读取这些应用的界面并执行点击、输入、滚动。读到的内容会交给你配置的模型服务；执行沿用你的工具确认设置。不会持续记录屏幕，你可以随时关闭。") },

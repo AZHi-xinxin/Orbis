@@ -83,8 +83,12 @@ internal fun OrbisComposerTab(label: String, selected: Boolean = false, onClick:
 }
 
 @Composable
-internal fun OrbisCapabilityPanel(onAction: (OrbisComposerAction) -> Unit) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 224.dp).verticalScroll(rememberScrollState()),
+internal fun OrbisCapabilityPanel(
+    onClearWindowToolRecords: (() -> Unit)? = null,
+    onClearStuckQueueAndTools: (() -> Unit)? = null,
+    onAction: (OrbisComposerAction) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
         // Context has one entry in the top-bar ring, rather than a second compression dialog.
@@ -104,6 +108,26 @@ internal fun OrbisCapabilityPanel(onAction: (OrbisComposerAction) -> Unit) {
                     }
                 }
                 repeat(3 - actions.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        if (onClearWindowToolRecords != null) {
+            OutlinedButton(
+                onClick = onClearWindowToolRecords,
+                modifier = Modifier.fillMaxWidth().testTag("orbis-clear-window-tool-records"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("一键清理本窗口工具记录", fontSize = 11.sp)
+            }
+        }
+        if (onClearStuckQueueAndTools != null) {
+            OutlinedButton(
+                onClick = onClearStuckQueueAndTools,
+                modifier = Modifier.fillMaxWidth().testTag("orbis-clear-stuck-queue-tools"),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("一键清理本窗口卡住的队列 / 旧工具（不删聊天）", fontSize = 11.sp)
             }
         }
         Text("文件先加入草稿；屏幕共享需再点击开始并完成系统授权。工具配置可能对同一 AI 的其他窗口生效。展开面板不执行工具。",

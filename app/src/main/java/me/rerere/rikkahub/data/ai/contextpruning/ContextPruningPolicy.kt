@@ -11,6 +11,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.OrbisClearedToolBrief
+import me.rerere.rikkahub.data.model.summarizeClearedTool
+import me.rerere.rikkahub.data.model.withPrunedToolBriefs
 import java.security.MessageDigest
 
 const val CONTEXT_PRUNING_TOOL_NAME = "orbis_context_prune"
@@ -219,23 +222,58 @@ fun projectContextPruningForDisplay(message: UIMessage, state: ContextPruningSta
 }
 
 /** Request copy only, never a replacement database snapshot. Current and recent rounds remain
- * intact. Signed/unknown protocol turns fail closed even if an old policy contains their IDs. */
+ * intact. Signed/unknown protocol turns fail closed even if an old policy contains their IDs.
+ * Pruned tool calls leave a compact brief receipt (name + outcome only) so the model knows
+ * those tools already ran without resending bulky arguments or outputs. */
 fun projectContextPruningForRequest(messages: List<UIMessage>, state: ContextPruningState): List<UIMessage> {
     if (state.batches.isEmpty()) return messages
     val turns = safePruningTurns(messages)
     val old = oldEligibleIndexes(messages, turns)
     val finished = turns.flatMap { (it.start until it.end).toList() }.toSet()
     var changed = false
-    val projected = messages.mapIndexedNotNull { index, message ->
+    val projected = ArrayList<UIMessage>(messages.size)
+    val carriedToolBriefs = mutableListOf<OrbisClearedToolBrief>()
+    for (index in messages.indices) {
+        val message = messages[index]
+        if (message.role != MessageRole.ASSISTANT || message.orbisRecalled) {
+            carriedToolBriefs.clear()
+            projected += if (changed) message.copy(usageContextInvalidated = true) else message
+            continue
+        }
         val display = projectContextPruningForDisplay(message, state)
-        val excluded = (if (index in old) display.hiddenReasoningIndexes + display.hiddenToolIndexes else emptySet()) +
-            (if (index in finished) display.controlToolIndexes else emptySet())
-        if (excluded.isEmpty()) {
-            if (changed) message.copy(usageContextInvalidated = true) else message
-        } else {
-            changed = true
-            val parts = message.parts.filterIndexed { partIndex, _ -> partIndex !in excluded }
-            if (parts.isEmpty()) null else message.copy(parts = parts, usageContextInvalidated = true)
+        val excludedTools = if (index in old) display.hiddenToolIndexes else emptySet()
+        val excludedReasoning = if (index in old) display.hiddenReasoningIndexes else emptySet()
+        val excludedControls = if (index in finished) display.controlToolIndexes else emptySet()
+        val excluded = excludedReasoning + excludedTools + excludedControls
+        val ownBriefs = if (excludedTools.isEmpty()) emptyList() else excludedTools.sorted().mapNotNull { partIndex ->
+            (message.parts.getOrNull(partIndex) as? UIMessagePart.Tool)?.let(::summarizeClearedTool)
+        }
+        val combinedBriefs = if (carriedToolBriefs.isEmpty()) ownBriefs else carriedToolBriefs + ownBriefs
+
+        if (excluded.isEmpty() && carriedToolBriefs.isEmpty()) {
+            projected += if (changed) message.copy(usageContextInvalidated = true) else message
+            continue
+        }
+
+        changed = true
+        val remainingParts = if (excluded.isEmpty()) message.parts else {
+            message.parts.filterIndexed { partIndex, _ -> partIndex !in excluded }
+        }
+        val next = messages.getOrNull(index + 1)
+        val canFoldIntoNextAssistant = remainingParts.isEmpty() &&
+            next != null && next.role == MessageRole.ASSISTANT && !next.orbisRecalled
+
+        if (canFoldIntoNextAssistant) {
+            carriedToolBriefs.clear()
+            carriedToolBriefs.addAll(combinedBriefs)
+            continue
+        }
+
+        carriedToolBriefs.clear()
+        val baseMessage = message.copy(parts = remainingParts, usageContextInvalidated = true)
+        val withBriefs = if (combinedBriefs.isNotEmpty()) baseMessage.withPrunedToolBriefs(combinedBriefs) else baseMessage
+        if (withBriefs.parts.isNotEmpty()) {
+            projected += withBriefs
         }
     }
     return if (changed) projected else messages

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
@@ -34,6 +35,7 @@ internal fun OrbisInputPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    maxWidth: Dp = 102.dp,
 ) {
     val colors = OrbisTheme.colors
     val shape = RoundedCornerShape(50)
@@ -43,7 +45,7 @@ internal fun OrbisInputPill(
     // Text may grow vertically with accessibility font scaling, never shrink the hit area.
     Box(
         modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp, maxWidth = 102.dp)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp, maxWidth = maxWidth)
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,

@@ -46,7 +46,7 @@ object GrokSearchService : SearchService<SearchServiceOptions.GrokOptions> {
             properties = buildJsonObject {
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "The question to ask, can be a natural language question")
+                    put("description", "要查询的问题，可使用自然语言。")
                 })
             },
             required = listOf("query")

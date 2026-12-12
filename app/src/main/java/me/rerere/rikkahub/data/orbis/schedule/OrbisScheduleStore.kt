@@ -48,14 +48,22 @@ class OrbisScheduleStore internal constructor(
     }
 
     /** Replace exactly one definition; a weekly entry changes all its occurrences, not other entries. */
-    suspend fun update(expectedRevision: Int, id: String, draft: OrbisScheduleDraft): OrbisScheduleSnapshot = access {
+    suspend fun update(expectedRevision: Int, id: String, draft: OrbisScheduleDraft): OrbisScheduleSnapshot =
+        update(expectedRevision, id) { draft }
+
+    /** Atomically read, transform, validate and save one definition under the same CAS lock. */
+    internal suspend fun update(
+        expectedRevision: Int,
+        id: String,
+        transform: (OrbisScheduleDraft) -> OrbisScheduleDraft,
+    ): OrbisScheduleSnapshot = access {
         validateOrbisScheduleId(id)
-        validateOrbisScheduleDraft(draft)
         val before = checkedLocked(expectedRevision)
         val old = before.entries.firstOrNull { it.id == id } ?: error("schedule_not_found")
+        val merged = transform(old.details).also(::validateOrbisScheduleDraft)
         val now = clock().coerceAtLeast(old.updatedAt)
         writeLocked(before.copy(revision = before.revision + 1, entries = before.entries.map {
-            if (it.id == id) it.copy(details = draft, updatedAt = now) else it
+            if (it.id == id) it.copy(details = merged, updatedAt = now) else it
         }))
     }
 

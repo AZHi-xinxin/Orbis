@@ -32,9 +32,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.rerere.rikkahub.ui.theme.CustomTheme
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.presets.deepSeekColorScheme
 import kotlin.math.cos
@@ -182,6 +185,29 @@ object OrbisPalette {
 private val LocalOrbisColors = staticCompositionLocalOf<OrbisColors?> { null }
 /** Set once by the actual selected preset; nested native pages inherit it unchanged. */
 val LocalOrbisDeepSeekStyle = staticCompositionLocalOf { false }
+/** Active user/AI-created CustomTheme palette when selected over built-in Orbis/DeepSeek/Season presets. */
+val LocalOrbisCustomTheme = staticCompositionLocalOf<CustomTheme?> { null }
+
+internal fun orbisColorsFromColorScheme(scheme: ColorScheme, dark: Boolean): OrbisColors = OrbisColors(
+    page = scheme.background,
+    pageTop = if (dark) scheme.surfaceContainer else scheme.surfaceContainerHigh,
+    panel = scheme.surfaceContainerLow,
+    raisedPanel = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest,
+    tintedPanel = scheme.primaryContainer,
+    ink = scheme.onSurface,
+    mutedInk = scheme.onSurfaceVariant,
+    border = scheme.outlineVariant,
+    accent = scheme.primary,
+    onAccent = scheme.onPrimary,
+    sand = scheme.secondaryContainer,
+    onSand = scheme.onSecondaryContainer,
+    indigo = scheme.tertiary,
+    onIndigo = scheme.onTertiary,
+    dock = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainer,
+    onDock = scheme.onSurface,
+    homeButton = scheme.primaryContainer,
+    star = scheme.primary,
+)
 
 internal fun resolveOrbisVisualColors(
     darkTheme: Boolean,
@@ -189,9 +215,11 @@ internal fun resolveOrbisVisualColors(
     inherited: OrbisColors? = null,
     inheritedDarkTheme: Boolean = darkTheme,
     season: OrbisSeason = OrbisSeason.NONE,
+    customTheme: CustomTheme? = null,
 ): OrbisColors = inherited?.takeIf { inheritedDarkTheme == darkTheme } ?: when {
     deepSeekStyle && darkTheme -> OrbisPalette.DeepSeekDark
     deepSeekStyle -> OrbisPalette.DeepSeekLight
+    customTheme != null -> orbisColorsFromColorScheme(customTheme.generateColorScheme(darkTheme), darkTheme)
     season != OrbisSeason.NONE -> orbisSeasonColors(season, darkTheme)
     darkTheme -> OrbisPalette.Dark
     else -> OrbisPalette.Light
@@ -202,7 +230,8 @@ object OrbisTheme {
         @Composable
         @ReadOnlyComposable
         get() = resolveOrbisVisualColors(LocalDarkMode.current, LocalOrbisDeepSeekStyle.current,
-            inherited = LocalOrbisColors.current, season = LocalOrbisSeason.current).let { original ->
+            inherited = LocalOrbisColors.current, season = LocalOrbisSeason.current,
+            customTheme = LocalOrbisCustomTheme.current).let { original ->
                 LocalChatTheme.current?.body?.colors?.let { c ->
                     fun color(hex: String) = Color(me.rerere.rikkahub.data.orbis.theme.themeArgb(hex))
                     val chrome = LocalChatTheme.current!!.body.chrome
@@ -229,7 +258,9 @@ internal fun OrbisInterfaceTheme(content: @Composable () -> Unit) {
     // fixed surface with night-adapted ink; that pair must not paint these panels.
     val authored = LocalChatTheme.current?.takeIf { it.body.interfaceTheme != null } ?: LocalInterfaceTheme.current
     val original = resolveOrbisVisualColors(LocalDarkMode.current, LocalOrbisDeepSeekStyle.current,
-        inherited = LocalOrbisColors.current, season = LocalOrbisSeason.current)
+        inherited = if (LocalChatTheme.current != null) null else LocalOrbisColors.current,
+        season = LocalOrbisSeason.current,
+        customTheme = LocalOrbisCustomTheme.current)
     CompositionLocalProvider(LocalChatTheme provides null, LocalInterfaceTheme provides authored) {
         OrbisVisualTheme(colors = authored?.interfaceColors(original) ?: original, content = content)
     }
@@ -241,7 +272,7 @@ fun OrbisVisualTheme(
     colors: OrbisColors = if (LocalChatTheme.current != null && darkTheme == LocalDarkMode.current) OrbisTheme.colors
         else resolveOrbisVisualColors(darkTheme, LocalOrbisDeepSeekStyle.current,
         inherited = LocalOrbisColors.current, inheritedDarkTheme = LocalDarkMode.current,
-        season = LocalOrbisSeason.current),
+        season = LocalOrbisSeason.current, customTheme = LocalOrbisCustomTheme.current),
     useOrbisMaterialColors: Boolean = true,
     content: @Composable () -> Unit,
 ) {
@@ -275,7 +306,7 @@ fun OrbisVisualTheme(
         surfaceContainer = colors.panel,
         surfaceContainerHigh = colors.raisedPanel,
         surfaceContainerHighest = colors.tintedPanel,
-        outline = colors.mutedInk,
+        outline = colors.accent.copy(alpha = 0.55f),
         outlineVariant = colors.border,
     )
     CompositionLocalProvider(LocalOrbisColors provides colors, LocalDarkMode provides darkTheme) {
@@ -338,6 +369,7 @@ fun OrbisPageHeader(
     avatar: (@Composable () -> Unit)? = null,
     navigationIcon: (@Composable () -> Unit)? = null,
     compact: Boolean = false,
+    titleAccessory: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = OrbisTheme.colors
@@ -373,11 +405,14 @@ fun OrbisPageHeader(
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = colors.ink, fontWeight = FontWeight(790),
-                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = .17.sp),
-                    modifier = Modifier.semantics { heading() })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = colors.ink, fontWeight = FontWeight(790),
+                        maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = .17.sp),
+                        modifier = Modifier.weight(1f, fill = false).semantics { heading() })
+                    titleAccessory?.invoke()
+                }
                 if (!subtitle.isNullOrBlank()) {
                     Text(subtitle, color = colors.mutedInk,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
@@ -511,26 +546,33 @@ fun OrbisNavigationGrid(
 @Composable
 fun OrbisNavigationCard(item: OrbisNavigationItem, modifier: Modifier = Modifier) {
     val colors = OrbisTheme.colors
-    Card(
+    val cardSurface = LocalInterfaceTheme.current?.body?.interfaceTheme?.surfaceFor("card")
+    val radius = cardSurface?.radius ?: 20
+    val shape = RoundedCornerShape(radius.dp)
+    val usesImageFrame = cardSurface?.imageFrame != null
+    val cardBorder = if (usesImageFrame) null else BorderStroke(1.dp, colors.border.copy(alpha = .65f))
+    val baseModifier = modifier
+        .heightIn(min = 92.dp)
+        .let { if (usesImageFrame) it else it.clip(shape) }
+        .semantics(mergeDescendants = true) {
+            if (!item.enabled) stateDescription = item.unavailableReason ?: "暂不可用"
+        }
+    OrbisInterfaceSurface(
+        role = "card",
+        modifier = baseModifier,
+        shape = shape,
+        radius = radius,
+        color = if (item.enabled) colors.raisedPanel else colors.panel,
+        contentColor = if (item.enabled) colors.ink else colors.mutedInk,
+        border = cardBorder,
         onClick = item.onClick,
         enabled = item.enabled,
-        modifier = modifier.heightIn(min = 92.dp).semantics(mergeDescendants = true) {
-            if (!item.enabled) stateDescription = item.unavailableReason ?: "暂不可用"
-        },
-        shape = RoundedCornerShape((LocalInterfaceTheme.current?.body?.interfaceTheme?.surfaceFor("card")?.radius ?: 20).dp),
-        border = BorderStroke(1.dp, colors.border.copy(alpha = .65f)),
-        colors = CardDefaults.cardColors(
-            containerColor = if (LocalInterfaceTheme.current == null) colors.raisedPanel else Color.Transparent,
-            contentColor = colors.ink,
-            disabledContainerColor = if (LocalInterfaceTheme.current == null) colors.panel else Color.Transparent,
-            disabledContentColor = colors.mutedInk,
-        ),
     ) {
-        OrbisInterfaceSurface("card", Modifier.fillMaxWidth(), color = if (item.enabled) colors.raisedPanel else colors.panel,
-            contentColor = if (item.enabled) colors.ink else colors.mutedInk) {
-        Row(Modifier.fillMaxWidth().padding(14.dp),
+        Row(
+            Modifier.fillMaxWidth().padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Surface(shape = RoundedCornerShape(12.dp),
                 color = if (item.enabled) colors.accent else colors.tintedPanel,
                 contentColor = if (item.enabled) colors.onAccent else colors.mutedInk,
@@ -551,7 +593,6 @@ fun OrbisNavigationCard(item: OrbisNavigationItem, modifier: Modifier = Modifier
                 }
             }
         }
-        }
     }
 }
 
@@ -568,7 +609,8 @@ fun OrbisBottomDock(
 ) {
     val colors = OrbisTheme.colors
     val deepSeekStyle = LocalOrbisDeepSeekStyle.current
-    val themedDock = LocalChatTheme.current != null || LocalInterfaceTheme.current != null || deepSeekStyle || LocalOrbisSeason.current != OrbisSeason.NONE
+    val themedDock = LocalChatTheme.current != null || LocalInterfaceTheme.current != null ||
+        deepSeekStyle || LocalOrbisSeason.current != OrbisSeason.NONE || LocalOrbisCustomTheme.current != null
     val starTheme = LocalChatTheme.current ?: LocalInterfaceTheme.current
     val starSurface = if (LocalChatTheme.current != null) starTheme?.body?.chrome?.surfaceFor("star")
         else starTheme?.body?.interfaceTheme?.let { it.star ?: starTheme.body.chrome.surfaceFor("star") ?: it.surface }

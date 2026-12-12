@@ -80,6 +80,7 @@ class LcAlertDecisionStore(
         targetKey: String,
         config: LcAlertPolicyConfig,
         nowMs: Long,
+        address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress(),
     ): LcAlertDecision = synchronized(lock) {
         validateScope(ruleId, targetKey)
         validateLcPolicyConfig(config)
@@ -99,7 +100,7 @@ class LcAlertDecisionStore(
         lcAlertConditionMismatch(event, config)?.let {
             return@synchronized decision(LcAlertDecisionKind.SUPPRESSED, it)
         }
-        val text = lcAlertText(event, config)
+        val text = lcAlertText(event, config, address)
             ?: return@synchronized decision(LcAlertDecisionKind.REJECTED, "prompt_not_configured")
         if (text.isBlank() || text.toByteArray().size > 64 * 1024) {
             return@synchronized decision(LcAlertDecisionKind.REJECTED, "invalid_formatted_text")

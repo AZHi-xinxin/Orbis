@@ -146,7 +146,7 @@ class GenerationReminderRequestTest {
         assertTrue(reminder.isCompactionReminder())
         assertEquals(1, request.messages.count { it.isCompactionReminder() })
         assertTrue(reminder.toText().contains("不是用户发言"))
-        assertTrue(reminder.toText().contains("不会自动压缩"))
+        assertTrue(reminder.toText().contains("是否及何时整理由你决定"))
         assertWirePrefix(wire(frozen), wire(request.messages))
         assertOneOriginalSystem(wire(request.messages))
         assertEquals(gatewayQuery(wire(frozen)), gatewayQuery(wire(request.messages)))

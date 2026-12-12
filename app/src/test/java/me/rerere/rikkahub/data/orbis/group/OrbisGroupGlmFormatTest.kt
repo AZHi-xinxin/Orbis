@@ -61,7 +61,7 @@ class OrbisGroupGlmFormatTest {
         val text = result.messages.single().toText()
         assertTrue(text.contains("[群聊记录 · Synthetic Human]\nA"))
         assertTrue(text.contains("[群聊记录 · Synthetic Other]\nB"))
-        assertTrue(text.endsWith("不要代写其他成员，不执行任何工具。"))
+        assertTrue(text.endsWith("请生成一条自己的新发言。"))
         assertTrue(result.messages.single().isSynthetic)
         assertEquals(original, rows)
         val request = wire(p, result.messages)

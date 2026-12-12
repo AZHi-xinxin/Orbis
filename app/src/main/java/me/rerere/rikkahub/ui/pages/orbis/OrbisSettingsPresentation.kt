@@ -65,6 +65,41 @@ internal data class OrbisSpeechRules(
 /** The first lazy item holds both the heading and model card, keeping MCP deep-link index stable. */
 internal fun orbisSettingsInitialItem(startAtMcp: Boolean): Int = if (startAtMcp) 1 else 0
 
+internal object OrbisSettingsTarget {
+    const val CONNECTION = "connection"
+    const val MCP = "mcp"
+    const val DISPLAY = "display"
+    const val SPEECH = "speech"
+    const val DATA = "data"
+    const val ADVANCED = "advanced"
+    const val CONNECTIONS = "connections"
+    const val VOICE_WAKE = "voice_wake"
+    const val THINKING_TRANSLATION = "thinking_translation"
+    const val SOUP_DM = "soup_dm"
+    const val VERSION_UPDATE = "version_update"
+}
+
+internal fun orbisSettingsInitialItem(startAtMcp: Boolean, initialTarget: String?): Int = when (initialTarget) {
+    OrbisSettingsTarget.CONNECTION, OrbisSettingsTarget.CONNECTIONS -> 0
+    OrbisSettingsTarget.MCP, OrbisSettingsTarget.SOUP_DM -> 1
+    OrbisSettingsTarget.DISPLAY, OrbisSettingsTarget.THINKING_TRANSLATION -> 2
+    OrbisSettingsTarget.SPEECH, OrbisSettingsTarget.VOICE_WAKE -> 3
+    OrbisSettingsTarget.DATA -> 4
+    OrbisSettingsTarget.ADVANCED, OrbisSettingsTarget.VERSION_UPDATE -> 5
+    else -> orbisSettingsInitialItem(startAtMcp)
+}
+
+internal fun orbisSettingsExpandedSections(startAtMcp: Boolean, initialTarget: String?): Set<String> = when (initialTarget) {
+    OrbisSettingsTarget.CONNECTION, OrbisSettingsTarget.CONNECTIONS -> setOf(OrbisSettingsTarget.CONNECTION)
+    OrbisSettingsTarget.MCP, OrbisSettingsTarget.SOUP_DM -> setOf(OrbisSettingsTarget.MCP)
+    OrbisSettingsTarget.DISPLAY, OrbisSettingsTarget.THINKING_TRANSLATION -> setOf(OrbisSettingsTarget.DISPLAY)
+    OrbisSettingsTarget.SPEECH, OrbisSettingsTarget.VOICE_WAKE -> setOf(OrbisSettingsTarget.SPEECH)
+    OrbisSettingsTarget.DATA -> setOf(OrbisSettingsTarget.DATA)
+    OrbisSettingsTarget.ADVANCED, OrbisSettingsTarget.VERSION_UPDATE -> setOf(OrbisSettingsTarget.ADVANCED)
+    else -> if (startAtMcp) setOf(OrbisSettingsTarget.CONNECTION, OrbisSettingsTarget.MCP)
+    else setOf(OrbisSettingsTarget.CONNECTION)
+}
+
 internal enum class OrbisToolGroup { WORK, PLAY }
 internal enum class OrbisToolDestination { MUSIC, PLUGINS, WORKSPACE, ATTACHMENTS, LOCAL_CAPABILITIES, IMAGE_WORKSHOP, GAMES, STICKERS, BLUETOOTH_TOY, GALLERY, MARKET, COMMUNITY, SCHEDULE, PRIVATE_ROOM, SECRET_BASE, SHARED_SPACE, PHOTO_WALL, CHARACTER, PET, STUDY, BODY, HUMAN_HEALTH }
 internal data class OrbisToolEntry(

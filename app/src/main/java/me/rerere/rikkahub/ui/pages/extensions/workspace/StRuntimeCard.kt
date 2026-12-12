@@ -1,12 +1,15 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -14,17 +17,34 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.orbis.st.StRuntimeHost
 import me.rerere.rikkahub.data.orbis.st.StRuntimeState
 import me.rerere.rikkahub.data.orbis.st.StRuntimeFailureStage
+import me.rerere.rikkahub.data.update.StUpdateCheck
+import me.rerere.rikkahub.data.update.StUpdateService
+import me.rerere.rikkahub.ui.context.LocalSettings
 
 @Composable
 internal fun StRuntimeCard(workspace: WorkspaceEntity) {
     val context = LocalContext.current
+    val settings = LocalSettings.current
     val host = remember(context) { StRuntimeHost.get(context) }
+    val stUpdateService = remember(context) { StUpdateService(context) }
     val states by host.states.collectAsStateWithLifecycle()
     val state = states[workspace.root] ?: StRuntimeState()
     var enabled by remember(workspace.root) { mutableStateOf(host.enabled(workspace.root)) }
     var error by remember { mutableStateOf<String?>(null) }
+    var stUpdate by remember { mutableStateOf<StUpdateCheck?>(null) }
     val scope = rememberCoroutineScope()
     val saved = host.saved(workspace.root)
+    LaunchedEffect(state.phase, settings.providers) {
+        if (state.phase == "ready" && settings.providers.isNotEmpty()) {
+            try {
+                stUpdate = stUpdateService.check(providers = settings.providers, force = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                /* Never disturb local ST card if offline. */
+            }
+        }
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("ST 持续运行", style = MaterialTheme.typography.titleMedium)
@@ -48,6 +68,19 @@ internal fun StRuntimeCard(workspace: WorkspaceEntity) {
                 StRuntimeFailureStage.hint(stage)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
             if (state.phase == "ready") Text("模型回复、记忆存取仍需在聊天中验证。", style = MaterialTheme.typography.bodySmall)
+            stUpdate?.takeIf { it.updateAvailable && it.latest != null }?.let { check ->
+                val latest = check.latest!!
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "发现 ST 新版本 ${latest.tag}：可到「版本更新与回退」查看更新说明，或在 Termux 运行一键更新。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    TextButton(onClick = {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, latest.pageUrl.toUri())) }
+                    }) { Text("打开 ST 官方发布页") }
+                }
+            }
             saved.spec?.let { spec -> Text("实例：${spec.source}", style = MaterialTheme.typography.bodySmall) }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

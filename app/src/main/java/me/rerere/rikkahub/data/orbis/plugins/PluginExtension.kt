@@ -4,7 +4,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 @Serializable internal data class PluginToolDefinition(val name: String, val description: String,
-    val code: String, val parameters: JsonObject=buildJsonObject {put("type","object");put("properties",JsonObject(emptyMap()))}) {
+    val code: String, val parameters: JsonObject=buildJsonObject {put("type","object");put("properties",JsonObject(emptyMap()))},
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val humanOnly: Boolean = false) {
     fun validate() {
         require(name.matches(Regex("[a-z][a-z0-9_]{0,39}")) && description.isNotBlank()) {"plugin_tool_invalid"}
         require(code.isNotBlank() && code.toByteArray().size<=PLUGIN_CODE_BYTES) {"plugin_code_size"}

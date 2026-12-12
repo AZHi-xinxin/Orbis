@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.orbis.audioanalysis.hasSupportedAudioAnalysisModel
 import kotlin.uuid.Uuid
 
@@ -17,6 +18,13 @@ internal fun Settings.withAssistantAudioAnalysis(ownerId: Uuid, enabled: Boolean
     check(!init && assistants.any { it.id == ownerId }) { "audio_assistant_unavailable" }
     return copy(assistants = assistants.map {
         if (it.id == ownerId) it.copy(orbisAudioAnalysisEnabled = enabled) else it
+    })
+}
+
+internal fun Settings.withAssistantNativeAudioInput(ownerId: Uuid, enabled: Boolean): Settings {
+    check(!init && assistants.any { it.id == ownerId }) { "audio_assistant_unavailable" }
+    return copy(assistants = assistants.map {
+        if (it.id == ownerId) it.copy(orbisNativeAudioInputEnabled = enabled) else it
     })
 }
 
@@ -54,7 +62,11 @@ internal fun Settings.audioAnalysisProviders(): List<ProviderSetting> = provider
     if (models.isEmpty()) null else provider.copyProvider(models = models)
 }
 
-/** Independent observation only adds audio; existing video support stays Google-only. */
+/** Independent observation and native audio input allow audio attachments; video stays Google-only. */
 internal fun canPickVideoAttachment(provider: ProviderSetting?): Boolean = provider is ProviderSetting.Google
-internal fun canPickAudioAttachment(provider: ProviderSetting?, settings: Settings, assistant: Assistant): Boolean =
-    canPickVideoAttachment(provider) || (assistant.orbisAudioAnalysisEnabled && hasSupportedAudioAnalysisModel(settings))
+internal fun canPickAudioAttachment(provider: ProviderSetting?, settings: Settings, assistant: Assistant): Boolean {
+    val chatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+    return canPickVideoAttachment(provider) ||
+        (assistant.orbisAudioAnalysisEnabled && hasSupportedAudioAnalysisModel(settings)) ||
+        (assistant.orbisNativeAudioInputEnabled && chatModel?.supportsAudioInput == true)
+}

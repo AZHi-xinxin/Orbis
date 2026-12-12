@@ -81,10 +81,14 @@ import me.rerere.rikkahub.data.orbis.theme.themeJson
                 Text("${downloaded.item.displayNumber} 已保存", fontWeight = FontWeight.Bold)
                 Text(if (downloaded.item.kind == "vector") "矢量定义已保存到当前助手，可继续编辑或让 AI 用于主题。" else "原图已保存到当前助手图片库。")
                 Text("当前主题保持原样。", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = {
-                    val value = downloaded.result.assetNames.firstOrNull() ?: downloaded.result.stickers.firstOrNull()?.let { themeJson.encodeToString(it) }.orEmpty()
-                    clipboard.setText(AnnotatedString(value))
-                }) { Text(if (downloaded.item.kind == "vector") "复制矢量定义" else "复制素材文件名") }
+                me.rerere.rikkahub.ui.pages.orbis.OrbisCopyButton(
+                    label = if (downloaded.item.kind == "vector") "复制矢量定义" else "复制素材文件名",
+                    copiedLabel = "已复制",
+                    textProvider = {
+                        downloaded.result.assetNames.firstOrNull()
+                            ?: downloaded.result.stickers.firstOrNull()?.let { themeJson.encodeToString(it) }.orEmpty()
+                    },
+                )
             }
         }
         data?.let { current ->

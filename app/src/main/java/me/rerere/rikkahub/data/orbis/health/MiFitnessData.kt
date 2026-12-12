@@ -7,6 +7,25 @@ import java.time.format.DateTimeFormatter
 internal data class DeviceHealthValue(val value: JsonPrimitive, val measuredAt: Long?, val sourceUpdatedAt: Long)
 internal data class MiFitnessBatch(val binding: String, val days: Map<String, Map<String, DeviceHealthValue>>)
 
+private const val MI_FITNESS_MIN_EPOCH_SECONDS = 1_000_000_000L
+private const val MI_FITNESS_MAX_EPOCH_SECONDS = 9_999_999_999L
+private const val MI_FITNESS_MIN_EPOCH_MILLIS = 1_000_000_000_000L
+
+/** Normalize Mi Fitness updateTime to epoch milliseconds.
+ * Some Xiaomi Fitness versions write 10-digit Unix seconds while others write 13-digit milliseconds.
+ * Values outside plausible epoch bounds or more than 300 seconds in the future are rejected as health_mi_clock.
+ */
+internal fun normalizeMiFitnessUpdatedMillis(raw: Long, now: Instant): Long {
+    val maxMillis = now.plusSeconds(300).toEpochMilli()
+    val normalized = when (raw) {
+        in MI_FITNESS_MIN_EPOCH_SECONDS..MI_FITNESS_MAX_EPOCH_SECONDS -> Math.multiplyExact(raw, 1000L)
+        in MI_FITNESS_MIN_EPOCH_MILLIS..maxMillis -> raw
+        else -> throw IllegalArgumentException("health_mi_clock")
+    }
+    require(normalized in MI_FITNESS_MIN_EPOCH_MILLIS..maxMillis) { "health_mi_clock" }
+    return normalized
+}
+
 /** Mi Fitness daily_report uses UTC midnight to encode a calendar date, not a measurement instant.
  * Its display timestamps can already include the timezone offset. Only dbTime / sleep epoch
  * timestamps are measurements; updateTime is explicitly kept as the source cache update time.
@@ -30,8 +49,8 @@ internal fun parseMiFitnessData(text: String, from: LocalDate, through: LocalDat
         val day = Instant.ofEpochSecond(epoch).atZone(ZoneOffset.UTC).toLocalDate()
         if (day !in from..through) return@forEach
         require(seen.add(day.toString() to kind)) { "health_mi_ambiguous_day" }
-        val updated = r.long("updated") ?: error("health_mi_format")
-        require(updated in 1..now.plusSeconds(300).toEpochMilli()) { "health_mi_clock" }
+        val rawUpdated = r.long("updated") ?: error("health_mi_format")
+        val updated = normalizeMiFitnessUpdatedMillis(rawUpdated, now)
         val v = r["data"]!!.jsonObject
         fun put(key: String, value: JsonPrimitive, measured: Long? = null) {
             require(measured == null || measured in 1..now.plusSeconds(300).toEpochMilli()) { "health_mi_clock" }

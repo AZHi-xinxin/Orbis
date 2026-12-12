@@ -5,6 +5,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.orbis.market.ms
@@ -18,6 +20,13 @@ import kotlin.uuid.Uuid
 
 internal data class TabletopCompanionState(val enabled:Boolean=false,val message:String="和当前助手一起入席，沿用你们的聊天与记忆。")
 
+internal data class TabletopActiveSessionSummary(
+    val assistantId: String,
+    val room: String,
+    val gameKind: String,
+    val conversationId: String?,
+)
+
 /** Adds game tools to the chosen assistant's normal chats. Never copies or replaces its identity. */
 internal class TabletopConversationHost private constructor(context:Context) {
     private val appContext=context.applicationContext
@@ -28,7 +37,29 @@ internal class TabletopConversationHost private constructor(context:Context) {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val listeners=mutableMapOf<String,Job>()
     private var archiveRecovery:Job?=null
+    private val recoveryLocks=java.util.concurrent.ConcurrentHashMap<String,Mutex>()
     private val states=mutableMapOf<String,MutableStateFlow<TabletopCompanionState>>()
+    private val activeSessionsFlow=MutableStateFlow<List<TabletopActiveSessionSummary>>(emptyList())
+    val activeSessions:StateFlow<List<TabletopActiveSessionSummary>> = activeSessionsFlow.asStateFlow()
+    init { refreshActiveSessions() }
+    @Synchronized fun refreshActiveSessions() {
+        val result=linkedMapOf<String,TabletopActiveSessionSummary>()
+        val now=System.currentTimeMillis()
+        for((assistant,binding) in bindings) {
+            if(!binding.connected(now)) continue
+            val kind=clients[assistant]?.gameKind ?: prefs.getString("game:$assistant:${binding.room}","tabletop") ?: "tabletop"
+            result[assistant]=TabletopActiveSessionSummary(assistant,binding.room,kind,binding.conversationId)
+        }
+        for((key,value) in prefs.all) {
+            if(!key.startsWith("active:") || value !is String || value.isBlank()) continue
+            val assistant=key.removePrefix("active:")
+            if(assistant in result) continue
+            val kind=prefs.getString("game:$assistant:$value","tabletop") ?: "tabletop"
+            val conv=prefs.getString("$assistant:$value",null)
+            result[assistant]=TabletopActiveSessionSummary(assistant,value,kind,conv)
+        }
+        activeSessionsFlow.value=result.values.toList()
+    }
     @Synchronized fun state(assistant:String)=states.getOrPut(assistant){MutableStateFlow(TabletopCompanionState())}
     @Synchronized fun report(assistant:String,message:String) { state(assistant).value=state(assistant).value.copy(message=message) }
     @Synchronized fun hasAutomatic()=bindings.values.any { it.automatic } || prefs.all.any { (k,v)->
@@ -45,6 +76,12 @@ internal class TabletopConversationHost private constructor(context:Context) {
     }
     @Synchronized fun current(assistant:String)=bindings[assistant]?.takeIf { it.connected(System.currentTimeMillis()) }
     fun saved(assistant:String,room:String):String?=prefs.getString("$assistant:$room",null)
+    @Synchronized fun boundConversationId(assistant:String):String? {
+        val room=knownRoom(assistant) ?: return null
+        return current(assistant)?.takeIf { it.room==room }?.conversationId ?: saved(assistant,room)
+    }
+    @Synchronized fun isBoundToConversation(assistant:String,conversationId:String?):Boolean =
+        matchesPinnedTabletopConversation(boundConversationId(assistant),conversationId)
     private fun savedEnding(assistant:String,room:String):JsonObject?=
         prefs.getString("ending:$assistant:$room",null)?.let { Json.parseToJsonElement(it).jsonObject }
     @Synchronized fun bind(api:TabletopGameApi,conversation:String,title:String):TabletopConversationBinding {
@@ -56,6 +93,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
         prefs.edit().putString("${api.assistantId}:${api.room}",conversation)
             .putString("active:${api.assistantId}",api.room).putString("game:${api.assistantId}:${api.room}",api.gameKind).apply()
         state(api.assistantId).value=state(api.assistantId).value.copy(enabled=binding.automatic)
+        refreshActiveSessions()
         return binding
     }
     @Synchronized fun useConversation(assistant:String,conversation:String,title:String?=null) {
@@ -64,6 +102,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
             bindings[assistant]=old.copy(conversationId=conversation,title=title ?: "当前聊天")
         }
         prefs.edit().putString("$assistant:$room",conversation).apply()
+        refreshActiveSessions()
     }
     @Synchronized fun setAutomatic(assistant:String,enabled:Boolean) {
         current(assistant)?.let {
@@ -81,6 +120,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
         bindings[assistant]?.let { prefs.edit().remove("ending:$assistant:${it.room}").apply() }
         listeners.remove(assistant)?.cancel();bindings.remove(assistant);clients.remove(assistant)
         prefs.edit().remove("active:$assistant").apply();state(assistant).value=TabletopCompanionState()
+        refreshActiveSessions()
     }
     /** Only a confirmed human leave receipt removes a mixed pair and its listeners. */
     @Synchronized fun confirmHumanLeave(api:TabletopClient,result:JsonObject) {
@@ -111,29 +151,417 @@ internal class TabletopConversationHost private constructor(context:Context) {
         prefs.edit().remove("active:$assistant").apply()
         // The loop reports whether play ended or an unused waiting seat expired.
         state(assistant).value=state(assistant).value.copy(enabled=false)
+        refreshActiveSessions()
     }
-    private suspend fun archiveReply(chat:ChatService,assistant:String,room:String,game:String,record:String):Boolean {
+    @Synchronized private fun markArchiveComplete(assistant:String,room:String) {
+        check(prefs.edit().remove("archive-pending:$assistant:$room").putBoolean("archive-complete:$assistant:$room",true).commit()) {"归档状态尚未确认"}
+    }
+    @Synchronized private fun stopArchivedListener(assistant:String,room:String) {
+        if(current(assistant)?.room==room) {
+            listeners.remove(assistant)?.cancel()
+            finish(assistant)
+            report(assistant,"本局已归档，自动监听已收起。")
+        } else if(prefs.getString("active:$assistant",null)==room) {
+            prefs.edit().remove("active:$assistant").apply()
+            refreshActiveSessions()
+        }
+    }
+    @Synchronized private fun writePendingIfIncomplete(assistant:String,room:String,pending:JsonObject):Boolean {
         val key="archive-pending:$assistant:$room"
-        if(!TabletopArchiveStore(appContext).enabled() || !prefs.getBoolean("summary-request:$assistant:$room",false)) {
+        if(prefs.getBoolean("archive-complete:$assistant:$room",false)) {
             prefs.edit().remove(key).apply();return true
         }
-        val event=chat.orbisEvents.inbox.get(record) ?: chat.orbisEvents.inbox.state.value.historyReceipts.firstOrNull {it.event.id==record}?.event
-        val pending=buildJsonObject {put("record",record);put("game",game);put("assistant",assistant);put("room",room)
-            put("status",if(event?.state=="replied")"save_pending" else "summary_pending")
-            put("message",if(event?.state=="replied")"总结已完成，摘要与带来源原文尚未确认匹配或写入；原文保留，稍后重试保存。"
-                else "尚未确认原助手完成本局总结（${event?.state ?: "回执未找到"}）；原文保留。")
-        }
         check(prefs.edit().putString(key,pending.toString()).commit()) {"待归档状态尚未保存"}
-        if(event==null)return false
-        if(event.assistantId!=assistant || event.state!="replied")return false
-        val saved=withContext(Dispatchers.IO) {
-            val repo=org.koin.core.context.GlobalContext.get().get<ConversationRepository>()
-            val conversation=repo.getConversationById(Uuid.parse(event.conversationId))
-            conversation?.assistantId?.toString()==assistant &&
-                TabletopArchiveStore(appContext).save(assistant,event.conversationId,room,game,conversation.currentMessages,record)
+        return false
+    }
+    private suspend fun archiveReply(chat:ChatService?,assistant:String,room:String,game:String,record:String):Boolean {
+        val key="archive-pending:$assistant:$room"
+        val store=TabletopArchiveStore(appContext)
+        if(prefs.getBoolean("archive-complete:$assistant:$room",false)) {
+            prefs.edit().remove(key).apply()
+            // Reconcile if an already-in-flight official ending retry completed AFTER manual recovery
+            // persisted a recovered archive: atomically upgrade to the official full-room archive.
+            if(chat!=null) {
+                val recovered=withContext(Dispatchers.IO) { store.indexes(assistant).firstOrNull { it.room==room && it.isRecovered } }
+                if(recovered!=null) {
+                    val inboxState=chat.orbisEvents.inbox.state.value
+                    val event=tabletopPreferredEndingEvent(inboxState,assistant,room,record)
+                        ?: chat.orbisEvents.inbox.get(record)?.takeIf { it.assistantId==assistant }
+                    if(event!=null && event.assistantId==assistant &&
+                        event.conversationId==recovered.conversation &&
+                        tabletopSourceMatchesWindow(event.source,assistant,event.conversationId) &&
+                        (event.state=="replied" || event.state=="unknown")) {
+                        withContext(Dispatchers.IO) {
+                            val conversation=runCatching { chat.readConversationForArchive(Uuid.parse(event.conversationId)) }.getOrNull()
+                            if(conversation?.assistantId?.toString()==assistant) {
+                                store.save(assistant,event.conversationId,room,game,conversation.currentMessages,event.id,requireAutoEnabled=false)
+                            }
+                        }
+                    }
+                }
+            }
+            return true
         }
-        if(saved)check(prefs.edit().remove(key).putBoolean("archive-complete:$assistant:$room",true).commit()) {"归档状态尚未确认"}
-        return saved
+        if(!prefs.getBoolean("summary-request:$assistant:$room",false)) {
+            prefs.edit().remove(key).apply();return true
+        }
+        val inboxState=chat?.orbisEvents?.inbox?.state?.value
+        val event=inboxState?.let { tabletopPreferredEndingEvent(it,assistant,room,record) }
+            ?: chat?.orbisEvents?.inbox?.get(record)?.takeIf { it.assistantId==assistant }
+        val resolvedRecord=event?.id ?: record
+        if(event!=null && event.assistantId==assistant && tabletopSourceMatchesWindow(event.source,assistant,event.conversationId)) {
+            val existing=withContext(Dispatchers.IO) {
+                store.indexes(assistant).firstOrNull { it.id==store.archiveId(assistant,event.conversationId,room) }
+            }
+            if(existing!=null) {
+                if(existing.isRecovered && chat!=null && (event.state=="replied" || event.state=="unknown")) {
+                    withContext(Dispatchers.IO) {
+                        val conversation=runCatching { chat.readConversationForArchive(Uuid.parse(event.conversationId)) }.getOrNull()
+                        if(conversation?.assistantId?.toString()==assistant) {
+                            store.save(assistant,event.conversationId,room,game,conversation.currentMessages,event.id,requireAutoEnabled=false)
+                        }
+                    }
+                }
+                markArchiveComplete(assistant,room)
+                return true
+            }
+            if(!store.enabled()) {
+                // Turning off auto-summary stops automatic archival AND lets the companion loop finish
+                // cleanly instead of spinning every 15s, while preserving archive-pending for manual recovery.
+                return true
+            }
+            if(chat!=null && (event.state=="replied" || event.state=="unknown")) {
+                val saved=withContext(Dispatchers.IO) {
+                    val conversation=runCatching { chat.readConversationForArchive(Uuid.parse(event.conversationId)) }.getOrNull()
+                    conversation?.assistantId?.toString()==assistant &&
+                        store.save(assistant,event.conversationId,room,game,conversation.currentMessages,event.id)
+                }
+                if(saved) {
+                    markArchiveComplete(assistant,room)
+                    return true
+                }
+            }
+        }
+        if(!store.enabled()) return true
+        val eventState=event?.state
+        val isReplied=eventState=="replied"
+        val isActive=eventState in TABLETOP_ACTIVE_EVENT_STATES
+        val existingCreatedAt=prefs.getString(key,null)?.let {
+            runCatching { Json.parseToJsonElement(it).jsonObject["created_at"]?.jsonPrimitive?.longOrNull }.getOrNull()
+        }?.takeIf { it>0L }
+        val pendingCreatedAt=existingCreatedAt ?: event?.receivedAt?.takeIf { it>0L } ?: System.currentTimeMillis()
+        val pending=buildJsonObject {
+            put("record",resolvedRecord);put("game",game);put("assistant",assistant);put("room",room)
+            put("status",if(isReplied)"save_pending" else "summary_pending")
+            put("event_state",eventState ?: "missing")
+            put("created_at",pendingCreatedAt)
+            put("recoverable",!isActive)
+            put("message",when {
+                isReplied -> "总结已完成，摘要与带来源原文尚未确认匹配或写入；原文保留，稍后重试保存。"
+                isActive -> "结束通知已保存，等待原助手完成总结（$eventState）；原文保留。"
+                else -> "尚未确认原助手完成本局总结（${eventState ?: "回执未找到"}）；原文保留，可在星夜桌游→对局记录中手动恢复总结并归档，或让助手补写总结。"
+            })
+        }
+        return writePendingIfIncomplete(assistant,room,pending)
+    }
+    fun onEventCompleted(chat:ChatService,event:OrbisInboxEvent) {
+        if(!event.source.startsWith("tabletop.") || ":ended:" !in event.eventId)return
+        val room=event.eventId.substringBefore(':')
+        if(room.isBlank())return
+        if(!prefs.getBoolean("summary-request:${event.assistantId}:$room",false) &&
+            !prefs.contains("archive-pending:${event.assistantId}:$room") &&
+            !prefs.getBoolean("archive-complete:${event.assistantId}:$room",false))return
+        val game=prefs.getString("game:${event.assistantId}:$room","tabletop") ?: "tabletop"
+        scope.launch {
+            try { archiveReply(chat,event.assistantId,room,game,event.id) }
+            catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){ /* Durable pending stays intact for retry or manual recovery. */ }
+        }
+    }
+    suspend fun recoverPendingArchive(chat:ChatService,repo:ConversationRepository,assistant:String,room:String):JsonObject {
+        require(assistant.isNotBlank() && room.isNotBlank()) { "缺少待恢复对局的房间标识。" }
+        val lock=recoveryLocks.computeIfAbsent("$assistant:$room") { Mutex() }
+        return lock.withLock {
+            val key="archive-pending:$assistant:$room"
+            val store=TabletopArchiveStore(appContext)
+            val pendingObj=prefs.getString(key,null)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            val hasRequest=pendingObj!=null || prefs.getBoolean("summary-request:$assistant:$room",false) ||
+                prefs.getBoolean("archive-complete:$assistant:$room",false)
+            val inboxState=chat.orbisEvents.inbox.state.value
+            val hasInboxEnding=tabletopEndingEventsForRoom(inboxState,assistant,room,pendingObj?.ms("record")).isNotEmpty()
+            check(hasRequest || hasInboxEnding) { "未找到这局待恢复的归档记录。" }
+            val game=pendingObj?.ms("game")?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop"
+            val outcome=recoverPendingTabletopArchive(
+                assistant=assistant,
+                room=room,
+                game=game,
+                pendingRecordId=pendingObj?.ms("record")?.takeIf { it.isNotBlank() },
+                savedConversationId=saved(assistant,room),
+                loadInboxState={ chat.orbisEvents.inbox.state.value },
+                loadConversation={ convId ->
+                    runCatching { chat.readConversationForArchive(Uuid.parse(convId)) }.getOrNull()
+                        ?: runCatching { repo.getConversationById(Uuid.parse(convId)) }.getOrNull()
+                },
+                hasExistingArchive={ convId -> store.hasArchive(assistant,convId,room) },
+                saveExistingEndingSummary={ convId,messages,endingRec ->
+                    store.save(assistant,convId,room,game,messages,endingRec,requireAutoEnabled=false)
+                },
+                saveRecoveredSummary={ convId,messages,digests,anchorId,summaryText ->
+                    store.saveRecovered(assistant,convId,room,game,messages,digests,anchorId,summaryText)
+                },
+                generateSummary={ transcript,kind -> chat.generateTabletopRecoverySummary(assistant,transcript,kind) },
+                isActivePlayingRoom={
+                    synchronized(this@TabletopConversationHost) {
+                        current(assistant)?.room==room &&
+                            clients[assistant]?.latestStatus?.ms("stage")!="ended" &&
+                            savedEnding(assistant,room)==null
+                    }
+                },
+            )
+            when(outcome) {
+                is TabletopArchiveRecoveryOutcome.AlreadyArchived -> {
+                    markArchiveComplete(assistant,room)
+                    stopArchivedListener(assistant,room)
+                    buildJsonObject {
+                        put("ok",true);put("status","already_archived");put("id",outcome.archiveId)
+                        put("message","这局已经完成归档，已清理残留待归档标记，未生成重复摘要。")
+                    }
+                }
+                is TabletopArchiveRecoveryOutcome.ArchivedExistingSummary -> {
+                    markArchiveComplete(assistant,room)
+                    stopArchivedListener(assistant,room)
+                    buildJsonObject {
+                        put("ok",true);put("status","archived");put("id",outcome.archiveId)
+                        put("reused_existing_summary",true)
+                        put("message","已复用原结束轮的总结完成归档；原文保留可查。")
+                    }
+                }
+                is TabletopArchiveRecoveryOutcome.ArchivedRecovered -> {
+                    markArchiveComplete(assistant,room)
+                    stopArchivedListener(assistant,room)
+                    buildJsonObject {
+                        put("ok",true);put("status","archived");put("id",outcome.archiveId)
+                        put("recovered",true)
+                        put("message","已完成旧局总结恢复与归档；后续请求将排除本局详细轮次，原文保留可查。")
+                    }
+                }
+                is TabletopArchiveRecoveryOutcome.Failed -> error(outcome.message)
+            }
+        }
+    }
+    private fun isActivePlayingRoomLocked(assistant:String,room:String):Boolean = synchronized(this) {
+        current(assistant)?.room==room &&
+            clients[assistant]?.latestStatus?.ms("stage")!="ended" &&
+            savedEnding(assistant,room)==null
+    }
+    suspend fun readPendingRoomSource(
+        chat:ChatService?,
+        repo:ConversationRepository,
+        assistant:String,
+        room:String,
+        offset:Int=0,
+        limit:Int=12_000,
+    ):JsonObject {
+        require(assistant.isNotBlank() && room.isNotBlank()) { "缺少待读取对局的房间标识。" }
+        val key="archive-pending:$assistant:$room"
+        val store=TabletopArchiveStore(appContext)
+        val pendingObj=prefs.getString(key,null)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        val inboxState=chat?.orbisEvents?.inbox?.state?.value ?: me.rerere.rikkahub.data.orbis.OrbisInboxState()
+        val existingByRoom=withContext(Dispatchers.IO) { store.indexes(assistant).firstOrNull { it.room==room } }
+        val hasRequest=pendingObj!=null || prefs.getBoolean("summary-request:$assistant:$room",false) ||
+            existingByRoom!=null
+        val hasInboxEnding=tabletopEndingEventsForRoom(inboxState,assistant,room,pendingObj?.ms("record")).isNotEmpty()
+        check(hasRequest || hasInboxEnding) { "未找到这局待归档的历史对局记录。" }
+        val game=pendingObj?.ms("game")?.takeIf { it.isNotBlank() }
+            ?: existingByRoom?.game?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop"
+        return readPendingTabletopSource(
+            assistant=assistant,
+            room=room,
+            game=game,
+            pendingRecordId=pendingObj?.ms("record")?.takeIf { it.isNotBlank() },
+            savedConversationId=saved(assistant,room) ?: existingByRoom?.conversation,
+            offset=offset,
+            limit=limit,
+            loadInboxState={ chat?.orbisEvents?.inbox?.state?.value ?: me.rerere.rikkahub.data.orbis.OrbisInboxState() },
+            loadConversation={ convId ->
+                runCatching { chat?.readConversationForArchive(Uuid.parse(convId)) }.getOrNull()
+                    ?: runCatching { repo.getConversationById(Uuid.parse(convId)) }.getOrNull()
+            },
+            findExistingArchive={ convId -> store.findIndex(assistant,convId,room) },
+            isActivePlayingRoom={ isActivePlayingRoomLocked(assistant,room) },
+        )
+    }
+    suspend fun submitAssistantArchive(
+        chat:ChatService?,
+        repo:ConversationRepository,
+        assistant:String,
+        room:String,
+        sourceDigest:String,
+        requestId:String,
+        summaryText:String,
+    ):JsonObject {
+        require(assistant.isNotBlank() && room.isNotBlank()) { "缺少待归档对局的房间标识。" }
+        val lock=recoveryLocks.computeIfAbsent("$assistant:$room") { Mutex() }
+        return lock.withLock {
+            val key="archive-pending:$assistant:$room"
+            val store=TabletopArchiveStore(appContext)
+            val pendingObj=prefs.getString(key,null)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            val inboxState=chat?.orbisEvents?.inbox?.state?.value ?: me.rerere.rikkahub.data.orbis.OrbisInboxState()
+            val existingByRoom=withContext(Dispatchers.IO) { store.indexes(assistant).firstOrNull { it.room==room } }
+            val hasRequest=pendingObj!=null || prefs.getBoolean("summary-request:$assistant:$room",false) ||
+                existingByRoom!=null
+            val hasInboxEnding=tabletopEndingEventsForRoom(inboxState,assistant,room,pendingObj?.ms("record")).isNotEmpty()
+            check(hasRequest || hasInboxEnding) { "未找到这局待归档的历史对局记录。" }
+            val game=pendingObj?.ms("game")?.takeIf { it.isNotBlank() }
+                ?: existingByRoom?.game?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop"
+            val outcome=submitAssistantTabletopArchive(
+                assistant=assistant,
+                room=room,
+                game=game,
+                sourceDigest=sourceDigest,
+                requestId=requestId,
+                summaryText=summaryText,
+                pendingRecordId=pendingObj?.ms("record")?.takeIf { it.isNotBlank() },
+                savedConversationId=saved(assistant,room) ?: existingByRoom?.conversation,
+                loadInboxState={ chat?.orbisEvents?.inbox?.state?.value ?: me.rerere.rikkahub.data.orbis.OrbisInboxState() },
+                loadConversation={ convId ->
+                    runCatching { chat?.readConversationForArchive(Uuid.parse(convId)) }.getOrNull()
+                        ?: runCatching { repo.getConversationById(Uuid.parse(convId)) }.getOrNull()
+                },
+                findExistingArchive={ convId -> store.findIndex(assistant,convId,room) },
+                saveExistingEndingSummary={ convId,messages,endingRec ->
+                    store.save(assistant,convId,room,game,messages,endingRec,requireAutoEnabled=false)
+                },
+                saveAssistantSummary={ convId,messages,digests,anchorId,cleanSummary,reqId,digest ->
+                    store.saveRecovered(
+                        assistant=assistant,
+                        conversation=convId,
+                        room=room,
+                        game=game,
+                        messages=messages,
+                        expectedSourceDigests=digests,
+                        anchorId=anchorId,
+                        summaryText=cleanSummary,
+                        archiveKind=TABLETOP_ARCHIVE_KIND_ASSISTANT_SUBMIT,
+                        submitRequestId=reqId,
+                        sourceDigest=digest,
+                        allowReplaceExpiredNoSummary=true,
+                        rejectIfAlreadyExists=true,
+                    )
+                },
+                isActivePlayingRoom={ isActivePlayingRoomLocked(assistant,room) },
+            )
+            when(outcome) {
+                is TabletopAssistantArchiveSubmitOutcome.Submitted -> {
+                    markArchiveComplete(assistant,room)
+                    stopArchivedListener(assistant,room)
+                    buildJsonObject {
+                        put("ok",true);put("status","archived");put("id",outcome.archiveId);put("room",room)
+                        put("archive_kind",TABLETOP_ARCHIVE_KIND_ASSISTANT_SUBMIT)
+                        put("archive_author","ASSISTANT_TOOL")
+                        put("receipt_id",outcome.receiptId)
+                        put("idempotent_replay",outcome.idempotentReplay)
+                        put("source_preserved",true);put("network_request_sent",false)
+                        put("message",if(outcome.idempotentReplay) "已复核同一笔补写归档回执，未重复写入。" else "已保存你补写的本局总结并完成归档；后续请求将排除本局详细轮次，聊天原文保留可查。")
+                    }
+                }
+                is TabletopAssistantArchiveSubmitOutcome.ReusedOfficialSummary -> {
+                    markArchiveComplete(assistant,room)
+                    stopArchivedListener(assistant,room)
+                    buildJsonObject {
+                        put("ok",true);put("status","archived");put("id",outcome.archiveId);put("room",room)
+                        put("archive_kind",TABLETOP_ARCHIVE_KIND_OFFICIAL)
+                        put("reused_existing_summary",true)
+                        put("source_preserved",true);put("network_request_sent",false)
+                        put("message","原结束轮的总结已存在，已直接复用原总结完成归档；未重复生成摘要，原文保留可查。")
+                    }
+                }
+                is TabletopAssistantArchiveSubmitOutcome.Failed -> error(outcome.message)
+            }
+        }
+    }
+    internal suspend fun sweepExpiredPendingArchives(
+        chat:ChatService,
+        repo:ConversationRepository,
+        nowMs:Long=System.currentTimeMillis(),
+    ):Int {
+        val store=TabletopArchiveStore(appContext)
+        if(!store.enabled()) return 0
+        val fallbackDays=store.expiredFallbackDays()
+        if(fallbackDays<=0) return 0
+        var archivedCount=0
+        for((key,value) in prefs.all.filterKeys { it.startsWith("archive-pending:") }.entries.take(24)) {
+            val p=runCatching { Json.parseToJsonElement(value as String).jsonObject }.getOrNull() ?: continue
+            val assistant=p.ms("assistant")
+            val room=p.ms("room")
+            if(assistant.isBlank() || room.isBlank()) continue
+            if(prefs.getBoolean("archive-complete:$assistant:$room",false)) {
+                prefs.edit().remove(key).apply();continue
+            }
+            val game=p.ms("game").ifBlank { prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop" }
+            val recordId=p.ms("record").takeIf { it.isNotBlank() }
+            val pendingCreatedAt=p["created_at"]?.jsonPrimitive?.longOrNull
+            val lock=recoveryLocks.computeIfAbsent("$assistant:$room") { Mutex() }
+            try {
+                lock.withLock {
+                    if(prefs.getBoolean("archive-complete:$assistant:$room",false)) {
+                        prefs.edit().remove(key).apply();return@withLock
+                    }
+                    if(!store.enabled() || store.expiredFallbackDays()<=0) return@withLock
+                    val outcome=archiveExpiredPendingTabletop(
+                        assistant=assistant,
+                        room=room,
+                        game=game,
+                        pendingRecordId=recordId,
+                        pendingCreatedAtMs=pendingCreatedAt,
+                        savedConversationId=saved(assistant,room),
+                        fallbackDays=store.expiredFallbackDays(),
+                        nowMs=nowMs,
+                        loadInboxState={ chat.orbisEvents.inbox.state.value },
+                        loadConversation={ convId ->
+                            runCatching { chat.readConversationForArchive(Uuid.parse(convId)) }.getOrNull()
+                                ?: runCatching { repo.getConversationById(Uuid.parse(convId)) }.getOrNull()
+                        },
+                        hasExistingArchive={ convId -> store.hasArchive(assistant,convId,room) },
+                        saveExistingEndingSummary={ convId,messages,endingRec ->
+                            store.save(assistant,convId,room,game,messages,endingRec,requireAutoEnabled=false)
+                        },
+                        saveExpiredNoSummary={ convId,messages,digests,anchorId,placeholder,digest ->
+                            store.saveRecovered(
+                                assistant=assistant,
+                                conversation=convId,
+                                room=room,
+                                game=game,
+                                messages=messages,
+                                expectedSourceDigests=digests,
+                                anchorId=anchorId,
+                                summaryText=placeholder,
+                                now=nowMs,
+                                archiveKind=TABLETOP_ARCHIVE_KIND_EXPIRED_NO_SUMMARY,
+                                sourceDigest=digest,
+                                rejectIfAlreadyExists=true,
+                            )
+                        },
+                        isActivePlayingRoom={ isActivePlayingRoomLocked(assistant,room) },
+                    )
+                    when(outcome) {
+                        is TabletopExpiredFallbackOutcome.ArchivedOfficial,
+                        is TabletopExpiredFallbackOutcome.ArchivedExpiredNoSummary,
+                        is TabletopExpiredFallbackOutcome.AlreadyArchived -> {
+                            markArchiveComplete(assistant,room)
+                            stopArchivedListener(assistant,room)
+                            archivedCount++
+                        }
+                        is TabletopExpiredFallbackOutcome.Skipped -> Unit
+                    }
+                }
+            } catch(cancel:CancellationException) { throw cancel }
+            catch(_:Exception) { /* Keep pending receipt intact for next restore or manual/AI recovery. */ }
+        }
+        return archivedCount
     }
     /** Only reuse host-confirmed completed endings. No model request, action replay or old wake. */
     private fun recoverArchives(chat:ChatService) {
@@ -144,19 +572,26 @@ internal class TabletopConversationHost private constructor(context:Context) {
                 if(!key.startsWith("summary-request:") || value!=true)continue
                 val ownerRoom=key.removePrefix("summary-request:");val assistant=ownerRoom.substringBefore(':');val room=ownerRoom.substringAfter(':')
                 if(prefs.getBoolean("archive-complete:$assistant:$room",false))continue
-                val event=(state.events+state.historyReceipts.map {it.event}).filter {
-                    it.assistantId==assistant && it.source.startsWith("tabletop.") && it.eventId.startsWith("$room:") && ":ended:" in it.eventId
-                }.maxByOrNull {it.receivedAt} ?: continue
+                val event=tabletopPreferredEndingEvent(state,assistant,room) ?: continue
                 try {archiveReply(chat,assistant,room,prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop",event.id)}
                 catch(cancel:CancellationException){throw cancel} catch(_:Exception){ /* Retry durable pending below. */ }
             }
             while(isActive) {
                 val pending=prefs.all.filterKeys {it.startsWith("archive-pending:")}.values.toList()
                 if(pending.isEmpty())break
+                if(!TabletopArchiveStore(appContext).enabled())break
+                var needsPoll=false
+                val liveInbox=chat.orbisEvents.inbox.state.value
                 for(value in pending)try {
                     val p=Json.parseToJsonElement(value as String).jsonObject
-                    archiveReply(chat,p.ms("assistant"),p.ms("room"),p.ms("game"),p.ms("record"))
-                }catch(cancel:CancellationException){throw cancel} catch(_:Exception){ /* Originals remain until verified. */ }
+                    val assistant=p.ms("assistant");val room=p.ms("room");val rec=p.ms("record")
+                    val archived=archiveReply(chat,assistant,room,p.ms("game"),rec)
+                    if(!archived) {
+                        val live=tabletopPreferredEndingEvent(liveInbox,assistant,room,rec)?.state
+                        if(live in TABLETOP_ACTIVE_EVENT_STATES || live=="replied") needsPoll=true
+                    }
+                }catch(cancel:CancellationException){throw cancel} catch(_:Exception){ needsPoll=true }
+                if(!needsPoll)break
                 delay(15_000)
             }
         }
@@ -186,18 +621,24 @@ internal class TabletopConversationHost private constructor(context:Context) {
                 saveEnding={status -> check(prefs.edit().putString("ending:$assistant:${api.room}",status.toString()).commit()) { "结局暂未保存" }},
                 restoreEnding={status -> tabletopEndingReceipt(chat.orbisEvents.inbox.state.value,assistant,api.room,status.mi("phase_version"))},
                 archiveFinished={record -> archiveReply(chat,assistant,api.room,api.gameKind,record)},
+                isArchiveComplete={prefs.getBoolean("archive-complete:$assistant:${api.room}",false)},
                 deliver={id,status,cursor ->
                     val binding=current(assistant)?:error("本局助手已离席")
                     chat.bindOrbisEvents(setOf(binding.source),OrbisEventBinding(assistant,binding.conversationId))
                     val summarize=status.ms("stage")=="ended" && TabletopArchiveStore(appContext).enabled()
                     if(summarize)check(prefs.edit().putBoolean("summary-request:$assistant:${api.room}",true).commit())
-                    val reminder=tabletopReminder(status,cursor).let { if(summarize)it.replace(WEREWOLF_COMMUNITY_RECAP,"")+"\n【本局自动总结】人类已开启游戏结束自动总结。请仅依据本局游戏记录，以你自己的口吻简要总结结果、关键行动和感受，保留重要约定，不总结夹杂的普通聊天，不编造没看见的过程。本轮只写总结，不再调用参赛或离席工具，不向社区发帖。宿主会在总结成功后将带本局来源的详细轮次从后续上下文移出，原文仍可通过 orbis_game_record 查询；若总结未完成则保留原上下文。" else it }
+                    val reminder=tabletopReminder(status,cursor).let { if(summarize)it.replace(WEREWOLF_COMMUNITY_RECAP,"")+"\n【本局自动总结】人类已开启游戏结束自动总结。请根据本局记录，以自己的口吻总结结果、关键行动、感受和重要约定。总结成功后，本局详细轮次从后续上下文移出，原文可用orbis_game_record查询；总结未完成时保留原上下文。\n" else it }
                     val receipt=chat.acceptOrbisEvent(OrbisIncomingEvent(event_id=id,source=binding.source,
                         text=reminder,occurred_at=System.currentTimeMillis())).first
-                    if(summarize)check(prefs.edit().putString("archive-pending:$assistant:${api.room}",buildJsonObject {
-                        put("record",receipt.id);put("game",api.gameKind);put("assistant",assistant);put("room",api.room)
-                        put("status","summary_pending");put("message","结束通知已保存，等待原助手完成总结；原文保留。")
-                    }.toString()).commit()) {"待总结状态尚未保存"}
+                    if(summarize && !prefs.getBoolean("archive-complete:$assistant:${api.room}",false)) {
+                        check(prefs.edit().putString("archive-pending:$assistant:${api.room}",buildJsonObject {
+                            put("record",receipt.id);put("game",api.gameKind);put("assistant",assistant);put("room",api.room)
+                            put("status","summary_pending");put("event_state",receipt.state)
+                            put("created_at",receipt.receivedAt.takeIf { it>0L } ?: System.currentTimeMillis())
+                            put("recoverable",receipt.state !in TABLETOP_ACTIVE_EVENT_STATES)
+                            put("message","结束通知已保存，等待原助手完成总结；原文保留。")
+                        }.toString()).commit()) {"待总结状态尚未保存"}
+                    }
                     if(summarize)recoverArchives(chat)
                     receipt.id
                 }).run()
@@ -214,6 +655,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
             } catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){ /* Keep pending receipt and original chat for the next restore. */ }
         }
+        sweepExpiredPendingArchives(chat,repo)
         for((key,value) in prefs.all) {
             if(!key.startsWith("active:") || value !is String)continue
             val assistant=key.removePrefix("active:");val room=value
@@ -222,6 +664,9 @@ internal class TabletopConversationHost private constructor(context:Context) {
                 val conversation=saved(assistant,room)?:continue
                 val target=repo.getConversationById(Uuid.parse(conversation))?.takeIf { it.assistantId.toString()==assistant }?:continue
                 val ending=savedEnding(assistant,room)
+                if(ending!=null && prefs.getBoolean("archive-complete:$assistant:$room",false)) {
+                    prefs.edit().remove(key).apply();continue
+                }
                 val api:TabletopGameApi=if(ending!=null) savedTabletopEndingApi(assistant,room,ending)
                     else TabletopClient(appContext,assistant,prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop").also { it.resume() }
                 if(api.room!=room){prefs.edit().remove(key).apply();continue}
@@ -231,9 +676,17 @@ internal class TabletopConversationHost private constructor(context:Context) {
         }
     }
     @Synchronized fun accepts(event:OrbisInboxEvent)=current(event.assistantId)?.let {
-        it.automatic && event.eventId.startsWith(it.room+":")
+        it.automatic && event.eventId.startsWith(it.room+":") &&
+            !(":ended:" in event.eventId && prefs.getBoolean("archive-complete:${event.assistantId}:${it.room}",false))
     }==true
     suspend fun prepareWake(event:OrbisInboxEvent):Boolean {
+        if(":ended:" in event.eventId) {
+            val room=event.eventId.substringBefore(':')
+            if(room.isNotBlank() && (prefs.getBoolean("archive-complete:${event.assistantId}:$room",false) ||
+                    withContext(Dispatchers.IO) { TabletopArchiveStore(appContext).hasArchive(event.assistantId,event.conversationId,room) })) {
+                return false
+            }
+        }
         val api=synchronized(this){clients[event.assistantId]} ?: return false
         if(api.gameKind !in SCOPED_TABLE_GAMES)return true
         if(!accepts(event))return false

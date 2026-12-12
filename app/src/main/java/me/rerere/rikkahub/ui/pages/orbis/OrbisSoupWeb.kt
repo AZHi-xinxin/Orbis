@@ -21,7 +21,12 @@ import me.rerere.rikkahub.data.orbis.soup.SoupWebPolicy
 /** The original ts-* layout, backed only by the native public projection and explicit native actions. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun OrbisSoupWeb(snapshot: JsonObject, onCommand: (SoupWebPolicy.Command) -> Unit, onClose: () -> Unit) {
+internal fun OrbisSoupWeb(
+    snapshot: JsonObject,
+    onCommand: (SoupWebPolicy.Command) -> Unit,
+    onClose: () -> Unit,
+    enableBackHandler: Boolean = true,
+) {
     val currentCommand by rememberUpdatedState(onCommand)
     val currentSnapshot by rememberUpdatedState(snapshot)
     var view by remember { mutableStateOf<WebView?>(null) }
@@ -32,7 +37,7 @@ internal fun OrbisSoupWeb(snapshot: JsonObject, onCommand: (SoupWebPolicy.Comman
         val quoted = Json.encodeToString(value.toString())
         target.evaluateJavascript("window.soupReceive(JSON.parse($quoted));", null)
     }
-    BackHandler { view?.takeIf { ready }?.evaluateJavascript("window.soupBack();", null) ?: onClose() }
+    BackHandler(enabled = enableBackHandler) { view?.takeIf { ready }?.evaluateJavascript("window.soupBack();", null) ?: onClose() }
     if (failed || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
         Column {
             Text("本机 WebView 暂时无法打开海龟汤。对局和记录仍保留，没有重置。")

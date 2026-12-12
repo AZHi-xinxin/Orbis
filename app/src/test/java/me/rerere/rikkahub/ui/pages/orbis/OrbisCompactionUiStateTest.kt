@@ -40,6 +40,10 @@ class OrbisCompactionUiStateTest {
         assertFalse(state.loading)
         assertFalse(state.busy)
         assertNull(state.error)
+        assertNull(state.pairedCompactionEnabled)
+        assertFalse(state.pairedCompactionLoading)
+        assertNull(state.pairedCompactionError)
+        assertNull(state.pairedCompactionActionError)
     }
     @Test fun `protocol usage basis is shown as an honest human readable estimate`() {
         assertTrue(orbisCompactionBasisLabel("previous_provider_prompt_usage_plus_reply_and_new_messages_estimate; not exact next request").contains("不是下一次请求的精确"))

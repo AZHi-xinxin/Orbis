@@ -22,7 +22,7 @@ internal fun createOrbisLiveVideoCallTools(
 ): List<Tool> {
     var acceptedCallId: String? = null
     return listOf(
-        Tool(name = "start_video_call", description = "向人类发起视频来电。人类明确接听且手机解锁后才开相机，沿用语音来电权限/冷却。默认每30秒看一帧，可连续语音；只看前台画面，后台和锁屏暂停相机。挂断使用end_voice_call。reason必填；不因拒接或无人接连续重试。",
+        Tool(name = "start_video_call", description = "向人类发起视频来电。人类明确接听且手机解锁后才开相机，沿用语音来电权限/冷却。默认每30秒看一帧，可连续语音；只看前台画面，后台和锁屏暂停相机。挂断使用end_voice_call。reason必填。",
             parameters = { InputSchema.Obj(buildJsonObject {
                 put("reason", buildJsonObject { put("type", "string"); put("maxLength", 2000) })
             }, required = listOf("reason")) }, needsApproval = { false }, execute = { args ->
@@ -34,7 +34,7 @@ internal fun createOrbisLiveVideoCallTools(
                 }
                 listOf(UIMessagePart.Text(result.incomingResult().toString()))
             }),
-        Tool(name = "orbis_video_frame_now", description = "正在视频通话时立即看一张当前相机画面，固定周期之外按需使用。仅当前助手、当前聊天、已接听且在前台并开启相机的通话；至少间隔3秒，不与周期抽帧重叠。返回真实图片及frame_id，不会开启相机或开始通话。",
+        Tool(name = "orbis_video_frame_now", description = "正在视频通话时立即看一张当前相机画面，固定周期之外按需使用。仅当前助手、当前聊天、已接听且在前台并开启相机的通话；至少间隔3秒，不与周期抽帧重叠。返回真实图片及frame_id。",
             parameters = { InputSchema.Obj(buildJsonObject {}) }, needsApproval = { false }, execute = execute@{
                 // Never resolve a later ambient call: a late old generation cannot capture it.
                 val callId = initialCallId ?: acceptedCallId

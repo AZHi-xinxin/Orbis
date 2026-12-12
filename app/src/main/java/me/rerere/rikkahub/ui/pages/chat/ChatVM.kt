@@ -39,6 +39,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.HostToolFailure
+import me.rerere.rikkahub.data.ai.compaction.isCompactionSummary
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -87,6 +88,15 @@ class ChatVM(
     private val _conversationId: Uuid = Uuid.parse(id)
     suspend fun requestBoundaryResume(revision: Long, text: String) = chatService.requestBoundaryResume(_conversationId, revision, text)
     val conversation: StateFlow<Conversation> = chatService.getDisplayedConversationFlow(_conversationId)
+    val activeMergeRollback: StateFlow<me.rerere.rikkahub.data.orbis.ConversationMergeRollbackSummary?> =
+        combine(conversation, chatService.mergeRollbackSummaries) { conv, summaries ->
+            val summary = summaries[conv.id.toString()] ?: return@combine null
+            if (me.rerere.rikkahub.data.orbis.OrbisConversationMergeStore.isEligibleForRollback(conv, summary)) {
+                summary
+            } else {
+                null
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     internal val manualSummary = ManualSummaryController(context, viewModelScope, chatService, _conversationId)
     val humanContinuationNotice = chatService.getHumanContinuationNotice(_conversationId)
     val humanContinuationPersistenceWarning = chatService.getHumanContinuationPersistenceWarning(_conversationId)
@@ -115,6 +125,65 @@ class ChatVM(
         if (conversation.value.assistantId != owner) return
         compactionUiState = compactionUiState.copy(history = history, latestRollback = latest,
             projectedRollbackTokens = projected, loading = false, error = null)
+        readPairedCompactionState()
+    }
+
+    private var pairedCompactionReadRevision = 0L
+    private var pairedCompactionOwner: Uuid? = null
+
+    private suspend fun readPairedCompactionState() {
+        val owner = conversation.value.assistantId
+        val revision = ++pairedCompactionReadRevision
+        if (pairedCompactionOwner != owner) {
+            pairedCompactionOwner = owner
+            compactionUiState = compactionUiState.copy(pairedCompactionEnabled = null)
+        }
+        compactionUiState = compactionUiState.copy(pairedCompactionLoading = true, pairedCompactionError = null)
+        try {
+            val enabled = withContext(Dispatchers.IO) { chatService.getPairedCompactionEnabled(_conversationId) }
+            if (revision == pairedCompactionReadRevision && conversation.value.assistantId == owner) {
+                compactionUiState = compactionUiState.copy(pairedCompactionEnabled = enabled)
+            }
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            if (revision == pairedCompactionReadRevision && conversation.value.assistantId == owner) {
+                compactionUiState = compactionUiState.copy(pairedCompactionEnabled = null,
+                    pairedCompactionError = error.message ?: "分段压缩设置读取失败，请重新打开面板。")
+            }
+        } finally {
+            if (revision == pairedCompactionReadRevision) {
+                compactionUiState = compactionUiState.copy(pairedCompactionLoading = false)
+            }
+        }
+    }
+
+    fun setPairedCompactionEnabled(enabled: Boolean) {
+        if (compactionUiState.busy || compactionUiState.loading || compactionUiState.pairedCompactionLoading ||
+            compactionUiState.pairedCompactionEnabled == null || conversationJob.value != null) return
+        val owner = conversation.value.assistantId
+        compactionUiState = compactionUiState.copy(busy = true, pairedCompactionActionError = null)
+        viewModelScope.launch {
+            try { chatService.setPairedCompactionEnabled(_conversationId, enabled) }
+            catch (error: CancellationException) { throw error }
+            catch (error: Exception) {
+                if (conversation.value.assistantId == owner) compactionUiState = compactionUiState.copy(
+                    pairedCompactionActionError = error.message ?: "分段压缩设置保存失败，请重试。")
+            } finally {
+                try { readPairedCompactionState() }
+                finally { compactionUiState = compactionUiState.copy(busy = false) }
+            }
+        }
+    }
+
+    fun refreshPairedCompactionState() {
+        if (pairedCompactionOwner != conversation.value.assistantId) {
+            ++pairedCompactionReadRevision
+            pairedCompactionOwner = conversation.value.assistantId
+            compactionUiState = compactionUiState.copy(pairedCompactionEnabled = null,
+                pairedCompactionLoading = false, pairedCompactionError = null, pairedCompactionActionError = null)
+        }
+        if (compactionUiState.busy) return
+        viewModelScope.launch { readPairedCompactionState() }
     }
 
     fun refreshCompactionState() {
@@ -382,6 +451,21 @@ class ChatVM(
         }
     }
 
+    fun setOrbisChatDockHidden(hidden: Boolean) {
+        viewModelScope.launch {
+            try {
+                check(settingsStore.update { current ->
+                    if (current.init) current else current.copy(
+                        displaySetting = current.displaySetting.copy(orbisChatDockHidden = hidden),
+                    )
+                }) { "导航栏显示设置未保存，请稍后再试。" }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                chatService.addError(IllegalStateException("导航栏显示设置未保存，请稍后再试。"), _conversationId)
+            }
+        }
+    }
+
     // 检查用户头像删除
     private fun checkUserAvatarDelete(oldSettings: Settings, newSettings: Settings) {
         val oldAvatar = oldSettings.displaySetting.userAvatar
@@ -395,9 +479,15 @@ class ChatVM(
     // 设置聊天模型
     fun setChatModel(ownerId: Uuid, model: Model) {
         viewModelScope.launch {
-            settingsStore.update { current ->
-                if (conversation.value.assistantId != ownerId) current
-                else conversationComposerWithModel(current, ownerId, model.id)
+            try {
+                settingsStore.updateAssistantModel(ownerId, model.id) { current ->
+                    conversation.value.assistantId == ownerId &&
+                        conversationComposerCanSelectModel(current, ownerId, model.id)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                chatService.addError(failure, _conversationId, title = "聊天模型未能保存")
             }
         }
     }
@@ -477,18 +567,33 @@ class ChatVM(
         )?.let { throw OrbisStickerSendNotice(it) }
     }
 
-    /** Explicit tap only. The existing draft (including edits and attachments) is untouched. */
-    suspend fun sendOrbisSticker(id: String, isRecording: () -> Boolean = { false }): Boolean {
-        if (isOrbisStickerTapDebounced(android.os.SystemClock.elapsedRealtime(), lastStickerAcceptedAt)) return false
-        if (!stickerSendMutex.tryLock()) return false
+    /** Explicit tap only. Plan A: sends real image when model supports IMAGE, otherwise "(表情包:stXXXXXX)". */
+    internal suspend fun sendOrbisStickerOutcome(id: String, isRecording: () -> Boolean = { false }): me.rerere.rikkahub.data.model.OrbisStickerSendOutcome {
+        if (isOrbisStickerTapDebounced(android.os.SystemClock.elapsedRealtime(), lastStickerAcceptedAt)) {
+            return me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
+        }
+        if (!stickerSendMutex.tryLock()) return me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
         var attachment: android.net.Uri? = null
         var accepted = false
         try {
             requireStickerInputIdle(isRecording)
             val model = stickerChatModel()
                 ?: throw OrbisStickerSendNotice("请先选择聊天模型，再点表情发送。")
-            if (Modality.IMAGE !in model.inputModalities) throw OrbisStickerSendNotice(
-                "当前模型未启用图片输入。请选择支持图片的模型；没有发送文字替代，也没有改动草稿。")
+            val sendMode = me.rerere.rikkahub.data.model.resolveOrbisStickerSendMode(Modality.IMAGE in model.inputModalities)
+            if (sendMode == me.rerere.rikkahub.data.model.OrbisStickerSendMode.TEXT_REFERENCE) {
+                withContext(Dispatchers.IO) { OrbisStickers.open(context).stickerForReferenceSend(id) }
+                currentCoroutineContext().ensureActive()
+                requireStickerInputIdle(isRecording)
+                if (stickerChatModel() != model) throw OrbisStickerSendNotice(
+                    "聊天模型已切换，本次没有发送表情；请确认模型后重新点选。")
+                accepted = chatService.trySendOrbisSticker(
+                    _conversationId,
+                    me.rerere.rikkahub.data.model.orbisStickerReferenceParts(id),
+                )
+                if (accepted) lastStickerAcceptedAt = android.os.SystemClock.elapsedRealtime()
+                return if (accepted) me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.TEXT_REFERENCE_SENT
+                    else me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
+            }
             val image = withContext(Dispatchers.IO) { OrbisStickers.open(context).imageForSend(id) }
             // Never send the library object directly: deleting a chat attachment must not delete
             // the shared sticker or invalidate another conversation's history.
@@ -506,7 +611,8 @@ class ChatVM(
             accepted = chatService.trySendOrbisSticker(_conversationId,
                 orbisStickerImageParts(attachment.toString()))
             if (accepted) lastStickerAcceptedAt = android.os.SystemClock.elapsedRealtime()
-            return accepted
+            return if (accepted) me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IMAGE_SENT
+                else me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
         } finally {
             try {
                 if (!accepted) attachment?.let { filesManager.deleteChatFiles(listOf(it)) }
@@ -515,6 +621,13 @@ class ChatVM(
             }
         }
     }
+
+    /** Explicit tap only. The existing draft (including edits and attachments) is untouched. */
+    suspend fun sendOrbisSticker(id: String, isRecording: () -> Boolean = { false }): Boolean =
+        sendOrbisStickerOutcome(id, isRecording) != me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
+
+    suspend fun clearStuckQueueAndTools(): ChatService.ConversationCleanupResult =
+        chatService.clearStuckQueueAndTools(_conversationId)
 
     fun sendOrbisTextEmotion(text: String, isRecording: () -> Boolean = { false }): Boolean {
         if (isOrbisStickerTapDebounced(android.os.SystemClock.elapsedRealtime(), lastStickerAcceptedAt)) return false
@@ -604,6 +717,25 @@ class ChatVM(
         chatService.restoreToolRecord(_conversationId, messageId, toolCallId)
     }
 
+    suspend fun inspectWindowHistoryCleanup(): ChatService.WindowHistoryCleanupStats =
+        chatService.inspectWindowHistoryCleanup(_conversationId)
+
+    suspend fun clearAllToolRecords(): me.rerere.rikkahub.data.model.OrbisBatchToolRecordEditResult =
+        chatService.clearAllToolRecords(_conversationId)
+
+    suspend fun restoreAllToolRecords(): me.rerere.rikkahub.data.model.OrbisBatchToolRecordEditResult =
+        chatService.restoreAllToolRecords(_conversationId)
+
+    suspend fun pruneWindowReasoningOnly(): Int =
+        chatService.pruneWindowReasoningOnly(_conversationId)
+
+    suspend fun restoreWindowReasoningBatches(): Int =
+        chatService.restoreWindowReasoningBatches(_conversationId)
+
+    suspend fun toggleReasoningScrubExclusion(messageId: Uuid): Boolean {
+        return chatService.toggleReasoningScrubExclusion(_conversationId, messageId)
+    }
+
     fun showDeleteBlockedWhileGeneratingError() {
         chatService.addError(
             error = IllegalStateException("请先停止生成再删除消息"),
@@ -686,13 +818,95 @@ class ChatVM(
     fun deleteConversation(conversation: Conversation): Job =
         viewModelScope.launch {
             conversationRepo.deleteConversation(conversation)
+            chatService.clearMergeRollback(conversation.id)
         }
+
+    internal suspend fun deleteConversationsBatch(
+        conversations: List<Conversation>,
+        generatingIds: Set<Uuid>,
+        currentConversationId: Uuid,
+    ): ConversationBatchDeleteResult {
+        val plan = planBatchDelete(conversations, generatingIds)
+        val deletedIds = mutableListOf<Uuid>()
+        val failedIds = mutableListOf<Uuid>()
+        for (conv in plan.deletable) {
+            try {
+                conversationRepo.deleteConversation(conv)
+                chatService.clearMergeRollback(conv.id)
+                deletedIds += conv.id
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failedIds += conv.id
+            }
+        }
+        return ConversationBatchDeleteResult(
+            deletedIds = deletedIds,
+            skippedGeneratingIds = plan.skippedGenerating.map { it.id },
+            failedIds = failedIds,
+            deletedCurrentConversation = currentConversationId in deletedIds,
+        )
+    }
 
     fun updatePinnedStatus(conversation: Conversation) {
         viewModelScope.launch {
             conversationRepo.togglePinStatus(conversation.id)
         }
     }
+
+    suspend fun setConversationsPinnedBatch(conversations: List<Conversation>, isPinned: Boolean): Int =
+        conversationRepo.setPinStatus(conversations.map { it.id }, isPinned)
+
+    internal suspend fun loadMergeCandidateConversations(
+        assistantId: Uuid,
+        excludeId: Uuid,
+    ): List<Conversation> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<Conversation>()
+        var offset = 0
+        while (true) {
+            val page = conversationRepo.getConversationsOfAssistantPage(assistantId, limit = 60, offset = offset)
+            if (page.items.isEmpty()) break
+            page.items.forEach { item ->
+                if (item.id != excludeId && !item.isConsultation) {
+                    result += item
+                }
+            }
+            val next = page.nextOffset ?: break
+            offset = next
+        }
+        result
+    }
+
+    internal suspend fun inspectConversationForMerge(conversation: Conversation): MergeWindowInspection =
+        withContext(Dispatchers.IO) {
+            val full = conversationRepo.getConversationById(conversation.id) ?: conversation
+            val sentinelCount = chatService.enabledSentinelCountForConversation(full.assistantId, full.id)
+            val hasSummary = full.messageNodes.any { it.currentMessage.isCompactionSummary() }
+            MergeWindowInspection(
+                conversationId = full.id,
+                messageNodeCount = full.messageNodes.size,
+                enabledSentinelCount = sentinelCount,
+                hasCompactionSummary = hasSummary,
+            )
+        }
+
+    internal suspend fun mergeConversations(
+        primaryId: Uuid,
+        secondaryId: Uuid,
+        assistantId: Uuid,
+        stopSecondarySentinels: Boolean,
+        backupPrimaryHistoryOnly: Boolean,
+    ): Result<me.rerere.rikkahub.data.model.ConversationMergeResult> = chatService.mergeConversations(
+        primaryId = primaryId,
+        secondaryId = secondaryId,
+        expectedAssistantId = assistantId,
+        stopSecondarySentinels = stopSecondarySentinels,
+        backupPrimaryHistoryOnly = backupPrimaryHistoryOnly,
+    )
+
+    internal suspend fun undoConversationMerge(
+        primaryId: Uuid,
+    ): Result<me.rerere.rikkahub.data.model.ConversationMergeUndoResult> = chatService.undoConversationMerge(primaryId)
 
     fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
         viewModelScope.launch {
@@ -704,6 +918,41 @@ class ChatVM(
         }
     }
 
+    internal suspend fun moveConversationsToAssistantBatch(
+        conversations: List<Conversation>,
+        targetAssistantId: Uuid,
+        currentConversationId: Uuid,
+    ): ConversationBatchMoveAssistantResult {
+        val deduped = conversations.distinctBy { it.id }
+        val movedIds = mutableListOf<Uuid>()
+        val failedIds = mutableListOf<Uuid>()
+        var lastError: String? = null
+        var movedCurrent = false
+        for (conv in deduped) {
+            try {
+                chatService.moveConversationToAssistant(conv.id, conv.assistantId, targetAssistantId)
+                movedIds += conv.id
+                if (conv.id == currentConversationId && conv.assistantId != targetAssistantId) {
+                    movedCurrent = true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                failedIds += conv.id
+                lastError = failure.message ?: lastError
+            }
+        }
+        if (movedCurrent) {
+            settingsStore.updateAssistant(targetAssistantId)
+        }
+        return ConversationBatchMoveAssistantResult(
+            movedIds = movedIds,
+            failedIds = failedIds,
+            lastError = lastError,
+            movedCurrentConversation = movedCurrent,
+        )
+    }
+
     fun translateMessage(message: UIMessage, targetLanguage: Locale) {
         chatService.translateMessage(_conversationId, message, targetLanguage)
     }
@@ -713,6 +962,30 @@ class ChatVM(
             val conversationFull = conversationRepo.getConversationById(conversation.id) ?: return@launch
             chatService.generateTitle(_conversationId, conversationFull, force)
         }
+    }
+
+    internal fun regenerateTitlesBatch(
+        conversations: List<Conversation>,
+        onFinished: (ConversationBatchRegenerateResult) -> Unit = {},
+    ): Job = viewModelScope.launch {
+        val currentSettings = settingsStore.settingsFlow.first()
+        if (currentSettings.findModelById(currentSettings.fastModelId) == null) {
+            onFinished(ConversationBatchRegenerateResult(attempted = 0, skippedMissing = 0, missingFastModel = true))
+            return@launch
+        }
+        val deduped = conversations.distinctBy { it.id }
+        var attempted = 0
+        var skippedMissing = 0
+        for (conv in deduped) {
+            val full = conversationRepo.getConversationById(conv.id)
+            if (full == null) {
+                skippedMissing += 1
+                continue
+            }
+            chatService.generateTitle(_conversationId, full, force = true)
+            attempted += 1
+        }
+        onFinished(ConversationBatchRegenerateResult(attempted = attempted, skippedMissing = skippedMissing))
     }
 
     fun generateSuggestion(conversation: Conversation) {

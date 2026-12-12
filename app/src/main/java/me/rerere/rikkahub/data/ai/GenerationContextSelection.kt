@@ -15,13 +15,16 @@ import me.rerere.rikkahub.data.ai.compaction.isCompactionSummary
 internal class GenerationContextSelection(
     source: List<UIMessage>,
     private val limit: Int,
+    reasoningExperimentProjection: Boolean = false,
 ) {
     private val sourceIds = source.map { it.id }
     private val summaryAtStart = source.firstOrNull()?.isCompactionSummary() == true
+    private val projected = if (reasoningExperimentProjection)
+        me.rerere.rikkahub.data.ai.compaction.projectReasoningExperimentSummaryOnly(source) else source
     private val selected = when {
-        limit <= 0 -> source
-        summaryAtStart -> source.take(1) + source.drop(1).limitContext(limit)
-        else -> source.limitContext(limit)
+        limit <= 0 -> projected
+        summaryAtStart -> projected.take(1) + projected.drop(1).limitContext(limit)
+        else -> projected.limitContext(limit)
     }
     val includesWholeBranch: Boolean get() = selected.size == sourceIds.size
 

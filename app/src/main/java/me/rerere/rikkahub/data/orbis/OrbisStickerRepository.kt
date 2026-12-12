@@ -83,6 +83,130 @@ object OrbisStickerImages {
     }
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    /**
+     * Losslessly trims trailing vendor metadata appended after a valid container end marker
+     * (e.g. vivo smartshot/cameralbum JSON after JPEG EOI, Motion Photo / Ultra HDR trailers,
+     * or trailing padding after PNG IEND / WebP RIFF / GIF trailer). Never weakens [inspect]:
+     * callers still run strict container and Android codec validation on the trimmed bytes.
+     */
+    fun stripTrailingContainerData(bytes: ByteArray): ByteArray {
+        if (bytes.size < 14) return bytes
+        return when {
+            bytes.size >= 33 && bytes.take(8).map { it.toInt() and 255 } == listOf(137, 80, 78, 71, 13, 10, 26, 10) ->
+                trimPngTrailingBytes(bytes)
+            u8(bytes, 0) == 255 && u8(bytes, 1) == 216 -> trimJpegTrailingBytes(bytes)
+            ascii(bytes, 0, 6) in setOf("GIF87a", "GIF89a") -> trimGifTrailingBytes(bytes)
+            ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 4) == "WEBP" -> trimWebpTrailingBytes(bytes)
+            else -> bytes
+        }
+    }
+
+    private fun trimPngTrailingBytes(b: ByteArray): ByteArray {
+        var offset = 8
+        while (offset + 12 <= b.size) {
+            val length = uint32(b, offset, false)
+            if (length > b.size - offset - 12) return b
+            val count = length.toInt()
+            val kind = ascii(b, offset + 4, 4)
+            offset += count + 12
+            if (kind == "IEND") {
+                return if (count == 0 && offset < b.size) b.copyOfRange(0, offset) else b
+            }
+        }
+        return b
+    }
+
+    private fun trimJpegTrailingBytes(b: ByteArray): ByteArray {
+        var offset = 2
+        while (offset + 2 <= b.size) {
+            if (u8(b, offset) != 0xFF) return b
+            while (offset < b.size && u8(b, offset) == 0xFF) offset++
+            if (offset >= b.size) return b
+            val marker = u8(b, offset++)
+            if (marker == 0xD9) {
+                return if (offset < b.size) b.copyOfRange(0, offset) else b
+            }
+            if (marker == 0x01 || marker in 0xD0..0xD8) continue
+            if (marker == 0x00 || offset + 2 > b.size) return b
+            val length = be16(b, offset)
+            if (length < 2 || length > b.size - offset) return b
+            offset += length
+            if (marker == 0xDA) {
+                // Scan entropy-coded data across byte-stuffed 0xFF00 and RST0..RST7 markers
+                // until EOI (0xFFD9) or a subsequent segment marker (e.g. progressive JPEG scan).
+                while (offset < b.size) {
+                    if (u8(b, offset) != 0xFF) {
+                        offset++
+                        continue
+                    }
+                    val markerStart = offset
+                    while (offset < b.size && u8(b, offset) == 0xFF) offset++
+                    if (offset >= b.size) return b
+                    val next = u8(b, offset++)
+                    when {
+                        next == 0x00 || next in 0xD0..0xD7 -> continue
+                        next == 0xD9 -> return if (offset < b.size) b.copyOfRange(0, offset) else b
+                        else -> {
+                            offset = markerStart
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return b
+    }
+
+    private fun trimWebpTrailingBytes(b: ByteArray): ByteArray {
+        val riffPayload = uint32(b, 4, true)
+        val declaredEnd = 8L + riffPayload
+        return if (riffPayload >= 4L && declaredEnd in 12L until b.size.toLong()) {
+            b.copyOfRange(0, declaredEnd.toInt())
+        } else {
+            b
+        }
+    }
+
+    private fun trimGifTrailingBytes(b: ByteArray): ByteArray {
+        if (b.size < 14) return b
+        val packed = u8(b, 10)
+        var offset = 13 + if ((packed and 0x80) != 0) 3 * (1 shl ((packed and 0x07) + 1)) else 0
+        fun skipSubBlocks(): Boolean {
+            while (offset < b.size) {
+                val subLen = u8(b, offset++)
+                if (subLen == 0) return true
+                if (subLen > b.size - offset) return false
+                offset += subLen
+            }
+            return false
+        }
+        while (offset < b.size) {
+            when (u8(b, offset++)) {
+                0x3B -> return if (offset < b.size) b.copyOfRange(0, offset) else b
+                0x21 -> {
+                    if (offset >= b.size) return b
+                    offset++ // extension label
+                    if (!skipSubBlocks()) return b
+                }
+                0x2C -> {
+                    if (offset + 9 > b.size) return b
+                    val imgPacked = u8(b, offset + 8)
+                    offset += 9
+                    if ((imgPacked and 0x80) != 0) {
+                        val lctSize = 3 * (1 shl ((imgPacked and 0x07) + 1))
+                        if (lctSize > b.size - offset) return b
+                        offset += lctSize
+                    }
+                    if (offset >= b.size) return b
+                    offset++ // LZW minimum code size
+                    if (!skipSubBlocks()) return b
+                }
+                else -> return b
+            }
+        }
+        return b
+    }
     private fun u8(b: ByteArray, n: Int) = b[n].toInt() and 255
     private fun le16(b: ByteArray, n: Int) = u8(b, n) or (u8(b, n + 1) shl 8)
     private fun be16(b: ByteArray, n: Int) = (u8(b, n) shl 8) or u8(b, n + 1)

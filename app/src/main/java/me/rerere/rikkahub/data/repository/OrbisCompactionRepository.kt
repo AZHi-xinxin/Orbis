@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.repository
 import androidx.room.withTransaction
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.compaction.isCompactionSummary
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.encodeMessageNodeMessages
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
@@ -132,7 +134,8 @@ class OrbisCompactionRepository(
             createAiCompactionBranch(decodeConversationEntity(stored, expected.messageNodes), now)
                 .also { insertIndependentArchive(it) }
         } else null
-        val updated = decodeConversationEntity(stored, replacementNodes).copy(
+        val storedConversation = decodeConversationEntity(stored, replacementNodes)
+        val updated = storedConversation.copy(
             compactionEpoch = nextEpoch, chatSuggestions = emptyList(), updateAt = now,
         )
         val event = OrbisCompactionEventEntity(
@@ -202,7 +205,8 @@ class OrbisCompactionRepository(
             Uuid.parse(slot.summaryNodeId), expected.messageNodes)
         validateCompactionNodes(restored)
         requireCompactionRollbackWithinLimit(estimateTokens(restored), thresholdTokens)
-        val updated = decodeConversationEntity(stored, restored).copy(
+        val restoredConversation = decodeConversationEntity(stored, restored)
+        val updated = restoredConversation.copy(
             compactionEpoch = Math.addExact(stored.compactionEpoch, 1L), chatSuggestions = emptyList(), updateAt = Instant.now(),
         )
         // Rollback restores visible originals only; discarded deleted caches never resurrect.

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.ai.ui.HostUserAddress
+
 /** Keep stable machine codes, including digits in utf8, without returning raw exception details. */
 internal fun workspaceFailureCode(toolName: String, failure: Exception): String {
     if (toolName == "workspace_shell") return "workspace_shell_unavailable"
@@ -18,7 +20,7 @@ internal fun workspaceFailureExecutionPerformed(code: String): Boolean? = if (co
     "workspace_edit_new_text_required", "workspace_edit_text_not_found", "workspace_edit_text_ambiguous",
 )) false else null
 
-internal fun workspaceFailureHint(code: String): String = when (code) {
+internal fun workspaceFailureHint(code: String, address: HostUserAddress = HostUserAddress()): String = address.template(when (code) {
     "workspace_write_text_required" -> "缺少写入内容参数 text（不是 content）；本次未执行文件写入。请按工具定义补齐参数。"
     "workspace_edit_old_text_required" -> "缺少原文参数 old_text，或其内容为空；本次未执行文件修改。请先读取原文，再提供要替换的非空片段。"
     "workspace_edit_text_not_found" -> "当前文件中没有找到 old_text（已尝试原有空白容错匹配）；本次未写入文件。请重新读取目标，从返回原文复制要修改的片段，不要原样重试。"
@@ -38,4 +40,4 @@ internal fun workspaceFailureHint(code: String): String = when (code) {
     "workspace_write_too_large" -> "一次写入或编辑最多8 MiB。原文件不会被拆分或截断。"
     "workspace_write_committed_verification_unknown" -> "写入已经提交，但后续核验未完成；文件可能已经保存。请先读取目标核对，禁止自动重写。"
     else -> "文件工具未取得可靠成功回执。请检查路径或当前系统的安全文件能力；若是写入或修改，先核对文件，不要自动重试。"
-}
+})

@@ -2,13 +2,17 @@ package me.rerere.rikkahub.ui.pages.setting
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,17 +30,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 
 @Composable
 fun OrbisRingtoneSettings() {
     val context = LocalContext.current
     val preferences = remember(context) { OrbisRingtonePreferences(context) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("本地铃声", style = MaterialTheme.typography.titleMedium)
-        Text("来电和闹钟分别选择。文件失效时使用系统默认铃声；选择文件不会试听，也不会改变系统音量。",
-            style = MaterialTheme.typography.bodySmall)
-        OrbisRingtoneChoice(OrbisRingtoneKind.INCOMING, "来电铃声", preferences)
-        OrbisRingtoneChoice(OrbisRingtoneKind.ALARM, "闹钟铃声", preferences)
+    val colors = OrbisTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        color = colors.panel,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("本地铃声", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+            Text("来电和闹钟分别选择。文件失效时使用系统默认铃声；选择文件不会试听，也不会改变系统音量。",
+                style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+            OrbisRingtoneChoice(OrbisRingtoneKind.INCOMING, "来电铃声", preferences)
+            OrbisRingtoneChoice(OrbisRingtoneKind.ALARM, "闹钟铃声", preferences)
+        }
     }
 }
 
@@ -57,7 +70,10 @@ private fun OrbisRingtoneChoice(kind: OrbisRingtoneKind, title: String, preferen
             finally { busy = false }
         }
     }
-    OutlinedCard(Modifier.fillMaxWidth()) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = OrbisTheme.colors.raisedPanel),
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(selection?.label ?: "系统默认", style = MaterialTheme.typography.bodyMedium)

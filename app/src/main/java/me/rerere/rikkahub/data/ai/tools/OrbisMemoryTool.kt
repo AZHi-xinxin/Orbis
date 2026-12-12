@@ -19,7 +19,7 @@ internal fun buildOrbisMemoryTool(
     executeMemory: suspend (String, JsonObject, String) -> JsonObject,
 ) = Tool(
     name = ORBIS_MEMORY_TOOL,
-    description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_memory") + if (readOnly) "\n本次参考会话仅允许 read/history，不允许改写。" else "",
+    description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_memory") + if (readOnly) "本次参考会话可用read/history读取。" else "",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         fun field(name: String, type: String, description: String) = put(name, buildJsonObject {
             put("type", type); put("description", description)

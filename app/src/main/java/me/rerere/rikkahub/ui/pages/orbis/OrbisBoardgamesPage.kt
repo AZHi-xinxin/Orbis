@@ -43,12 +43,14 @@ private val HallMuted = Color(0xFFC1B9B5)
 
 @Composable
 internal fun OrbisBoardgamesPage(assistantId: String, conversation: String?, close: () -> Unit) {
+    val workspace = LocalOrbisWorkspace.current
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
     val context = LocalContext.current
     val account = remember { MarketClient(context) }
     val gameRecords = remember { me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(context) }
     var autoSummary by remember { mutableStateOf(gameRecords.enabled()) }
+    var expiredFallbackDays by remember { mutableStateOf(gameRecords.expiredFallbackDays()) }
     if (selected != null) {
         OrbisTabletopPage(assistantId, conversation, selected!!) { selected = null }
         return
@@ -56,12 +58,37 @@ internal fun OrbisBoardgamesPage(assistantId: String, conversation: String?, clo
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         TabletopEdgeToEdgeBars()
         OrbisInterfaceTheme {
-            OrbisBoardgamesCatalog(onChoose = { selected = it }, onBack = close, scroll = scroll, showInvitationGuide = !account.hasSession(), autoSummary = autoSummary, onAutoSummary = { autoSummary = it; gameRecords.setEnabled(it) })
+            OrbisBoardgamesCatalog(
+                onChoose = { chosen ->
+                    if (workspace != null && chosen in ORBIS_FLOATABLE_TABLETOP_KINDS) {
+                        workspace.openFullscreenGame(
+                            OrbisActiveGameSession.Tabletop(
+                                sessionId = OrbisActiveGameSession.tabletopSessionId(assistantId, chosen),
+                                assistantId = assistantId,
+                                originConversationId = conversation,
+                                gameKind = chosen,
+                            )
+                        )
+                        close()
+                    } else {
+                        selected = chosen
+                    }
+                },
+                onBack = close,
+                scroll = scroll,
+                showInvitationGuide = !account.hasSession(),
+                autoSummary = autoSummary,
+                onAutoSummary = { autoSummary = it; gameRecords.setEnabled(it) },
+                expiredFallbackDays = expiredFallbackDays,
+                onExpiredFallbackDays = { expiredFallbackDays = it; gameRecords.setExpiredFallbackDays(it) },
+            )
         }
+        OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = assistantId)
     }
 }
 
 /** This catalog never creates a room. Available cards retain the existing game routes. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OrbisBoardgamesCatalog(
     onChoose: (String) -> Unit,
@@ -70,6 +97,8 @@ internal fun OrbisBoardgamesCatalog(
     showInvitationGuide: Boolean = false,
     autoSummary: Boolean = true,
     onAutoSummary: (Boolean) -> Unit = {},
+    expiredFallbackDays: Int = me.rerere.rikkahub.data.orbis.tabletop.DEFAULT_TABLETOP_EXPIRED_ARCHIVE_DAYS,
+    onExpiredFallbackDays: (Int) -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(Color(0xFF171824))) {
         HallStars(Modifier.matchParentSize())
@@ -110,11 +139,56 @@ internal fun OrbisBoardgamesCatalog(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("游戏结束自动总结", color = HallInk)
-                                    Text("原助手总结并确认归档后，详细轮次不再加入后续请求；聊天原文保留，对局记录可查状态。", color = HallMuted, style = MaterialTheme.typography.bodySmall)
+                                    Text("原助手总结归档后详细轮次移出后续请求，超时未总结自动兜底归档；聊天原文保留，助手可补写。", color = HallMuted, style = MaterialTheme.typography.bodySmall)
                                 }
                                 Switch(checked = autoSummary, onCheckedChange = onAutoSummary)
                             }
-                            TextButton(onClick = { onChoose("game-records") }) { Text("查看当前助手的对局记录", color = HallGold) }
+                            FlowRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = { onChoose("game-records") }) { Text("查看当前助手的对局记录", color = HallGold) }
+                                if (autoSummary) {
+                                    var fallbackMenuExpanded by remember { mutableStateOf(false) }
+                                    Box {
+                                        val pillShape = RoundedCornerShape(999.dp)
+                                        val label = if (expiredFallbackDays == 0) "兜底：关闭 ▾" else "兜底：${expiredFallbackDays}天 ▾"
+                                        Box(
+                                            Modifier
+                                                .clip(pillShape)
+                                                .background(HallGold.copy(alpha = .16f))
+                                                .border(1.dp, HallGold.copy(alpha = .55f), pillShape)
+                                                .clickable(role = Role.DropdownList) { fallbackMenuExpanded = true }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                .testTag("boardgames-fallback-days-trigger"),
+                                        ) {
+                                            Text(label, color = HallGold, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        DropdownMenu(
+                                            expanded = fallbackMenuExpanded,
+                                            onDismissRequest = { fallbackMenuExpanded = false },
+                                        ) {
+                                            me.rerere.rikkahub.data.orbis.tabletop.TABLETOP_EXPIRED_ARCHIVE_DAY_OPTIONS.forEach { days ->
+                                                val itemText = when (days) {
+                                                    0 -> "关闭（不自动无总结归档）"
+                                                    me.rerere.rikkahub.data.orbis.tabletop.DEFAULT_TABLETOP_EXPIRED_ARCHIVE_DAYS -> "${days} 天无总结自动归档（默认）"
+                                                    else -> "${days} 天无总结自动归档"
+                                                }
+                                                DropdownMenuItem(
+                                                    text = { Text(if (expiredFallbackDays == days) "✓ $itemText" else itemText) },
+                                                    modifier = Modifier.testTag("boardgames-fallback-days-$days"),
+                                                    onClick = {
+                                                        fallbackMenuExpanded = false
+                                                        onExpiredFallbackDays(days)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if (showInvitationGuide) Surface(color = OrbisTheme.colors.panel,

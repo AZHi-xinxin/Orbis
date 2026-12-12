@@ -12,7 +12,7 @@ object OrbisVoiceCallTransformer : InputMessageTransformer {
                 readRecord = { callId -> OrbisVoiceCallRepository(ctx.context).get(callId) },
                 readAcousticNote = { callId, messageId ->
                     me.rerere.rikkahub.service.OrbisVoiceCallRuntime.get(ctx.context)
-                        .acousticNote(callId, messageId)
+                        .acousticNote(callId, messageId, me.rerere.ai.ui.HostUserAddress(ctx.settings.displaySetting.hostUserAddress))
                 })
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { messages }

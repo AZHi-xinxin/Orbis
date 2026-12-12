@@ -20,8 +20,8 @@ fun isPotentialPrivateRoomToolName(name: String): Boolean =
 
 private val PRIVATE_ROOM_TOOL_NAMES = setOf(
     "orbis_private_room_visit", "orbis_private_room_list", "orbis_private_room_read",
-    "orbis_private_room_write", "orbis_private_room_requests", "orbis_private_room_decide",
-    "orbis_private_room_revoke",
+    "orbis_private_room_write", "orbis_private_room_delete", "orbis_private_room_requests",
+    "orbis_private_room_decide", "orbis_private_room_revoke",
 )
 
 const val PRIVATE_ROOM_CONTENT_HIDDEN = "隐私室操作记录与思考已隐藏"
@@ -86,7 +86,9 @@ fun UIMessage.hasPrivateRoomToolContent(): Boolean = privateRoomContentHidden ||
  * Clear flags only on this disposable presentation so downstream renderers do not hide it again.
  * This is a display boundary, not an encryption/secrecy promise; full original records remain stored.
  */
-fun UIMessage.privateRoomSafePresentation(): UIMessage = if (isOrbisInternalInput()) copy(
+fun UIMessage.privateRoomSafePresentation(): UIMessage = privateRoomPresentationOnly()
+
+private fun UIMessage.privateRoomPresentationOnly(): UIMessage = if (isOrbisInternalInput()) copy(
     parts = emptyList(), annotations = emptyList(), translation = null, orbisEvent = null,
     orbisQuote = null, deletedToolRecords = emptyList()) else if (orbisRecalled) recallPresentation()
     else if (orbisQuoteRecalled) copy(orbisQuote = null, orbisQuoteRecalled = false).privateRoomSafePresentation().copy(orbisQuoteRecalled = true)
@@ -183,6 +185,6 @@ private fun publicReplyParts(part: UIMessagePart.Text, source: UIMessage?): List
 
 /** All branches, not just the selected branch; this projection must never be written back. */
 fun MessageNode.privateRoomSafePresentation(): MessageNode {
-    if (messages.none { it.hasPrivateRoomToolContent() || it.orbisRecalled || it.orbisQuoteRecalled || it.isOrbisInternalInput() || it.orbisBodyDriveReply }) return this
-    return copy(messages = messages.map { it.privateRoomSafePresentation() })
+    val visible = messages.map { it.privateRoomSafePresentation() }
+    return if (visible == messages) this else copy(messages = visible)
 }

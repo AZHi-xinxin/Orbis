@@ -1,15 +1,11 @@
 package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.util.HttpException
-import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.parseRecognizedOpenAIErrorDetail
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -32,8 +28,7 @@ internal fun openAIStreamFailure(cause: Throwable?, response: Response?): Throwa
         if (source.request(65_537)) return@runCatching null
         val text = source.buffer.readUtf8()
         if (text.isBlank()) null else {
-            val parsed = Json.parseToJsonElement(text)
-            if (hasRecognizedProviderErrorText(parsed)) parsed.parseErrorDetail() else null
+            Json.parseToJsonElement(text).parseRecognizedOpenAIErrorDetail()
         }
     }.getOrNull() ?: return fallback
     return if (httpFailure) HttpException(
@@ -44,28 +39,6 @@ internal fun openAIStreamFailure(cause: Throwable?, response: Response?): Throwa
         rejectedParameter = detail.rejectedParameter,
         gatewayBusyBeforeGeneration = detail.gatewayBusyBeforeGeneration,
     ) else detail
-}
-
-/** ErrorParser intentionally supports arbitrary JSON elsewhere. At this network boundary only
- * known message envelopes may reach it, including nested error/message chains; diagnostic-only
- * objects must never be stringified into user-visible errors or downstream exception logs.
- */
-private fun hasRecognizedProviderErrorText(root: JsonElement): Boolean {
-    var element = root
-    var sawMessageField = false
-    repeat(16) {
-        element = when (val current = element) {
-            is JsonObject -> {
-                val key = listOf("error", "detail", "message", "description").firstOrNull { current[it] != null }
-                    ?: return false
-                sawMessageField = true
-                current.getValue(key)
-            }
-            is JsonArray -> current.firstOrNull() ?: return false
-            is JsonPrimitive -> return sawMessageField && current.isString
-        }
-    }
-    return false
 }
 
 /** Common OpenAI SSE completion boundary, kept independent of Android and callbackFlow for tests. */

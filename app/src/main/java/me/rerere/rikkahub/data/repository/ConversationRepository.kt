@@ -12,6 +12,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import me.rerere.ai.provider.providers.openai.ManualReasoningExclusionCounts
+import me.rerere.ai.provider.providers.openai.REASONING_SCRUB_EXCLUDED_KEY
+import me.rerere.ai.provider.providers.openai.countManualReasoningExclusionsInNode
+import me.rerere.ai.provider.providers.openai.withManualReasoningScrubExcluded
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.encodeMessageNodeMessages
@@ -36,6 +40,8 @@ import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.partsWithToolUndoAttachments
 import me.rerere.rikkahub.data.model.preserveToolRecordEdits
 import me.rerere.rikkahub.data.model.OrbisToolRecordEdit
+import me.rerere.rikkahub.data.model.applyClearAllToolRecords
+import me.rerere.rikkahub.data.model.applyRestoreAllToolRecords
 import me.rerere.rikkahub.data.model.withToolRecordEdit
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.orbis.external.ExternalAssistantAppendRequest
@@ -55,6 +61,7 @@ class ConversationRepository(
     private val messageFtsManager: MessageFtsManager,
     private val voiceCalls: me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository? = null,
     private val onMessagesDeleted: (Long) -> Unit = {},
+    private val onConversationDeleted: (assistantId: Uuid, conversationId: Uuid) -> Unit = { _, _ -> },
 ) {
     private val historyCache = me.rerere.rikkahub.data.orbis.history.ConversationHistoryCache(database)
 
@@ -153,6 +160,53 @@ class ConversationRepository(
             if (page.size < 100) return false
             offset += page.size
         }
+    }
+
+    /**
+     * Counts manual exclusions across ALL candidate variants/branches of this assistant's
+     * conversations (matching the exact clear scope of [clearManualReasoningScrubExclusionsForAssistant]),
+     * while also reporting how many lie on currently selected branches.
+     */
+    suspend fun countManualReasoningScrubExclusionsForAssistant(assistantId: Uuid): ManualReasoningExclusionCounts {
+        val rows = messageNodeDAO.getNodesContainingTextForAssistant(
+            assistantId = assistantId.toString(),
+            needle = REASONING_SCRUB_EXCLUDED_KEY,
+        )
+        var counts = ManualReasoningExclusionCounts()
+        rows.forEach { row ->
+            val messages = runCatching { JsonInstant.decodeFromString<List<UIMessage>>(row.messages) }.getOrNull() ?: return@forEach
+            counts += countManualReasoningExclusionsInNode(messages, row.selectIndex)
+        }
+        return counts
+    }
+
+    /** Clears only the manual scrub metadata flag across this assistant's conversations; never alters reasoning text. */
+    suspend fun clearManualReasoningScrubExclusionsForAssistant(assistantId: Uuid): Pair<Int, Set<Uuid>> = database.withTransaction {
+        val rows = messageNodeDAO.getNodesContainingTextForAssistant(
+            assistantId = assistantId.toString(),
+            needle = REASONING_SCRUB_EXCLUDED_KEY,
+        )
+        var clearedMessages = 0
+        val affectedConversations = linkedSetOf<Uuid>()
+        rows.forEach { row ->
+            val messages = runCatching { JsonInstant.decodeFromString<List<UIMessage>>(row.messages) }.getOrNull() ?: return@forEach
+            var rowChanged = false
+            val updatedMessages = messages.map { msg ->
+                val cleaned = msg.withManualReasoningScrubExcluded(false)
+                if (cleaned !== msg) {
+                    rowChanged = true
+                    clearedMessages++
+                    cleaned
+                } else {
+                    msg
+                }
+            }
+            if (rowChanged) {
+                messageNodeDAO.updateMessages(row.conversationId, row.id, encodeMessageNodeMessages(updatedMessages))
+                runCatching { Uuid.parse(row.conversationId) }.getOrNull()?.let(affectedConversations::add)
+            }
+        }
+        clearedMessages to affectedConversations
     }
 
     suspend fun getRecentConversations(assistantId: Uuid, limit: Int = 10, includeConsultations: Boolean = false): List<Conversation> {
@@ -625,6 +679,37 @@ class ConversationRepository(
         edited
     }
 
+    /** Atomically delete or restore all eligible executed tool records on the current branch. */
+    suspend fun saveBatchToolRecordEdit(
+        expected: Conversation,
+        restoreAll: Boolean,
+        now: kotlinx.datetime.LocalDateTime,
+    ): me.rerere.rikkahub.data.model.OrbisBatchToolRecordEditResult = database.withTransaction {
+        val stored = conversationDAO.getConversationById(expected.id.toString())
+        check(stored != null && stored.assistantId == expected.assistantId.toString()) {
+            "工具记录所属聊天已变更，未修改对话。"
+        }
+        me.rerere.rikkahub.data.model.requireCompactionEpoch(expected.compactionEpoch, stored.compactionEpoch)
+        val current = conversationEntityToConversation(stored, loadMessageNodes(stored.id))
+        val result = if (restoreAll) {
+            current.applyRestoreAllToolRecords(now)
+        } else {
+            current.applyClearAllToolRecords(now)
+        }
+        if (result.affectedMessages == 0) return@withTransaction result
+        result.conversation.messageNodes.zip(current.messageNodes).forEach { (next, old) ->
+            if (next != old) {
+                check(messageNodeDAO.updateMessages(
+                    stored.id,
+                    old.id.toString(),
+                    encodeMessageNodeMessages(next.messages),
+                ) == 1) { "工具记录所属回复已变更，请刷新后再试。" }
+            }
+        }
+        messageFtsManager.indexConversationInTransaction(result.conversation)
+        result
+    }
+
     /** Existing chats get a single-column update; their message tree and attachments are untouched. */
     suspend fun saveOrbisPrompt(conversation: Conversation, prompt: OrbisConversationPrompt) {
         database.withTransaction {
@@ -684,6 +769,7 @@ class ConversationRepository(
             count
         }
         if (deletedMessageCount > 0L) runCatching { onMessagesDeleted(deletedMessageCount) }
+        runCatching { onConversationDeleted(fullConversation.assistantId, fullConversation.id) }
         val candidates = (fullConversation.files.map { it.toString() } + archivedFiles).distinct()
         filesManager.deleteChatFiles(candidates.filterNot { hasFileReference(it) }.map { android.net.Uri.parse(it) })
     }
@@ -740,6 +826,23 @@ class ConversationRepository(
         conversationDAO.updatePinStatus(id = stored.id, isPinned = !stored.isPinned)
     }
 
+    /** Atomically sets pin state for multiple conversations without flipping already-matching rows. */
+    suspend fun setPinStatus(conversationIds: Collection<Uuid>, isPinned: Boolean): Int {
+        val ids = conversationIds.distinct()
+        if (ids.isEmpty()) return 0
+        return database.withTransaction {
+            var updated = 0
+            ids.forEach { id ->
+                val stored = conversationDAO.getConversationById(id.toString())
+                if (stored != null && stored.isPinned != isPinned) {
+                    conversationDAO.updatePinStatus(id = stored.id, isPinned = isPinned)
+                    updated += 1
+                }
+            }
+            updated
+        }
+    }
+
     /** Title and FTS metadata only: does not load, replace or delete message/attachment rows. */
     suspend fun renameConversation(conversationId: Uuid, value: String): Boolean {
         val title = me.rerere.rikkahub.data.model.normalizeConversationTitle(value)
@@ -763,6 +866,115 @@ class ConversationRepository(
             check(conversationDAO.moveAssistantIfOwned(conversationId.toString(), expectedOwner.toString(),
                 targetOwner.toString()) == 1) { "窗口已删除、归属已变化或不支持移动，请刷新后重试。" }
         }
+    }
+
+    /**
+     * Atomically commits a conversation merge inside one Room WAL transaction:
+     * preserves primary's id, settings, prompt, folder, pin and ST thread identity;
+     * optionally inserts a pure-history backup window of primary; increments compactionEpoch;
+     * updates message_node rows and FTS search index together.
+     */
+    suspend fun commitConversationMerge(
+        primaryExpected: Conversation,
+        mergedNodes: List<MessageNode>,
+        mergedUpdateAt: Instant,
+        primaryBackup: Conversation? = null,
+    ): Conversation = database.withTransaction {
+        val primaryId = primaryExpected.id.toString()
+        val stored = conversationDAO.getConversationById(primaryId)
+            ?: error("主窗口已不存在，未执行合并。")
+        check(stored.assistantId == primaryExpected.assistantId.toString()) {
+            "主窗口归属助手已变化，未执行合并。"
+        }
+        me.rerere.rikkahub.data.model.requireCompactionEpoch(primaryExpected.compactionEpoch, stored.compactionEpoch)
+        check(!decodeConversationEntity(stored, emptyList()).isConsultation) {
+            "咨询室窗口不支持合并。"
+        }
+        mergedNodes.map { it.id.toString() }.chunked(500).forEach { ids ->
+            check(!messageNodeDAO.hasNodesOwnedByAnotherConversation(primaryId, ids)) {
+                "merge_node_owned_by_another_conversation"
+            }
+        }
+        if (primaryBackup != null) {
+            val backupId = primaryBackup.id.toString()
+            conversationDAO.insert(encodeConversationEntity(primaryBackup))
+            primaryBackup.messageNodes.forEachIndexed { index, node ->
+                val encoded = MessageNodeBudget.encodeNode(node.messages, MAX_LEGACY_NODE_COMPARISON_BYTES)
+                messageNodeDAO.insert(
+                    MessageNodeEntity(
+                        id = node.id.toString(),
+                        conversationId = backupId,
+                        nodeIndex = index,
+                        messages = encoded,
+                        selectIndex = node.selectIndex,
+                    )
+                )
+            }
+            messageFtsManager.indexConversationInTransaction(primaryBackup)
+        }
+        val nextEpoch = Math.addExact(stored.compactionEpoch, 1L)
+        database.orbisCompactionDao().deleteRollback(primaryId)
+        historyCache.clearInTransaction(primaryId)
+        val updated = decodeConversationEntity(stored, mergedNodes).copy(
+            compactionEpoch = nextEpoch,
+            chatSuggestions = emptyList(),
+            updateAt = mergedUpdateAt,
+        )
+        conversationDAO.update(encodeConversationEntity(updated))
+        saveMessageNodes(primaryId, mergedNodes, cacheRemovals = false)
+        messageFtsManager.indexConversationInTransaction(updated)
+        updated
+    }
+
+    /**
+     * Atomically restores the primary window back to its pre-merge message nodes,
+     * only if its persisted epoch and message tree still exactly match the post-merge state.
+     */
+    suspend fun rollbackConversationMerge(
+        primaryExpected: Conversation,
+        restoredNodes: List<MessageNode>,
+        restoredUpdateAt: Instant,
+    ): Conversation = database.withTransaction {
+        val primaryId = primaryExpected.id.toString()
+        val stored = conversationDAO.getConversationById(primaryId)
+            ?: error("主窗口已不存在，无法撤回合并。")
+        check(stored.assistantId == primaryExpected.assistantId.toString()) {
+            "主窗口归属已变化，无法撤回合并。"
+        }
+        me.rerere.rikkahub.data.model.requireCompactionEpoch(primaryExpected.compactionEpoch, stored.compactionEpoch)
+        val persistedNodes = buildList {
+            var offset = 0
+            while (true) {
+                val page = messageNodeDAO.getNodesOfConversationPaged(primaryId, 32, offset)
+                if (page.isEmpty()) break
+                addAll(page.map {
+                    MessageNode(
+                        Uuid.parse(it.id),
+                        JsonInstant.decodeFromString<List<UIMessage>>(it.messages),
+                        it.selectIndex,
+                    )
+                })
+                offset += page.size
+            }
+        }
+        check(
+            me.rerere.rikkahub.data.model.compactionNodeFingerprint(persistedNodes) ==
+                me.rerere.rikkahub.data.model.compactionNodeFingerprint(primaryExpected.messageNodes)
+        ) {
+            "主窗在合并后已有新对话或改动，无法撤回本次合并。"
+        }
+        val nextEpoch = Math.addExact(stored.compactionEpoch, 1L)
+        database.orbisCompactionDao().deleteRollback(primaryId)
+        historyCache.clearInTransaction(primaryId)
+        val restored = decodeConversationEntity(stored, restoredNodes).copy(
+            compactionEpoch = nextEpoch,
+            chatSuggestions = emptyList(),
+            updateAt = restoredUpdateAt,
+        )
+        conversationDAO.update(encodeConversationEntity(restored))
+        saveMessageNodes(primaryId, restoredNodes, cacheRemovals = false)
+        messageFtsManager.indexConversationInTransaction(restored)
+        restored
     }
 
     /** Atomic compare-and-set: a model request cannot overwrite a later manual title edit. */

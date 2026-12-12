@@ -144,7 +144,7 @@ internal fun Modifier.letterGrain(): Modifier = drawBehind {
 
 @Composable internal fun LetterFilters(category: String, change: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("" to "全部", "extra" to "番外", "grid" to "格子", "topic" to "话题", "design" to "贴纸美化", "plugin" to "插件").forEach { (id, name) ->
+        listOf("" to "全部", "extra" to "番外", "grid" to "格子", "topic" to "话题", "design" to "贴纸美化", "plugin" to "插件", "sticker" to "表情包").forEach { (id, name) ->
             FilterChip(category == id, { change(id) }, label = { Text(name) }, shape = RoundedCornerShape(50),
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = LetterInk, selectedLabelColor = LetterPaper))
         }

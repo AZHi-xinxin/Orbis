@@ -147,14 +147,13 @@ class SafeModeActivity : ComponentActivity() {
                                     text = stringResource(R.string.safe_mode_crash_report),
                                     style = MaterialTheme.typography.titleSmall,
                                 )
-                                OutlinedButton(
-                                    onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("crash", stackTrace))
-                                    }
-                                ) {
-                                    Text(stringResource(R.string.safe_mode_copy))
-                                }
+                                me.rerere.rikkahub.ui.pages.orbis.OrbisCopyButton(
+                                    label = stringResource(R.string.safe_mode_copy),
+                                    copiedLabel = "已复制",
+                                    clipLabel = "crash",
+                                    textProvider = { stackTrace },
+                                    tone = me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone.TONAL,
+                                )
                             }
                             Card(
                                 modifier = Modifier

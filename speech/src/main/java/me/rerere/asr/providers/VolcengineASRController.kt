@@ -281,8 +281,11 @@ class VolcengineASRController(
                         _state.update { it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude)) }
                         if (socket.queueSize() < MAX_WEBSOCKET_QUEUE_BYTES) {
                             val frame = VolcengineASRProtocol.audioFrame(buffer.copyOfRange(0, read))
-                            socket.send(frame.toByteString())
+                            if (!socket.send(frame.toByteString())) {
+                                _state.update { it.copy(pcmTimelineAligned = false) }
+                            }
                         } else {
+                            _state.update { it.copy(pcmTimelineAligned = false) }
                             Log.w(TAG, "WebSocket queue full, dropping audio frame")
                         }
                     } else if (read < 0) {

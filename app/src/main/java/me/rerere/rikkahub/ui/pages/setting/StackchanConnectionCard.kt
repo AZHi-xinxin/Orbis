@@ -18,6 +18,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.web.WebServerState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionDetailCallout
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
 import org.koin.compose.koinInject
 
 /** Credentials are created/copied only by a human click, never rendered or sent to a model. */
@@ -29,6 +33,7 @@ internal fun StackchanConnectionCard(server: WebServerState) {
     var status by remember { mutableStateOf("正在读取本机接收状态…") }
     var notice by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var copyState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     var confirmRotate by remember { mutableStateOf(false) }
     suspend fun refresh() {
         status = withContext(Dispatchers.IO) {
@@ -49,6 +54,7 @@ internal fun StackchanConnectionCard(server: WebServerState) {
     fun copyConfiguration() {
         if (busy || !server.isRunning || base == null) return
         busy = true
+        copyState = OrbisActionState.Working("正在复制…")
         scope.launch {
             try {
                 val config = withContext(Dispatchers.IO) {
@@ -68,8 +74,12 @@ internal fun StackchanConnectionCard(server: WebServerState) {
                 clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
                 notice = "设备配置已复制（含专用密钥），请粘贴到你信任的触摸转发程序配置中；不要发到普通聊天或群。"
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { notice = "复制未完成，请重试；没有发送触摸事件。" }
+                copyState = OrbisActionState.Success("已复制")
+            } catch (cancelled: CancellationException) { copyState = OrbisActionState.Idle; throw cancelled }
+            catch (_: Exception) {
+                notice = "复制未完成，请重试；没有发送触摸事件。"
+                copyState = OrbisActionState.Failure("复制失败")
+            }
             finally { busy = false }
         }
     }
@@ -84,13 +94,36 @@ internal fun StackchanConnectionCard(server: WebServerState) {
                 else base?.let { "接收地址：$it/api/orbis/sentinels/touch" } ?: "正在获取可连接地址，请稍后刷新。",
                 style = MaterialTheme.typography.bodySmall)
             Text("先让转发程序读取状态接口验证连接，成功后再摸一次设备，并刷新这里。401 表示设备密钥不匹配；Web 登录密码或登录令牌不能代替它。局域网直连需在可信网络内；远程使用私有网络或 HTTPS 转发。", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = ::copyConfiguration, enabled = !busy && server.isRunning && base != null,
-                modifier = Modifier.testTag("stackchan-copy-config")) { Text("复制设备配置（含密钥）") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { scope.launch { refresh() } }) { Text("刷新接收状态") }
+            var refreshState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
+            OrbisActionButton(
+                label = "复制设备配置（含密钥）",
+                enabled = !busy && server.isRunning && base != null,
+                tone = OrbisActionTone.PRIMARY,
+                state = copyState,
+                buttonModifier = Modifier.testTag("stackchan-copy-config"),
+                onClick = ::copyConfiguration,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OrbisActionButton(
+                    label = "刷新接收状态",
+                    tone = OrbisActionTone.SUBTLE,
+                    state = refreshState,
+                    onClick = {
+                        scope.launch {
+                            refreshState = OrbisActionState.Working("刷新中…")
+                            refresh()
+                            refreshState = OrbisActionState.Success("已刷新")
+                        }
+                    },
+                )
                 TextButton(onClick = { confirmRotate = true }, enabled = !busy) { Text("重新配对") }
             }
-            notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            notice?.let { msg ->
+                val isErr = msg.contains("未完成") || msg.contains("未能确认") || msg.contains("失败")
+                OrbisActionDetailCallout(
+                    state = if (isErr) OrbisActionState.Failure(detail = msg) else OrbisActionState.Success(detail = msg),
+                )
+            }
         }
     }
     if (confirmRotate) AlertDialog(onDismissRequest = { confirmRotate = false }, title = { Text("重新配对设备？") },

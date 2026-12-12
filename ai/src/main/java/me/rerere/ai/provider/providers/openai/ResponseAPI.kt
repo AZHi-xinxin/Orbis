@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.openai
 
+import me.rerere.ai.util.projectCompactionPairsForProvider
 import me.rerere.ai.util.deepSeekFileId
 import me.rerere.ai.util.deepSeekFileBlock
 import me.rerere.ai.core.validateToolSchemaReferences
@@ -263,7 +264,7 @@ class ResponseAPI(
     }
 
     internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
-        messages
+        messages.projectCompactionPairsForProvider(native = false)
             .filter { message ->
                 message.role != MessageRole.SYSTEM && (
                     message.isValidToUpload() || message.parts.any { part ->
@@ -402,7 +403,7 @@ class ResponseAPI(
                                                 }.onFailure {
                                                     Log.w(TAG, "tool result image encoding failed, error=${it.javaClass.simpleName}")
                                                     put("type", "input_text")
-                                                    put("text", "Error: Failed to encode image to base64")
+                                                    put("text", "图片编码为base64失败")
                                                 }
                                             })
                                             is UIMessagePart.Text -> add(buildJsonObject {
@@ -490,7 +491,7 @@ class ResponseAPI(
                                     }.onFailure {
                                         Log.w(TAG, "image encoding failed, error=${it.javaClass.simpleName}")
                                         put("type", "input_text")
-                                        put("text", "Error: Failed to encode image to base64")
+                                        put("text", "图片编码为base64失败")
                                     }
                                 })
                             }

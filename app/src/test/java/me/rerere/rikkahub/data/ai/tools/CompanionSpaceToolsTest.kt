@@ -10,6 +10,18 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class CompanionSpaceToolsTest {
+    @Test fun hostEnvelopeUsesAddressWhileStoryAndOriginalPromptRemainLiteral() {
+        val item = store().saveHumanStory("人类的标题", "原话仍叫人类", "letter")
+        store().writeStoryBody(item.id, "正文里的三位人类", item.revision)
+        val output = executeCompanionSpaceTool(store(), "secret_base", buildJsonObject {
+            put("action", "read"); put("id", item.id)
+        }, me.rerere.ai.ui.HostUserAddress("昕昕"))
+        val text = (output.single() as UIMessagePart.Text).text
+        assertTrue(text.contains("原番外指令（昕昕填写，只读）"))
+        assertTrue(text.contains("原话仍叫人类"))
+        assertTrue(text.contains("正文里的三位人类"))
+        assertEquals("原话仍叫人类", store().snapshot().stories.single().prompt)
+    }
     @Test fun listAcceptsOnlyKnownEmptyReadPlaceholders() {
         val raw = """{"action":"list","id":"","image_id":"","reply_to":"","text":"","offset":0,"expected_revision":0,"position":0,"liked":false,"image_ids":[]}"""
         for (module in listOf("secret_base", "shared_space", "photo_wall")) {

@@ -29,7 +29,7 @@ object OrbisVideoCallTransformer : InputMessageTransformer {
             runtime.listFrames(ctx.assistant.id.toString(), callId)
                 .firstOrNull()?.frames?.firstOrNull { it.id == frameId }?.capturedAtMs
         return messages.mapIndexed { index, message -> if (index != lastUser) message else message.copy(parts = message.parts +
-            UIMessagePart.Text("[最近视频抽帧 frame_id=$frameId captured_at_ms=$capturedAt；并非连续视频流，仅表示拍摄时刻。历史帧可用 orbis_video_frames / orbis_video_frame_read 重新查看；结束后 10 分钟过期，需保留时存入照片墙，每通最多 10 张。]") +
+            UIMessagePart.Text("[最近视频抽帧 frame_id=$frameId captured_at_ms=$capturedAt。历史帧可用 orbis_video_frames / orbis_video_frame_read 查看；结束后10分钟过期，需保留时存入照片墙，每通最多10张。]") +
             UIMessagePart.Image("orbis-video-frame://$callId/$frameId")) }
     }
 }

@@ -179,11 +179,17 @@ fun ChatInput(
     orbisPromptActive: Boolean = false,
     onOrbisSendSticker: (suspend (String) -> Boolean)? = null,
     onOrbisSendTextEmotion: ((String) -> Boolean)? = null,
+    onSetOrbisNavigationHidden: ((Boolean) -> Unit)? = null,
+    onClearWindowToolRecords: (() -> Unit)? = null,
+    onClearStuckQueueAndTools: (() -> Unit)? = null,
 ) {
     val toaster = LocalToaster.current
     if (assistant == null) {
-        Text("当前对话所属 AI 暂不可用，输入草稿已保留。请返回选择或恢复该 AI。",
-            modifier = modifier.padding(16.dp))
+        Column(modifier.padding(16.dp)) {
+            Text("当前对话所属 AI 暂不可用，输入草稿已保留。请返回选择或恢复该 AI。")
+            if (BuildConfig.ORBIS_ENABLED && onSetOrbisNavigationHidden != null)
+                OrbisNavigationVisibilityPill(settings.displaySetting.orbisChatDockHidden, onSetOrbisNavigationHidden)
+        }
         return
     }
     val hazeTintColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -247,7 +253,7 @@ fun ChatInput(
         editing = state.isEditing(),
         voiceUnavailable = voiceState.phase != VoicePhase.Off,
         recording = asrState.isRecording,
-        queued = messageQueue.blocksExplicitImmediateInput(),
+        queued = messageQueue.messages.any { it.isEditing },
     )
     val voiceUnavailableReason = when {
         voiceState.phase != VoicePhase.Off -> "已有通话正在进行或收尾，请先结束当前通话。"
@@ -365,6 +371,7 @@ fun ChatInput(
                 gatewayStopNotice = gatewayStopNotice,
                 recovery = queueRecovery,
                 onDismissRecoveryResult = onDismissQueueRecoveryResult,
+                onClearStuckQueueAndTools = onClearStuckQueueAndTools,
             )
             ChatComposerSurface(
                 modifier = Modifier
@@ -504,6 +511,9 @@ fun ChatInput(
                                 )
                             }
 
+                            if (orbis && onSetOrbisNavigationHidden != null) {
+                                OrbisNavigationVisibilityPill(settings.displaySetting.orbisChatDockHidden, onSetOrbisNavigationHidden)
+                            }
                         }
 
                         if (!orbis) ActionIconButton(
@@ -575,7 +585,20 @@ fun ChatInput(
                                 navController.navigate(Screen.OrbisPhone) { launchSingleTop = true }
                             })
                         when (composerPanel) {
-                            OrbisComposerPanel.CAPABILITIES -> OrbisCapabilityPanel { action ->
+                            OrbisComposerPanel.CAPABILITIES -> OrbisCapabilityPanel(
+                                onClearWindowToolRecords = onClearWindowToolRecords?.let { clearAction ->
+                                    {
+                                        composerPanel = null
+                                        clearAction()
+                                    }
+                                },
+                                onClearStuckQueueAndTools = onClearStuckQueueAndTools?.let { clearAction ->
+                                    {
+                                        composerPanel = null
+                                        clearAction()
+                                    }
+                                },
+                            ) { action ->
                                 composerPanel = orbisComposerPanelAfterCapability(composerPanel, action)
                                 if (action == OrbisComposerAction.SCREEN_SHARE) {
                                     closeManualDictation()

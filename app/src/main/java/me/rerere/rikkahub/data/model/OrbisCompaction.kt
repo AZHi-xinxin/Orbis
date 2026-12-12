@@ -39,6 +39,7 @@ data class OrbisCompactionMetadata(
     val preserveBranch: Boolean = false,
     // Human-requested segmented summaries; each note commits with the same archive transaction.
     val manualSummaryParts: List<String> = emptyList(),
+    val reasoningExperimentAudit: OrbisReasoningCompactionAudit? = null,
 )
 
 data class OrbisCompactionCommit(

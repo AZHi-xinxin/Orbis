@@ -116,9 +116,20 @@ class AndroidStickerRepository internal constructor(context: Context) {
         val bytes = application.contentResolver.openInputStream(uri)?.use {
             readBounded(it, OrbisStickerLimits.MAX_IMAGE_BYTES)
         } ?: throw OrbisStickerException("sticker_import_unavailable")
-        val info = OrbisStickerImages.inspect(bytes)
+        validateAndImportBytes(bytes, tags)
+    }
+
+    suspend fun importImageBytes(bytes: ByteArray, tags: List<String>): OrbisSticker = io {
+        OrbisStickerRepository.normalizeTags(tags)
+        stickerCheck(bytes.isNotEmpty() && bytes.size <= OrbisStickerLimits.MAX_IMAGE_BYTES, "sticker_image_too_large")
+        validateAndImportBytes(bytes, tags)
+    }
+
+    private fun validateAndImportBytes(bytes: ByteArray, tags: List<String>): OrbisSticker {
+        val cleanBytes = OrbisStickerImages.stripTrailingContainerData(bytes)
+        val info = OrbisStickerImages.inspect(cleanBytes)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        BitmapFactory.decodeByteArray(cleanBytes, 0, cleanBytes.size, bounds)
         val expectedMime = when (info.format) {
             "png" -> "image/png"; "jpeg" -> "image/jpeg"; "gif" -> "image/gif"; else -> "image/webp"
         }
@@ -128,16 +139,21 @@ class AndroidStickerRepository internal constructor(context: Context) {
         // with missing/invalid codec data without allocating a potentially 4096x4096 bitmap.
         var sample = 1
         while (maxOf(info.width, info.height) / sample > 256) sample *= 2
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val bitmap = BitmapFactory.decodeByteArray(cleanBytes, 0, cleanBytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             ?: throw OrbisStickerException("sticker_image_invalid")
         bitmap.recycle()
-        core.importImage(bytes, tags)
+        return core.importImage(cleanBytes, tags)
     }
     suspend fun updateTags(id: String, tags: List<String>) = io { core.updateTags(id, tags) }
     suspend fun removeFromLibrary(id: String) = io { core.removeFromLibrary(id) }
     suspend fun reloadFromStorage() = io { core.reloadFromStorage() }
     suspend fun readSnapshot(): OrbisStickerState = io { core.readSnapshot() }
     suspend fun imageForSend(id: String): OrbisStickerImage = io { core.imageForSend(id) }
+    suspend fun stickerForReferenceSend(id: String): OrbisSticker = io {
+        stickerCheck(OrbisStickerRepository.validId(id), "sticker_not_found")
+        core.readSnapshot().stickers.firstOrNull { it.id == id }
+            ?: throw OrbisStickerException("sticker_not_found")
+    }
 
     /** UI only. Whitelisted ID -> own immutable file; no caller supplied filename/URL is accepted. */
     fun fileForId(id: String): File? = try {

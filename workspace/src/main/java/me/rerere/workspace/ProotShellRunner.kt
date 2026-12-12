@@ -16,6 +16,20 @@ class ProotShellRunner(
     private val nativeLibraryDir: File,
     private val patcher: RootfsPatcher = RootfsPatcher(),
 ) : WorkspaceShellRunner {
+    override fun startProcess(context: WorkspaceShellContext): Process {
+        check(context.linuxDir.hasUsableRootfs()) { "workspace_rootfs_missing" }
+        val proot = File(nativeLibraryDir, PROOT_EXEC)
+        val loader = File(nativeLibraryDir, PROOT_LOADER)
+        check(proot.isFile && loader.isFile) { "workspace_proot_missing" }
+        context.tempDir.mkdirs()
+        patcher.patch(context.linuxDir)
+        return WorkspaceSessionProcess.start(buildCommand(context, proot), context.filesDir, mapOf(
+            "PROOT_LOADER" to loader.absolutePath,
+            "PROOT_TMP_DIR" to context.tempDir.absolutePath,
+            "TMPDIR" to context.tempDir.absolutePath,
+        ))
+    }
+
     override fun execute(context: WorkspaceShellContext): WorkspaceCommandResult {
         if (!context.linuxDir.hasUsableRootfs()) {
             return WorkspaceCommandResult(

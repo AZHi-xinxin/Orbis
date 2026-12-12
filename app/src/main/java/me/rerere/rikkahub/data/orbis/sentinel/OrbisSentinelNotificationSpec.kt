@@ -25,6 +25,7 @@ data class OrbisSentinelNotificationSpec(
 fun sentinelAcceptedNotificationSpec(
     rule: OrbisSentinelRule,
     event: OrbisInboxEvent,
+    titleOverride: String? = null,
 ): OrbisSentinelNotificationSpec? {
     if (event.source != "native_sentinel.${rule.id}" || event.assistantId != rule.assistantId ||
         event.conversationId != rule.conversationId || rule.conversationId.isBlank() ||
@@ -33,7 +34,12 @@ fun sentinelAcceptedNotificationSpec(
     val identity = MessageDigest.getInstance("SHA-256")
         .digest("${rule.id}\n${rule.assistantId}\n${rule.conversationId}".toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
-    val cleanName = rule.name.map {
+    val rawTitle = if (rule.type == OrbisSentinelType.GEOFENCE) {
+        titleOverride?.takeIf { it.isNotBlank() } ?: rule.name
+    } else {
+        rule.name
+    }
+    val cleanName = rawTitle.map {
         if (it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt()) ' ' else it
     }.joinToString("").trim().ifBlank { "本地哨兵" }
     val title = cleanName.substring(0, cleanName.offsetByCodePoints(0, minOf(80, cleanName.codePointCount(0, cleanName.length))))

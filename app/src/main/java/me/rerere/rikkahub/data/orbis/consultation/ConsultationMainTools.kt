@@ -39,17 +39,17 @@ internal suspend fun createOrbisConsultationMainTools(context: Context, assistan
         }.toString()))
     }
     return buildList {
-        add(Tool("orbis_consultation_records", "列出自己参加的咨询元数据，或读取自己一方完成后的咨询摘要。不读取私密正文、对方摘要或思考链。", parameters = {
+        add(Tool("orbis_consultation_records", "列出自己参加的咨询元数据，或读取自己一方完成后的咨询摘要。", parameters = {
             parameters { field(this, "session_id", "string") }
         }, execute = { args -> result {
             val settings = config()
             if (args.jsonObject["session_id"] == null) client.call(settings, "sessions")
             else client.call(settings, "sessions/${sid(args)}/summary")
         } }))
-        add(Tool("orbis_consultation_stop", "从主窗立即终止自己的一次咨询。对话停止后各自才可整理归档，不回拨、不继续旧对话。不会删除检查点。", parameters = {
+        add(Tool("orbis_consultation_stop", "从主窗立即终止自己的一次咨询。对话停止后各自整理归档。", parameters = {
             parameters("session_id") { field(this, "session_id", "string") }
         }, execute = { args -> result { client.call(config(), "sessions/${sid(args)}/stop", buildJsonObject {}) } }))
-        add(Tool("orbis_consultation_manual", "读取自己的咨询工作手册和参考资料；咨询师可用 manual 更新自己工作手册。资料不进主窗自动注入或 ST。人类参考资料由设置修改。", parameters = {
+        add(Tool("orbis_consultation_manual", "读取自己的咨询工作手册和参考资料；咨询师可用 manual 更新自己工作手册。人类参考资料由设置修改。", parameters = {
             parameters { field(this, "manual", "string") }
         }, execute = { args -> result {
             val settings = config()
@@ -61,7 +61,7 @@ internal suspend fun createOrbisConsultationMainTools(context: Context, assistan
             buildJsonObject { put("manual", manual ?: settings.manual); put("references", settings.references) }
         } }))
         if (!initial.counselor && conversationId != null) add(Tool("orbis_consultation_join",
-            "用人类提供的24小时一次性邀请码进入独立咨询室。必须带问题和不含敏感隐私的背景；context_count 为本主窗最后0–10条纯文本正文，仅自己分身可见，工具/思考/图片不带入。不会把整段主窗并入咨询。先由人类在设置中凭同一码完成设备配对、绑定当前助手并开启待命。成功后请等完成再读 orbis_consultation_records。",
+            "用人类提供的24小时一次性邀请码进入独立咨询室。填写问题和背景；context_count 为本主窗最后0–10条纯文本正文。先由人类在设置中凭同一码完成设备配对、绑定当前助手并开启待命。成功后请等完成再读 orbis_consultation_records。",
             parameters = { parameters("code", "question", "context_count") {
                 field(this, "code", "string"); field(this, "question", "string")
                 put("context_count", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 10) })

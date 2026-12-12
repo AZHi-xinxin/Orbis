@@ -68,7 +68,11 @@ internal fun WorkshopResultCard(id: String, images: List<String>, source: String
             val prompt = job?.prompt
             if (prompt != null) {
                 SelectionContainer { Text(prompt, style = MaterialTheme.typography.bodyMedium) }
-                TextButton(onClick = { clipboard.setText(AnnotatedString(prompt)) }) { Text("复制提示词") }
+                me.rerere.rikkahub.ui.pages.orbis.OrbisCopyButton(
+                    label = "复制提示词",
+                    copiedLabel = "提示词已复制",
+                    textProvider = { prompt },
+                )
             } else Text("未找到这张图的原始提示词，可能尚未载入或制作记录已被移除。",
                 style = MaterialTheme.typography.bodySmall)
         }

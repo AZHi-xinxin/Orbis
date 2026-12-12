@@ -55,6 +55,17 @@ internal fun resolveThemeForAppearance(id: String, customThemes: List<CustomThem
     findThemeById(id, customThemes) ?: findPresetTheme(id)
 }
 
+/** Returns the selected CustomTheme when it is actively applied instead of a built-in preset. */
+internal fun activeCustomThemeForAppearance(
+    id: String,
+    customThemes: List<CustomTheme>,
+    orbis: Boolean = BuildConfig.ORBIS_ENABLED,
+): CustomTheme? = if (orbis) {
+    customThemes.find { it.id == id }
+} else {
+    if (PresetThemes.any { it.id == id }) null else customThemes.find { it.id == id }
+}
+
 /** Object identity avoids treating a custom theme with the same ID as the built-in style. */
 internal fun isDeepSeekAppearance(theme: PresetTheme): Boolean = theme === DeepSeekThemePreset
 

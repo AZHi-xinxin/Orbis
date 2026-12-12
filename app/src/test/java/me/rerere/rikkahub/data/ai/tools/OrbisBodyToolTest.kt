@@ -13,6 +13,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisBodyToolTest {
+    @Test fun setupAndDisabledGuidanceUseFrozenAddressWithoutChangingDefinition() = runBlocking {
+        val address = me.rerere.ai.ui.HostUserAddress("昕昕")
+        val repo = repo()
+        val tool = bodyTool("chat", { true }, address = address) { repo }
+        val text = (tool.execute(buildJsonObject { put("action", "state") }).single() as UIMessagePart.Text).text
+        assertTrue(text.contains("不要等待昕昕点击运行"))
+        assertEquals(0L, repo.snapshot().revision)
+        val disabled = bodyTool("chat", { false }, address = address) { error("must not open") }
+        val failure = (disabled.execute(buildJsonObject { put("action", "state") }).single() as UIMessagePart.Text).text
+        assertTrue(failure.contains("先由昕昕开启模块"))
+        assertTrue(failure.contains("body_disabled"))
+    }
     private fun repo() = BodyRepository(object : ActivityStorage {
         override fun read(): String? = null; override fun write(text: String) {}
     }) { BodyClock("p", 0, 1000) }
@@ -102,7 +114,8 @@ class OrbisBodyToolTest {
             "call", "message", null)
         val text = (result.single() as UIMessagePart.Text).text
         assertTrue(text.contains("body_invocation_missing"))
-        assertTrue(text.contains("这不是人类未开启运行"))
+        assertTrue(text.contains("应用未提供匹配的会话调用信息，未写入"))
+        assertTrue(text.contains("先修复或更新应用的工具执行链"))
         assertNull(repo.snapshot().draft)
     }
 
@@ -165,7 +178,10 @@ class OrbisBodyToolTest {
             assertEquals("body_parameters_invalid", result["code"]!!.jsonPrimitive.content)
             assertTrue(result["parameter_errors"]!!.jsonArray.any { "visible" in it.jsonPrimitive.content })
             if (index in listOf(0, 1, 3)) assertTrue(result["parameter_errors"]!!.toString().contains("expected_revision"))
-            assertTrue(result["retry_hint"]!!.jsonPrimitive.content.contains("无需暂停"))
+            val retry = result["retry_hint"]!!.jsonPrimitive.content
+            listOf("state.revision", "action=visibility", "shared=布尔值", "expected_revision=刚读到的revision整数", "人类通过本机开关选择展开").forEach {
+                assertTrue(it, retry.contains(it))
+            }
             assertEquals(before, repo.snapshot())
         }
         val valid = Json.parseToJsonElement((executeGenerationTool(tool,

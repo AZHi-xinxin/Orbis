@@ -132,7 +132,9 @@ class MessageFtsManager(private val database: AppDatabase) {
 internal fun UIMessage.extractFtsText(): String = if (orbisRecalled) "" else
     // Public Text remains searchable even in a private-tool turn. Never index the empty-tool
     // placeholder, Reasoning, tool input/output, translation, or other derived attachments.
-    (if (hasPrivateRoomToolContent()) privateRoomPublicParts(parts, includePlaceholder = false) else parts)
+    this.let { visible ->
+        if (visible.hasPrivateRoomToolContent()) privateRoomPublicParts(visible.parts, includePlaceholder = false) else visible.parts
+    }
         .filterIsInstance<UIMessagePart.Text>()
         .joinToString("\n") { it.text }
         .take(10_000)

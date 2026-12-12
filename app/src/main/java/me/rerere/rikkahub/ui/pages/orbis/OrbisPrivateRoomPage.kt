@@ -224,8 +224,12 @@ private fun PrivateRoomContent(owner: PrivateRoomOwner, owners: List<PrivateRoom
                     Text(privateRoomBusyLabel(screen), style = MaterialTheme.typography.bodySmall)
                 }
                 if (notice.isNotBlank()) Box(Modifier.fillMaxWidth().heightIn(max = 132.dp)
+                    .padding(vertical = 4.dp)
                     .verticalScroll(rememberScrollState()).testTag("private-room-notice")) {
-                    Text(notice, style = MaterialTheme.typography.bodySmall)
+                    val isErr = notice.contains("无法") || notice.contains("失败") || notice.contains("未确认") || notice.contains("失效") || notice.contains("错误") || notice.contains("不能") || notice.contains("暂未就绪")
+                    OrbisActionDetailCallout(
+                        state = if (isErr) OrbisActionState.Failure(detail = notice) else OrbisActionState.Success(detail = notice),
+                    )
                 }
                 key(screen) {
                     LazyColumn(Modifier.weight(1f).testTag("private-room-list"),
@@ -397,11 +401,16 @@ private fun PrivateRoomContent(owner: PrivateRoomOwner, owners: List<PrivateRoom
                                     PrivateVaultAvailability.ABSENT -> item {
                                         Text("这位助手尚未创建隐私室。创建不需要先配置模型。")
                                         Button(enabled = !busy && foreground, onClick = { go(PrivateRoomScreen.CREATE) }) { Text("开始创建本机空间") }
-                                        OutlinedButton(enabled = !busy, onClick = {
-                                            importPendingOwner = owner.id
-                                            try { chooseImport.launch(arrayOf("application/octet-stream", "application/zip", "*/*")) }
-                                            catch (_: Exception) { importPendingOwner = null; notice = "无法打开备份选择器，没有导入。" }
-                                        }) { Text("选择已有密文备份") }
+                                        OutlinedButton(
+                                            enabled = !busy,
+                                            colors = orbisTonalButtonColors(),
+                                            border = orbisTonalButtonBorder(enabled = !busy),
+                                            onClick = {
+                                                importPendingOwner = owner.id
+                                                try { chooseImport.launch(arrayOf("application/octet-stream", "application/zip", "*/*")) }
+                                                catch (_: Exception) { importPendingOwner = null; notice = "无法打开备份选择器，没有导入。" }
+                                            },
+                                        ) { Text("选择已有密文备份") }
                                     }
                                     PrivateVaultAvailability.RECOVERY_REQUIRED -> item {
                                         Text("设备密钥不可用或刚完成救援恢复。原密文仍在；请使用配套恢复密码或随机恢复码重新绑定本机。忘记全部恢复凭据时，也可以主动放弃旧房间后新建；旧内容不会随之恢复。")
@@ -456,7 +465,12 @@ private fun PrivateRoomContent(owner: PrivateRoomOwner, owners: List<PrivateRoom
                                             notice = "新恢复码需离线保存。旧备份配套的旧码仍可解密旧备份，无法远程撤销。"
                                             navigate(PrivateRoomScreen.RECOVERY_CODE)
                                         } }) { Text(if (status!!.hasRecoveryPassword) "生成 / 重新签发备用恢复码" else "重新签发恢复码") }
-                                        OutlinedButton(enabled = !busy, onClick = ::exportCiphertext) { Text("导出密文备份（不含恢复码）") }
+                                        OutlinedButton(
+                                            enabled = !busy,
+                                            colors = orbisTonalButtonColors(),
+                                            border = orbisTonalButtonBorder(enabled = !busy),
+                                            onClick = ::exportCiphertext,
+                                        ) { Text("导出密文备份（不含恢复码）") }
                                         Text("适合少量文字；密文导出上限 64 MiB，超限不会删除原件。", style = MaterialTheme.typography.bodySmall)
                                     }
                                     null -> item {

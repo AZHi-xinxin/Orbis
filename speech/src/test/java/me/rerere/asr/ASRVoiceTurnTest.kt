@@ -42,4 +42,19 @@ class ASRVoiceTurnTest {
         assertEquals(ASRProviderSetting.Types.toSet(), settings.map { it::class }.toSet())
         assertTrue(settings.all { it.supportsVoiceCall })
     }
+
+    @Test fun `server timestamps stay bound to the first item and support reordered final`() {
+        val first = ASRVoiceTurn().completed("one", "hello").started("one", 250).stopped("one", 800)
+        assertEquals(250L, first.audioStartMs)
+        assertEquals(800L, first.audioEndMs)
+        assertTrue(first.isComplete)
+        assertEquals(first, first.started("other", 100).stopped("other", 900))
+    }
+
+    @Test fun `negative timestamps are unavailable and final start correction is retained`() {
+        val turn = ASRVoiceTurn().started("one", -1).started("one", 100).started("one", 120).stopped("one", -1)
+        assertEquals(120L, turn.audioStartMs)
+        assertNull(turn.audioEndMs)
+        assertTrue(turn.speechEnded)
+    }
 }

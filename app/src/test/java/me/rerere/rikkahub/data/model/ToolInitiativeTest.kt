@@ -26,9 +26,9 @@ class ToolInitiativeTest {
     @Test fun onlyExplicitLowAndHighHaveAHumanPreferencePrompt() {
         assertNull(ToolInitiative.NORMAL.prompt)
         assertTrue(ToolInitiative.LOW.prompt!!.contains("确实需要工具时仍然可以使用"))
-        assertTrue(ToolInitiative.HIGH.prompt!!.contains("不是调用次数"))
-        assertTrue(ToolInitiative.HIGH.prompt!!.contains("你认为必须需要另行确认的事情，再来问我就好"))
-        assertTrue(ToolInitiative.HIGH.prompt!!.contains("不是每次都成功"))
+        assertTrue(ToolInitiative.HIGH.prompt!!.contains("想到与当前事情有关、值得试一试的工具时，可以主动使用"))
+        assertTrue(ToolInitiative.HIGH.prompt!!.contains("需要我另行决定的事情，再来问我"))
+        assertTrue(ToolInitiative.HIGH.prompt!!.contains("我看重实际探索与如实反馈"))
         assertTrue(ToolInitiative.HIGH.prompt!!.contains("本轮能查证、能完成的事，现在就实际去做"))
     }
 }

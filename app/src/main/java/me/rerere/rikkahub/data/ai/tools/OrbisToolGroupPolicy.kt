@@ -5,6 +5,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 
@@ -63,7 +64,7 @@ internal val orbisToolGroupNames: Map<String, Set<String>> = linkedMapOf(
     "community" to setOf("orbis_community", "orbis_group_list", "orbis_group_read"),
     "tabletop" to buildSet {
         addAll(listOf("script_status", "script_read", "script_say", "script_note", "script_pass",
-            "orbis_game_record", "orbis_tabletop_submit", "cardtable_lobby", "heartprison_lobby",
+            "orbis_game_record", "orbis_game_archive_submit", "orbis_tabletop_submit", "cardtable_lobby", "heartprison_lobby",
             "drawguess_lobby", "undercover_lobby", "werewolf_lobby"))
         for (game in listOf("uno", "mahjong", "doudizhu", "heartprison"))
             for (action in listOf("status", "read", "act", "reconnect")) add("${game}_$action")
@@ -79,12 +80,12 @@ internal val orbisToolGroupNames: Map<String, Set<String>> = linkedMapOf(
     "bluetooth_toy" to setOf("toy_bluetooth_status", "toy_bluetooth_set", "toy_lab"),
     "gallery" to setOf("list", "read", "answers", "answer_list", "begin", "append", "patch", "publish", "cancel", "delete", "answer", "answer_begin", "answer_publish").mapTo(linkedSetOf()) { "orbis_gallery_$it" },
     "schedule" to setOf("list", "read", "create", "update", "delete").mapTo(linkedSetOf()) { "orbis_schedule_$it" },
-    "private_room" to setOf("visit", "list", "read", "write", "requests", "decide", "revoke").mapTo(linkedSetOf()) { "orbis_private_room_$it" },
+    "private_room" to setOf("visit", "list", "read", "write", "delete", "requests", "decide", "revoke").mapTo(linkedSetOf()) { "orbis_private_room_$it" },
     "companion_spaces" to setOf("orbis_secret_base", "orbis_shared_space", "orbis_photo_wall"),
     "character" to setOf("orbis_character"),
     "pet" to setOf("orbis_pet"),
     "body" to setOf("orbis_body"),
-    "music" to setOf("orbis_music"),
+    "music" to setOf("orbis_music", "orbis_song_draft"),
     "plugins" to setOf("orbis_personal_plugins"),
     "market" to setOf("orbis_market_creations", "orbis_topics", "orbis_market_save"),
     "connections" to setOf("orbis_propose_connection"),
@@ -106,6 +107,7 @@ internal fun applyOrbisToolGroupPolicy(
     ownerId: String,
     readAssistant: () -> Assistant?,
     personalPluginToolNames: Set<String> = emptySet(),
+    address: HostUserAddress = HostUserAddress(),
 ): List<Tool> = tools.map { tool ->
     // Host provenance wins even if an external descriptor reuses a built-in-looking display name.
     if (tool.originalMcpName != null || tool.hostApproval?.stableId?.startsWith("cloud:") == true) return@map tool
@@ -120,7 +122,7 @@ internal fun applyOrbisToolGroupPolicy(
         execute = { arguments ->
             if (allowed()) tool.execute(arguments) else listOf(UIMessagePart.Text(buildJsonObject {
                 put("ok", false); put("code", "tool_group_stopped"); put("group", group)
-                put("executed", false); put("message", "人类已停止向当前助手提供这组工具；没有执行。恢复入口不会自动恢复工具供给。")
+                put("executed", false); put("message", address.template("人类已停止向当前助手提供这组工具。"))
             }.toString()))
         },
     )

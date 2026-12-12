@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.gallery
 
 import kotlinx.serialization.Serializable
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.json.Json
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -134,7 +135,7 @@ internal fun validateGalleryAnswers(form: GalleryQuestionnaire, answers: Map<Str
     }
 }
 
-internal fun galleryErrorText(error: Throwable): String = if (error is GalleryReadOffsetProblem) {
+internal fun galleryErrorText(error: Throwable, address: HostUserAddress = HostUserAddress()): String = if (error is GalleryReadOffsetProblem) {
     if (error.reason == "out_of_range") "读取位置超出正文范围（共 ${error.totalBytes} 字节）。请从 offset=0 开始，后续直接使用上页 next_offset；不要按字数自行累加。原内容未改动。"
     else "读取位置落在 UTF-8 字符中间。请保持作品 ID 和 revision，将 offset 改为 ${error.suggestedOffset}；正常续读直接使用上页 next_offset，不要按字数猜偏移。原内容未改动。"
 } else if(error is GalleryAnswerProblem) {
@@ -158,9 +159,9 @@ internal fun galleryErrorText(error: Throwable): String = if (error is GalleryRe
     "gallery_chunk_too_large" -> "单次工具写入最多 32 KiB，请拆分为多块；不是整件作品的上限。"
     "gallery_revision_changed" -> "作品已被修改，请重新读取版本后再保存。"
     "gallery_required_answer" -> "请填写所有标为必填的题目。"
-    "gallery_answer_role" -> "不能代填另一方的答案。人类答案只能在原生表单中由本人提交。"
+    "gallery_answer_role" -> address.template("不能代填另一方的答案。人类答案只能在原生表单中由本人提交。")
     "gallery_questionnaire_invalid", "gallery_questionnaire_too_large", "gallery_answers_invalid" -> "问卷或答案格式不符合要求，请核对题目、选项与填写对象。"
-    "gallery_ai_delete_owner" -> "AI 只能删除自己创建的作品；人类导入的内容请由人类在格子中删除。"
+    "gallery_ai_delete_owner" -> address.template("AI 只能删除自己创建的作品；人类导入的内容请由人类在格子中删除。")
     "gallery_space_low" -> "存储空间不足，未覆盖原作品。请释放空间后再试。"
     "gallery_too_many_drafts" -> "未发布草稿已满，请在格子中打开「管理未发布草稿」核对并丢弃不需要的草稿。已发布作品不受影响。"
     "gallery_catalog_full" -> "格子已达作品或索引保护上限，旧内容未改动。请先导出备份后整理；已删除作品仍保留版本与留痕，不能靠重复删除绕过上限。"

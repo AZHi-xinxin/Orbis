@@ -60,6 +60,7 @@ fun TTSProviderConfigure(
                     is TTSProviderSetting.ElevenLabs -> "ElevenLabs"
                     is TTSProviderSetting.FishAudio -> "Fish Audio"
                     is TTSProviderSetting.Volcengine -> "豆包 TTS 2.0"
+                    is TTSProviderSetting.Volcengine3 -> "豆包 TTS 3.0"
                 },
                 options = providers,
                 readOnly = true,
@@ -79,6 +80,7 @@ fun TTSProviderConfigure(
                         TTSProviderSetting.Step::class -> "Step"
                         TTSProviderSetting.DeepSeek::class -> "DeepSeek"
                         TTSProviderSetting.Volcengine::class -> "豆包 TTS 2.0"
+                        TTSProviderSetting.Volcengine3::class -> "豆包 TTS 3.0"
                         else -> providerClass.simpleName ?: "Unknown"
                     }
                 },
@@ -141,6 +143,7 @@ fun TTSProviderConfigure(
                         )
 
                         TTSProviderSetting.Volcengine::class -> TTSProviderSetting.Volcengine(id = setting.id)
+                        TTSProviderSetting.Volcengine3::class -> TTSProviderSetting.Volcengine3(id = setting.id)
                         else -> setting
                     }
                     onValueChange(newSetting)
@@ -178,6 +181,7 @@ fun TTSProviderConfigure(
             is TTSProviderSetting.Step -> StepTTSConfiguration(setting, onValueChange)
             is TTSProviderSetting.DeepSeek -> DeepSeekTTSConfiguration(setting, onValueChange)
             is TTSProviderSetting.Volcengine -> VolcengineTTSConfiguration(setting, onValueChange)
+            is TTSProviderSetting.Volcengine3 -> VolcengineTTS3Configuration(setting, onValueChange)
         }
     }
 }
@@ -202,6 +206,125 @@ private fun VolcengineTTSConfiguration(setting: TTSProviderSetting.Volcengine, o
         onOptionSelected = { onValueChange(setting.copy(format = it)) })
     Text("采样率 24 kHz。测试朗读会联网，并可能消耗试用额度或产生费用。未选择此服务前不改变原来的音色。")
     OutlinedTextField(setting.baseUrl, { onValueChange(setting.copy(baseUrl = it)) }, label = { Text("HTTPS 服务根地址（不含接口路径）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun VolcengineTTS3Configuration(setting: TTSProviderSetting.Volcengine3, onValueChange: (TTSProviderSetting) -> Unit) {
+    Text("豆包语音合成大模型 3.0 · 支持 3.0 公共音色、3.0 声音复刻与行内情绪标签（如 [开心] [轻笑] [叹气]）。仅支持 3.0 音色，不支持 2.0/1.0 音色；需在豆包语音控制台获取独立 API Key 并授权对应音色。")
+    OutlinedTextField(
+        value = setting.apiKey,
+        onValueChange = { onValueChange(setting.copy(apiKey = it)) },
+        label = { Text("豆包语音独立 API Key（非火山方舟 Ark Key）") },
+        singleLine = true,
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = setting.voiceId,
+        onValueChange = { onValueChange(setting.copy(voiceId = it)) },
+        label = { Text("已授权的 3.0 音色 ID（含 3.0 复刻音色）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = setting.modelId,
+        onValueChange = { onValueChange(setting.copy(modelId = it)) },
+        label = { Text("模型 ID（默认 doubao-seed-tts-3.0）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    SelectTextField(
+        value = if (setting.enableInlineTag) "行内情绪与拟声标签：开启（向 AI 注入标签说明）" else "行内情绪与拟声标签：关闭",
+        options = listOf(true, false),
+        readOnly = true,
+        modifier = Modifier.fillMaxWidth(),
+        optionToString = { if (it) "行内情绪与拟声标签：开启（向 AI 注入标签说明）" else "行内情绪与拟声标签：关闭" },
+        onOptionSelected = { onValueChange(setting.copy(enableInlineTag = it)) },
+    )
+    SelectTextField(
+        value = if (!setting.fidelityBoost) "标签与延迟模式：全量 82 标签 + 更低首包延迟（推荐）" else "标签与延迟模式：高保真优先（仅支持 36 个核心标签）",
+        options = listOf(false, true),
+        readOnly = true,
+        modifier = Modifier.fillMaxWidth(),
+        optionToString = { if (!it) "标签与延迟模式：全量 82 标签 + 更低首包延迟（推荐）" else "标签与延迟模式：高保真优先（仅支持 36 个核心标签）" },
+        onOptionSelected = { onValueChange(setting.copy(fidelityBoost = it)) },
+    )
+    SelectTextField(
+        value = if (setting.similarityBoost) "复刻音色相似度增强：开启（仅 3.0 复刻音色可用）" else "复刻音色相似度增强：关闭",
+        options = listOf(false, true),
+        readOnly = true,
+        modifier = Modifier.fillMaxWidth(),
+        optionToString = { if (it) "复刻音色相似度增强：开启（仅 3.0 复刻音色可用）" else "复刻音色相似度增强：关闭" },
+        onOptionSelected = { onValueChange(setting.copy(similarityBoost = it)) },
+    )
+    OutlinedTextField(
+        value = setting.instructions,
+        onValueChange = { onValueChange(setting.copy(instructions = it)) },
+        label = { Text("可选全局表达指令（如：温柔自然，可留空）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (setting.instructions.isNotBlank()) {
+        SelectTextField(
+            value = if (setting.dialectBoost) "按表达指令增强方言表现：开启" else "按表达指令增强方言表现：关闭",
+            options = listOf(false, true),
+            readOnly = true,
+            modifier = Modifier.fillMaxWidth(),
+            optionToString = { if (it) "按表达指令增强方言表现：开启" else "按表达指令增强方言表现：关闭" },
+            onOptionSelected = { onValueChange(setting.copy(dialectBoost = it)) },
+        )
+    }
+    OutlinedTextField(
+        value = setting.languageCode,
+        onValueChange = { onValueChange(setting.copy(languageCode = it)) },
+        label = { Text("输出语种 / 方言代码（默认 auto，如 zh-CN-x-sichuan）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    SelectTextField(
+        value = if (setting.format == "mp3") "音频格式：MP3（省流量）" else "音频格式：PCM（无压缩）",
+        options = listOf("mp3", "pcm"),
+        readOnly = true,
+        modifier = Modifier.fillMaxWidth(),
+        optionToString = { if (it == "mp3") "音频格式：MP3（省流量）" else "音频格式：PCM（无压缩）" },
+        onOptionSelected = { onValueChange(setting.copy(format = it)) },
+    )
+    if (setting.format == "mp3") {
+        SelectTextField(
+            value = if (setting.bitRate == 160000) "MP3 码率：160 kbps（高音质）" else "MP3 码率：64 kbps（默认）",
+            options = listOf(64000, 160000),
+            readOnly = true,
+            modifier = Modifier.fillMaxWidth(),
+            optionToString = { if (it == 160000) "MP3 码率：160 kbps（高音质）" else "MP3 码率：64 kbps（默认）" },
+            onOptionSelected = { onValueChange(setting.copy(bitRate = it)) },
+        )
+    }
+    OutlinedNumberInput(
+        value = setting.speed,
+        onValueChange = { if (it in 0.5f..2.0f) onValueChange(setting.copy(speed = it)) },
+        modifier = Modifier.fillMaxWidth(),
+        label = "语速倍率（0.5～2.0，默认 1.0）",
+    )
+    OutlinedNumberInput(
+        value = setting.volume,
+        onValueChange = { if (it in 0.5f..2.0f) onValueChange(setting.copy(volume = it)) },
+        modifier = Modifier.fillMaxWidth(),
+        label = "音量倍率（0.5～2.0，默认 1.0）",
+    )
+    OutlinedNumberInput(
+        value = setting.pitch,
+        onValueChange = { if (it in -12..12) onValueChange(setting.copy(pitch = it)) },
+        modifier = Modifier.fillMaxWidth(),
+        label = "音高偏移（-12～12 整数，默认 0）",
+    )
+    Text("默认采样率 24 kHz。测试朗读会联网并按豆包 3.0 计费字符计费；未选中本项前不影响原音色。")
+    OutlinedTextField(
+        value = setting.baseUrl,
+        onValueChange = { onValueChange(setting.copy(baseUrl = it)) },
+        label = { Text("HTTPS 服务根地址（默认 https://voice.cn-beijing.volces.com）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

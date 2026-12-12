@@ -12,8 +12,8 @@ import java.util.Locale
 internal fun buildTimeInfoTool(): Tool = Tool(
     name = "get_time_info",
     description = """
-        Get the current local date and time info from the device.
-        Returns year/month/day, weekday, ISO date/time strings, timezone, and timestamp.
+        获取设备当前本地日期和时间。
+        返回年月日、星期、ISO日期时间字符串、时区和时间戳。
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(

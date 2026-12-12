@@ -37,6 +37,22 @@ class ModelRegistryTest {
             listOf(Modality.TEXT),
             ModelRegistry.MODEL_OUTPUT_MODALITIES.getData("gemini-2.5-flash")
         )
+        assertTrue(ModelRegistry.GEMINI_3_8.match("gemini-3.8-flash"))
+        assertFalse(ModelRegistry.GEMINI_3_8.match("gemini-3.8-flash-tts"))
+        assertTrue(ModelRegistry.GEMINI_THINKING_LEVEL_SERIES.match("gemini-3.8-flash"))
+        assertTrue(ModelRegistry.GEMINI_THINKING_LEVEL_SERIES.match("gemini-4-argon"))
+        assertTrue(ModelRegistry.GEMINI_THINKING_LEVEL_SERIES.match("gemini-4-carbon"))
+        assertTrue(ModelRegistry.GEMINI_THINKING_LEVEL_SERIES.match("gemini-4-neon"))
+        assertEquals(
+            listOf(Modality.TEXT, Modality.IMAGE),
+            ModelRegistry.MODEL_INPUT_MODALITIES.getData("gemini-3.8-flash")
+        )
+        assertEquals(
+            listOf(ModelAbility.TOOL, ModelAbility.REASONING),
+            ModelRegistry.MODEL_ABILITIES.getData("gemini-3.8-flash")
+        )
+        assertEquals(1_000_000, ModelRegistry.MODEL_CONTEXT_LENGTH.getData("gemini-3.8-flash"))
+        assertEquals(1_000_000, ModelRegistry.MODEL_CONTEXT_LENGTH.getData("gemini-4-carbon"))
     }
 
     @Test

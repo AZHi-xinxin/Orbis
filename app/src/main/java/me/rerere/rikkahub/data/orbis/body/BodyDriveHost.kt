@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.body
 
 import android.content.Context
+import me.rerere.ai.ui.HostUserAddress
 import android.util.AtomicFile
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -83,6 +84,7 @@ class BodyDriveHost private constructor(private val context: Context) {
         permits.entries.removeAll { !valid(it.value) }
         val master = owner.rules.refresh()
         if (!master.enabled) return
+        val deviceTimeline = OrbisBodyDeviceObserver.get(context).snapshot()
         val windows = store.snapshot().rules.filter { it.enabled }.groupBy { it.assistantId to it.conversationId }
         for (rules in windows.values) {
             val rule = rules.first()
@@ -92,7 +94,7 @@ class BodyDriveHost private constructor(private val context: Context) {
             val now = System.currentTimeMillis()
             // Rearm below threshold even while busy; spent/cooling rules never occupy a window.
             rules.forEach { r -> values[r.dimension]?.let { if (!r.matches(it)) store.reserve(r.id, it, now) } }
-            val due = rules.filter { r -> values[r.dimension]?.let { r.isDue(it, now) } == true }
+            val due = rules.filter { r -> values[r.dimension]?.let { r.isDue(it, now, deviceTimeline) } == true }
             if (due.isEmpty()) continue
             if (!deciding.add(rule.conversationId)) continue
             scope.launch {
@@ -108,7 +110,8 @@ class BodyDriveHost private constructor(private val context: Context) {
                     if (body(rule)?.versions?.lastOrNull()?.version != version.version) return@launch
                     val live = body(rule) ?: return@launch
                     val currentValues = BodyRules.values(live.snapshot, rule.conversationId, version.definition)
-                    claims = store.reserveBatch(due, currentValues, System.currentTimeMillis())
+                    val liveDevice = OrbisBodyDeviceObserver.get(context).snapshot()
+                    claims = store.reserveBatch(due, currentValues, System.currentTimeMillis(), liveDevice)
                     if (claims.isEmpty()) return@launch
                     val prompt = if (claims.size == 1) claims.single().prompt else
                         "以下 ${claims.size} 条私人驱动同轮触发，合并提醒一次；请综合决定是否行动。\n\n" +
@@ -144,7 +147,7 @@ class BodyDriveHost private constructor(private val context: Context) {
         }
     }
 
-    fun tool(owner: String, conversation: String, action: String, args: JsonObject, invocationKey: String?): JsonObject {
+    fun tool(owner: String, conversation: String, action: String, args: JsonObject, invocationKey: String?, address: HostUserAddress = HostUserAddress()): JsonObject {
         if (action !in setOf("drive_rules", "drive_history")) require(invocationKey != null) { "body_invocation_missing" }
         fun text(name: String) = (args[name] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("body_parameters_invalid")
         fun revision() = (args["expected_revision"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: error("body_parameters_invalid")
@@ -156,22 +159,15 @@ class BodyDriveHost private constructor(private val context: Context) {
             return buildJsonObject {
                 put("ok", true); put("total", page.total); put("offset", page.offset)
                 put("decisions", Json.encodeToJsonElement(page.records))
-                put("policy", "仅供本窗口AI读取的私人经历，含真实选择和原始提醒，不编造原因；CONTINUE不是已完成行动。修改/删除驱动保留经历。最近8条简短记录进入后续上下文，完整历史可分页或按id/短编号查询。人类聊天、通知不显示。")
+                put("policy", address.template("仅供本窗口AI读取的私人经历，含真实选择和原始提醒，不编造原因；CONTINUE不是已完成行动。修改/删除驱动保留经历。最近8条简短记录进入后续上下文，完整历史可分页或按id/短编号查询。人类聊天、通知不显示。"))
             }
         }
         when (action) {
             "drive_set" -> {
                 val spec = args["drive"] as? JsonObject ?: error("body_parameters_invalid")
-                require(spec.keys.all { it in setOf("id", "dimension", "threshold", "prompt", "direction", "cooldownMinutes", "rearm", "enabled") }) { "body_parameters_invalid" }
-                fun str(name: String, default: String? = null) = spec[name]?.let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: error("body_parameters_invalid") } ?: default ?: error("body_parameters_invalid")
-                val threshold = (spec["threshold"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: error("body_parameters_invalid")
-                val cooldown = spec["cooldownMinutes"]?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.intOrNull ?: error("body_parameters_invalid") } ?: 0
-                val enabled = spec["enabled"]?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.booleanOrNull ?: error("body_parameters_invalid") } ?: true
                 val definition = OrbisBody.open(context, owner).snapshot().versions.lastOrNull()?.definition ?: error("body_definition_empty")
-                store.put(BodyDriveRule(id = str("id", UUID.nameUUIDFromBytes(checkNotNull(invocationKey).toByteArray()).toString()),
-                    assistantId = owner, conversationId = conversation, dimension = str("dimension"), threshold = threshold,
-                    prompt = str("prompt"), direction = str("direction", "above"), cooldownMinutes = cooldown,
-                    rearm = str("rearm", "after_reset"), enabled = enabled), revision(), definition)
+                val defaultId = UUID.nameUUIDFromBytes(checkNotNull(invocationKey).toByteArray()).toString()
+                store.put(parseBodyDriveRule(spec, owner, conversation, defaultId), revision(), definition)
             }
             "drive_delete" -> store.delete(text("id"), owner, conversation, revision())
             "drive_rules" -> Unit
@@ -182,7 +178,7 @@ class BodyDriveHost private constructor(private val context: Context) {
         return buildJsonObject {
             put("ok", true); put("revision", state.revision)
             put("rules", Json.encodeToJsonElement(state.rules.filter { it.assistantId == owner && it.conversationId == conversation }))
-            put("policy", "私人驱动设置仅供本窗口AI读取。可用原id修改阈值等完整配置，drive_delete只删驱动、保留身体设计。新增指标先发布身体定义再挂驱动。同窗同轮多条触发合并一次、共享eventId；你可以选择NO_ACTION保持安静，quiet才是已确认的安静结果。默认跌回阈值外才重新武装，不持续催促；after_cooldown须指定cooldownMinutes。身体暂停、模块关闭、哨兵总暂停均不触发。人类状态仅依已有上下文和约定判断。")
+            put("policy", address.template("私人驱动设置仅供本窗口AI读取。可用原id修改阈值等完整配置，drive_delete只删驱动、保留身体设计。新增指标先发布身体定义再挂驱动。多档分档可填upperThreshold（仅direction=above，默认左闭右开[threshold,upperThreshold)，upperInclusive=true闭区间）实现互斥，避免高值时低档重复触发。同窗同轮多条触发合并一次、共享eventId；你可以选择NO_ACTION保持安静，quiet才是已确认的安静结果。默认跌回阈值或区间外才重新武装，不持续催促；after_cooldown须指定cooldownMinutes。身体暂停、模块关闭、哨兵总暂停均不触发。人类状态仅依已有上下文和约定判断。"))
         }
     }
     companion object {

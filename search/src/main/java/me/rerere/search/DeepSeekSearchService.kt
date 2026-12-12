@@ -53,13 +53,13 @@ object DeepSeekSearchService : SearchService<SearchServiceOptions.DeepSeekOption
             if (options.allowDeepResearch) put("mode", buildJsonObject {
                 put("type", "string")
                 put("enum", kotlinx.serialization.json.JsonArray(listOf("search", "research").map(::JsonPrimitive)))
-                put("description", "search: direct results (query <=128 characters). research: ask DeepSeek Flash to research a focused question with citations (<=4000 characters); extra model and multiple web-call fees. Only send the research question, never private conversation or persona.")
+                put("description", "search：直接返回搜索结果，query 最多128字符。research：由 DeepSeek Flash 研究一个具体问题并给出引用，最多4000字符；会产生额外模型及多次网页调用费用。")
             })
             put("query", buildJsonObject {
                 put("type", "string")
                 put("minLength", 1)
                 put("maxLength", if (options.allowDeepResearch) 4000 else 128)
-                put("description", "Focused search query (1–128 Unicode characters). Supports site:, -site:, lang:, after:, before: and quoted phrases; include these only when relevant.")
+                put("description", "具体搜索词，1–128个 Unicode 字符。支持 site:、-site:、lang:、after:、before: 和引号短语。")
             })
         }, required = listOf("query"))
 
@@ -68,7 +68,7 @@ object DeepSeekSearchService : SearchService<SearchServiceOptions.DeepSeekOption
             put("url", buildJsonObject {
                 put("type", "string")
                 put("maxLength", 8192)
-                put("description", "One HTTP or HTTPS page URL to read. Must not contain a username or password.")
+                put("description", "要读取的一个 HTTP 或 HTTPS 网页 URL，使用无账号密码的地址。")
             })
         }, required = listOf("url"))
 

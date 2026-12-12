@@ -44,7 +44,7 @@ internal fun pluginChatCaller(context: Context, owner: String, id: String, hash:
 }
 
 internal suspend fun pluginChatRequest(context: Context, owner: String, conversation: String?, id: String, hash: String,
-    method: String, args: JsonObject): JsonElement {
+    method: String, args: JsonObject, onDispatch: () -> Unit = {}): JsonElement {
     val koin = GlobalContext.get()
     val caller = pluginChatCaller(context, owner, id, hash)
     caller.checkOwner(owner)
@@ -59,7 +59,9 @@ internal suspend fun pluginChatRequest(context: Context, owner: String, conversa
         "chat.send" -> {
             val input = JsonObject(args + mapOf("conversation_id" to (args["conversation_id"]
                 ?: JsonPrimitive(conversation ?: error("plugin_conversation_required")))))
-            host.send(pluginJson.decodeFromJsonElement<ExternalChatRequest>(input), caller)
+            val request = pluginJson.decodeFromJsonElement<ExternalChatRequest>(input)
+            onDispatch()
+            host.send(request, caller)
         }
         "chat.result" -> host.result(args["receipt_id"]?.jsonPrimitive?.content ?: error("plugin_host_arguments_invalid"), caller)
         else -> error("plugin_capability_unknown")

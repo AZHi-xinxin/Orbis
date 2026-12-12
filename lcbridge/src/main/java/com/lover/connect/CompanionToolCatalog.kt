@@ -21,12 +21,18 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "get_anniversary")
-            put("description", "获取纪念日信息")
-            put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
+            put("description", "查询本机纪念日，与人类界面同口径；action=help读取计日、年度重复及界面设置说明。正计时从第1天累计；年度重复仅倒计时生效，当天0天，2月29日非闰年按2月28日。")
+            put("inputSchema", JSONObject().apply {
+                put("type", "object")
+                put("properties", JSONObject().put("action", JSONObject().apply {
+                    put("type", "string"); put("enum", JSONArray(listOf("list", "help")))
+                    put("description", "默认list查询；help读取使用说明")
+                }))
+            })
         })
         put(JSONObject().apply {
             put("name", "get_weather")
-            put("description", "查询人类已保存城市的天气；未配置时返回设置入口，不按出口IP猜位置。")
+            put("description", "查询人类已保存城市的天气；未配置时返回设置入口。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
         put(JSONObject().apply {
@@ -69,7 +75,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "set_alarm")
-            put("description", "设置本应用的一次性闹钟；当天该时间已过则设到次日，不是每天重复。同一 HH:mm 再次设置会替换原闹钟。查看返回的完整日期和调度回执；系统接受调度不保证一定响铃或人已听到，核验请用 get_alarms。")
+            put("description", "设置本应用的一次性闹钟；当天该时间已过则设到次日。同一 HH:mm 再次设置会替换原闹钟。查看返回的完整日期和调度回执；核验请用 get_alarms。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -82,7 +88,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "cancel_alarm")
-            put("description", "按 HH:mm 取消本应用对应的一次性闹钟。读取返回的完整日期和取消回执；旧记录缺失时不能补造日期或响铃历史。只影响本应用闹钟，不操作系统时钟 App 的其它闹钟。")
+            put("description", "按 HH:mm 取消本应用对应的一次性闹钟。读取返回的完整日期和取消回执。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -94,7 +100,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "get_alarms")
-            put("description", "只读查询本应用闹钟台账及最近触发、停止回执，不是系统时钟 App 的全部闹钟。旧版记录可能不齐，未查到不能证明从未设置；系统接受调度不等于一定响铃或人已听到。服务关闭也可查询，不设置、取消、补设闹钟，不触发真实铃声。")
+            put("description", "只读查询本应用闹钟台账及最近触发、停止回执。旧版记录可能不齐。服务关闭也可查询。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -143,7 +149,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "lock_app")
-            put("description", "Lock an entertainment app on supported Android devices, including OPPO. Vivo stays passive and writes nothing. Configure this tool to require manual approval in Orbis.")
+            put("description", "在支持的Android设备上锁定娱乐应用，包括OPPO；Vivo使用被动兼容模式。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -157,7 +163,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "unlock_app")
-            put("description", "Unlock one app by package name. On runtime-confirmed Vivo devices this only clears legacy locked-list entries because passive compatibility mode performs no interception.")
+            put("description", "按应用包名解锁。Vivo被动兼容模式下清除旧锁定列表项。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply { put("package_name", JSONObject().apply { put("type", "string") }) })
@@ -166,7 +172,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "focus_orbis")
-            put("description", "配置指定娱乐应用的持续返回 Orbis 规则；成功仅表示规则已保存，不表示当前画面已经切换。切换依赖后续无障碍窗口事件。要立即返回当前聊天请用 orbis_return_to_chat。Vivo被动兼容模式不支持，不写入。")
+            put("description", "配置指定娱乐应用的持续返回 Orbis 规则。切换依赖后续无障碍窗口事件。要立即返回当前聊天请用 orbis_return_to_chat。Vivo使用被动兼容模式。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -178,7 +184,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "redirect_to_orbis")
-            put("description", "配置指定应用在 HH:mm-HH:mm 时间段返回 Orbis 的规则；成功仅表示规则已保存，不表示当前画面已切换。空列表关闭。要立即返回当前聊天请用 orbis_return_to_chat。Vivo被动兼容模式不支持，不写入。")
+            put("description", "配置指定应用在 HH:mm-HH:mm 时间段返回 Orbis 的规则。空列表关闭。要立即返回当前聊天请用 orbis_return_to_chat。Vivo使用被动兼容模式。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -190,7 +196,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "list_locked_apps")
-            put("description", "List apps currently locked by Orbis companion features. On runtime-confirmed Vivo devices entries are legacy configuration only because passive compatibility mode performs no interception.")
+            put("description", "列出陪伴功能锁定的应用；Vivo被动兼容模式下返回旧配置项。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
         put(JSONObject().apply {
@@ -205,12 +211,12 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "get_runtime_status")
-            put("description", "Read Orbis companion and accessibility lifecycle diagnostics without exposing secrets; configured permissions do not prove a screen capture succeeded")
+            put("description", "读取Orbis陪伴服务与无障碍服务的运行诊断。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
         put(JSONObject().apply {
             put("name", "configure_sentinel")
-            put("description", "Configure the private Orbis companion sentinel endpoint. Token is stored locally and never returned.")
+            put("description", "配置Orbis陪伴哨兵端点，Token保存在本机。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -223,22 +229,22 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "test_sentinel")
-            put("description", "Send one manual test event through the configured Orbis companion sentinel.")
+            put("description", "通过已配置的Orbis陪伴哨兵发送一条手动测试事件。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
         put(JSONObject().apply {
             put("name", "get_location_safety_status")
-            put("description", "Read coarse Orbis companion safety status. Never returns coordinates or secrets.")
+            put("description", "读取Orbis陪伴安全状态概要。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
         put(JSONObject().apply {
             put("name", "get_device_context")
-            put("description", "Read a structured, short-lived device-context snapshot. Device facts and uncertain inferences are separated; human posture, sleep, identity, and raw coordinates are never inferred or returned.")
+            put("description", "读取结构化的短时设备情境快照，包含设备事实和推测字段。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
         put(JSONObject().apply {
             put("name", "get_recent_context_events")
-            put("description", "Read recent local device-context transitions (maximum 50, retained up to 24 hours).")
+            put("description", "读取最近的本机设备情境变化，最多50条、保留24小时。")
             put("inputSchema", JSONObject().apply {
                 put("type", "object")
                 put("properties", JSONObject().apply {
@@ -253,7 +259,7 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "get_context_capabilities")
-            put("description", "Read device-context sensors, privacy toggles, retention, and delivery-channel capabilities.")
+            put("description", "读取设备情境的传感器、隐私开关、保留时长与投递通道能力。")
             put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
         })
     }

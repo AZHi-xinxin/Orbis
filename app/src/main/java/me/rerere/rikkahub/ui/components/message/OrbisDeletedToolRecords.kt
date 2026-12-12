@@ -44,7 +44,7 @@ internal fun OrbisDeletedToolRecords(
                 color = color.copy(alpha = .7f), style = MaterialTheme.typography.labelSmall)
         }
         if (expanded) {
-            Text("已从后续上下文移除调用与回执；不会撤销工具已做的事。撤销会把原记录放回上下文。",
+            Text("已隐藏工具卡片并清除具体参数与回传内容；AI 仍会保留简短调用记录（名称与状态），不会撤销工具已做的事。撤销会把原记录放回上下文。",
                 color = color.copy(alpha = .7f), style = MaterialTheme.typography.labelSmall)
             records.forEach { (id, name) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

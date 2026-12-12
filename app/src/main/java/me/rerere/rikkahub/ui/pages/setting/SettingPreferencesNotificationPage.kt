@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
+import androidx.core.net.toUri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsTopBar as LargeFlexibleTopAppBar
@@ -15,6 +20,7 @@ import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsScaffold as Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import com.lover.connect.ui.components.StarSwitch as Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,8 +33,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
@@ -62,6 +71,18 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     var showUpdatePauseDialog by remember { mutableStateOf(false) }
     var selectedUpdatePauseDays by remember { mutableStateOf(UPDATE_PAUSE_DAY_OPTIONS.first()) }
     val settingsStore = koinInject<SettingsStore>()
+    val context = LocalContext.current
+    var canDrawOverlays by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        canDrawOverlays = Settings.canDrawOverlays(context)
+    }
+    fun openOverlayPermissionSettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            "package:${context.packageName}".toUri(),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
     val contactScope = rememberCoroutineScope()
     var contactSaving by remember { mutableStateOf(false) }
     var contactError by remember { mutableStateOf<String?>(null) }
@@ -170,6 +191,43 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
                             },
                         )
                     }
+                    item(
+                        headlineContent = { Text("应用内全局聊天悬浮窗") },
+                        supportingContent = { Text("在设置、番外、市场、照片墙、社区、游戏等非主聊天界面右侧显示拉起小箭头，随时悬浮打开完整聊天窗；小箭头可沿右侧边上下拖动避开按钮。") },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.enableInAppGlobalFloatingChat,
+                                onCheckedChange = { enabled ->
+                                    updateDisplaySetting(displaySetting.copy(enableInAppGlobalFloatingChat = enabled))
+                                }
+                            )
+                        },
+                    )
+                    item(
+                        headlineContent = { Text("Orbis 后台悬浮窗") },
+                        supportingContent = { Text("切到后台时 AI 还在回复，在侧边显示当前窗口 AI 头像悬浮球；点开可查看进度、确认工具调用和快速回复。") },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.enableFloatingChatWindow,
+                                onCheckedChange = { enabled ->
+                                    updateDisplaySetting(displaySetting.copy(enableFloatingChatWindow = enabled))
+                                    if (enabled && !Settings.canDrawOverlays(context)) {
+                                        openOverlayPermissionSettings()
+                                    }
+                                }
+                            )
+                        },
+                    )
+                    if (displaySetting.enableFloatingChatWindow && !canDrawOverlays) {
+                        item(
+                            onClick = { openOverlayPermissionSettings() },
+                            headlineContent = { Text("授予悬浮窗权限") },
+                            supportingContent = { Text("尚未开启“显示在其他应用上层”权限，点此前往系统设置授予后即可弹出悬浮窗。") },
+                            trailingContent = {
+                                Icon(HugeIcons.ArrowRight01, contentDescription = null)
+                            },
+                        )
+                    }
                 }
             }
             item {
@@ -203,7 +261,18 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
                     )
                 }
             }
-            contactError?.let { message -> item { Text(message, modifier = Modifier.padding(horizontal = 16.dp)) } }
+            contactError?.let { message ->
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = me.rerere.rikkahub.ui.pages.orbis.OrbisTheme.colors.panel,
+                        border = BorderStroke(1.dp, me.rerere.rikkahub.ui.pages.orbis.OrbisTheme.colors.border.copy(alpha = 0.65f)),
+                    ) {
+                        Text(message, modifier = Modifier.padding(14.dp))
+                    }
+                }
+            }
             item { OrbisIncomingCallHistoryButton() }
             item { OrbisRingtoneSettings() }
         }

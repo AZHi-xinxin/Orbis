@@ -290,7 +290,7 @@ class McpStaticAuthorizationWireTest {
     private suspend fun connectAndList(fixture: Fixture, config: McpServerConfig) {
         val previousGets = fixture.requests.count { it.method == "GET" }
         val client = Client(Implementation("synthetic-wire-only", "1.0"))
-        val transport = createMcpTransport(config, fixture.httpClient) as StreamableHttpClientTransport
+        val transport = createMcpTransport(config, fixture.httpClient) as OrbisStreamableHttpClientTransport
         try {
             withTimeout(5_000) {
                 client.connect(transport)

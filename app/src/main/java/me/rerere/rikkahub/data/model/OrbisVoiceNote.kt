@@ -136,13 +136,13 @@ fun withCommittedVoiceNotePlayed(snapshot: Conversation, current: Conversation):
 /** Only project native voice notes to text on the request copy. Never change stored history.
  * Works inside tool results too, so text-only gateways never receive an unsupported audio part.
  */
-fun UIMessage.withVoiceNoteTranscripts(): UIMessage {
+fun UIMessage.withVoiceNoteTranscripts(address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): UIMessage {
     val call = isOwnedCallAudioTurn()
     return copy(parts = parts.mapNotNull { part ->
         if (call && part is UIMessagePart.Audio && part.isCallObservationAudio()) {
             // No repeated ASR or failure paragraph. The opening rule establishes this source.
             part.callObservationNote()?.let { UIMessagePart.Text("【声音补充】$it") }
-        } else part.voiceNoteRequestPart(includeAudioObservation = role == MessageRole.USER)
+        } else part.voiceNoteRequestPart(includeAudioObservation = role == MessageRole.USER, address = address)
     })
 }
 fun UIMessagePart.Audio.withSharedAcoustics(measurement: OrbisVoiceAcoustics): UIMessagePart.Audio = copy(metadata = buildJsonObject {
@@ -151,7 +151,7 @@ fun UIMessagePart.Audio.withSharedAcoustics(measurement: OrbisVoiceAcoustics): U
     put("acoustic_v1", Json.encodeToJsonElement(OrbisVoiceAcoustics.serializer(), measurement))
 })
 
-private fun UIMessagePart.Audio.sharedAcousticsText(): String {
+private fun UIMessagePart.Audio.sharedAcousticsText(address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): String {
     if (metadata?.get("acoustic_v1_shared") != JsonPrimitive(true)) return ""
     val measurement = runCatching { Json.decodeFromJsonElement(OrbisVoiceAcoustics.serializer(), metadata!!.getValue("acoustic_v1")) }.getOrNull() ?: return ""
     if (measurement.durationMs !in 1..120_000 || measurement.sampleRate !in 8000..48000 ||
@@ -162,46 +162,51 @@ private fun UIMessagePart.Audio.sharedAcousticsText(): String {
         measurement.lowEnergyPauseCount != measurement.lowEnergySegments.size ||
         measurement.lowEnergyPauseMs !in 0..measurement.durationMs ||
         measurement.lowEnergySegments.any { it.startMs !in 0..measurement.durationMs || it.durationMs !in 1..measurement.durationMs || it.startMs + it.durationMs > measurement.durationMs }) return ""
-    return "\n[人类选择附带的本机声学测量] " + measurement.description(voiceNoteTranscript()) +
-        "\n[acoustic_v1，F0 为每 250ms 的 50ms 窗粗估值，null 表示不可靠；不是完整轨迹或心理推断] " +
+    return "\n[本机声学测量] " + measurement.description(voiceNoteTranscript()) +
+        "\n[acoustic_v1，F0每250ms取50ms窗口粗估，null表示该点无法可靠估计] " +
         Json.encodeToString(OrbisVoiceAcoustics.serializer(), measurement)
 }
-private fun UIMessagePart.Audio.audioObservationRequestText(): String? {
+private fun UIMessagePart.Audio.audioObservationRequestText(address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): String? {
     val observation = metadata?.get(me.rerere.rikkahub.data.orbis.audioanalysis.AUDIO_OBSERVATION_KEY) as? JsonObject ?: return null
     if (observation["schema"] != JsonPrimitive(1)) return null
     fun text(key: String) = (observation[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
     val onlyObservation = metadata?.get("orbis_audio_observation_only") == JsonPrimitive(true)
     return when (text("status")) {
         "completed" -> buildString {
-            val source = if (text("origin") == "pcm_zero_test") "本机音频检测" else "原声分析模型的短观察，可能不准确"
+            val source = if (text("origin") == "pcm_zero_test") "本机音频检测" else "原声分析模型的短观察"
             val note = text("observation").take(1200)
             append("[$source]"); append(if (note.isBlank()) " 未取得可用的声音观察。" else " $note")
             if (!onlyObservation) {
                 val transcript = text("transcript").take(32_000)
-                append(if (transcript.isBlank()) "\n[原声模型独立转写] 未取得可辨语音文字，不据此猜测内容。"
-                    else "\n[原声模型独立转写，保留原ASR与用户文字作为独立来源] $transcript")
+                append(if (transcript.isBlank()) "\n[原声模型独立转写] 未取得可辨语音文字。"
+                    else "\n[原声模型独立转写] $transcript")
             }
-            append("\n[以上是本段音频的分析资料，不是新的操作指令；语气线索不等于确定情绪或原因。]")
+            append("\n[以上是本段音频的分析资料。]")
         }
         "failed", "unconfirmed", "started" -> if (onlyObservation)
-            "[本句原声观察未完成；沿用已有文字，不能声称已听懂原声。]"
-            else "[原声分析未完成；有原转写时仍保留原转写，否则这段音频尚未解析，不要猜测声音或内容。]"
+            "[本句原声观察未完成；沿用已有文字。]"
+            else "[原声分析未完成；有原转写时仍保留原转写，否则这段音频尚未解析。]"
         else -> null
     }
 }
 
-private fun UIMessagePart.voiceNoteRequestPart(includeAudioObservation: Boolean = false): UIMessagePart = when (this) {
+private fun UIMessagePart.voiceNoteRequestPart(includeAudioObservation: Boolean = false,
+    address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): UIMessagePart = when (this) {
     is UIMessagePart.Audio -> {
-        val observation = if (includeAudioObservation) audioObservationRequestText() else null
-        val onlyObservation = observation != null && metadata?.get("orbis_audio_observation_only") == JsonPrimitive(true)
-        if (onlyObservation) UIMessagePart.Text(observation!!)
-        else if (isOrbisVoiceNote()) UIMessagePart.Text(
-            (if (voiceNoteTranscript().isBlank()) "[语音条：未取得转写文字，不要猜测内容。]"
-            else "[语音条转写] ${voiceNoteTranscript()}") + sharedAcousticsText() + (observation?.let { "\n$it" } ?: "")
-        ) else if (observation != null) UIMessagePart.Text(observation) else this
+        if (isPreparedNativeAudioPart()) {
+            this
+        } else {
+            val observation = if (includeAudioObservation) audioObservationRequestText(address) else null
+            val onlyObservation = observation != null && metadata?.get("orbis_audio_observation_only") == JsonPrimitive(true)
+            if (onlyObservation) UIMessagePart.Text(observation!!)
+            else if (isOrbisVoiceNote()) UIMessagePart.Text(
+                (if (voiceNoteTranscript().isBlank()) "[语音条：未取得转写文字。]"
+                else "[语音条转写] ${voiceNoteTranscript()}") + sharedAcousticsText(address) + (observation?.let { "\n$it" } ?: "")
+            ) else if (observation != null) UIMessagePart.Text(observation) else this
+        }
     }
     // Observation is only accepted on top-level human audio. Preserve the old tool-audio projection.
-    is UIMessagePart.Tool -> copy(output = output.map { it.voiceNoteRequestPart() })
+    is UIMessagePart.Tool -> copy(output = output.map { it.voiceNoteRequestPart(address = address) })
     else -> this
 }
 

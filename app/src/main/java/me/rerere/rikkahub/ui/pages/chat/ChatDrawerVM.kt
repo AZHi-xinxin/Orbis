@@ -251,6 +251,32 @@ class ChatDrawerVM(
         }
     }
 
+    internal suspend fun moveConversationsToFolderBatch(
+        conversationIds: Collection<Uuid>,
+        folderId: Uuid?,
+    ): ConversationBatchMoveFolderResult {
+        val ids = conversationIds.distinct()
+        val movedIds = mutableListOf<Uuid>()
+        val failedIds = mutableListOf<Uuid>()
+        var lastError: String? = null
+        for (id in ids) {
+            try {
+                chatService.moveConversationToFolder(id, folderId)
+                movedIds += id
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                failedIds += id
+                lastError = failure.message ?: lastError
+            }
+        }
+        return ConversationBatchMoveFolderResult(
+            movedIds = movedIds,
+            failedIds = failedIds,
+            lastError = lastError,
+        )
+    }
+
     private fun getDateLabel(date: LocalDate): String {
         val today = LocalDate.now()
         val yesterday = today.minusDays(1)

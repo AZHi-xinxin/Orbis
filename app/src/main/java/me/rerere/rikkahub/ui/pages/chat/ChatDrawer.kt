@@ -5,6 +5,7 @@ import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceOverlayCanvas
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceSurface
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,6 +69,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -211,6 +213,19 @@ fun ChatDrawerContent(
     // Both the old nickname dialog and the explicit personal card use the narrow persisted update.
     val nicknameEditState = useEditState<String>(saveUserNickname)
 
+    val saveHostUserAddress: (String) -> Unit = { address ->
+        scope.launch {
+            try {
+                personalSettingsStore.updateHostUserAddress(address)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
+            } catch (_: IllegalArgumentException) {
+                toaster.show("系统注入称呼最多 80 个字，且不能包含换行或控制字符。", type = ToastType.Error)
+            } catch (_: Exception) {
+                toaster.show("称呼未保存，请稍后重试。", type = ToastType.Error)
+            }
+        }
+    }
+
     // 移动对话状态
     var showMoveToAssistantSheet by remember { mutableStateOf(false) }
     var conversationToMove by remember { mutableStateOf<Conversation?>(null) }
@@ -235,6 +250,168 @@ fun ChatDrawerContent(
     var creating by remember { mutableStateOf(false) }
     val beginRename: (Conversation) -> Unit = { item ->
         conversationToRename = item; renameText = item.title; renameError = null
+    }
+
+    // 聊天列表多选与批量操作状态
+    var batchSelection by remember { mutableStateOf(ConversationBatchSelectionState()) }
+    var batchBusy by remember { mutableStateOf(false) }
+    var batchMoveFolderTargets by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    var batchMoveAssistantTargets by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    var batchDeleteConfirmTargets by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+
+    // 窗口合并状态（支持长按单窗选目标，也支持多选两窗直接合并）
+    var mergeAnchorForPicker by remember { mutableStateOf<Conversation?>(null) }
+    var mergePickerCandidates by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    var mergePickerLoading by remember { mutableStateOf(false) }
+    var mergePair by remember { mutableStateOf<Pair<Conversation, Conversation>?>(null) }
+    var mergeBusy by remember { mutableStateOf(false) }
+    var mergeError by remember { mutableStateOf<String?>(null) }
+
+    val beginMergeFromSingle: (Conversation) -> Unit = { anchor ->
+        mergeAnchorForPicker = anchor
+        mergePickerCandidates = emptyList()
+        mergePickerLoading = true
+        mergeError = null
+        scope.launch {
+            try {
+                mergePickerCandidates = vm.loadMergeCandidateConversations(anchor.assistantId, anchor.id)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mergePickerCandidates = emptyList()
+                toaster.show("读取可合并窗口失败，请重试", type = ToastType.Error)
+            } finally {
+                mergePickerLoading = false
+            }
+        }
+    }
+
+    val openBatchMerge: () -> Unit = {
+        val selected = batchSelection.selectedList
+        if (selected.size == 2) {
+            val first = selected[0]
+            val second = selected[1]
+            // Prefer the currently opened or pinned window as default Primary (user can 1-tap swap).
+            val ordered = when {
+                second.id == current.id && first.id != current.id -> second to first
+                second.isPinned && !first.isPinned && first.id != current.id -> second to first
+                else -> first to second
+            }
+            mergeError = null
+            mergePair = ordered
+        }
+    }
+
+    val filteredSearchResults = remember(searchQuery, searchResults, current.assistantId) {
+        if (searchQuery.isBlank()) null
+        else searchResults.filter { it.conversation.assistantId == current.assistantId }
+    }
+    val visibleConversations = remember(
+        filteredSearchResults,
+        conversations.itemSnapshotList,
+        current.assistantId,
+    ) {
+        if (filteredSearchResults != null) {
+            filteredSearchResults.map { it.conversation }
+        } else {
+            conversations.itemSnapshotList.items
+                .mapNotNull { (it as? ConversationListItem.Item)?.conversation }
+                .filter { !BuildConfig.ORBIS_ENABLED || it.assistantId == current.assistantId }
+        }
+    }
+    LaunchedEffect(drawerOpen, current.assistantId, selectedFolderId) {
+        if (drawerOpen == false && batchSelection.active && !batchBusy) {
+            batchSelection = batchSelection.exit()
+        }
+    }
+    LaunchedEffect(current.assistantId, selectedFolderId) {
+        if (batchSelection.active && !batchBusy) {
+            batchSelection = batchSelection.exit()
+        }
+    }
+    LaunchedEffect(visibleConversations) {
+        if (batchSelection.active) {
+            batchSelection = batchSelection.syncWithVisible(visibleConversations)
+        }
+    }
+    BackHandler(enabled = batchSelection.active && drawerOpen != false && !batchBusy) {
+        batchSelection = batchSelection.exit()
+    }
+
+    val triggerBatchPin: (ConversationBatchPinAction) -> Unit = { action ->
+        val targets = batchSelection.selectedList
+        if (targets.isNotEmpty() && !batchBusy) {
+            batchBusy = true
+            scope.launch {
+                try {
+                    val isPinned = action == ConversationBatchPinAction.PIN
+                    val updated = vm.setConversationsPinnedBatch(targets, isPinned)
+                    conversations.refresh()
+                    drawerVm.refreshSearch()
+                    batchSelection = batchSelection.exit()
+                    val label = if (isPinned) "已置顶" else "已取消置顶"
+                    toaster.show(
+                        if (updated > 0) "$label $updated 个会话" else "所选会话置顶状态无需更改",
+                        type = ToastType.Success,
+                    )
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    toaster.show("批量修改置顶状态失败，请重试。", type = ToastType.Error)
+                } finally {
+                    batchBusy = false
+                }
+            }
+        }
+    }
+
+    val triggerBatchRegenerateTitles: () -> Unit = {
+        val targets = batchSelection.selectedList
+        if (targets.isNotEmpty() && !batchBusy) {
+            batchSelection = batchSelection.exit()
+            toaster.show("正在为 ${targets.size} 个会话重新生成标题…")
+            vm.regenerateTitlesBatch(targets) { res ->
+                scope.launch {
+                    if (res.missingFastModel) {
+                        toaster.show("请先在「系统设置 → 默认模型与提示词」配置快速模型后再重新生成标题。", type = ToastType.Warning)
+                        return@launch
+                    }
+                    conversations.refresh()
+                    drawerVm.refreshSearch()
+                    val msg = if (res.skippedMissing > 0) {
+                        "已为 ${res.attempted} 个会话重新生成标题，${res.skippedMissing} 个已不存在"
+                    } else {
+                        "已完成 ${res.attempted} 个会话的标题重新生成"
+                    }
+                    toaster.show(msg, type = ToastType.Success)
+                }
+            }
+        }
+    }
+
+    val openBatchMoveToFolder: () -> Unit = {
+        val targets = batchSelection.selectedList
+        if (targets.isNotEmpty() && !batchBusy) {
+            conversationToMoveFolder = null
+            batchMoveFolderTargets = targets
+            showMoveToFolderSheet = true
+        }
+    }
+
+    val openBatchMoveToAssistant: () -> Unit = {
+        val targets = batchSelection.selectedList
+        if (targets.isNotEmpty() && !batchBusy) {
+            conversationToMove = null
+            batchMoveAssistantTargets = targets
+            showMoveToAssistantSheet = true
+        }
+    }
+
+    val openBatchDeleteConfirm: () -> Unit = {
+        val targets = batchSelection.selectedList
+        if (targets.isNotEmpty() && !batchBusy) {
+            batchDeleteConfirmTargets = targets
+        }
     }
 
 
@@ -396,6 +573,7 @@ fun ChatDrawerContent(
                         if (!latest.init) vm.updateSettings(latest.copy(displaySetting = transform(latest.displaySetting)))
                     },
                     onUpdateUserNickname = saveUserNickname,
+                    onUpdateHostUserAddress = saveHostUserAddress,
                     onUpdateAssistantAvatar = { avatar ->
                         val latest = vm.settings.value
                         if (!latest.init) vm.updateSettings(latest.copy(assistants = latest.assistants.map { item ->
@@ -412,29 +590,72 @@ fun ChatDrawerContent(
                         modifier = Modifier.fillMaxWidth()) { Text("重新显示聊天说明书提示", fontSize = 11.sp) }
                     },
                     history = {
+                if (batchSelection.active) {
+                    ConversationBatchHeaderBar(
+                        selectedCount = batchSelection.count,
+                        allVisibleSelected = batchSelection.isAllVisibleSelected(visibleConversations),
+                        hasVisibleItems = visibleConversations.isNotEmpty(),
+                        busy = batchBusy,
+                        onToggleSelectAll = { batchSelection = batchSelection.toggleSelectAll(visibleConversations) },
+                        onExit = { batchSelection = batchSelection.exit() },
+                    )
+                }
                 ConversationList(
                     current = current, conversations = conversations, conversationJobs = conversationJobs.keys,
                     listState = conversationListState, modifier = Modifier.fillMaxWidth().weight(1f),
                     orbis = true, assistant = selectedAssistant, onRename = beginRename,
                     onClick = { onClose?.invoke(); navigateToChatPage(navController, it.id) },
                     onSearchResult = { hit -> onClose?.invoke(); navigateToChatPage(navController, hit.conversation.id, nodeId = hit.nodeId) },
-                    searchResults = if (searchQuery.isBlank()) null else searchResults.filter { it.conversation.assistantId == current.assistantId },
+                    searchResults = filteredSearchResults,
                     onRegenerateTitle = { vm.generateTitle(it, true) },
                     onDelete = { item -> scope.launch {
                         vm.deleteConversation(item).join(); conversations.refresh()
                         if (item.id == current.id) navigateToChatPage(navController)
                     } },
                     onPin = { vm.updatePinnedStatus(it) },
-                    onMoveToAssistant = { conversationToMove = it; showMoveToAssistantSheet = true },
-                    onMoveToFolder = { conversationToMoveFolder = it; showMoveToFolderSheet = true },
+                    onMoveToAssistant = {
+                        batchMoveAssistantTargets = emptyList()
+                        conversationToMove = it
+                        showMoveToAssistantSheet = true
+                    },
+                    onMoveToFolder = {
+                        batchMoveFolderTargets = emptyList()
+                        conversationToMoveFolder = it
+                        showMoveToFolderSheet = true
+                    },
+                    onMergeWith = beginMergeFromSingle,
+                    selectionMode = batchSelection.active,
+                    selectedIds = batchSelection.selectedIds,
+                    onToggleSelect = { batchSelection = batchSelection.toggle(it) },
+                    onEnterSelectionMode = { batchSelection = batchSelection.enter(it) },
                     header = {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("同一身份下的聊天窗口；聊天与外观保存在本机。", fontSize = 9.sp,
                                 lineHeight = 14.sp, color = colors.mutedInk)
-                            TextButton(onClick = { beginRename(current) }, modifier = Modifier.heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.textButtonColors(containerColor = colors.sand, contentColor = colors.onSand)) {
-                                Text("✎ 重命名当前窗口", fontSize = 11.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                TextButton(onClick = { beginRename(current) },
+                                    modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.textButtonColors(containerColor = colors.sand, contentColor = colors.onSand)) {
+                                    Text("✎ 重命名当前窗口", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (!batchSelection.active) {
+                                    TextButton(
+                                        onClick = { batchSelection = batchSelection.enter() },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("drawer-multiselect-toggle"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.textButtonColors(
+                                            containerColor = colors.tintedPanel,
+                                            contentColor = colors.indigo,
+                                        ),
+                                    ) {
+                                        Text("☑ 多选整理", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedTextField(searchQuery, drawerVm::search, Modifier.weight(1f).heightIn(min = 48.dp), singleLine = true,
@@ -460,20 +681,57 @@ fun ChatDrawerContent(
                         }
                     },
                 )
+                if (batchSelection.active) {
+                    ConversationBatchActionBar(
+                        selected = batchSelection.selectedList,
+                        busy = batchBusy,
+                        onMoveToFolder = openBatchMoveToFolder,
+                        onMoveToAssistant = openBatchMoveToAssistant,
+                        onPinAction = triggerBatchPin,
+                        onRegenerateTitles = triggerBatchRegenerateTitles,
+                        onDelete = openBatchDeleteConfirm,
+                        onMergeSelected = openBatchMerge,
+                    )
+                }
                     },
                 )
             } else {
             DrawerActions(navController = navController, compact = compactLayout)
 
             // Keep the existing assistant-scoped folder filter and its CRUD actions.
-            FolderBar(
-                folders = folders,
-                selectedFolderId = selectedFolderId,
-                onSelect = { drawerVm.selectFolder(it) },
-                onCreate = { showCreateFolderDialog = true },
-                onRename = { folderToRename = it },
-                onDelete = { folderToDelete = it },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.weight(1f)) {
+                    FolderBar(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        onSelect = { drawerVm.selectFolder(it) },
+                        onCreate = { showCreateFolderDialog = true },
+                        onRename = { folderToRename = it },
+                        onDelete = { folderToDelete = it },
+                    )
+                }
+                if (!batchSelection.active) {
+                    TextButton(
+                        onClick = { batchSelection = batchSelection.enter() },
+                        modifier = Modifier.heightIn(min = 36.dp).testTag("drawer-multiselect-toggle"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("多选", fontSize = 12.sp) }
+                }
+            }
+            if (batchSelection.active) {
+                ConversationBatchHeaderBar(
+                    selectedCount = batchSelection.count,
+                    allVisibleSelected = batchSelection.isAllVisibleSelected(visibleConversations),
+                    hasVisibleItems = visibleConversations.isNotEmpty(),
+                    busy = batchBusy,
+                    onToggleSelectAll = { batchSelection = batchSelection.toggleSelectAll(visibleConversations) },
+                    onExit = { batchSelection = batchSelection.exit() },
+                )
+            }
 
             // Same paged data, date/pinned sections, saved scroll and conversation callbacks.
             ConversationList(
@@ -493,14 +751,33 @@ fun ChatDrawerContent(
                 },
                 onPin = { vm.updatePinnedStatus(it) },
                 onMoveToAssistant = {
+                    batchMoveAssistantTargets = emptyList()
                     conversationToMove = it
                     showMoveToAssistantSheet = true
                 },
                 onMoveToFolder = {
+                    batchMoveFolderTargets = emptyList()
                     conversationToMoveFolder = it
                     showMoveToFolderSheet = true
                 },
+                onMergeWith = beginMergeFromSingle,
+                selectionMode = batchSelection.active,
+                selectedIds = batchSelection.selectedIds,
+                onToggleSelect = { batchSelection = batchSelection.toggle(it) },
+                onEnterSelectionMode = { batchSelection = batchSelection.enter(it) },
             )
+            if (batchSelection.active) {
+                ConversationBatchActionBar(
+                    selected = batchSelection.selectedList,
+                    busy = batchBusy,
+                    onMoveToFolder = openBatchMoveToFolder,
+                    onMoveToAssistant = openBatchMoveToAssistant,
+                    onPinAction = triggerBatchPin,
+                    onRegenerateTitles = triggerBatchRegenerateTitles,
+                    onDelete = openBatchDeleteConfirm,
+                    onMergeSelected = openBatchMerge,
+                )
+            }
             }
 
             if (!BuildConfig.ORBIS_ENABLED) Surface(
@@ -667,16 +944,50 @@ fun ChatDrawerContent(
         )
     }
 
-    // 移动到文件夹 Bottom Sheet
+    // 移动到文件夹 Bottom Sheet（同时支持单条与批量）
     if (showMoveToFolderSheet) {
-        val doMove: (Uuid?) -> Unit = { folderId ->
-            conversationToMoveFolder?.let { conversation ->
-                drawerVm.moveConversationToFolder(conversation.id, folderId)
-                scope.launch {
-                    folderSheetState.hide()
-                    showMoveToFolderSheet = false
-                    conversationToMoveFolder = null
-                    conversations.refresh()
+        val isBatchMove = batchMoveFolderTargets.isNotEmpty()
+        val doMove: (Uuid?, String?) -> Unit = { folderId, folderName ->
+            if (isBatchMove) {
+                val targets = batchMoveFolderTargets
+                if (!batchBusy) {
+                    batchBusy = true
+                    scope.launch {
+                        try {
+                            val result = drawerVm.moveConversationsToFolderBatch(targets.map { it.id }, folderId)
+                            folderSheetState.hide()
+                            showMoveToFolderSheet = false
+                            batchMoveFolderTargets = emptyList()
+                            conversations.refresh()
+                            drawerVm.refreshSearch()
+                            if (result.failedIds.isEmpty()) {
+                                batchSelection = batchSelection.exit()
+                                val destLabel = folderName?.let { "「$it」" } ?: "未归类"
+                                toaster.show("已将 ${result.movedIds.size} 个会话移动到$destLabel", type = ToastType.Success)
+                            } else {
+                                batchSelection = batchSelection.retainOnly(result.failedIds.toSet())
+                                toaster.show(
+                                    "已移动 ${result.movedIds.size} 个，${result.failedIds.size} 个未移动：${result.lastError ?: "请重试"}",
+                                    type = ToastType.Warning,
+                                )
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } finally {
+                            batchBusy = false
+                        }
+                    }
+                }
+            } else {
+                conversationToMoveFolder?.let { conversation ->
+                    drawerVm.moveConversationToFolder(conversation.id, folderId)
+                    scope.launch {
+                        folderSheetState.hide()
+                        showMoveToFolderSheet = false
+                        conversationToMoveFolder = null
+                        conversations.refresh()
+                        drawerVm.refreshSearch()
+                    }
                 }
             }
         }
@@ -684,28 +995,38 @@ fun ChatDrawerContent(
             onDismissRequest = {
                 showMoveToFolderSheet = false
                 conversationToMoveFolder = null
+                batchMoveFolderTargets = emptyList()
             },
             sheetState = folderSheetState
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 400.dp)
+                    .heightIn(max = 420.dp)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.chat_page_move_to_folder),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isBatchMove) "将 ${batchMoveFolderTargets.size} 个会话移动到文件夹"
+                            else stringResource(R.string.chat_page_move_to_folder),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { showCreateFolderDialog = true }) {
+                        Text("+ 新建文件夹")
+                    }
+                }
 
                 // 移出文件夹（未归类）
                 Surface(
-                    onClick = { doMove(null) },
+                    onClick = { doMove(null, null) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
-                    color = if (conversationToMoveFolder?.folderId == null) {
+                    color = if (!isBatchMove && conversationToMoveFolder?.folderId == null) {
                         MaterialTheme.colorScheme.surfaceVariant
                     } else {
                         MaterialTheme.colorScheme.surface
@@ -730,9 +1051,9 @@ fun ChatDrawerContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(folders) { folder ->
-                        val isCurrent = folder.id == conversationToMoveFolder?.folderId
+                        val isCurrent = !isBatchMove && folder.id == conversationToMoveFolder?.folderId
                         Surface(
-                            onClick = { doMove(folder.id) },
+                            onClick = { doMove(folder.id, folder.name) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.medium,
                             color = if (isCurrent) {
@@ -853,12 +1174,14 @@ fun ChatDrawerContent(
         )
     }
 
-    // 移动到助手 Bottom Sheet
+    // 移动到助手 Bottom Sheet（同时支持单条与批量）
     if (showMoveToAssistantSheet) {
+        val isBatchMove = batchMoveAssistantTargets.isNotEmpty()
         ModalBottomSheet(
             onDismissRequest = {
                 showMoveToAssistantSheet = false
                 conversationToMove = null
+                batchMoveAssistantTargets = emptyList()
             },
             sheetState = bottomSheetState
         ) {
@@ -870,7 +1193,8 @@ fun ChatDrawerContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.chat_page_move_to_assistant),
+                    text = if (isBatchMove) "将 ${batchMoveAssistantTargets.size} 个会话移至助手"
+                        else stringResource(R.string.chat_page_move_to_assistant),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
@@ -881,14 +1205,50 @@ fun ChatDrawerContent(
                     items(settings.assistants) { assistant ->
                         AssistantItem(
                             assistant = assistant,
-                            isCurrentAssistant = assistant.id == conversationToMove?.assistantId,
+                            isCurrentAssistant = !isBatchMove && assistant.id == conversationToMove?.assistantId,
                             onClick = {
-                                conversationToMove?.let { conversation ->
-                                    vm.moveConversationToAssistant(conversation, assistant.id)
-                                    scope.launch {
-                                        bottomSheetState.hide()
-                                        showMoveToAssistantSheet = false
-                                        conversationToMove = null
+                                if (isBatchMove) {
+                                    val targets = batchMoveAssistantTargets
+                                    if (!batchBusy) {
+                                        batchBusy = true
+                                        scope.launch {
+                                            try {
+                                                val result = vm.moveConversationsToAssistantBatch(
+                                                    conversations = targets,
+                                                    targetAssistantId = assistant.id,
+                                                    currentConversationId = current.id,
+                                                )
+                                                bottomSheetState.hide()
+                                                showMoveToAssistantSheet = false
+                                                batchMoveAssistantTargets = emptyList()
+                                                conversations.refresh()
+                                                drawerVm.refreshSearch()
+                                                val name = assistant.name.ifBlank { "所选助手" }
+                                                if (result.failedIds.isEmpty()) {
+                                                    batchSelection = batchSelection.exit()
+                                                    toaster.show("已将 ${result.movedIds.size} 个会话移至「$name」", type = ToastType.Success)
+                                                } else {
+                                                    batchSelection = batchSelection.retainOnly(result.failedIds.toSet())
+                                                    toaster.show(
+                                                        "已移动 ${result.movedIds.size} 个，${result.failedIds.size} 个未移动：${result.lastError ?: "请稍后重试"}",
+                                                        type = ToastType.Warning,
+                                                    )
+                                                }
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } finally {
+                                                batchBusy = false
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    conversationToMove?.let { conversation ->
+                                        vm.moveConversationToAssistant(conversation, assistant.id)
+                                        scope.launch {
+                                            bottomSheetState.hide()
+                                            showMoveToAssistantSheet = false
+                                            conversationToMove = null
+                                        }
                                     }
                                 }
                             }
@@ -897,6 +1257,155 @@ fun ChatDrawerContent(
                 }
             }
         }
+    }
+
+    // 批量删除确认对话框
+    if (batchDeleteConfirmTargets.isNotEmpty()) {
+        val plan = planBatchDelete(batchDeleteConfirmTargets, conversationJobs.keys)
+        AlertDialog(
+            onDismissRequest = { if (!batchBusy) batchDeleteConfirmTargets = emptyList() },
+            title = { Text("删除已选的 ${batchDeleteConfirmTargets.size} 个会话？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (plan.deletable.isNotEmpty()) {
+                        Text("将永久删除 ${plan.deletable.size} 个会话及其本机消息记录，操作无法撤销。")
+                    } else {
+                        Text("所选会话均正在生成回复，请待生成完成后再删除。")
+                    }
+                    if (plan.skippedGenerating.isNotEmpty()) {
+                        Text(
+                            "其中 ${plan.skippedGenerating.size} 个会话正在生成中，已自动跳过，不会被删除。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !batchBusy && plan.deletable.isNotEmpty(),
+                    onClick = {
+                        val targets = batchDeleteConfirmTargets
+                        batchBusy = true
+                        scope.launch {
+                            try {
+                                val result = vm.deleteConversationsBatch(targets, conversationJobs.keys, current.id)
+                                batchDeleteConfirmTargets = emptyList()
+                                conversations.refresh()
+                                drawerVm.refreshSearch()
+                                val remaining = (result.failedIds + result.skippedGeneratingIds).toSet()
+                                batchSelection = if (remaining.isEmpty()) batchSelection.exit()
+                                    else batchSelection.retainOnly(remaining)
+                                if (result.deletedCurrentConversation) {
+                                    navigateToChatPage(navController)
+                                }
+                                val msg = buildString {
+                                    append("已删除 ${result.deletedIds.size} 个会话")
+                                    if (result.skippedGeneratingIds.isNotEmpty()) append("，跳过 ${result.skippedGeneratingIds.size} 个生成中会话")
+                                    if (result.failedIds.isNotEmpty()) append("，${result.failedIds.size} 个删除失败")
+                                }
+                                toaster.show(
+                                    msg,
+                                    type = if (result.failedIds.isEmpty()) ToastType.Success else ToastType.Warning,
+                                )
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } finally {
+                                batchBusy = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (batchBusy) "删除中…" else "确认删除",
+                        color = if (!batchBusy && plan.deletable.isNotEmpty()) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !batchBusy,
+                    onClick = { batchDeleteConfirmTargets = emptyList() },
+                ) { Text(stringResource(R.string.chat_page_cancel)) }
+            },
+        )
+    }
+
+    // 窗口合并 Step 1：长按单窗时选择第二个目标窗口
+    mergeAnchorForPicker?.let { anchor ->
+        OrbisMergeTargetPickerDialog(
+            anchor = anchor,
+            candidates = mergePickerCandidates,
+            loading = mergePickerLoading,
+            onSelect = { chosen ->
+                mergeAnchorForPicker = null
+                mergeError = null
+                mergePair = anchor to chosen
+            },
+            onDismiss = { mergeAnchorForPicker = null },
+        )
+    }
+
+    // 窗口合并 Step 2：确认主窗 / 被合并窗、哨兵停用与可选主窗纯记录备份
+    mergePair?.let { (initialPrimary, initialSecondary) ->
+        OrbisConversationMergeDialog(
+            initialPrimary = initialPrimary,
+            initialSecondary = initialSecondary,
+            inspectWindow = vm::inspectConversationForMerge,
+            merging = mergeBusy,
+            errorMessage = mergeError,
+            onClearError = { mergeError = null },
+            onConfirmMerge = { primary, secondary, stopSentinels, backupPrimary ->
+                if (mergeBusy) return@OrbisConversationMergeDialog
+                mergeBusy = true
+                mergeError = null
+                scope.launch {
+                    try {
+                        val result = vm.mergeConversations(
+                            primaryId = primary.id,
+                            secondaryId = secondary.id,
+                            assistantId = primary.assistantId,
+                            stopSecondarySentinels = stopSentinels,
+                            backupPrimaryHistoryOnly = backupPrimary,
+                        ).getOrThrow()
+                        mergePair = null
+                        batchSelection = batchSelection.exit()
+                        conversations.refresh()
+                        drawerVm.refreshSearch()
+                        onClose?.invoke()
+                        if (current.id != result.primaryConversation.id) {
+                            navigateToChatPage(navController, result.primaryConversation.id)
+                        }
+                        val toastText = buildString {
+                            append("已合并 ${result.addedNodeCount} 条记录到主窗")
+                            if (result.insertedBeforePrimarySummaryCount > 0) {
+                                append("（其中 ${result.insertedBeforePrimarySummaryCount} 条早于摘要并入摘要前）")
+                            }
+                            if (result.stoppedSentinelCount > 0) {
+                                append("，已停用原窗 ${result.stoppedSentinelCount} 条哨兵")
+                            }
+                            if (result.backupConversationId != null) {
+                                append("，已留主窗纯记录备份")
+                            }
+                        }
+                        toaster.show(toastText, type = ToastType.Success)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        mergeError = error.message ?: "窗口合并失败，请稍后重试。"
+                    } finally {
+                        mergeBusy = false
+                    }
+                }
+            },
+            onDismiss = {
+                if (!mergeBusy) {
+                    mergePair = null
+                    mergeError = null
+                }
+            },
+        )
     }
 }
 

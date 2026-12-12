@@ -72,21 +72,39 @@ internal fun OrbisManualSummarySheet(conversation: Conversation, controller: Man
                         }
                         if (!draft.complete) Button(onClick = { controller.generate(concurrency, output) }, enabled = !busy && !hasEdits,
                             modifier = Modifier.fillMaxWidth().testTag("summary-generate")) { Text(if (draft.completed == 0) "开始生成（${draft.chunks.size} 次请求）" else "继续未完成的 ${draft.chunks.size - draft.completed} 段") }
-                        if (controller.generating) OutlinedButton(onClick = controller::pause, modifier = Modifier.fillMaxWidth()) { Text("暂停，保留已完成段") }
+                        if (controller.generating) OutlinedButton(
+                            onClick = controller::pause,
+                            colors = orbisTonalButtonColors(),
+                            border = orbisTonalButtonBorder(enabled = true),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("暂停，保留已完成段") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { selected-- }, enabled = !hasEdits && selected > 0) { Text("上一段") }
                             Text("第 ${selected + 1} / ${draft.chunks.size} 段", Modifier.padding(top = 12.dp))
                             TextButton(onClick = { selected++ }, enabled = !hasEdits && selected < draft.chunks.lastIndex) { Text("下一段") }
                         }
+                        var segmentSaved by remember(selected) { mutableStateOf(false) }
+                        LaunchedEffect(edited) { if (hasEdits) segmentSaved = false }
                         if (current != null) {
                             OutlinedTextField(edited, { if (it.length <= 100_000) edited = it }, enabled = !busy,
                                 label = { Text("摘要正文，可核对和修改") }, minLines = 4, maxLines = 10,
                                 modifier = Modifier.fillMaxWidth().testTag("summary-edit"))
-                            OutlinedButton(onClick = { controller.edit(selected, edited) }, enabled = !busy && hasEdits && edited.isNotBlank()) { Text("保存本段修改") }
+                            OrbisActionButton(
+                                label = "保存本段修改",
+                                enabled = !busy && hasEdits && edited.isNotBlank(),
+                                tone = OrbisActionTone.TONAL,
+                                state = if (segmentSaved && !hasEdits) OrbisActionState.Success("已保存") else OrbisActionState.Idle,
+                                onClick = { controller.edit(selected, edited); segmentSaved = true },
+                            )
                         } else Text("这一段尚未完成。")
                         if (hasEdits) Text("请先保存本段修改，再切段、继续生成或应用。")
-                        if (draft.complete) OutlinedButton(onClick = controller::preview, enabled = !busy && !hasEdits,
-                            modifier = Modifier.fillMaxWidth().testTag("summary-preview")) { Text("预览全部摘要的整理结果") }
+                        if (draft.complete) OutlinedButton(
+                            onClick = controller::preview,
+                            enabled = !busy && !hasEdits,
+                            colors = orbisTonalButtonColors(),
+                            border = orbisTonalButtonBorder(enabled = !busy && !hasEdits),
+                            modifier = Modifier.fillMaxWidth().testTag("summary-preview"),
+                        ) { Text("预览全部摘要的整理结果") }
                         if (preview != null && !hasEdits) {
                             Text("实际归档 ${preview.archivedCount} 条，保留 ${preview.keptCount} 条原文；${draft.chunks.size} 段摘要全部保留。文字估算 ${preview.beforeTokens} → ${preview.afterTokens} tokens。")
                             if (preview.afterTokens >= preview.beforeTokens) Text("本次估算没有减小上下文，请精简摘要或扩大归档范围。")

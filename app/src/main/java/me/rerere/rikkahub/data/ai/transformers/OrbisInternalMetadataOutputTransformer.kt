@@ -9,8 +9,15 @@ private const val CLOSE_TIME = "</orbis_user_message_time>"
 private const val TIME_BODY = "发送时刻："
 private val hostTime = Regex(
     "<orbis_user_message_time>\\s*发送时刻：\\s*\\d{4}-\\d{2}-\\d{2}T[^<>]{1,256}" +
-        "此为本条人类消息的历史时点，不是当前时间。" +
+        "此为本条(?:(?!</?orbis_user_message_time>)[^\\r\\n]){1,160}?消息的历史时点，不是当前时间。" +
         "(?:仅供内部理解，不要在回复中复述本标签或其中的元数据。)?\\s*</orbis_user_message_time>",
+)
+// The concise envelope uses the exact ISO date/offset + saved zone shape emitted by the input transformer.
+// Keep the historical matcher separate: old replies may still contain its named-address suffix.
+private val conciseHostTime = Regex(
+    "<orbis_user_message_time>\\s*发送时刻：\\s*\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}" +
+        "(?:\\.\\d{1,9})?(?:Z|[+-]\\d{2}:\\d{2}(?::\\d{2})?) \\[[^\\[\\]<>\\r\\n]{1,128}\\]" +
+        "\\s*</orbis_user_message_time>",
 )
 
 /** Remove only the host's time envelope, not arbitrary XML, quoted user text or tool results.
@@ -26,7 +33,9 @@ internal fun hideOrbisTimeMetadata(message: UIMessage, streaming: Boolean): UIMe
         var end = start
         while (end < result.size && result[end] is UIMessagePart.Text) end++
         val text = result.subList(start, end).joinToString("") { (it as UIMessagePart.Text).text }
-        val ranges = hostTime.findAll(text).map { it.range }.toMutableList()
+        val ranges = listOf(hostTime, conciseHostTime).flatMap { pattern ->
+            pattern.findAll(text).map { it.range }.toList()
+        }.toMutableList()
         if (streaming) {
             val opening = text.lastIndexOf(OPEN_TIME)
             if (opening >= 0 && text.indexOf(CLOSE_TIME, opening) < 0) {

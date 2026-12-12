@@ -50,6 +50,7 @@ internal fun VoiceWakeSettingsDialog(onDismiss: () -> Unit) {
     var selecting by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var saveState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     val settingsStore = koinInject<SettingsStore>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -61,6 +62,7 @@ internal fun VoiceWakeSettingsDialog(onDismiss: () -> Unit) {
     fun save(start: Boolean) {
         scope.launch {
             saving = true; error = null
+            if (!start) saveState = OrbisActionState.Working("正在保存…")
             try {
                 val value = store.state.value.copy(bindings = bindings.map { it.copy(phrase = it.phrase.trim()) })
                 validateWakeBindings(value.bindings)
@@ -70,13 +72,19 @@ internal fun VoiceWakeSettingsDialog(onDismiss: () -> Unit) {
                     check(settings.getSelectedTTSProvider() != null) { "请先选择朗读服务和音色" }
                 }
                 withContext(Dispatchers.IO) { store.save(value) }
+                if (!start) saveState = OrbisActionState.Success("已保存", "语音唤醒设置已保存。")
                 if (start) permission.launch(buildList {
                     add(Manifest.permission.RECORD_AUDIO)
                     if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
                 }.toTypedArray())
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message ?: "设置未能保存" }
-            finally { saving = false }
+            } catch (cancelled: CancellationException) {
+                if (!start) saveState = OrbisActionState.Idle
+                throw cancelled
+            } catch (failure: Exception) {
+                val msg = failure.message ?: "设置未能保存"
+                error = msg
+                if (!start) saveState = OrbisActionState.Failure("未保存", msg)
+            } finally { saving = false }
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -124,19 +132,40 @@ internal fun VoiceWakeSettingsDialog(onDismiss: () -> Unit) {
                         }
                     }
                 }
-                if (bindings.size < 3) OutlinedButton(enabled = !status.running && !saving, onClick = {
-                    bindings = bindings + VoiceWakeBinding(phrase = "", assistantId = "", conversationId = "", windowName = "")
-                }) { Text("添加唤醒词") }
+                if (bindings.size < 3) OutlinedButton(
+                    enabled = !status.running && !saving,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !status.running && !saving),
+                    onClick = {
+                        saveState = OrbisActionState.Idle
+                        bindings = bindings + VoiceWakeBinding(phrase = "", assistantId = "", conversationId = "", windowName = "")
+                    },
+                ) { Text("添加唤醒词") }
                 me.rerere.rikkahub.ui.pages.setting.components.AsrTermCorrectionConfigure(
                     value = settings.asrCorrections,
                     onSave = { correction -> scope.launch { settingsStore.update { it.copy(asrCorrections = correction) } } })
                 Text("与普通语音共用同一套纠正规则。语音唤醒的连续往来收进卡片，开启自动总结时，等你手工发消息后由已配置的通话归档模型后台总结。", style = MaterialTheme.typography.bodySmall)
                 Text("等待时在本机识别唤醒词；听到后，才把这一次的话交给你选定的语音识别服务。常驻通知可随时关闭收音。", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = !status.running && !saving, onClick = { save(false) }) { Text("保存设置") }
-                    Button(enabled = !saving, onClick = {
-                        if (status.running) VoiceWakeService.stop(context) else save(true)
-                    }) { Text(if (status.running) "关闭监听" else "开启监听") }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            enabled = !status.running && !saving,
+                            colors = orbisTonalButtonColors(),
+                            border = orbisTonalButtonBorder(enabled = !status.running && !saving, state = saveState),
+                            onClick = { save(false) },
+                        ) { Text(if (saving && saveState is OrbisActionState.Working) "保存中…" else "保存设置") }
+                        Button(enabled = !saving, onClick = {
+                            if (status.running) VoiceWakeService.stop(context) else save(true)
+                        }) { Text(if (status.running) "关闭监听" else "开启监听") }
+                        if (saveState !is OrbisActionState.Working) {
+                            OrbisActionStatusBadge(state = saveState)
+                        }
+                    }
+                    OrbisActionDetailCallout(state = saveState)
                 }
                 Text("修改唤醒词或灵敏度前请先关闭监听，修改后重新开启即生效。退出应用或系统停止服务后，需要回来重新开启。", style = MaterialTheme.typography.labelSmall)
             }

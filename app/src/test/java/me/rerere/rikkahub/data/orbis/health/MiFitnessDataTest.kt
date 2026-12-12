@@ -26,8 +26,8 @@ class MiFitnessDataTest {
     private val now=Instant.parse("2026-11-25T14:00:00Z")
     private val sample=Instant.parse("2026-11-25T13:35:00Z").epochSecond
     private val updated=now.minusSeconds(60).toEpochMilli()
-    private fun row(kind:String,data:JsonObject)=buildJsonObject {
-        put("kind",kind);put("date",day.atStartOfDay().toEpochSecond(ZoneOffset.UTC));put("updated",updated);put("data",data)
+    private fun row(kind:String,data:JsonObject,updatedValue:Long=updated)=buildJsonObject {
+        put("kind",kind);put("date",day.atStartOfDay().toEpochSecond(ZoneOffset.UTC));put("updated",updatedValue);put("data",data)
     }
     private fun parse(vararg rows:JsonObject)=parseMiFitnessData(buildJsonObject{
         put("binding","a".repeat(64));put("rows",JsonArray(rows.toList()))
@@ -80,5 +80,36 @@ class MiFitnessDataTest {
     @Test fun revokedOrReconfiguredGrantDoesNotWrite(){
         val g=MiFitnessSyncSettings(true,"source","generation")
         assertTrue(miFitnessGrantCurrent(g,g));assertFalse(miFitnessGrantCurrent(g.copy(enabled=false),g));assertFalse(miFitnessGrantCurrent(g.copy(binding="other"),g));assertFalse(miFitnessGrantCurrent(g.copy(generation="new"),g))
+    }
+    @Test fun updateTimeAcceptsBothTenDigitSecondsAndThirteenDigitMillis(){
+        val updatedSec=now.minusSeconds(60).epochSecond
+        val updatedMs=updatedSec*1000L
+        val fromSec=parse(row("STEP",buildJsonObject{put("steps",2345)},updatedValue=updatedSec)).days.getValue(day.toString()).getValue("steps")
+        val fromMs=parse(row("STEP",buildJsonObject{put("steps",2345)},updatedValue=updatedMs)).days.getValue(day.toString()).getValue("steps")
+        assertEquals(updatedMs,fromSec.sourceUpdatedAt)
+        assertEquals(updatedMs,fromMs.sourceUpdatedAt)
+        // Within +300s clock skew tolerance is still accepted for both seconds and millis.
+        assertEquals(now.plusSeconds(300).epochSecond*1000L,normalizeMiFitnessUpdatedMillis(now.plusSeconds(300).epochSecond,now))
+        assertEquals(now.plusSeconds(300).toEpochMilli(),normalizeMiFitnessUpdatedMillis(now.plusSeconds(300).toEpochMilli(),now))
+    }
+    @Test fun updateTimeRejectsInvalidAndFutureAnomalies(){
+        val badValues=listOf(
+            0L,
+            -1L,
+            100L,
+            999_999_999L,
+            50_000_000_000L,
+            now.plusSeconds(301).epochSecond,
+            now.plusSeconds(3600).epochSecond,
+            now.plusSeconds(301).toEpochMilli(),
+            now.toEpochMilli()*1000L,
+            Long.MAX_VALUE,
+        )
+        for (bad in badValues) {
+            val ex=assertThrows(IllegalArgumentException::class.java){
+                parse(row("STEP",buildJsonObject{put("steps",100)},updatedValue=bad))
+            }
+            assertEquals("Expected health_mi_clock for updated=$bad","health_mi_clock",ex.message)
+        }
     }
 }

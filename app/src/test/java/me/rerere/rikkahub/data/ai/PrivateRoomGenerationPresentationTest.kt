@@ -142,4 +142,38 @@ class PrivateRoomGenerationPresentationTest {
         assertEquals(private.id, prepared.sourceMessageId)
         assertFalse(prepared.summary.toText().contains("private"))
     }
+
+    @Test fun hostCompactionStaysRunnableAfterPrivateOperationAndPreservesApprovalState() {
+        val private = UIMessagePart.Tool("read", "orbis_private_room_read", "private input",
+            listOf(UIMessagePart.Text("private result")))
+        val compact = UIMessagePart.Tool("compact-call", "compact", "{\"summary\":\"public summary\"}", emptyList())
+        val ordinary = UIMessagePart.Tool("send", "mcp__synthetic__send", "private input", emptyList())
+        val guard = PrivateRoomGenerationPresentation(true, allowHostCompaction = true)
+        guard.classify(listOf(UIMessage.assistant("").copy(parts = listOf(private))), true)
+        assertSame(compact, guard.protectTool(compact))
+        assertSame(private, guard.protectTool(private))
+        assertTrue(guard.protectTool(ordinary).approvalState is me.rerere.ai.ui.ToolApprovalState.Denied)
+        val denied = compact.copy(approvalState = me.rerere.ai.ui.ToolApprovalState.Denied("synthetic explicit denial"))
+        assertSame(denied, guard.protectTool(denied))
+        val pending = compact.copy(approvalState = me.rerere.ai.ui.ToolApprovalState.Pending)
+        val raw = UIMessage.assistant("").copy(privateRoomContentHidden = true,
+            parts = listOf(private, compact, pending, denied, ordinary))
+        val resumed = guard.protectOutstandingTools(listOf(raw)).single()
+        assertTrue(resumed.privateRoomContentHidden)
+        assertSame(private, resumed.parts[0])
+        assertSame(compact, resumed.parts[1])
+        assertSame(pending, resumed.parts[2])
+        assertSame(denied, resumed.parts[3])
+        assertTrue((resumed.parts[4] as UIMessagePart.Tool).approvalState is me.rerere.ai.ui.ToolApprovalState.Denied)
+    }
+
+    @Test fun compactNamedToolWithoutHostControlKeepsTheOrdinaryToolRule() {
+        val private = UIMessagePart.Tool("read", "orbis_private_room_read", "private input", emptyList())
+        val compact = UIMessagePart.Tool("compact-call", "compact", "{}", emptyList())
+        val guard = PrivateRoomGenerationPresentation(true)
+        assertSame(compact, guard.protectTool(compact))
+        guard.classify(listOf(UIMessage.assistant("").copy(parts = listOf(private))), true)
+        assertTrue(guard.protectTool(compact).approvalState is me.rerere.ai.ui.ToolApprovalState.Denied)
+        assertSame(private, guard.protectTool(private))
+    }
 }

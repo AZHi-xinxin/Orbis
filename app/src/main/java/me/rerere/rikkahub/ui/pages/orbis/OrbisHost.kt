@@ -25,15 +25,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.webkit.WebViewAssetLoader
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.LocalStatusBarAppearanceOverride
 import me.rerere.rikkahub.data.model.orbisSheetLightStatusBars
@@ -144,23 +147,44 @@ internal fun OrbisOfflineHomeOverlay(visible: Boolean, homeRevision: Int, onOpen
 }
 
 @Composable
-fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: String? = null, conversationId: String? = null) {
+fun OrbisChatDock(
+    currentLabel: String = "当前 聊天",
+    ownerAssistantId: String? = null,
+    conversationId: String? = null,
+    dockVisible: Boolean = true,
+) {
     val openHome = LocalOpenOrbisHome.current
     val returnToChat = LocalReturnToOrbisChat.current
     val navigator = LocalNavController.current
+    val settings = LocalSettings.current
+    val context = LocalContext.current
     var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val consultationEnabled = me.rerere.rikkahub.data.orbis.consultation.consultationFeature.enabled
     val consultationAvailable = if (consultationEnabled) {
         val connection by koinInject<OrbisIntegrationConnections>()[OrbisIntegration.CONSULTATION].state.collectAsStateWithLifecycle()
         connection.available
     } else false
-    OrbisBottomDock(
-        currentLabel = currentLabel,
-        onHome = returnToChat,
-        homeDescription = "返回当前聊天",
-        onOpenNavigation = { menuOpen = true },
-    )
+    val showConsultation = showConsultationInNavigation(consultationEnabled, consultationAvailable)
+    if (dockVisible) {
+        OrbisBottomDock(
+            currentLabel = currentLabel,
+            onHome = returnToChat,
+            homeDescription = "返回当前聊天",
+            onOpenNavigation = {
+                searchOpen = false
+                searchQuery = ""
+                menuOpen = true
+            },
+        )
+    }
     if (menuOpen) OrbisInterfaceTheme {
+        val closeMenu = {
+            menuOpen = false
+            searchOpen = false
+            searchQuery = ""
+        }
         val sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -174,7 +198,7 @@ fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: Stri
         val activityLightBars = LocalStatusBarAppearanceOverride.current?.value ?: !LocalDarkMode.current
         val statusBarHeightPx = WindowInsets.statusBars.getTop(LocalDensity.current)
         ModalBottomSheet(
-        onDismissRequest = { menuOpen = false },
+        onDismissRequest = closeMenu,
         containerColor = if (LocalInterfaceTheme.current != null) Color.Transparent else OrbisTheme.colors.panel,
         // Material owns this separate Dialog window. Do not change Activity flags from it:
         // a short sheet leaves the dark chat visible at the top, while a tall sheet covers it.
@@ -187,23 +211,73 @@ fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: Stri
     ) {
         OrbisInterfaceOverlayCanvas("navigation", Modifier.fillMaxWidth()) {
         OrbisInterfaceSurface("navigation", Modifier.fillMaxWidth()) {
+        fun go(screen: Screen) { closeMenu(); navigator.navigate(screen) { launchSingleTop = true } }
+        if (searchOpen) {
+            val catalog = remember(settings, ownerAssistantId, conversationId, showConsultation) {
+                buildOrbisNavigationCatalog(
+                    settings = settings,
+                    ownerAssistantId = ownerAssistantId,
+                    conversationId = conversationId,
+                    consultationVisible = showConsultation,
+                )
+            }
+            OrbisNavigationSearchPanel(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                entries = catalog,
+                onSelect = { item ->
+                    when (val dest = item.destination) {
+                        null -> Unit
+                        OrbisNavigationDestination.ReturnToChat -> {
+                            closeMenu()
+                            returnToChat()
+                        }
+                        OrbisNavigationDestination.OpenOrbisHome -> {
+                            closeMenu()
+                            openHome()
+                        }
+                        is OrbisNavigationDestination.Route -> go(dest.screen)
+                        is OrbisNavigationDestination.CharacterActivity -> {
+                            closeMenu()
+                            me.rerere.rikkahub.ui.activity.OrbisCharacterActivity.launch(context, dest.assistantId)
+                        }
+                    }
+                },
+                onExitSearch = {
+                    searchOpen = false
+                    searchQuery = ""
+                },
+                onCloseSheet = closeMenu,
+            )
+        } else {
         OrbisScrollablePanel(windowInsets = WindowInsets(0, 0, 0, 0)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("北斗导航", style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "北斗导航",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        OrbisNavigationSearchTrigger(onClick = { searchOpen = true })
+                    }
                     Text("在同一个家里，回到你想去的地方", style = MaterialTheme.typography.bodySmall,
                         color = OrbisTheme.colors.mutedInk)
                 }
-                IconButton(onClick = { menuOpen = false }) {
+                IconButton(onClick = closeMenu) {
                     Icon(HugeIcons.Cancel01, "关闭北斗导航")
                 }
             }
-            fun go(screen: Screen) { menuOpen = false; navigator.navigate(screen) { launchSingleTop = true } }
             OrbisNavigationGrid(listOf(
                 OrbisNavigationItem("chat", "聊天", "返回当前会话", HugeIcons.Message01,
-                    { menuOpen = false; returnToChat() }),
+                    { closeMenu(); returnToChat() }),
                 OrbisNavigationItem("orbis", "Orbis", "本地后花园 / 自建原站", HugeIcons.Home01,
-                    { menuOpen = false; openHome() }),
+                    { closeMenu(); openHome() }),
                 OrbisNavigationItem("hub", "群聊", "AI 群聊 · 可选 TechHub", HugeIcons.UserGroup,
                     { go(Screen.OrbisGroups) }),
                 OrbisNavigationItem("memory", "记忆星图", "本机与 ST · 只读元信息", HugeIcons.Sparkles,
@@ -214,12 +288,13 @@ fun OrbisChatDock(currentLabel: String = "当前 聊天", ownerAssistantId: Stri
                     { go(Screen.OrbisPhone) }),
                 OrbisNavigationItem("settings", "系统设置", "模型、MCP、声音与数据", HugeIcons.Settings01,
                     { go(Screen.Setting) }),
-            ) + if (showConsultationInNavigation(consultationEnabled, consultationAvailable)) listOf(
+            ) + if (showConsultation) listOf(
                 OrbisNavigationItem("consultation", "咨询室", "偷听角 · 独立人类授权", HugeIcons.Message01,
                     { go(Screen.OrbisConsultation) })
             ) else emptyList())
             Text("开发中：灰色入口尚未连接真实服务。聊天使用现有会话，不创建副本。",
                 style = MaterialTheme.typography.bodySmall, color = OrbisTheme.colors.mutedInk)
+        }
         }
         } }
     } }

@@ -42,6 +42,7 @@ import me.rerere.rikkahub.web.routes.folderRoutes
 import me.rerere.rikkahub.web.routes.settingsRoutes
 import me.rerere.rikkahub.web.routes.externalChatRoutes
 import me.rerere.rikkahub.web.routes.orbisEventRoutes
+import me.rerere.rikkahub.web.routes.deviceEventRoutes
 import me.rerere.rikkahub.web.routes.orbisContextRoutes
 import me.rerere.rikkahub.web.routes.orbisProfileRoutes
 import me.rerere.rikkahub.web.routes.deepSeekImportRoutes
@@ -188,6 +189,7 @@ fun Application.configureWebApi(
 
             aiIconRoutes(context)
             orbisEventRoutes(chatService, conversationRepo, settingsStore)
+            deviceEventRoutes(chatService, conversationRepo, settingsStore)
 
             if (jwtEnabled) {
                 authenticate("auth-jwt") {

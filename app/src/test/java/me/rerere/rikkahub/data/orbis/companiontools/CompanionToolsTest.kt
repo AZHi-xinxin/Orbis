@@ -62,7 +62,8 @@ class CompanionToolsTest {
         val tool = buildCompanionTools(listOf(status), null, { "one" }) { _, _, _ -> error("not called") }.single()
         assertTrue(tool.description.contains("只读运行诊断"))
         assertTrue(tool.description.contains("服务停止也可用"))
-        assertTrue(tool.description.contains("不会因此启动服务"))
+        assertFalse(status.requiresService)
+        assertFalse(tool.requiresFreshApproval(JsonObject(emptyMap())))
         assertFalse(tool.description.contains("离线记忆库"))
         assertFalse(tool.needsApproval(JsonObject(emptyMap())))
     }
@@ -89,8 +90,8 @@ class CompanionToolsTest {
         assertFalse(tool.requiresFreshApproval(args))
         assertNull(tool.hostApproval)
         assertTrue(tool.description.contains("服务停止也可用"))
-        assertTrue(tool.description.contains("无需执行确认"))
-        assertTrue(tool.description.contains("不会启动服务或触发铃声"))
+        assertTrue(tool.description.contains("只读本应用闹钟台账与回执"))
+        assertFalse(descriptor.requiresService)
         assertFalse(tool.description.contains("离线记忆库"))
         assertFalse(tool.description.contains("需要陪伴服务"))
         assertEquals(0, calls)
@@ -133,7 +134,7 @@ class CompanionToolsTest {
     @Test fun runtimeToolDescriptionLimitsRecoveryToPreviouslyEnabledServices() {
         val tool = buildCompanionTools(listOf(descriptor("get_battery")), null, { "one" }) { _, _, _ -> error("not called") }.single()
         assertTrue(tool.description.contains("原先已启用的服务"))
-        assertTrue(tool.description.contains("不会打开用户关闭的服务或自动授权"))
+        assertTrue(tool.description.contains("需要陪伴服务及对应系统权限"))
         assertFalse(tool.description.contains("离线记忆库"))
     }
 

@@ -21,8 +21,13 @@ import me.rerere.rikkahub.data.orbis.OrbisInboxEvent
  * No model call, full-screen UI, permission request or fallback delivery is performed here.
  */
 @SuppressLint("MissingPermission")
-fun notifySentinelAccepted(context: Context, rule: OrbisSentinelRule, event: OrbisInboxEvent): Boolean {
-    val spec = sentinelAcceptedNotificationSpec(rule, event) ?: return false
+fun notifySentinelAccepted(
+    context: Context,
+    rule: OrbisSentinelRule,
+    event: OrbisInboxEvent,
+    titleOverride: String? = null,
+): Boolean {
+    val spec = sentinelAcceptedNotificationSpec(rule, event, titleOverride = titleOverride) ?: return false
     val app = context.applicationContext
     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
             app, Manifest.permission.POST_NOTIFICATIONS,

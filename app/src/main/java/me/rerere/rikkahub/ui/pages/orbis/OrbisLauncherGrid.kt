@@ -41,7 +41,7 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
 
 @Composable internal fun OrbisLauncherGrid(
     store: ThemeRepository?, modifier: Modifier = Modifier,
-    header: @Composable () -> Unit, footer: @Composable () -> Unit,
+    header: @Composable () -> Unit, footer: (@Composable () -> Unit)? = null,
     assistantName: String = "",
     toolGroupsForEntry: (String) -> List<CatalogToolGroup> = { emptyList() },
     onStopToolGroups: (suspend (Set<String>) -> Boolean)? = null,
@@ -177,7 +177,7 @@ internal fun launcherSectionFor(id: String) = orbisLauncherSections.firstOrNull 
             if (!loaded) item("loading", span = { GridItemSpan(maxLineSpan) }) {
                 Text(error ?: "正在读取已保存的布局…", Modifier.padding(16.dp), color = colors.mutedInk)
             }
-            item("footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
+            if (footer != null) item("footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
             item("layout-controls", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
                     OrbisInterfaceActionBar(Modifier.fillMaxWidth().testTag("tool-layout-controls")) {

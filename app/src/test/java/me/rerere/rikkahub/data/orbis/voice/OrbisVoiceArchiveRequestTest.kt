@@ -17,6 +17,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisVoiceArchiveRequestTest {
+    @Test fun `isolated archive addresses host instruction but preserves captured transcript`() {
+        val base = settings()
+        val source = record().copy(transcript = listOf(OrbisVoiceTranscriptEntry("source", "USER", "人类用户均为原文", 1500)))
+        val request = prepareIsolatedVoiceArchive(source, conversation,
+            base.copy(displaySetting = base.displaySetting.copy(hostUserAddress = "昕昕")))
+        assertTrue(request.messages.first().toText().contains("不是昕昕说话"))
+        assertTrue(request.messages.last().toText().contains("人类用户均为原文"))
+    }
     private val model = Model(modelId = "synthetic-voice-model")
     private val assistant = Assistant(chatModelId = model.id, name = "original AI", systemPrompt = "original persona")
     private val conversation = Conversation(assistantId = assistant.id,
@@ -89,9 +97,9 @@ class OrbisVoiceArchiveRequestTest {
     @Test fun `incoming opening is an identified host connection event not a dictated script`() {
         val prompt = incomingVoiceOpeningForModel("call-1", "担心你，想确认你还好吗")
         assertTrue(prompt.contains("宿主事件"))
-        assertTrue(prompt.contains("不是人类口述"))
+        assertTrue(prompt.contains("人类已接听，现在你有一次自由开口的机会。"))
         assertTrue(prompt.contains("说什么由你决定"))
-        assertTrue(prompt.contains("不必复述来电原因"))
+        assertTrue(prompt.contains("\"original_call_reason\":\"担心你，想确认你还好吗\""))
         assertTrue(prompt.contains("\"call_id\":\"call-1\""))
         assertFalse(prompt.startsWith(OrbisVoiceCallProtocol.CALL_MODE_PREFIX))
         assertThrows(IllegalArgumentException::class.java) { incomingVoiceOpeningForModel("../unsafe", "reason") }

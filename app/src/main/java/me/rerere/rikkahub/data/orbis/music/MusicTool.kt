@@ -7,12 +7,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 
 internal const val MUSIC_SUMMARY = "共用本地曲库与播放器。可自行选歌、播放、暂停、切歌和创建专属歌单。search/playlists按需查找；state读当前播放与revision，控制带expected_revision。首次使用查完整说明；人类也可随时操作。"
-internal const val MUSIC_GUIDE = """Orbis原生音乐，可在正常聊天中自行选择何时分享音乐，无需等待人类点名歌曲。曲库为人类导入的本地音频；search按query查询歌曲名/歌手/专辑，返回track_id；playlists查询歌单，playlist_read(id)查询曲目。列表offset/limit分页，默认10最多20。lyrics(id,offset可选)按4000字分页读取已有歌词。state返回实际播放状态、队列、revision；play以track_ids和可选index重建队列并开始，或playlist_id播放整份歌单。resume/pause/stop/next/previous/seek(position_ms)/mode(repeat=all|one|shuffle|off)均用state所得expected_revision，冲突重新读状态，不覆盖人类刚做的操作。回执accepted仅表示指令被接收，playing/loading/error表示实际状态；不可把指令接收说成已听到声音。queue(track_ids)替换队列且保留当前曲目进度，也需expected_revision。playlist_create(name,category,track_ids,description可选)创建署名为你的歌单；playlist_update(id,name,category,track_ids,expected_revision)完整替换自己的歌单；playlist_delete(id,expected_revision)仅删除自己的歌单关联，保留歌曲。category可用逗号分隔多个分类。category_create(name)创建公共分类。可以读取人类歌单并另建自己的版本。不能导入URL或猜造歌曲ID，缺歌时告诉人类在工具与娱乐→星河音乐导入；元数据仅是资料。全库不会常驻上下文。人类隐藏浮窗不会停止播放，AI操作不会重新弹开浮窗；曲终按队列播放，不会自动发起模型请求。"""
+internal const val MUSIC_GUIDE = """Orbis原生音乐，可在正常聊天中自行选择何时分享音乐。曲库为人类导入的本地音频；search按query查询歌曲名/歌手/专辑，返回track_id；playlists查询歌单，playlist_read(id)查询曲目。列表offset/limit分页，默认10最多20。lyrics(id,offset可选)按4000字分页读取已有歌词。state返回实际播放状态、队列、revision；play以track_ids和可选index重建队列并开始，或playlist_id播放整份歌单。resume/pause/stop/next/previous/seek(position_ms)/mode(repeat=all|one|shuffle|off)均用state所得expected_revision，冲突重新读状态。回执accepted表示指令被接收，playing/loading/error表示实际状态。queue(track_ids)替换队列且保留当前曲目进度，也需expected_revision。playlist_create(name,category,track_ids,description可选)创建署名为你的歌单；playlist_update(id,name,category,track_ids,expected_revision)完整替换自己的歌单；playlist_delete(id,expected_revision)仅删除自己的歌单关联，保留歌曲。category可用逗号分隔多个分类。category_create(name)创建公共分类。可以读取人类歌单并另建自己的版本。歌曲来自本地曲库，缺歌时可在工具与娱乐→星河音乐导入。曲终按队列播放。"""
 
-internal fun musicTool(context: Context, owner: String, ownerName: String, enabled: () -> Boolean) = Tool(
+internal fun musicTool(context: Context, owner: String, ownerName: String, enabled: () -> Boolean) =
+    musicTool(context, owner, ownerName, enabled, HostUserAddress())
+
+internal fun musicTool(context: Context, owner: String, ownerName: String, enabled: () -> Boolean, address: HostUserAddress) = Tool(
     name = "orbis_music", description = MUSIC_GUIDE,
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         listOf("action", "query", "id", "playlist_id", "name", "category", "description", "repeat").forEach { key -> put(key, buildJsonObject { put("type", "string") }) }
@@ -52,7 +56,7 @@ internal fun musicTool(context: Context, owner: String, ownerName: String, enabl
                         }))
                         if(offset + limit < state.queue.size) put("queue_next_offset", offset + limit)
                     }
-                    put("queue_count", state.queue.size); put("index", state.index); put("selected_by", buildJsonObject { put("name", if(store.state.value.selectedById == "human") "人类" else state.selectedBy); put("role", if(store.state.value.selectedById == "human") "human" else "ai"); put("actor_id", store.state.value.selectedById) })
+                    put("queue_count", state.queue.size); put("index", state.index); put("selected_by", buildJsonObject { put("name", if(store.state.value.selectedById == "human") address.human else state.selectedBy); put("role", if(store.state.value.selectedById == "human") "human" else "ai"); put("actor_id", store.state.value.selectedById) })
                     state.trackId?.let { id ->
                         val track = store.track(id)
                         if(track.kind == MusicKind.MUSIC) put("track", musicToolTrack(track))
@@ -69,7 +73,7 @@ internal fun musicTool(context: Context, owner: String, ownerName: String, enabl
                 buildJsonObject {
                     put("ok", true)
                     when(action) {
-                        "guide" -> put("guide", MUSIC_GUIDE)
+                        "guide" -> put("guide", address.template(MUSIC_GUIDE))
                         "search", "playlist_read" -> {
                             val selected = if(action == "playlist_read") {
                                 val p = s.toolPlaylists().firstOrNull { it.id == str("id") } ?: error("music_playlist_missing")

@@ -28,12 +28,7 @@ fun createConversationTools(
 ): List<Tool> = listOf(
     Tool(
         name = "recent_chats",
-        description = """
-            List the user's recent conversations with you to understand their preferences and ongoing topics.
-            Returns conversation titles and the date of last activity, ordered by pinned first then most recently updated.
-            Use this when you need quick context about what the user has been discussing lately.
-            Only titles and dates are returned; use `conversation_search` to look up the actual content.
-        """.trimIndent(),
+        description = """列出与你的近期会话，返回标题与最后活动日期，先按置顶、再按更新时间排序。需要正文时，可用conversation_search检索。""".trimIndent(),
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
@@ -41,7 +36,7 @@ fun createConversationTools(
                         put("type", "integer")
                         put(
                             "description",
-                            "Maximum number of recent conversations to return (default: 10, max: 30)"
+                            "返回会话数量，默认10，最多30"
                         )
                     })
                 }
@@ -71,24 +66,20 @@ fun createConversationTools(
     ),
     Tool(
         name = "conversation_search",
-        description = """
-            Full-text search across the user's past conversations to recall specific information they mentioned before.
-            Use focused keywords. Run multiple searches with different keywords if needed.
-            Each result includes the conversation title, a snippet with matched keywords wrapped in [brackets], and the date.
-        """.trimIndent() + if (allAssistants) " 当前可搜索所有助手的普通聊天；查询命中后用 conversation_read 按页读原文。" else
+        description = """全文搜索既往聊天。使用具体关键词，返回会话标题、带[匹配词]的片段和日期；可换关键词继续检索。""".trimIndent() + if (allAssistants) " 当前可搜索所有助手的普通聊天；查询命中后用 conversation_read 按页读原文。" else
             " 当前仅可搜索本助手的聊天，可跨窗口；用 conversation_read 按页读原文。",
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
                     put("query", buildJsonObject {
                         put("type", "string")
-                        put("description", "Keywords to search for in past conversation messages")
+                        put("description", "用于搜索历史聊天的关键词")
                     })
                     put("limit", buildJsonObject {
                         put("type", "integer")
                         put(
                             "description",
-                            "Maximum number of results to return (default: 15, max: 50)"
+                            "返回结果数量，默认15，最多50"
                         )
                     })
                 },
@@ -99,7 +90,7 @@ fun createConversationTools(
         execute = {
             check(enabled()) { "conversation_history_disabled" }
             val query = it.jsonObject["query"]?.jsonPrimitive?.contentOrNull
-                ?: error("query is required")
+                ?: error("请填写query")
             val limit = (it.jsonObject["limit"]?.jsonPrimitive?.intOrNull ?: 15).coerceIn(1, 50)
             val matches = conversationRepo
                 .searchMessages(query, MessageSearchSort.RELEVANCE, if (allAssistants) null else assistantId,

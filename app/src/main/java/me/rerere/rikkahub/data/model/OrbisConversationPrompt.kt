@@ -11,6 +11,10 @@ data class OrbisConversationPrompt(
     val worldBookEnabled: Boolean = false,
     /** Human opt-in, scoped to this chat. Kept separate from authored prompt text. */
     val humanReadReceipts: Boolean = false,
+    /** Legacy storage retained when reading older conversation headers. */
+    val reasoningExperiment: OrbisReasoningExperimentState = OrbisReasoningExperimentState(),
+    /** Conversation-local choice for future compact calls; existing summaries stay unchanged. */
+    val pairedCompactionEnabled: Boolean = false,
 ) {
     fun effectiveText(): String? = text.takeIf { enabled && it.isNotBlank() }
     fun effectiveWorldBook(): String? = worldBookText.takeIf { worldBookEnabled && it.isNotBlank() }

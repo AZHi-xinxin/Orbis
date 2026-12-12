@@ -11,6 +11,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.rikkahub.data.ai.tools.contextPruningAppliedReceipt
+import me.rerere.rikkahub.data.model.isClearedToolSummaryPart
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -36,7 +37,12 @@ class ContextPruningPolicyTest {
         val raw = contextPruningJson.encodeToString(messages)
         val state = appliedState(messages)
         val projected = projectContextPruningForRequest(messages, state)
-        assertEquals(listOf(UIMessagePart.Text("synthetic final prose")), projected[1].parts)
+        assertTrue(projected[1].getTools().isEmpty())
+        assertTrue(projected[1].parts.none { it is UIMessagePart.Reasoning })
+        val summaryPart = projected[1].parts.single { it.isClearedToolSummaryPart() } as UIMessagePart.Text
+        assertTrue(summaryPart.text.contains("workspace_read_file(成功)"))
+        assertFalse(summaryPart.text.contains("synthetic tool result"))
+        assertEquals(listOf(UIMessagePart.Text("synthetic final prose")), projected[1].parts.filterNot { it.isClearedToolSummaryPart() })
         assertEquals(messages[3].parts, projected[3].parts)
         assertEquals(messages[5].parts, projected[5].parts)
         assertTrue(projected.drop(1).all { it.usageContextInvalidated })
@@ -57,9 +63,16 @@ class ContextPruningPolicyTest {
             val messages = pruningTestMessages().toMutableList()
             if (mode == ContextPruningMode.REASONING) messages[1] = messages[1].copy(parts = messages[1].parts.filterNot { it is UIMessagePart.Tool })
             val next = projectContextPruningForRequest(messages, appliedState(messages, mode = mode))[1]
-            val expected = messages[1].parts.filterNot { if (mode == ContextPruningMode.REASONING)
+            val expectedNonSummary = messages[1].parts.filterNot { if (mode == ContextPruningMode.REASONING)
                 it is UIMessagePart.Reasoning else it is UIMessagePart.Tool }
-            assertEquals(expected, next.parts)
+            assertEquals(expectedNonSummary, next.parts.filterNot { it.isClearedToolSummaryPart() })
+            if (mode == ContextPruningMode.REASONING) {
+                assertTrue(next.parts.none { it.isClearedToolSummaryPart() })
+            } else {
+                val summary = next.parts.single { it.isClearedToolSummaryPart() } as UIMessagePart.Text
+                assertTrue(summary.text.contains("workspace_read_file(成功)"))
+                assertTrue(next.parts.first() is UIMessagePart.Reasoning)
+            }
         }
     }
 
@@ -122,13 +135,16 @@ class ContextPruningPolicyTest {
         assertSame(base, projectContextPruningForRequest(base, state.copy(batches = state.batches.map { it.copy(restored = true) })))
     }
 
-    @Test fun `a tool only intermediate message can be omitted but final prose survives`() {
+    @Test fun `a tool only intermediate message folds its brief receipt into final prose without extra turn`() {
         val base = pruningTestMessages().toMutableList()
         base.add(1, pruningTestReply(listOf(pruningTestTool())))
         val state = appliedState(base)
         val projected = projectContextPruningForRequest(base, state)
         assertEquals(base.size - 1, projected.size)
-        assertTrue(projected.any { it.toText().contains("synthetic final prose") })
+        val reply = projected[1]
+        assertTrue(reply.toText().contains("synthetic final prose"))
+        val summary = reply.parts.single { it.isClearedToolSummaryPart() } as UIMessagePart.Text
+        assertTrue(summary.text.contains("workspace_read_file(成功)×2"))
     }
 
     @Test fun `preview digest stays stable during current chain but changes for a new user boundary`() {

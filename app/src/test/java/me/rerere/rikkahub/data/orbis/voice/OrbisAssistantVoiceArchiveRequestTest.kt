@@ -65,4 +65,15 @@ class OrbisAssistantVoiceArchiveRequestTest {
         assertTrue(text.contains("override persona"))
         assertFalse(text.contains("original persona"))
     }
+
+    @Test fun `archive uses selected host address but leaves persona and captured words exact`() {
+        val source = record.copy(transcript = listOf(OrbisVoiceTranscriptEntry("speech", "USER", "人类、用户是原话", 2)))
+        val current = settings(assistant.copy(systemPrompt = "人类是角色设定原文"))
+        val request = prepareAssistantVoiceArchive(source, chat,
+            current.copy(displaySetting = current.displaySetting.copy(hostUserAddress = "昕昕")), model.id)
+        assertTrue(request.messages.first().toText().contains("之后收到昕昕新消息"))
+        assertTrue(request.messages.first().toText().contains("人类是角色设定原文"))
+        assertTrue(request.messages.last().toText().contains("人类、用户是原话"))
+        assertEquals("人类、用户是原话", source.transcript.single().content)
+    }
 }

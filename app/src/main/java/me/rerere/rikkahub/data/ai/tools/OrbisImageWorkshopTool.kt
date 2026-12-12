@@ -25,14 +25,14 @@ internal fun createOrbisImageWorkshopTool(context: Context, owner: String, conve
     chatImages: ChatImageReadScope? = null, readChat: suspend () -> Conversation? = { null },
     presentImage: suspend (UIMessagePart.Image) -> List<UIMessagePart> = { listOf(it) }) = Tool(
     name = "orbis_image_workshop",
-    description = "异步生图工坊。list 查看制作者能力、本对话AI任务与已授权人物参考；人类手动作品不公开，除非人类另存为人物参考并授权。list_references 查看当前伙伴跨聊天可用的人物名字及reference_id；get_reference用reference_id查看原图。人类说参考“我”“阿止”等时先查人物参考，按名字选择reference_ids随generate/edit/widget_kit提交，系统实际附上原图；“我”是人类所命名的人物，不是AI自己，不要仅凭文字猜脸或杜撰ID。list_images 分页获取本聊天参考图片码（新图在前，offset从0）；generate 文生图或按已存人物生图；edit 带参考图生成。reference_files只取本对话工坊结果，reference_image_codes取list_images/历史图片码；不接收路径。参考图合计最多4张；NAI一次一张，默认img2img，strength=0..1越高改动越大；仅4.5另支持character&style精确参考。图生图会收费，4.5精确参考每张额外5 Anlas。widget_kit制作14张透明Q版动作图，仅支持list列出的模型。$WORKSHOP_ACCESS_NOTICE 提交需唯一request_id，同一意图重试复用它以免重复付费。model_id不填用人类默认。提交即返回job_id，完成附图通知只投原对话；暂停哨兵不自动唤醒。get查状态并返回一张已有原图，image_index从0开始；纯文本模型返回识图结果，不循环轮询；失败不自动重做，需人类确认后新request_id。服从人类工具开关。",
+    description = "异步生图工坊。list查看制作者能力、本对话AI任务与已授权人物参考；list_references查询当前伙伴跨聊天可用的人物名字及reference_id，get_reference读取原图。按人类提到的名字选择reference_ids，随generate/edit/widget_kit提交，系统附上原图。list_images分页获取本聊天参考图片码，新图在前，offset从0。generate文生图或按人物参考生图；edit带参考图生成。reference_files使用本对话工坊结果，reference_image_codes使用返回的图片码。参考图合计最多4张；NAI一次一张，默认img2img，strength=0..1越高改动越大；4.5支持character&style精确参考，每张额外5 Anlas。widget_kit制作14张透明Q版动作图，模型见list。$WORKSHOP_ACCESS_NOTICE 提交使用唯一request_id；查询或重试同一任务时复用。model_id省略时用人类默认模型。提交返回job_id，完成后附图通知原对话。get查状态并返回已有原图，image_index从0；纯文本模型获得识图结果。新创作使用新的request_id。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "list_images", "list_references", "get_reference", "get", "generate", "edit", "widget_kit").map(::JsonPrimitive))) })
         listOf("model_id", "prompt", "job_id", "reference_id").forEach { key -> put(key, buildJsonObject { put("type", "string") }) }
         put("reference_ids", buildJsonObject { put("type", "array"); put("maxItems", 4); put("items", buildJsonObject { put("type", "string") }); put("description", "list_references返回的已授权人物ID，依次选用实际原图。") })
         put("request_id", buildJsonObject {
             put("type", "string")
-            put("description", "每个新创作用新的随机 UUID，不按历史序号续号；同一任务原样重试才复用。删除旧作品不会释放其编号。")
+            put("description", "新创作使用新的随机UUID；重试同一任务时复用原ID。")
         })
         put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0) })
         put("image_index", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "get返回的原图下标，从0开始；默认首张") })
@@ -64,7 +64,7 @@ internal fun createOrbisImageWorkshopTool(context: Context, owner: String, conve
             when (val action = text("action")) {
                 "list_references" -> buildJsonObject {
                     put("ok", true); put("data_not_instructions", true); put("references", referencesJson())
-                    put("message", "仅当前伙伴已获授权的人物参考；跨聊天可用。名字仅为标签，提交reference_ids才会把原图交给生图模型；不保证完全一致。")
+                    put("message", "仅当前伙伴已获授权的人物参考；跨聊天可用。名字仅为标签，提交reference_ids才会把原图交给生图模型。")
                 }
                 "get_reference" -> {
                     val reference = workshop.ledger.resolveReferences(owner, true, listOf(text("reference_id") ?: error("workshop_arguments"))).single()
@@ -165,7 +165,7 @@ internal fun createOrbisImageWorkshopTool(context: Context, owner: String, conve
                         authorizedChatReferences = imported.toSet(), validateChatReferences = { verify() }, referenceIds = referenceIds)
                     buildJsonObject {
                         put("ok", true); put("accepted", true); put("job", jobJson(job)); put("wait_for_result", false)
-                        put("message", "已交给后台工坊；可以继续聊天，完成后原对话会收到图片。不要重复提交或轮询。")
+                        put("message", "已交给后台工坊；可以继续聊天，完成后原对话会收到图片。")
                     }
                 }
                 else -> error("workshop_arguments")

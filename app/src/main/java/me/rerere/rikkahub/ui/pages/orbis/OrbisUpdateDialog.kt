@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.update.ORBIS_RELEASES_PAGE
 import me.rerere.rikkahub.data.update.OrbisPreparedUpdate
@@ -35,16 +37,27 @@ import me.rerere.rikkahub.data.update.OrbisPublishedRelease
 import me.rerere.rikkahub.data.update.OrbisUpdateService
 import me.rerere.rikkahub.data.update.OrbisDownloadProgress
 import me.rerere.rikkahub.data.update.OrbisDownloadPhase
+import me.rerere.rikkahub.data.update.ST_RELEASES_PAGE
+import me.rerere.rikkahub.data.update.StUpdateCheck
+import me.rerere.rikkahub.data.update.StUpdateService
 import me.rerere.rikkahub.data.update.orbisDownloadStatus
 import me.rerere.rikkahub.data.update.orbisReleaseIsNewer
 
 /** Release notes are plain text, never executable HTML. Every download/install is an explicit user action. */
 @Composable
-fun OrbisUpdateDialog(onDismiss: () -> Unit, initialRelease: OrbisPublishedRelease? = null) {
+fun OrbisUpdateDialog(
+    onDismiss: () -> Unit,
+    initialRelease: OrbisPublishedRelease? = null,
+    providers: List<ProviderSetting> = emptyList(),
+    initialStCheck: StUpdateCheck? = null,
+) {
     val context = LocalContext.current
     val service = remember(context) { OrbisUpdateService(context) }
+    val stService = remember(context) { StUpdateService(context) }
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(initialRelease) }
+    var stCheck by remember { mutableStateOf(initialStCheck) }
+    var stChecking by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf<List<OrbisPublishedRelease>?>(null) }
     var historyOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -76,10 +89,29 @@ fun OrbisUpdateDialog(onDismiss: () -> Unit, initialRelease: OrbisPublishedRelea
 
     fun close() { job?.cancel(); onDismiss() }
 
+    fun refreshSt(force: Boolean = true) {
+        if (providers.isEmpty()) return
+        scope.launch {
+            stChecking = true
+            try {
+                stCheck = stService.check(providers = providers, force = force)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Silent fallback: ST check never blocks Orbis updates.
+            } finally {
+                stChecking = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (initialRelease == null) action {
             selected = service.check(force = true).latest
             prepared = null
+        }
+        if (initialStCheck == null && providers.isNotEmpty()) {
+            refreshSt(force = true)
         }
     }
 
@@ -143,7 +175,10 @@ fun OrbisUpdateDialog(onDismiss: () -> Unit, initialRelease: OrbisPublishedRelea
                     Text("没有找到适合本机且与当前救援类型一致的唯一 APK，可到发布页查看；不会替你切换版本类型。32 位手机不能安装当前的 64 位通用包。")
                 }
             }
-            TextButton(enabled = !busy, onClick = { action { selected = service.check(force = true).latest; prepared = null; backedUp = false; download = null } }) { Text("重新检查最新版本") }
+            TextButton(enabled = !busy, onClick = {
+                action { selected = service.check(force = true).latest; prepared = null; backedUp = false; download = null }
+                refreshSt(force = true)
+            }) { Text("重新检查最新版本") }
             TextButton(enabled = !busy, onClick = {
                 historyOpen = !historyOpen
                 if (historyOpen && history == null) action { history = service.history() }
@@ -158,6 +193,45 @@ fun OrbisUpdateDialog(onDismiss: () -> Unit, initialRelease: OrbisPublishedRelea
                 }
             }
             TextButton(onClick = { openPage() }) { Text("打开全部正式发布与下载") }
+
+            if (providers.isNotEmpty() || stCheck != null) {
+                HorizontalDivider()
+                Text("StillerBrain（ST）版本检查", style = MaterialTheme.typography.titleSmall)
+                Text("仅通过已配置 ST 网关的公开 /health 读取版本号并比对 AZHi-xinxin/StillerBrain 正式发布，不发送密钥或聊天内容。", style = MaterialTheme.typography.bodySmall)
+                if (stChecking) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                val st = stCheck
+                when {
+                    st == null && !stChecking -> {
+                        Text("尚未检测到运行中的 ST 网关。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    st != null && st.instances.isEmpty() -> {
+                        Text("未检测到运行中的 ST 网关（若 ST 暂未启动或未配置，可忽略）。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    st != null && st.updateAvailable && st.latest != null -> {
+                        val summary = st.outdatedInstances.joinToString("、") { "${it.providerName}（${it.displayVersion}）" }
+                        Text("发现 ST 新版本：${st.latest.tag}（当前：$summary）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        st.latest.body?.trim()?.takeIf { it.isNotEmpty() }?.let { notes ->
+                            Text(notes.take(600), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(
+                            "更新方法：\n• 电脑端：先关闭 ST 窗口，双击源码目录中的「一键更新ST.bat」（Linux/macOS 运行 ./update_stiller.sh）\n• 手机 Termux：先按 Ctrl+C 停止 ST，再运行 python -B scripts/install_phone.py update --execute",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (st.hasLegacyOutdated) {
+                            Text("提示：1.0.2 及更早版本需先按发布页说明最后手动替换一次源码升级到含一键更新器的版本，之后即可一键更新。", style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = { openPage(st.latest.pageUrl) }) { Text("打开 ST 官方发布页") }
+                    }
+                    st != null -> {
+                        val summary = st.instances.joinToString("、") { "${it.providerName}（${it.displayVersion}）" }
+                        val latestNote = st.latest?.let { " · 最新正式版 ${it.tag}" }.orEmpty()
+                        Text("已连接的 ST 已是最新：$summary$latestNote", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { openPage(st.latest?.pageUrl ?: ST_RELEASES_PAGE) }) { Text("查看 ST 发布页") }
+                    }
+                }
+            }
         } },
         confirmButton = { TextButton(onClick = ::close) { Text(if (busy && download != null) "暂停并关闭" else "关闭") } },
     )

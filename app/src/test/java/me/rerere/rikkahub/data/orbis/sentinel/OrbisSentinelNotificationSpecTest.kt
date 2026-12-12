@@ -93,4 +93,46 @@ class OrbisSentinelNotificationSpecTest {
         val emoji = sentinelAcceptedNotificationSpec(rule.copy(name = "😀".repeat(100)), event)!!
         assertEquals("😀".repeat(80), emoji.title)
     }
+
+    @Test fun geofenceNotificationTitleUsesActualTriggeredZoneInsteadOfStaleRuleName() {
+        val geoRule = rule.copy(type = OrbisSentinelType.GEOFENCE, name = "到学校了", prompt = "")
+        val trip = SentinelTrip(
+            key = "trip-1",
+            ruleId = geoRule.id,
+            sessionId = "session-1",
+            origin = "公司",
+            destination = "家",
+            away = false,
+        )
+        val arrivalJob = SentinelLocationJob("geo:1", geoRule.id, trip.key, "arrival", 1000L, 1000L)
+        val initialJob = SentinelLocationJob("geo:2", geoRule.id, trip.key, "initial", 1000L, 1000L)
+        val distanceJob = SentinelLocationJob("geo:3", geoRule.id, trip.key, "distance", 1000L, 1000L)
+        val offlineJob = SentinelLocationJob("geo:4", geoRule.id, trip.key, "offline", 1000L, 1000L)
+        val correctionJob = SentinelLocationJob("geo:5", geoRule.id, trip.key, "correction", 1000L, 1000L)
+
+        assertEquals("已到达「家」", sentinelLocationNotificationTitle(arrivalJob, trip))
+        assertEquals("已离开「公司」", sentinelLocationNotificationTitle(initialJob, trip))
+        assertEquals("外出距离提醒", sentinelLocationNotificationTitle(distanceJob, trip))
+        assertEquals("已到达「家」", sentinelLocationNotificationTitle(offlineJob, trip))
+        assertEquals("已收到外出报备", sentinelLocationNotificationTitle(correctionJob, trip))
+        assertEquals("已到达「安全区域」", sentinelLocationNotificationTitle(arrivalJob, trip.copy(destination = "  ")))
+
+        val spec = sentinelAcceptedNotificationSpec(
+            geoRule,
+            event,
+            titleOverride = sentinelLocationNotificationTitle(arrivalJob, trip),
+        )!!
+        assertEquals("已到达「家」", spec.title)
+        assertEquals("已送入固定会话，等待AI处理", spec.content)
+
+        val baseline = sentinelAcceptedNotificationSpec(geoRule, event)!!
+        assertEquals(baseline.notificationId, spec.notificationId)
+        assertEquals(baseline.notificationTag, spec.notificationTag)
+    }
+
+    @Test fun nonGeofenceRulesIgnoreTitleOverrideToPreserveContentFreeGuarantee() {
+        val spec = sentinelAcceptedNotificationSpec(rule, event, titleOverride = "PRIVATE OVERRIDE")!!
+        assertEquals(rule.name, spec.title)
+        assertFalse(spec.toString().contains("PRIVATE"))
+    }
 }

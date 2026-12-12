@@ -42,7 +42,7 @@ data class OrbisMessageBatchCommit(val conversation: Conversation, val result: O
 private const val BATCH_ARCHIVE_MARKER = "orbis_message_batch_archive"
 
 private fun batchArchiveNotice(count: Int) =
-    "[Orbis 人工批量归档记录；不是 AI 摘要]\n" +
+    "[Orbis 人工批量归档记录]\n" +
         "人类已将本窗口的 $count 条记录移出活动上下文，完整原文另存于独立的“原文存档”窗口。" +
         "被归档的细节不在当前活动上下文中；本次没有生成或补写摘要。"
 

@@ -11,11 +11,16 @@ import io.modelcontextprotocol.kotlin.sdk.client.Client
 import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
 import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import me.rerere.rikkahub.data.orbis.plugins.PluginMcpPolicy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.UIMessagePart
@@ -44,6 +49,7 @@ class McpManager(
     private val appScope: AppScope,
     private val filesManager: FilesManager,
 ) {
+    val elicitationBroker = McpElicitationBroker()
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.MINUTES)
@@ -65,6 +71,7 @@ class McpManager(
         install(SSE)
     }
 
+    private val pluginPolicy = PluginMcpPolicy(settingsStore)
     private val statusStore = McpStatusStore()
     private val strictHttpClient = HttpClient(OkHttp) {
         followRedirects = false
@@ -84,6 +91,10 @@ class McpManager(
         callbackServer = oauthCallbackServer,
         authorizationLauncher = CustomTabsOAuthAuthorizationLauncher,
         updateStatus = statusStore::update,
+        checkAccess = pluginPolicy::checkAccess,
+        scopedOAuthClient = pluginPolicy::oauthClient,
+        scopedDiscoveryClient = pluginPolicy::discoveryClient,
+        checkAuthorizationUrl = pluginPolicy::checkAuthorizationUrl,
     )
     private val sessionRegistry = McpSessionRegistry(
         settingsStore = settingsStore,
@@ -92,15 +103,50 @@ class McpManager(
         oauthCoordinator = oauthCoordinator,
         statusStore = statusStore,
         strictHttpClient = strictHttpClient,
+        checkAccess = pluginPolicy::checkAccess,
+        scopedHttpClient = pluginPolicy::httpClient,
+        elicitationBroker = elicitationBroker,
     )
 
     init {
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
             settingsStore.settingsFlow
                 .map { settings -> settings.mcpServers }
                 .distinctUntilChanged()
-                .collect(sessionRegistry::reconcile)
+                .collect { configs ->
+                    configs.filter { pluginPolicy.owns(it) && (!it.commonOptions.enable || !pluginPolicy.allowed(it)) }
+                        .forEach { oauthCoordinator.forget(it.id); pluginPolicy.cancel(it.id) }
+                    sessionRegistry.reconcile(configs)
+                }
         }
+        appScope.launch(Dispatchers.IO) {
+            settingsStore.settingsFlow.map { state ->
+                state.mcpServers.any { it.commonOptions.enable && pluginPolicy.owns(it) }
+            }.distinctUntilChanged().collectLatest { hasPluginConnection ->
+                if (!hasPluginConnection) return@collectLatest
+                while (isActive) {
+                    oauthCoordinator.recheckAuthorizationAccess()
+                    pluginPolicy.revoked().forEach { config ->
+                        oauthCoordinator.forget(config.id)
+                        pluginPolicy.cancel(config.id)
+                        sessionRegistry.removeClient(config)
+                        if (config.commonOptions.enable) settingsStore.update { current ->
+                            current.copy(mcpServers = current.mcpServers.map {
+                                if (it.id == config.id && !pluginPolicy.allowed(it))
+                                    it.clone(commonOptions = it.commonOptions.copy(enable = false)) else it
+                            })
+                        }
+                    }
+                    delay(250)
+                }
+            }
+        }
+    }
+
+    internal suspend fun cancelPluginConnection(id: Uuid) {
+        oauthCoordinator.forget(id)
+        pluginPolicy.cancel(id)
+        sessionRegistry.removeClientId(id)
     }
 
     val syncingStatus: StateFlow<Map<Uuid, McpStatus>>
@@ -114,7 +160,7 @@ class McpManager(
         val settings = settingsStore.settingsFlow.value
         val assistant = settings.getCurrentAssistant()
         return settings.mcpServers
-            .filter { it.commonOptions.enable && it.id in assistant.mcpServers }
+            .filter { it.commonOptions.enable && it.id in assistant.mcpServers && !pluginPolicy.owns(it) }
             .flatMap { server ->
                 server.commonOptions.tools
                     .filter { tool -> tool.enable }
@@ -122,9 +168,15 @@ class McpManager(
             }
     }
 
-    suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): List<UIMessagePart> {
+    suspend fun callTool(
+        serverId: Uuid,
+        toolName: String,
+        args: JsonObject,
+        owner: McpElicitationOwner? = null,
+    ): List<UIMessagePart> {
+        check(settingsStore.settingsFlow.value.mcpServers.firstOrNull { it.id == serverId }?.let { pluginPolicy.owns(it) } != true) { "plugin_human_action_required" }
         val result = try {
-            sessionRegistry.callTool(serverId, toolName, args)
+            sessionRegistry.callTool(serverId, toolName, args, owner)
         } catch (e: CancellationException) {
             throw e
         } catch (e: McpClientUnavailableException) {
@@ -157,7 +209,7 @@ class McpManager(
     fun supportsMemoryImageUploads(serverId: Uuid): Boolean {
         val server = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }
             ?: return false
-        return server.commonOptions.enable && StMemoryImageProtocol.supports(server.commonOptions.tools)
+        return server.commonOptions.enable && !pluginPolicy.owns(server) && StMemoryImageProtocol.supports(server.commonOptions.tools)
     }
 
     /** Host-side transport only; the model's signed store arguments are sent separately, unchanged. */

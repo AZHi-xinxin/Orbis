@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
 
 internal const val DISCOVERY_TOOL = "orbis_tool_discover"
 internal const val TASK_TOOL = "orbis_task"
@@ -14,9 +16,15 @@ internal fun agentString(args: JsonObject, key: String, fallback: String = ""): 
 internal fun agentProperty(type: String, description: String) = buildJsonObject { put("type", type); put("description", description) }
 
 /** Read only the actual selected catalogue, including MCP. Never invoke a tool while discovering it. */
-internal fun discoveryTool(catalog: () -> List<Tool>) = Tool(
+internal fun discoveryTool(catalog: () -> List<Tool>): Tool =
+    discoveryTool(catalog = catalog, deferredNames = { emptySet() })
+
+internal fun discoveryTool(
+    catalog: () -> List<Tool>,
+    deferredNames: () -> Set<String>,
+) = Tool(
     name = DISCOVERY_TOOL,
-    description = "查本轮真实工具。query按名称/用途搜索，多个关键词用空白分隔，匹配任一个；offset分页；已知工具名用name精确查询并取完整参数。只读，不替你执行或开启权限。搜索零匹配不等于工具未注册；目录仅代表本轮，不证明远端可用。",
+    description = "查询本轮已选工具（含已按需收纳的工具）。query按名称或用途搜索，多个关键词以空白分隔，匹配任一个；offset分页。name精确查询已知工具名并返回完整参数。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("query", agentProperty("string", "用途关键词或名称，多个词用空白分隔、匹配任一个，最多80字；省略或空白列出当前目录"))
         put("name", agentProperty("string", "需要完整schema时填写精确工具名"))
@@ -27,44 +35,65 @@ internal fun discoveryTool(catalog: () -> List<Tool>) = Tool(
             val args = input as? JsonObject ?: error("invalid_parameters")
             require(args.keys.all { it in setOf("query", "name", "offset") })
             val query = agentString(args, "query"); require(query.length <= 80)
-            val name = agentString(args, "name"); require(name.length <= 200)
+            val name = agentString(args, "name").trim(); require(name.length <= 200)
             val offset = if ("offset" !in args) 0 else args["offset"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull ?: error("invalid_parameters")
             require(offset in 0..10000)
             val all = catalog().filter { it.isSelected() }.distinctBy { it.name }.sortedBy { it.name }
+            val deferred = deferredNames()
             val terms = query.split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.distinct()
-            val found = all.filter { if (name.isNotEmpty()) it.name == name else
-                terms.isEmpty() || terms.any { term -> it.name.contains(term, true) || it.description.contains(term, true) } }
-                .sortedByDescending { tool -> terms.count { term ->
-                    tool.name.contains(term, true) || tool.description.contains(term, true)
+            val found = all.filter { if (name.isNotEmpty()) (it.name == name || it.matchesMcpModelName(name)) else
+                terms.isEmpty() || terms.any { term ->
+                    it.name.contains(term, true) || it.description.contains(term, true) ||
+                        it.hostApproval?.label?.contains(term, true) == true
                 } }
+                .sortedByDescending { tool -> terms.count { term ->
+                    tool.name.contains(term, true) || tool.description.contains(term, true) ||
+                        tool.hostApproval?.label?.contains(term, true) == true
+                } }
+            val includeParametersInline = name.isNotEmpty() || (terms.isNotEmpty() && found.size <= 3)
             agentReply(buildJsonObject {
                 val missingExactName = name.isNotEmpty() && found.isEmpty()
                 put("ok", !missingExactName); put("registered", all.size); put("matches", found.size)
+                if (deferred.isNotEmpty()) put("deferred_count", deferred.size)
                 if (missingExactName) put("code", "tool_not_in_current_catalog")
                 put("match_mode", if (name.isNotEmpty()) "exact_name" else if (terms.isEmpty()) "all" else "any_keyword")
                 if (name.isNotEmpty()) put("name", name) else put("query_terms", JsonArray(terms.map(::JsonPrimitive)))
                 put("source", "current_host_function_catalog"); put("remote_health_checked", false)
                 put("tools", buildJsonArray { found.drop(offset).take(10).forEach { tool -> add(buildJsonObject {
-                    put("name", tool.name); put("description", tool.description.take(if (name.isEmpty()) 260 else 8000))
+                    put("name", tool.name); put("description", tool.description.take(if (includeParametersInline) 8000 else 260))
                     put("host_checks_current", tool.isApprovalCurrent())
                     put("execution_approval", "evaluated_with_arguments_when_called")
-                    if (name.isNotEmpty()) tool.parameters()?.let { put("parameters", Json.encodeToJsonElement(InputSchema.serializer(), it)) }
+                    if (deferred.isNotEmpty()) {
+                        put("invoke_via", if (tool.name in deferred) DEFERRED_CALL_TOOL else "direct")
+                    }
+                    if (includeParametersInline) tool.parameters()?.let { put("parameters", Json.encodeToJsonElement(InputSchema.serializer(), it)) }
                 }) } })
                 if (offset + 10 < found.size) put("next_offset", offset + 10)
-                put("if_missing", "零匹配只说明本次搜索没有找到；已知名称用name精确查询当前目录。仅本轮有效的工具在后续轮次可能不再提供。也可检查助手开关、MCP连接、工作区和暂停状态，或调用orbis_self_check。不要猜工具名或声称已经执行。")
+                put("if_missing", "本次搜索无匹配。可用name精确查询，或通过orbis_self_check检查助手工具、MCP连接、工作区与暂停状态。")
             })
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { agentReply(buildJsonObject { put("ok", false); put("code", "discovery_query_invalid_or_tool_unavailable") }) }
     },
 )
 
-internal fun refreshDiscovery(tools: List<Tool>): List<Tool> = tools.map { original ->
-    if (original.name != DISCOVERY_TOOL) original else original.copy(execute = discoveryTool { tools }.execute)
+internal fun refreshDiscovery(tools: List<Tool>): List<Tool> =
+    refreshDiscovery(advertisedTools = tools, fullCatalog = tools, deferredNames = emptySet())
+
+internal fun refreshDiscovery(
+    advertisedTools: List<Tool>,
+    fullCatalog: List<Tool>,
+    deferredNames: Set<String>,
+): List<Tool> = advertisedTools.map { original ->
+    if (original.name != DISCOVERY_TOOL) original
+    else original.copy(execute = discoveryTool(catalog = { fullCatalog }, deferredNames = { deferredNames }).execute)
 }
 
-internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -> Boolean) = Tool(
+internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -> Boolean) =
+    taskTool(store, conversation, enabled, HostUserAddress())
+
+internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -> Boolean, address: HostUserAddress) = Tool(
     name = TASK_TOOL,
-    description = "持久任务卡：先list(offset分页)，read(id,receipt_offset)查看步骤与回执，再create(title,steps?,state?,summary?)或update(id,revision,steps,state,summary)。create只需title；省略steps时建立同标题的一步待办，提供steps时每步state须为pending（可省略）。create的state默认active，也可waiting/blocked；summary默认空。update的steps=[{title,state:pending/running/done}]，state=active/waiting/blocked/completed。最多20步。多步骤任务可先建卡，按实际进展更新；完成只是你的报告，宿主另记真实工具回执。暂停/取消仅人类控制，恢复后先查记录，不重复已做的操作。本窗口内读写，不触发后台运行。",
+    description = "持久任务卡：先list(offset分页)，read(id,receipt_offset)查看步骤与回执，再create(title,steps?,state?,summary?)或update(id,revision,steps,state,summary)。create只需title；省略steps时建立同标题的一步待办，提供steps时每步state须为pending（可省略）。create的state默认active，也可waiting/blocked；summary默认空。update的steps=[{title,state:pending/running/done}]，state=active/waiting/blocked/completed。最多20步。宿主记录工具回执。暂停/取消仅人类控制，恢复后先查记录。本窗口内读写。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list","read","create","update").map(::JsonPrimitive))) })
         put("offset", agentProperty("integer", "list分页，默认0，每页10项"))
@@ -73,7 +102,7 @@ internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -
         put("id", agentProperty("string", "list返回的任务id"))
         put("revision", agentProperty("integer", "最近读取的revision"))
         put("state", agentProperty("string", "create可省略，默认active，允许active/waiting/blocked；update必填，另可completed"))
-        put("summary", agentProperty("string", "进展或受阻原因，最多1000字；不要填写密钥"))
+        put("summary", agentProperty("string", "进展或受阻原因，最多1000字"))
         put("steps", buildJsonObject { put("type", "array"); put("maxItems", 20); put("items", buildJsonObject {
             put("type", "object"); put("properties", buildJsonObject {
                 put("title", agentProperty("string", "步骤标题，1–200字")); put("state", agentProperty("string", "create只能pending或省略；update可pending/running/done"))
@@ -122,14 +151,14 @@ internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -
                     steps(), agentString(args,"state"), agentString(args,"summary")))
             }
             agentReply(buildJsonObject { put("ok",true); put("data",result)
-                put("receipt_note","returned表示工具已返回，不等于外部目标已验证；started且无最终回执须先核对，不能重放。") })
+                put("receipt_note","returned表示工具已返回；started且无最终回执时可查询记录。") })
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { agentReply(taskFailure(e)) }
+        catch (e: Exception) { agentReply(taskFailure(e, address)) }
     },
 )
 
 /** Only fixed diagnostic text is returned; filesystem paths and user data stay out of errors. */
-private fun taskFailure(error: Exception): JsonObject {
+private fun taskFailure(error: Exception, address: HostUserAddress): JsonObject {
     val messages = mapOf(
         "task_invalid_title" to "title须为1–120字的非空标题。",
         "task_invalid_initial_state" to "create的state只能active/waiting/blocked，省略时为active；完成任务请先read，再update。",
@@ -155,5 +184,5 @@ private fun taskFailure(error: Exception): JsonObject {
     val message = messages[code] ?: if (code == "task_invalid_parameters")
         "请核对action与参数类型。最简创建：{\"action\":\"create\",\"title\":\"任务标题\"}；更新需id、整数revision、steps和state。"
     else "未取得可靠读写结果。先list/read核对是否已保存，不要自动重试创建；原记录不清空。"
-    return buildJsonObject { put("ok",false); put("code",code); put("message",message) }
+    return buildJsonObject { put("ok",false); put("code",code); put("message",address.template(message)) }
 }

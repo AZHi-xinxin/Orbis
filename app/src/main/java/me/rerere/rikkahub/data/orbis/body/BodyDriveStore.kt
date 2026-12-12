@@ -1,11 +1,21 @@
 package me.rerere.rikkahub.data.orbis.body
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import java.util.UUID
 
 /** AI-owned configuration. No human presentation or general sentinel rule list reads this store. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable data class BodyDriveRule(
     val id: String, val assistantId: String, val conversationId: String,
     val dimension: String, val threshold: Double, val prompt: String,
@@ -13,16 +23,70 @@ import java.util.UUID
     val rearm: String = "after_reset", val enabled: Boolean = true,
     val revision: Long = 1, val armed: Boolean = true, val lastFiredAt: Long? = null,
     val eventId: String? = null, val outcome: String? = null,
+    val upperThreshold: Double? = null,
+    val upperInclusive: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val devicePolicies: List<BodyDriveDevicePolicy> = emptyList(),
 )
 @Serializable data class BodyDriveState(val schema: Int = 1, val revision: Long = 0,
     val rules: List<BodyDriveRule> = emptyList())
 
-fun BodyDriveRule.matches(value: Double): Boolean = value.isFinite() &&
-    if (direction == "above") value >= threshold else value <= threshold
+fun BodyDriveRule.matches(value: Double): Boolean {
+    if (!value.isFinite()) return false
+    val upper = upperThreshold
+    if (upper != null) {
+        return value >= threshold && if (upperInclusive) value <= upper else value < upper
+    }
+    return if (direction == "above") value >= threshold else value <= threshold
+}
 
 fun BodyDriveRule.isDue(value: Double, now: Long): Boolean = enabled && matches(value) &&
     now >= (lastFiredAt ?: 0) && (armed || rearm == "after_cooldown") &&
     (lastFiredAt == null || now - lastFiredAt >= cooldownMinutes * 60_000L)
+
+fun BodyDriveRule.isDue(value: Double, now: Long, deviceTimeline: BodyDeviceTimeline?): Boolean {
+    if (!enabled || !matches(value) || now < (lastFiredAt ?: 0) || !(armed || rearm == "after_cooldown")) return false
+    val resolved = BodyDeviceRules.resolveDrivePolicy(this, deviceTimeline, now)
+    if (resolved != null) {
+        if (resolved.suppressed) return false
+        return lastFiredAt == null || now - lastFiredAt >= resolved.effectiveCooldownMs
+    }
+    return lastFiredAt == null || now - lastFiredAt >= cooldownMinutes * 60_000L
+}
+
+internal fun parseBodyDriveRule(spec: JsonObject, owner: String, conversation: String, defaultId: String): BodyDriveRule {
+    require(spec.keys.all { it in setOf("id", "dimension", "threshold", "upperThreshold", "upperInclusive", "prompt", "direction", "cooldownMinutes", "rearm", "enabled", "devicePolicies") }) { "body_parameters_invalid" }
+    fun str(name: String, default: String? = null) = spec[name]?.let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: error("body_parameters_invalid") } ?: default ?: error("body_parameters_invalid")
+    val threshold = (spec["threshold"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: error("body_parameters_invalid")
+    val upperThreshold = when (val rawUpper = spec["upperThreshold"]) {
+        null, JsonNull -> null
+        is JsonPrimitive -> rawUpper.takeUnless { it.isString }?.doubleOrNull ?: error("body_parameters_invalid")
+        else -> error("body_parameters_invalid")
+    }
+    val upperInclusive = spec["upperInclusive"]?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.booleanOrNull ?: error("body_parameters_invalid") } ?: false
+    val cooldown = spec["cooldownMinutes"]?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.intOrNull ?: error("body_parameters_invalid") } ?: 0
+    val enabled = spec["enabled"]?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.booleanOrNull ?: error("body_parameters_invalid") } ?: true
+    val devicePolicies = when (val rawPolicies = spec["devicePolicies"]) {
+        null, JsonNull -> emptyList()
+        else -> runCatching { BodyRules.json.decodeFromJsonElement<List<BodyDriveDevicePolicy>>(rawPolicies) }
+            .getOrElse { error("body_drive_policy_invalid") }
+    }
+    BodyDeviceRules.validateDrivePolicies(devicePolicies)
+    return BodyDriveRule(
+        id = str("id", defaultId),
+        assistantId = owner,
+        conversationId = conversation,
+        dimension = str("dimension"),
+        threshold = threshold,
+        prompt = str("prompt"),
+        direction = str("direction", "above"),
+        cooldownMinutes = cooldown,
+        rearm = str("rearm", "after_reset"),
+        enabled = enabled,
+        upperThreshold = upperThreshold,
+        upperInclusive = upperInclusive,
+        devicePolicies = devicePolicies,
+    )
+}
 
 class BodyDriveStore(private val read: () -> String?, private val write: (String) -> Unit) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
@@ -32,8 +96,11 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
         s.rules.forEach { r ->
             require(listOf(r.id, r.assistantId, r.conversationId).all { runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) }) { "body_drive_identity_invalid" }
             require(BodyRules.id(r.dimension) && r.threshold.isFinite() && r.direction in setOf("above", "below") &&
+                ((r.upperThreshold == null && !r.upperInclusive) ||
+                    (r.upperThreshold != null && r.direction == "above" && r.upperThreshold.isFinite() && r.upperThreshold > r.threshold)) &&
                 r.prompt.isNotBlank() && r.prompt.length <= 4000 && r.revision > 0 && r.cooldownMinutes >= 0 &&
                 r.rearm in setOf("after_reset", "after_cooldown") && (r.rearm != "after_cooldown" || r.cooldownMinutes > 0)) { "body_drive_rule_invalid" }
+            BodyDeviceRules.validateDrivePolicies(r.devicePolicies)
         }
     }
     private var uncertain = false
@@ -60,6 +127,13 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
         require(state.revision == expected) { "body_drive_revision_changed" }
         val dimension = definition.dimensions.singleOrNull { it.id == rule.dimension } ?: error("body_drive_dimension_missing")
         require(rule.threshold in dimension.min..dimension.max) { "body_drive_threshold_invalid" }
+        if (rule.upperThreshold != null) {
+            require(rule.direction == "above") { "body_drive_rule_invalid" }
+            require(rule.upperThreshold.isFinite() && rule.upperThreshold > rule.threshold &&
+                rule.upperThreshold in dimension.min..dimension.max) { "body_drive_threshold_invalid" }
+        } else {
+            require(!rule.upperInclusive) { "body_drive_rule_invalid" }
+        }
         val old = get(rule.id)
         require(old == null || old.assistantId == rule.assistantId && old.conversationId == rule.conversationId) { "body_drive_owner_mismatch" }
         val next = rule.copy(revision = (old?.revision ?: 0) + 1, armed = true,
@@ -86,7 +160,12 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
     }
 
     /** All due rules for one window share one occurrence, committed in one atomic write. */
-    @Synchronized fun reserveBatch(expected: List<BodyDriveRule>, values: Map<String, Double>, now: Long): List<BodyDriveRule> {
+    @Synchronized fun reserveBatch(
+        expected: List<BodyDriveRule>,
+        values: Map<String, Double>,
+        now: Long,
+        deviceTimeline: BodyDeviceTimeline? = null,
+    ): List<BodyDriveRule> {
         ensureReadable()
         if (expected.isEmpty()) return emptyList()
         require(expected.map { it.id }.distinct().size == expected.size &&
@@ -97,7 +176,7 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
             if (current.revision != candidate.revision || current.assistantId != candidate.assistantId ||
                 current.conversationId != candidate.conversationId) return@mapNotNull null
             val value = values[current.dimension] ?: return@mapNotNull null
-            current.takeIf { it.isDue(value, now) }?.copy(armed = false, lastFiredAt = now,
+            current.takeIf { it.isDue(value, now, deviceTimeline) }?.copy(armed = false, lastFiredAt = now,
                 eventId = eventId, outcome = "checking")
         }
         if (claims.isNotEmpty()) replaceAll(claims)

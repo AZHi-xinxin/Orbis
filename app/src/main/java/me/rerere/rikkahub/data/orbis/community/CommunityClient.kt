@@ -21,6 +21,8 @@ internal interface CommunityApi {
     val owner: String
     suspend fun get(path: String, actor: String = "", quick: Boolean = false): JsonObject
     suspend fun post(path: String, actor: String = "", body: JsonObject = buildJsonObject {}): JsonObject
+    suspend fun query(path: String, actor: String = "", body: JsonObject = buildJsonObject {}): JsonObject =
+        post(path, actor, body)
 }
 
 internal interface CommunityTransport {
@@ -43,6 +45,11 @@ internal class CommunityClient(private val context: Context,private val transpor
     override suspend fun get(path: String, actor: String, quick: Boolean): JsonObject {
         val suffix = if (actor.isNotEmpty()) (if ('?' in path) "&" else "?") + "actor=" + communityUuid(actor) else ""
         return request("GET", "/community$path$suffix", quick = quick)
+    }
+
+    override suspend fun query(path: String, actor: String, body: JsonObject): JsonObject {
+        val payload = JsonObject(body + (if (actor.isNotEmpty()) mapOf("actor" to JsonPrimitive(communityUuid(actor))) else emptyMap()))
+        return request("POST", "/community$path", body = payload)
     }
 
     private suspend fun request(method: String,path: String,body: JsonObject?=null,id: String?=null,quick: Boolean=false): JsonObject =

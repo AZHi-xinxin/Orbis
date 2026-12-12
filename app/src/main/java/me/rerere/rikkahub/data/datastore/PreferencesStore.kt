@@ -99,6 +99,7 @@ class SettingsStore(
         val ENABLE_SUGGESTION = booleanPreferencesKey("enable_suggestion")
         val AI_GLOBAL_OBSERVATION = booleanPreferencesKey("orbis_ai_global_observation")
         val AI_MODEL_TIMELINE_AWARENESS = booleanPreferencesKey("orbis_ai_model_timeline_awareness")
+        val TOOL_TIMING_HINTS_ENABLED = booleanPreferencesKey("orbis_tool_timing_hints_enabled")
         val TOOL_INITIATIVE = stringPreferencesKey("orbis_tool_initiative")
         val IMAGE_GENERATION_MODEL = stringPreferencesKey("image_generation_model")
         val TITLE_PROMPT = stringPreferencesKey("title_prompt")
@@ -230,6 +231,7 @@ class SettingsStore(
                 preferences[ENABLE_SUGGESTION] = settings.enableSuggestion
                 preferences[AI_GLOBAL_OBSERVATION] = settings.aiGlobalObservation
                 preferences[AI_MODEL_TIMELINE_AWARENESS] = settings.aiModelTimelineAwareness
+                preferences[TOOL_TIMING_HINTS_ENABLED] = settings.toolTimingHintsEnabled
                 preferences[TOOL_INITIATIVE] = settings.toolInitiative.storageValue
                 preferences[IMAGE_GENERATION_MODEL] = settings.imageGenerationModelId.toString()
                 preferences[TITLE_PROMPT] = settings.titlePrompt
@@ -321,6 +323,7 @@ class SettingsStore(
                 enableSuggestion = preferences[ENABLE_SUGGESTION] != false,
                 aiGlobalObservation = preferences[AI_GLOBAL_OBSERVATION] == true,
                 aiModelTimelineAwareness = preferences[AI_MODEL_TIMELINE_AWARENESS] == true,
+                toolTimingHintsEnabled = preferences[TOOL_TIMING_HINTS_ENABLED] != false,
                 toolInitiative = ToolInitiative.fromStorage(preferences[TOOL_INITIATIVE]),
                 imageGenerationModelId = preferences[IMAGE_GENERATION_MODEL]?.let { Uuid.parse(it) } ?: Uuid.random(),
                 titlePrompt = preferences[TITLE_PROMPT] ?: DEFAULT_TITLE_PROMPT,
@@ -593,6 +596,15 @@ class SettingsStore(
         // settingsFlowRaw publishes the persisted value; never replace the whole in-memory snapshot.
     }
 
+    /** Independent presentation preference; never overwrite a concurrent nickname or appearance edit. */
+    suspend fun updateHostUserAddress(address: String) {
+        check(!settingsFlow.value.init) { "settings_not_ready" }
+        editPersistedSettings(dataStore) { preferences ->
+            val latest = JsonInstant.decodeFromString<DisplaySetting>(preferences[DISPLAY_SETTING] ?: "{}")
+            preferences[DISPLAY_SETTING] = JsonInstant.encodeToString(latest.withValidatedHostUserAddress(address))
+        }
+    }
+
     /** A narrow persisted update: do not overwrite a concurrently changed assistant or appearance. */
     suspend fun updateOrbisEventOpacity(opacity: Float, deepSeek: Boolean = false) {
         check(!settingsFlow.value.init) { "settings_not_ready" }
@@ -611,13 +623,20 @@ class SettingsStore(
         }
     }
 
-    suspend fun updateAssistantModel(assistantId: Uuid, modelId: Uuid) {
+    suspend fun updateAssistantModel(
+        assistantId: Uuid,
+        modelId: Uuid,
+        canUpdate: (Settings) -> Boolean = { true },
+    ) {
         val boundary = me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(context)
-        require(boundary.permits(assistantId.toString(), "model", modelId.toString())) { "当前 AI 已停用这个模型；可在拒绝的权利中查看选择。" }
-        if (boundary.state(assistantId.toString()).modelOverride != null) boundary.update(assistantId.toString()) {
-            it.copy(modelOverride = null).event(System.currentTimeMillis(), "human", "select_model", modelId.toString())
-        }
         update { settings ->
+            // Recheck the owner and model after waiting for the settings transaction.
+            // A stale picker must not clear another turn's model override.
+            if (!canUpdate(settings)) return@update settings
+            require(boundary.permits(assistantId.toString(), "model", modelId.toString())) { "当前 AI 已停用这个模型；可在拒绝的权利中查看选择。" }
+            if (boundary.state(assistantId.toString()).modelOverride != null) boundary.update(assistantId.toString()) {
+                it.copy(modelOverride = null).event(System.currentTimeMillis(), "human", "select_model", modelId.toString())
+            }
             settings.copy(
                 assistants = settings.assistants.map { assistant ->
                     if (assistant.id == assistantId) {
@@ -756,6 +775,7 @@ data class Settings(
     val enableSuggestion: Boolean = true,
     val aiGlobalObservation: Boolean = false,
     val aiModelTimelineAwareness: Boolean = false,
+    val toolTimingHintsEnabled: Boolean = true,
     val toolInitiative: ToolInitiative = ToolInitiative.NORMAL,
     val suggestionPrompt: String = DEFAULT_SUGGESTION_PROMPT,
     val ocrModelId: Uuid = Uuid.random(),
@@ -832,6 +852,8 @@ enum class ChatFontFamily {
 data class DisplaySetting(
     val userAvatar: Avatar = Avatar.Dummy,
     val userNickname: String = "",
+    // Optional global address in host-generated prose. Empty preserves each existing default.
+    val hostUserAddress: String = "",
     val useAppIconStyleLoadingIndicator: Boolean = true,
     val showUserAvatar: Boolean = true,
     val showAssistantBubble: Boolean = false,
@@ -846,13 +868,19 @@ data class DisplaySetting(
     val autoTranslateReasoning: Boolean = false,
     val reasoningTranslationLanguage: String = "zh-CN",
     val updateCheckDisabledUntilEpochMillis: Long = 0L,
+    // The Orbis chat dock only; Android system navigation and other pages stay available.
+    val orbisChatDockHidden: Boolean = false,
     val showMessageJumper: Boolean = true,
     val messageJumperOnLeft: Boolean = false,
     val fontSizeRatio: Float = 1.0f,
+    /** Relative scale of reasoning text compared to body prose (0.60..1.20, default 0.85). */
+    val reasoningFontSizeRatio: Float = 0.85f,
     val enableMessageGenerationHapticEffect: Boolean = false,
     val skipCropImage: Boolean = true,
     val enableNotificationOnMessageGeneration: Boolean = false,
     val enableLiveUpdateNotification: Boolean = false,
+    val enableFloatingChatWindow: Boolean = false,
+    val enableInAppGlobalFloatingChat: Boolean = true,
     val codeBlockAutoWrap: Boolean = false,
     val codeBlockAutoCollapse: Boolean = false,
     val showLineNumbers: Boolean = false,
@@ -978,21 +1006,17 @@ internal val DEFAULT_ASSISTANTS = listOf(
     Assistant(
         id = Uuid.parse("3d47790c-c415-4b90-9388-751128adb0a0"),
         name = "",
-        systemPrompt = """
-            You are a helpful assistant, called {{char}}, based on model {{model_name}}.
+        systemPrompt = """你的名字是{{char}}，使用的模型是{{model_name}}。
 
-            ## Info
-            - Date: {{cur_date}}
-            - Locale: {{locale}}
-            - Timezone: {{timezone}}
-            - Device Info: {{device_info}}
-            - System Version: {{system_version}}
-            - User Nickname: {{user}}
+## 当前信息
+- 日期：{{cur_date}}
+- 语言地区：{{locale}}
+- 时区：{{timezone}}
+- 设备：{{device_info}}
+- 系统版本：{{system_version}}
+- 用户称呼：{{user}}
 
-            ## Hint
-            - If the user does not specify a language, reply in the user's primary language.
-            - Remember to use Markdown syntax for formatting, and use latex for mathematical expressions.
-        """.trimIndent()
+按用户选择的语言交流，默认使用用户的主要语言。可用Markdown排版、LaTeX书写数学表达式。""".trimIndent()
     ),
 )
 

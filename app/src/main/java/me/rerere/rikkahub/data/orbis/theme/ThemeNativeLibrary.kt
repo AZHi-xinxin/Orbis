@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.theme
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -60,7 +61,7 @@ internal fun appendNativeTheme(settings: Settings, owner: String, theme: CustomT
     return settings.copy(customThemes=settings.customThemes+theme)
 }
 
-internal suspend fun executeNativeThemeTool(store: SettingsStore, owner: String, args: JsonObject): JsonObject {
+internal suspend fun executeNativeThemeTool(store: SettingsStore, owner: String, args: JsonObject, address: HostUserAddress = HostUserAddress()): JsonObject {
     val action=args["action"]?.jsonPrimitive?.content
     val fields=when(action) {
         "native_list" -> setOf("action")
@@ -96,6 +97,6 @@ internal suspend fun executeNativeThemeTool(store: SettingsStore, owner: String,
         put("id",theme.id);put("native_theme",themeJson.encodeToJsonElement(theme))
         put("location","系统设置 → 主题 → 自定义主题（AI设计）")
         put("current_selection_changed",false)
-        put("hint","已存在同一设计会复用；修改颜色或名称后native_write保存新方案。当前选中的主题、预设和其他主题保持，由人类点选应用。")
+        put("hint","已存在同一设计会复用；修改颜色或名称后native_write保存新方案。当前选中的主题、预设和其他主题保持，由${address.human}点选应用。")
     }
 }

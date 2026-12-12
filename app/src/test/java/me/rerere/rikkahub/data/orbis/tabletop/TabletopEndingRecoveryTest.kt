@@ -82,4 +82,29 @@ class TabletopEndingRecoveryTest {
         val s=buildJsonObject {put("server_time",1000.0);put("deadline",1039.3)}
         assertTrue(tabletopDeadlineNotice(s).contains("40秒"));assertTrue(tabletopDeadlineNotice(s).contains("1039"))
     }
+    @Test fun manualRecoveryDuringEndingBackoffStopsLoopWithoutDuplicateDelivery()=runTest {
+        val api=Api();api.ended=true;val saved=api.status()
+        var archiveComplete=false;var deliveries=0;var finished=0
+        val reports=mutableListOf<String>()
+        val job=backgroundScope.launch {
+            TabletopCompanionLoop(
+                api=api, enabled={true}, visible={true}, busy={false},
+                eventState={"unknown"},
+                deliver={_,_,_->deliveries++;"e1"},
+                report={
+                    reports.add(it)
+                    if(it.contains("未完成")) archiveComplete=true
+                },
+                finished={finished++},
+                now={testScheduler.currentTime}, pollMs=100, retryMs=500,
+                loadEnding={saved}, restoreEnding={"e0" to 0},
+                isArchiveComplete={archiveComplete},
+            ).run()
+        }
+        runCurrent();advanceTimeBy(150);runCurrent()
+        assertTrue(job.isCompleted)
+        assertEquals(0,deliveries)
+        assertEquals(1,finished)
+        assertTrue(reports.last().contains("已归档"))
+    }
 }

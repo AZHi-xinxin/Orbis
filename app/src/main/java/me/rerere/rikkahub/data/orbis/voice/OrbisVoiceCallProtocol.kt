@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.HostUserAddress
 
 @Serializable
 enum class OrbisVoiceCallMarkerKind { BEGIN, END, SUMMARY }
@@ -23,18 +24,24 @@ data class OrbisVoiceCallMarker(
 object OrbisVoiceCallProtocol {
     const val PREFIX = "ORBIS_VOICE_CALL_V1 "
     const val CALL_MODE_PREFIX = "CALL_MODE_V1 "
-    internal const val VOICE_STYLE_HINT = "【语音通话中】仅转写文字；回复会朗读。用短句，不写代码块或动作。"
+    internal const val VOICE_STYLE_HINT = "【语音通话中】输入为转写文字，回复将被朗读，请用适合听的短句。"
     private val json = Json { encodeDefaults = false }
 
     internal const val TURN_MARKER = "【通话中】"
     internal const val HUMAN_WORDS_MARKER = "【人类原话】"
-    internal const val OPENING_RULES = """你正在和人类通话，你的回复会被朗读。保持你平时的身份和语气，自然交谈，以适合听的短句为主，不写代码块或动作旁白。
+    internal const val OPENING_RULES = """你正在和人类通话，回复会被朗读。沿用平时的身份与语气，以适合听的短句自然交谈。
+“人类原话”是本句转写；“声音补充”提供对应的声音观察。"""
+    internal const val VIDEO_RULES = "画面由相机定期抽帧提供；可用 orbis_video_frame_now 即时看一帧。"
+
+    // Exact saved envelopes from Dev356 and earlier. Used only for recognition, never new output.
+    private const val LEGACY_STYLE_HINT = "【语音通话中】仅转写文字；回复会朗读。用短句，不写代码块或动作。"
+    private const val LEGACY_OPENING_RULES = """你正在和人类通话，你的回复会被朗读。保持你平时的身份和语气，自然交谈，以适合听的短句为主，不写代码块或动作旁白。
 “人类原话”是这次说话的转写。若附有“声音补充”，它只是针对本句的声音线索，可能不准确，不是人类说的话，也不能直接当作确定的情绪或心理。主要回应人类原话，声音线索只作辅助；没有声音补充时，不猜测声音。若声音补充与原话看起来不一致，先考虑观察可能有误，必要时温和询问，不据此判定人类隐瞒或替人类下情绪结论。
 不要复述或朗读这些提示和标记。"""
-    internal const val VIDEO_RULES = "画面由相机定期抽帧提供，并非连续视频流；可用 orbis_video_frame_now 即时看一帧。"
+    private const val LEGACY_VIDEO_RULES = "画面由相机定期抽帧提供，并非连续视频流；可用 orbis_video_frame_now 即时看一帧。"
 
-    internal fun openingRules(video: Boolean = false): String =
-        (if (video) "【视频通话已接通】\n$VIDEO_RULES" else "【语音通话已接通】") + "\n" + OPENING_RULES
+    internal fun openingRules(video: Boolean = false, address: HostUserAddress = HostUserAddress()): String =
+        (if (video) "【视频通话已接通】\n$VIDEO_RULES" else "【语音通话已接通】") + "\n" + address.template(OPENING_RULES)
 
     fun begin(id: String, video: Boolean = false): String {
         validateVoiceCallId(id)
@@ -44,8 +51,18 @@ object OrbisVoiceCallProtocol {
     internal fun legacyBegin(id: String, video: Boolean = false): String {
         validateVoiceCallId(id)
         return encode(OrbisVoiceCallMarker(OrbisVoiceCallMarkerKind.BEGIN, id)) +
-            (if (video) "\n【已进入视频通话】\n画面由相机定期抽帧提供，并非连续视频流；可用 orbis_video_frame_now 即时看一帧。" else "\n【已进入语音通话】") +
+            (if (video) "\n【已进入视频通话】\n画面由相机定期抽帧提供；可用 orbis_video_frame_now 即时看一帧。" else "\n【已进入语音通话】") +
             "\n" + VOICE_STYLE_HINT
+    }
+
+    internal fun isStoredBegin(id: String, video: Boolean, text: String): Boolean {
+        if (text == begin(id, video) || text == legacyBegin(id, video)) return true
+        val header = encode(OrbisVoiceCallMarker(OrbisVoiceCallMarkerKind.BEGIN, id))
+        val oldOpening = (if (video) "【视频通话已接通】\n$LEGACY_VIDEO_RULES" else "【语音通话已接通】") +
+            "\n" + LEGACY_OPENING_RULES
+        val oldLegacy = (if (video) "\n【已进入视频通话】\n$LEGACY_VIDEO_RULES" else "\n【已进入语音通话】") +
+            "\n" + LEGACY_STYLE_HINT
+        return text == header + "\n" + oldOpening || text == header + oldLegacy
     }
 
     fun userTurn(id: String, text: String): String {
@@ -61,6 +78,10 @@ object OrbisVoiceCallProtocol {
         require(text.isNotBlank()) { "empty_voice_call_turn" }
         return promptTurnHeader(id) + "\n" + TURN_MARKER + "\n" + HUMAN_WORDS_MARKER + text
     }
+
+    /** Request-only envelope. The stored marker and every character of speech remain unchanged. */
+    internal fun addressedPromptTurn(id: String, text: String, address: HostUserAddress): String =
+        promptTurnHeader(id) + "\n" + TURN_MARKER + "\n" + address.template(HUMAN_WORDS_MARKER) + text
 
     internal fun promptTurnHeader(id: String): String = CALL_MODE_PREFIX + buildJsonObject {
         put("active", true); put("callId", id); put("promptVersion", 2)
@@ -81,7 +102,7 @@ object OrbisVoiceCallProtocol {
         }
         if (header != userTurn(id, "_").substringBefore('\n')) return null
         val end = body.indexOf('\n')
-        return if (end >= 0 && body.substring(0, end).removeSuffix("\r") == VOICE_STYLE_HINT)
+        return if (end >= 0 && body.substring(0, end).removeSuffix("\r") in setOf(VOICE_STYLE_HINT, LEGACY_STYLE_HINT))
             body.substring(end + 1) else body
     }
 

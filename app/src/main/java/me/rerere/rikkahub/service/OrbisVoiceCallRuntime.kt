@@ -83,8 +83,8 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
     val callState = mutableCallState.asStateFlow()
     private var current: Session? = null
     private var acoustics: me.rerere.rikkahub.data.orbis.voice.LiveCallAcoustics? = null
-    fun acousticNote(callId: String, messageId: String): String? =
-        acoustics?.takeIf { it.callId == callId && mutableCallState.value.isActive }?.claim(messageId)
+    fun acousticNote(callId: String, messageId: String, address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): String? =
+        acoustics?.takeIf { it.callId == callId && mutableCallState.value.isActive }?.claim(messageId, address)
     fun resetAcousticWindow() { current?.audioCapture?.invalidate(); acoustics?.routeChanged() }
     private var displayedToken: String? = null
 
@@ -237,15 +237,18 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                         val config = runCatching(audioAnalysisConfig).getOrNull()?.takeIf { it.errorCode == null }
                         val recorder = if (config != null && enqueueObservedMessage != null) {
                             ObservedVoiceUtteranceAsr(raw, session.callId, Uuid.random().toString(), config,
-                                allowed = { audioCaptureAllowed(session, config) }).also { session.audioCapture = it }
+                                allowed = { audioCaptureAllowed(session, config) },
+                                possiblePlayback = { voiceSession.state.value.playbackToken != null }).also { session.audioCapture = it }
                         } else raw
                         runCatching { acoustics?.bind(recorder) }
                         recorder
                     },
                     speak = speak?.let { original -> { text ->
-                        // Fence even the interval before the public phase becomes Speaking.
-                        session.audioCapture?.invalidate()
-                        original(text)
+                        // Keep the timeline alive for the next sentence on the same duplex ASR.
+                        // Mark possible output overlap instead of permanently invalidating it.
+                        val capture = session.audioCapture
+                        capture?.playbackStarted()
+                        try { original(text) } finally { capture?.playbackEnded() }
                     } },
                     stopSpeaking = stopSpeaking,
                     initialMicrophoneEnabled = initialMicrophoneEnabled,
@@ -310,8 +313,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         val call = mutableCallState.value
         val voice = voiceSession.state.value
         if (!call.isActive || call.callId != session.callId || call.audioInterruption != null ||
-            !voice.microphoneEnabled || voice.audioFocusSuspended || voice.reconnecting || voice.replyBlocked ||
-            voice.phase == me.rerere.rikkahub.ui.pages.chat.VoicePhase.Speaking || voice.playbackToken != null) return false
+            !voice.microphoneEnabled || voice.audioFocusSuspended || voice.reconnecting || voice.replyBlocked) return false
         val settings = org.koin.core.context.GlobalContext.get()
             .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
         return !settings.init && settings.orbisAudioAnalysisModelId?.toString() == config.modelId &&

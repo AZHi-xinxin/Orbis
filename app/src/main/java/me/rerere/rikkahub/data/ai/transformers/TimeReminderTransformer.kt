@@ -64,17 +64,17 @@ private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMes
     val timeStr = javaInstant.toLocalDateTime()
     val content = if (gapSeconds != null) {
         val gapText = formatGap(gapSeconds)
-        "<time_reminder>Current time: $dayOfWeek, $timeStr ($gapText since last message)</time_reminder>"
+        "<time_reminder>当前时间：$dayOfWeek，$timeStr（距上条消息$gapText）</time_reminder>"
     } else {
-        "<time_reminder>Current time: $dayOfWeek, $timeStr</time_reminder>"
+        "<time_reminder>当前时间：$dayOfWeek，$timeStr</time_reminder>"
     }
     return UIMessage.user(content).copy(isSynthetic = true)
 }
 
 private fun formatGap(seconds: Long): String {
     return when {
-        seconds < 3600 -> "${seconds / 60} min"
-        seconds < 86400 -> "${seconds / 3600} h"
-        else -> "${seconds / 86400} d"
+        seconds < 3600 -> "${seconds / 60}分钟"
+        seconds < 86400 -> "${seconds / 3600}小时"
+        else -> "${seconds / 86400}天"
     }
 }

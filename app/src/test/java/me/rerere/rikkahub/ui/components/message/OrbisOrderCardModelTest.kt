@@ -1,0 +1,370 @@
+package me.rerere.rikkahub.ui.components.message
+
+import me.rerere.ai.ui.UIMessagePart
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+
+class OrbisOrderCardModelTest {
+    @Test
+    fun extractsMcdonaldsProseAndWrappedScanToPayUrl() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val refMs = Instant.parse("2026-12-06T07:00:00Z").toEpochMilli() // 15:00 CST
+        val parts = listOf(
+            UIMessagePart.Text(
+                text = """
+                    下好了。
+
+                    订单：
+                    1030257370000663048151462558
+                    麦当劳长治万达广场餐厅
+                    双层脆鸡堡 ×1 12.9
+                    配送费 6，打包费 1.1
+                    合计 20 元。送到朗润时代 3 号楼 706
+                    23:55 前要付，过期自动关。
+
+                    支付链接：
+                    https://m.mcd.cn/mcp/scanToPay?orderId
+                    =1030257370000663048151462558
+                """.trimIndent()
+            )
+        )
+        val cards = extractOrbisOrderCards(parts, referenceTimeMs = refMs, zone = zone)
+        assertEquals(1, cards.size)
+        val card = cards.single()
+        assertEquals(OrderPlatform.MCD, card.platform)
+        assertEquals("1030257370000663048151462558", card.orderId)
+        assertEquals("麦当劳长治万达广场餐厅", card.storeName)
+        assertEquals("https://m.mcd.cn/mcp/scanToPay?orderId=1030257370000663048151462558", card.payUrl)
+        assertEquals("com.mcdonalds.gma.cn", card.appPackage)
+        assertEquals(1, card.items.size)
+        assertEquals("双层脆鸡堡", card.items[0].name)
+        assertEquals(1, card.items[0].qty)
+        assertEquals(12.9, card.items[0].price!!, 0.001)
+        assertEquals(6.0, card.deliveryFee!!, 0.001)
+        assertEquals(1.1, card.packingFee!!, 0.001)
+        assertEquals(20.0, card.total!!, 0.001)
+        assertTrue(card.address.contains("朗润时代"))
+        assertEquals("23:55", card.expirePayTimeText)
+        assertEquals(Instant.parse("2026-12-06T15:55:00Z").toEpochMilli(), card.expirePayTimeMs)
+    }
+
+    @Test
+    fun extractsMeituanAndLuckinStructuredJsonAndMergesToolWithProse() {
+        val nowMs = 1_765_000_000_000L
+        val parts = listOf(
+            UIMessagePart.Tool(
+                toolCallId = "call_mt_1",
+                toolName = "create_pending_order",
+                input = "{}",
+                output = listOf(
+                    UIMessagePart.Text(
+                        """
+                        {
+                          "order_card": {
+                            "platform": "meituan",
+                            "orderId": "MT20261206001",
+                            "status": "待支付",
+                            "storeName": "肯德基宅急送（科创城店）",
+                            "items": [
+                              {
+                                "name": "咖喱烤椰肉酥脆皮鸡(2/6块)",
+                                "image": "https://p0.meituan.net/product/chicken.jpg",
+                                "qty": 1,
+                                "price_cents": 2800
+                              }
+                            ],
+                            "total_cents": 2990,
+                            "delivery_fee_cents": 0,
+                            "packing_fee_cents": 190,
+                            "address": "科创城一期",
+                            "expirePayTime": ${nowMs + 720_000L}
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                ),
+            ),
+            UIMessagePart.Text(
+                """
+                ```json
+                {"platform":"luckin","orderId":"LK9988","storeName":"瑞幸咖啡（体育中心店）","items":[{"name":"生椰拿铁","qty":2,"price":19.8}],"total":19.8}
+                ```
+                """.trimIndent()
+            ),
+        )
+
+        val cards = extractOrbisOrderCards(parts, referenceTimeMs = nowMs)
+        assertEquals(2, cards.size)
+        val mt = cards[0]
+        assertEquals(OrderPlatform.MEITUAN, mt.platform)
+        assertEquals("MT20261206001", mt.orderId)
+        assertEquals("肯德基宅急送（科创城店）", mt.storeName)
+        assertEquals("https://p0.meituan.net/product/chicken.jpg", mt.items[0].imageUrl)
+        assertEquals(28.0, mt.items[0].price!!, 0.001)
+        assertEquals(29.9, mt.total!!, 0.001)
+        assertEquals("com.sankuai.meituan", mt.appPackage)
+
+        val lk = cards[1]
+        assertEquals(OrderPlatform.LUCKIN, lk.platform)
+        assertEquals("com.lucky.luckyclient", lk.appPackage)
+        assertEquals(2, lk.items[0].qty)
+    }
+
+    @Test
+    fun separatesMultipleProseOrdersWithoutCrossContamination() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val refMs = Instant.parse("2026-12-06T07:00:00Z").toEpochMilli() // 15:00 CST
+        val parts = listOf(
+            UIMessagePart.Text(
+                text = """
+                    甲店订单 111111111111，甲汉堡 ×1，合计20，送到甲地址，15:03前支付
+                    https://m.mcd.cn/mcp/scanToPay?orderId=111111111111
+                    随后乙店订单 222222222222，乙薯条 ×2，合计30，送到乙地址，16:05前支付
+                    https://m.mcd.cn/mcp/scanToPay?orderId=222222222222
+                """.trimIndent()
+            )
+        )
+        val cards = extractOrbisOrderCards(parts, referenceTimeMs = refMs, zone = zone)
+        assertEquals(2, cards.size)
+
+        val first = cards[0]
+        assertEquals("111111111111", first.orderId)
+        assertEquals("甲店", first.storeName)
+        assertEquals(listOf("甲汉堡"), first.items.map { it.name })
+        assertEquals(listOf(1), first.items.map { it.qty })
+        assertEquals(20.0, first.total!!, 0.001)
+        assertEquals("甲地址", first.address)
+        assertEquals("15:03", first.expirePayTimeText)
+
+        val second = cards[1]
+        assertEquals("222222222222", second.orderId)
+        assertEquals("乙店", second.storeName)
+        assertEquals(listOf("乙薯条"), second.items.map { it.name })
+        assertEquals(listOf(2), second.items.map { it.qty })
+        assertEquals(30.0, second.total!!, 0.001)
+        assertEquals("乙地址", second.address)
+        assertEquals("16:05", second.expirePayTimeText)
+    }
+
+    @Test
+    fun linkBeforeSummaryAndMixedMultiOrderProseNeverCrossContaminate() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val refMs = Instant.parse("2026-12-06T07:00:00Z").toEpochMilli()
+
+        // 1. Links before summaries without repeated explicit IDs in summary lines (Axu repro)
+        val linkBeforeSummaryParts = listOf(
+            UIMessagePart.Text(
+                text = """
+                    第一单：[去支付](https://m.mcd.cn/mcp/scanToPay?orderId=111111111111)
+                    麦当劳甲店
+                    甲汉堡 ×1 20
+                    合计20
+                    送到甲地址
+                    15:03前支付
+
+                    第二单：[去支付](https://m.mcd.cn/mcp/scanToPay?orderId=222222222222)
+                    麦当劳乙店
+                    乙薯条 ×2 10
+                    合计30
+                    送到乙地址
+                    16:05前支付
+                """.trimIndent()
+            )
+        )
+        val linkFirstCards = extractOrbisOrderCards(linkBeforeSummaryParts, referenceTimeMs = refMs, zone = zone)
+        assertEquals(2, linkFirstCards.size)
+        linkFirstCards.forEachIndexed { idx, card ->
+            val expectedId = if (idx == 0) "111111111111" else "222222222222"
+            assertEquals(OrderPlatform.MCD, card.platform)
+            assertEquals(expectedId, card.orderId)
+            assertEquals("https://m.mcd.cn/mcp/scanToPay?orderId=$expectedId", card.payUrl)
+            assertEquals("麦当劳门店", card.storeName)
+            assertTrue(card.items.isEmpty())
+            assertNull(card.total)
+            assertEquals("", card.address)
+            assertEquals("", card.expirePayTimeText)
+        }
+
+        // 2. Summary before link WITHOUT repeated explicit IDs also avoids guessing across links
+        val summaryFirstAmbiguous = listOf(
+            UIMessagePart.Text(
+                text = """
+                    麦当劳甲店，甲汉堡 ×1 20，合计20，送到甲地址，15:03前支付
+                    [去支付](https://m.mcd.cn/mcp/scanToPay?orderId=111111111111)
+                    麦当劳乙店，乙薯条 ×2 10，合计30，送到乙地址，16:05前支付
+                    [去支付](https://m.mcd.cn/mcp/scanToPay?orderId=222222222222)
+                """.trimIndent()
+            )
+        )
+        val summaryFirstCards = extractOrbisOrderCards(summaryFirstAmbiguous, referenceTimeMs = refMs, zone = zone)
+        assertEquals(2, summaryFirstCards.size)
+        summaryFirstCards.forEach { card ->
+            assertFalse(card.storeName.contains("甲店") && card.orderId == "222222222222")
+            assertFalse(card.storeName.contains("乙店") && card.orderId == "111111111111")
+            assertTrue(card.items.isEmpty())
+            assertNull(card.total)
+            assertEquals("", card.address)
+        }
+
+        // 3. Mixed arrangement (first summary-before-link, second link-before-summary)
+        val mixedAmbiguous = listOf(
+            UIMessagePart.Text(
+                text = """
+                    麦当劳甲店，甲汉堡 ×1 20，合计20，送到甲地址，15:03前支付
+                    [去支付](https://m.mcd.cn/mcp/scanToPay?orderId=111111111111)
+                    第二单：[去支付](https://m.mcd.cn/mcp/scanToPay?orderId=222222222222)
+                    麦当劳乙店，乙薯条 ×2 10，合计30，送到乙地址，16:05前支付
+                """.trimIndent()
+            )
+        )
+        val mixedCards = extractOrbisOrderCards(mixedAmbiguous, referenceTimeMs = refMs, zone = zone)
+        assertEquals(2, mixedCards.size)
+        val mixedFirst = mixedCards[0]
+        val mixedSecond = mixedCards[1]
+        assertEquals("111111111111", mixedFirst.orderId)
+        assertEquals("222222222222", mixedSecond.orderId)
+        assertFalse(mixedFirst.storeName.contains("乙") || mixedFirst.address.contains("乙") || mixedFirst.items.any { it.name.contains("乙") })
+        assertFalse(mixedSecond.storeName.contains("甲") || mixedSecond.address.contains("甲") || mixedSecond.items.any { it.name.contains("甲") })
+
+        // 4. Mixed arrangement WITH explicit order IDs per line binds accurately in both orders
+        val mixedAnchored = listOf(
+            UIMessagePart.Text(
+                text = """
+                    [去支付](https://m.mcd.cn/mcp/scanToPay?orderId=111111111111)
+                    麦当劳甲店 订单 111111111111，甲汉堡 ×1，合计20，送到甲地址，15:03前支付
+                    麦当劳乙店 订单 222222222222，乙薯条 ×2，合计30，送到乙地址，16:05前支付
+                    [去支付](https://m.mcd.cn/mcp/scanToPay?orderId=222222222222)
+                """.trimIndent()
+            )
+        )
+        val anchoredCards = extractOrbisOrderCards(mixedAnchored, referenceTimeMs = refMs, zone = zone)
+        assertEquals(2, anchoredCards.size)
+        assertEquals("麦当劳甲店", anchoredCards[0].storeName)
+        assertEquals(listOf("甲汉堡"), anchoredCards[0].items.map { it.name })
+        assertEquals(20.0, anchoredCards[0].total!!, 0.001)
+        assertEquals("甲地址", anchoredCards[0].address)
+        assertEquals("麦当劳乙店", anchoredCards[1].storeName)
+        assertEquals(listOf("乙薯条"), anchoredCards[1].items.map { it.name })
+        assertEquals(30.0, anchoredCards[1].total!!, 0.001)
+        assertEquals("乙地址", anchoredCards[1].address)
+
+        // 5. Single order in one part with link before summary + duplicate URL still extracts full rich card
+        val singleLinkFirst = listOf(
+            UIMessagePart.Text(
+                text = """
+                    [去支付](https://m.mcd.cn/mcp/scanToPay?orderId=333333333333)
+                    麦当劳丙店
+                    丙鸡翅 ×1 15
+                    合计15
+                    送到丙地址
+                    17:00前支付
+                    备用链接：https://m.mcd.cn/mcp/scanToPay?orderId=333333333333
+                """.trimIndent()
+            )
+        )
+        val singleCard = extractOrbisOrderCards(singleLinkFirst, referenceTimeMs = refMs, zone = zone).single()
+        assertEquals("333333333333", singleCard.orderId)
+        assertEquals("麦当劳丙店", singleCard.storeName)
+        assertEquals(listOf("丙鸡翅"), singleCard.items.map { it.name })
+        assertEquals(15.0, singleCard.total!!, 0.001)
+        assertEquals("丙地址", singleCard.address)
+        assertEquals("17:00", singleCard.expirePayTimeText)
+    }
+
+    @Test
+    fun keepsToolStructuredOrderIsolatedFromDifferentProseOrder() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val refMs = Instant.parse("2026-12-06T07:00:00Z").toEpochMilli()
+        val parts = listOf(
+            UIMessagePart.Tool(
+                toolCallId = "tool_mt",
+                toolName = "meituan_order",
+                input = "{}",
+                output = listOf(
+                    UIMessagePart.Text(
+                        """{"platform":"meituan","orderId":"MT77777777","storeName":"美团旗舰店","items":[{"name":"拿铁","qty":1,"price":15}],"total":15,"address":"工具地址"}"""
+                    )
+                ),
+            ),
+            UIMessagePart.Text(
+                text = "另外麦当劳东门店订单 888888888888，麦辣鸡腿堡 ×1 18，合计 18 元，送到正文地址，15:20 前支付 https://m.mcd.cn/mcp/scanToPay?orderId=888888888888"
+            ),
+        )
+        val cards = extractOrbisOrderCards(parts, referenceTimeMs = refMs, zone = zone)
+        assertEquals(2, cards.size)
+
+        val mt = cards[0]
+        assertEquals("MT77777777", mt.orderId)
+        assertEquals("美团旗舰店", mt.storeName)
+        assertEquals(listOf("拿铁"), mt.items.map { it.name })
+        assertEquals("工具地址", mt.address)
+
+        val mcd = cards[1]
+        assertEquals("888888888888", mcd.orderId)
+        assertTrue(mcd.storeName.contains("麦当劳东门店"))
+        assertEquals(listOf("麦辣鸡腿堡"), mcd.items.map { it.name })
+        assertEquals(18.0, mcd.total!!, 0.001)
+        assertEquals("正文地址", mcd.address)
+    }
+
+    @Test
+    fun anchorsHhMmDeadlineToMessageTimeAndExpiresNextDay() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val day1Created = Instant.parse("2026-12-05T07:00:00Z").toEpochMilli() // 2026-12-05 15:00 CST
+        val day2Reopened = Instant.parse("2026-12-06T07:00:00Z").toEpochMilli() // 2026-12-06 15:00 CST
+        val parts = listOf(
+            UIMessagePart.Text(
+                "麦当劳餐厅，双层脆鸡堡 ×1 12.9，合计20，15:03前支付 https://m.mcd.cn/mcp/scanToPay?orderId=1030257370000663048151462558"
+            )
+        )
+
+        val day1Card = extractOrbisOrderCards(parts, referenceTimeMs = day1Created, zone = zone).single()
+        val reopenedSameMessage = extractOrbisOrderCards(parts, referenceTimeMs = day1Created, zone = zone).single()
+        assertEquals(day1Card.expirePayTimeMs, reopenedSameMessage.expirePayTimeMs)
+        assertEquals(Instant.parse("2026-12-05T07:03:00Z").toEpochMilli(), day1Card.expirePayTimeMs)
+
+        val (day1Countdown, day1Expired) = formatOrderCountdown(day1Card.expirePayTimeMs, day1Card.expirePayTimeText, day1Created)
+        assertEquals("等待支付，还有 03:00", day1Countdown)
+        assertFalse(day1Expired)
+
+        val (day2Countdown, day2Expired) = formatOrderCountdown(reopenedSameMessage.expirePayTimeMs, reopenedSameMessage.expirePayTimeText, day2Reopened)
+        assertTrue(day2Expired)
+        assertTrue(day2Countdown.contains("超时"))
+
+        // Midnight wrap: message at 23:52 -> 00:07 rolls to 2026-12-06 00:07 CST
+        val lateNightCreated = Instant.parse("2026-12-05T15:52:00Z").toEpochMilli() // 23:52 CST
+        val lateParts = listOf(
+            UIMessagePart.Text("夜宵麦当劳，00:07前支付 https://m.mcd.cn/mcp/scanToPay?orderId=999988887777")
+        )
+        val lateCard = extractOrbisOrderCards(lateParts, referenceTimeMs = lateNightCreated, zone = zone).single()
+        assertEquals(Instant.parse("2026-12-05T16:07:00Z").toEpochMilli(), lateCard.expirePayTimeMs)
+
+        // Unknown message timestamp preserves time text without inventing fake countdown epoch
+        val unknownRefCard = extractOrbisOrderCards(parts, referenceTimeMs = null, zone = zone).single()
+        assertNull(unknownRefCard.expirePayTimeMs)
+        assertEquals("15:03", unknownRefCard.expirePayTimeText)
+        val (noEpochText, noEpochExpired) = formatOrderCountdown(unknownRefCard.expirePayTimeMs, unknownRefCard.expirePayTimeText, day2Reopened)
+        assertFalse(noEpochExpired)
+        assertEquals("等待支付（15:03 前）", noEpochText)
+    }
+
+    @Test
+    fun countdownFormatsActiveAndExpiredAndIgnoresOrdinaryProse() {
+        val base = 1_765_000_000_000L
+        val (activeText, activeExpired) = formatOrderCountdown(base + 125_000L, "15:03", base)
+        assertEquals("等待支付，还有 02:05", activeText)
+        assertFalse(activeExpired)
+
+        val (pastText, pastExpired) = formatOrderCountdown(base - 1_000L, "15:03", base)
+        assertTrue(pastExpired)
+        assertTrue(pastText.contains("超时"))
+
+        val ordinary = extractOrbisOrderCards(listOf(UIMessagePart.Text("今天天气不错，我们点一杯咖啡吧。")), base)
+        assertTrue(ordinary.isEmpty())
+    }
+}

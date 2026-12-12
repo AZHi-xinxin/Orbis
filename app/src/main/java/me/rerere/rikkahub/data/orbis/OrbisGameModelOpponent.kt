@@ -116,7 +116,7 @@ internal fun prepareGomokuModelRequest(turn: OrbisGameMatch, settings: Settings)
     val prompt = """
         这是独立的 Orbis 五子棋棋局，不是主聊天；没有主聊天历史，也没有可调用工具。
         保留你的说话身份，但本次只需选择一步合法落子，不写叙述，不调用任何工具。
-        9×9 棋盘，格子编号为 row*9+column（0到80）；人类执1先手，你执2后手，0为空位。
+        9×9 棋盘，格子编号为 row*9+column（0到80）；${me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress).human}执1先手，你执2后手，0为空位。
         横、竖或斜向连续至少五子获胜，没有禁手。只能从 legal_cells 选择一个格子。
         仅输出 JSON 对象，例如 {"cell":40}，其中 cell 必须是整数，不要输出分析或 Markdown。
     """.trimIndent()

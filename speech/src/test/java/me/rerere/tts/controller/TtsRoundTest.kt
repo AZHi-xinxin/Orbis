@@ -20,6 +20,12 @@ class TtsRoundTest {
         val text = "一段保留给提供商整体合成的长文本。".repeat(100)
         assertEquals(1, plan(text, TTSProviderSetting.FishAudio()).size)
         assertEquals(1, plan(text, TTSProviderSetting.Volcengine()).size)
+        assertEquals(1, plan(text, TTSProviderSetting.Volcengine3()).size)
+        val overLimit = "测试段落。".repeat(2_500)
+        val v3Chunks = plan(overLimit, TTSProviderSetting.Volcengine3())
+        assertEquals(2, v3Chunks.size)
+        assertTrue(v3Chunks.all { it.chunk.text.length <= 10_000 })
+        assertEquals(overLimit, v3Chunks.joinToString("") { it.chunk.text })
     }
 
     @Test fun systemLimitIsRespectedWithoutLosingWhitespaceOrCharacters() {

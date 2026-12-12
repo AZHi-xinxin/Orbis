@@ -14,6 +14,13 @@ object BodyPresentation {
         return state.versions.lastOrNull()?.definition?.dimensions.orEmpty()
             .filter { privateVisible && state.snapshot.sessions[conversation]?.privateShared == true || it.id !in privateIds }
     }
+    /** Human rule view: one hidden condition hides its whole authored sentence. */
+    fun injectionRules(state: BodyState, conversation: String?, privateVisible: Boolean): List<BodyInjectionRule> {
+        if (conversation == null) return emptyList()
+        val allowed = dimensions(state, privateVisible, conversation).map { it.id }.toSet()
+        return state.injectionConfig().rules.filter { rule -> rule.conditions.all { it.dimension in allowed } }
+    }
+
     fun metrics(state: BodyState, conversation: String, privateVisible: Boolean): List<BodyMetricPresentation> {
         val version = state.versions.lastOrNull() ?: return emptyList()
         val session = state.snapshot.sessions[conversation]?.takeIf { it.visible } ?: return emptyList()
@@ -32,7 +39,7 @@ object BodyPresentation {
         val dim = dimensions(state, privateVisible, conversation).find { it.id == dimensionId } ?: return emptyList()
         // No cross-chat logs in a chat-specific view, including shared persistent dimensions.
         val history = state.logs.filter { it.conversation == conversation && it.at in from..to && dim.id in it.values }
-            .map { it.copy(values = mapOf(dim.id to it.values.getValue(dim.id))) }
+            .map { it.copy(values = mapOf(dim.id to it.values.getValue(dim.id)), injection = null) }
         // A live endpoint, not a fabricated historical event or persisted receipt.
         val at = state.clock.wallMs
         return if (state.running && state.timeline != null && at in from..to &&
@@ -50,6 +57,6 @@ object BodyPresentation {
             log.conversation == conversation &&
                 state.versions.getOrNull(log.version - 1)?.definition?.rules?.find { it.event == log.event }
                     ?.deltas?.keys?.none { it in hidden } != false
-        }.map { it.copy(values = it.values.filterKeys { id -> id in allowed }) }
+        }.map { it.copy(values = it.values.filterKeys { id -> id in allowed }, injection = null) }
     }
 }

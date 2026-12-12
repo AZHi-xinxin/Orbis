@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ConfiguredModelReceipt
@@ -16,7 +17,7 @@ internal object ModelContinuity {
         messages.asReversed().firstNotNullOfOrNull { message -> message.configuredModelReceipt?.takeIf {
             message.role == MessageRole.ASSISTANT && it.assistantId == current.assistantId && it.conversationId == current.conversationId
         } }
-    fun notice(current: ConfiguredModelReceipt?, previous: ConfiguredModelReceipt?): String? {
+    fun notice(current: ConfiguredModelReceipt?, previous: ConfiguredModelReceipt?, address: HostUserAddress = HostUserAddress()): String? {
         if(current == null || safeModelId(current.modelId) == null) return null
         val comparable = previous?.takeIf { it.assistantId == current.assistantId && it.conversationId == current.conversationId }
         val change = when {
@@ -24,7 +25,7 @@ internal object ModelContinuity {
             comparable.providerId == current.providerId && comparable.modelId == current.modelId -> "same"
             else -> "changed"
         }
-        return "[Orbis 客户端模型信息：仅说明本次请求配置，不保证服务商实际底层模型；不是用户话语，也不要求回复或核对。]" + buildJsonObject {
+        return "[Orbis 客户端模型信息]" + buildJsonObject {
             put("configured_model", current.modelId); put("interface", current.providerLabel)
             put("compared_with_last_successful_reply", change)
         }.toString()

@@ -49,18 +49,20 @@ fun SettingAboutPage() {
             item("community") { OrbisCommunityCard() }
             item("support") { OrbisSupportCard() }
             item("identity") {
-                Column(Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(Modifier.size(92.dp), shape = RoundedCornerShape(28.dp),
-                        color = colors.indigo, contentColor = colors.onIndigo,
-                        border = BorderStroke(1.dp, colors.border)) {
-                        Box(contentAlignment = Alignment.Center) { Text("✦", fontSize = 55.sp) }
+                AboutCard {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(Modifier.size(92.dp), shape = RoundedCornerShape(28.dp),
+                            color = colors.indigo, contentColor = colors.onIndigo,
+                            border = BorderStroke(1.dp, colors.border)) {
+                            Box(contentAlignment = Alignment.Center) { Text("✦", fontSize = 55.sp) }
+                        }
+                        Text("Orbis Dev", color = colors.ink, fontSize = 28.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+                        Text("聊天与生活，留在同一个家里。", color = colors.mutedInk,
+                            fontSize = 13.sp, lineHeight = 20.sp)
                     }
-                    Text("Orbis Dev", color = colors.ink, fontSize = 28.sp,
-                        fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
-                    Text("聊天与生活，留在同一个家里。", color = colors.mutedInk,
-                        fontSize = 13.sp, lineHeight = 20.sp)
                 }
             }
             item("version") {
@@ -91,23 +93,26 @@ fun SettingAboutPage() {
                 }
             }
             item("attribution") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("开源来源与许可证", color = colors.ink, fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
-                    Text("Orbis Dev 在 RikkaHub 开源基础上开发。下面保留上游出处和许可证，它们不是 Orbis Dev 的官方主页。",
-                        color = colors.mutedInk, fontSize = 12.sp, lineHeight = 20.sp)
-                    AboutCard {
-                        Column {
-                            AboutLink("RikkaHub · 上游源码", "github.com/rikkahub/rikkahub", true) {
-                                context.openUrl("https://github.com/rikkahub/rikkahub")
-                            }
-                            AboutLink("上游许可证 · AGPL-3.0", "保留版权、许可证与对应源码义务", false) {
-                                context.openUrl("https://github.com/rikkahub/rikkahub/blob/master/LICENSE")
+                AboutCard {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("开源来源与许可证", color = colors.ink, fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+                        Text("Orbis Dev 在 RikkaHub 开源基础上开发。下面保留上游出处和许可证，它们不是 Orbis Dev 的官方主页。",
+                            color = colors.mutedInk, fontSize = 12.sp, lineHeight = 20.sp)
+                        Surface(Modifier.fillMaxWidth(), color = colors.raisedPanel, shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = .5f))) {
+                            Column {
+                                AboutLink("RikkaHub · 上游源码", "github.com/rikkahub/rikkahub", true) {
+                                    context.openUrl("https://github.com/rikkahub/rikkahub")
+                                }
+                                AboutLink("上游许可证 · AGPL-3.0", "保留版权、许可证与对应源码义务", false) {
+                                    context.openUrl("https://github.com/rikkahub/rikkahub/blob/master/LICENSE")
+                                }
                             }
                         }
+                        Text("第三方组件的原始版权与许可证继续保留。品牌调整不代表将上游代码归为原创。",
+                            color = colors.mutedInk, fontSize = 11.sp, lineHeight = 18.sp)
                     }
-                    Text("第三方组件的原始版权与许可证继续保留。品牌调整不代表将上游代码归为原创。",
-                        color = colors.mutedInk, fontSize = 11.sp, lineHeight = 18.sp)
                 }
             }
         }

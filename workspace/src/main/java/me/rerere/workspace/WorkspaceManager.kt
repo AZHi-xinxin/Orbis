@@ -287,6 +287,15 @@ class WorkspaceManager(
         )
     }
 
+    fun startSessionProcess(root: String, command: String, cwd: String = ""): Process {
+        require(command.isNotBlank()) { "Command is required" }
+        check(hasRootfs(root)) { "workspace_rootfs_missing" }
+        val workingDir = fileSystem.resolve(filesDir(root), cwd)
+        require(workingDir.isDirectory) { "workspace_cwd_missing" }
+        return shellRunner.startProcess(WorkspaceShellContext(root, command, cwd, filesDir(root),
+            linuxDir(root), tempDir(root), workingDir, Long.MAX_VALUE, bindMounts = bindMounts))
+    }
+
     private fun requireValidRoot(root: String) {
         require(root.matches(ROOT_NAME_REGEX)) {
             "Invalid workspace root name: $root"

@@ -54,15 +54,39 @@ fun cleanOrbisHistory(inbox: OrbisEventInbox, rules: me.rerere.rikkahub.data.orb
     }
 }
 
+const val ORBIS_HISTORY_RECEIPT_RETENTION_DAYS = 30
+const val ORBIS_HISTORY_RECEIPT_RETENTION_MS = ORBIS_HISTORY_RECEIPT_RETENTION_DAYS * 86_400_000L
+
 fun historyCutoff(now: Long, keepDays: Int): Long {
     require(now >= 0 && keepDays in 1..365) { "invalid_history_retention" }
     return (now - keepDays * 86_400_000L).coerceAtLeast(0)
 }
 
 @Serializable
-data class OrbisHistoryRetention(val automatic: Boolean = false, val keepDays: Int = 5,
-    val lastAttemptAt: Long? = null)
+data class OrbisHistoryRetention(
+    val automatic: Boolean = false,
+    val keepDays: Int = 5,
+    val lastAttemptAt: Long? = null,
+    val lastReceiptPruneAt: Long? = null,
+)
 
 /** Do not run extra catch-up passes when the clock is moved backwards. */
 fun OrbisHistoryRetention.isDue(now: Long): Boolean = automatic &&
     (lastAttemptAt == null || now >= lastAttemptAt && now - lastAttemptAt >= 86_400_000L)
+
+/** 30-day automatic pruning for archived history receipts runs at most once per day. */
+fun OrbisHistoryRetention.isReceiptPruneDue(now: Long): Boolean =
+    now >= ORBIS_HISTORY_RECEIPT_RETENTION_MS &&
+        (lastReceiptPruneAt == null || (now >= lastReceiptPruneAt && now - lastReceiptPruneAt >= 86_400_000L))
+
+fun pruneExpiredOrbisHistoryReceipts(
+    inbox: OrbisEventInbox,
+    rules: me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelRuleStore,
+    now: Long,
+    keepDays: Int = ORBIS_HISTORY_RECEIPT_RETENTION_DAYS,
+): Pair<Int, Int> {
+    val inboxRemoved = inbox.pruneExpiredHistoryReceipts(now, keepDays)
+    val rulesRemoved = rules.pruneExpiredHistoryReceipts(now, keepDays)
+    rules.markReceiptPruneAttempt(now)
+    return inboxRemoved to rulesRemoved
+}

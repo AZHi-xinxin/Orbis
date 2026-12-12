@@ -11,6 +11,10 @@ class OrbisEventStore(context: Context) {
     private val data = AtomicFile(File(root, "orbis-event-inbox-v1.json"))
     private val secret = AtomicFile(File(root, "orbis-event-token-v1.txt"))
     private val touchSecret = AtomicFile(File(root, "orbis-touch-token-v1.txt"))
+    private val deviceFile = AtomicFile(File(root, "orbis-device-connections-v1.json"))
+    val devices = DeviceEventRegistry(read = {
+        if (deviceFile.baseFile.exists()) deviceFile.openRead().bufferedReader().use { it.readText() } else null
+    }, write = { text -> writeAtomic(deviceFile, text) })
     val inbox = OrbisEventInbox(read = {
         if (data.baseFile.exists()) data.openRead().bufferedReader().use { it.readText() } else null
     }, write = { text -> writeAtomic(data, text) })

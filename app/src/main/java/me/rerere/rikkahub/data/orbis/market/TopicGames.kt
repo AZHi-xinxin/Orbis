@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.market
 
 import android.content.Context
+import me.rerere.ai.ui.HostUserAddress
 import android.util.AtomicFile
 import java.io.File
 import java.util.UUID
@@ -24,11 +25,10 @@ internal class TopicGames(private val context:Context,private val assistant:Stri
     private val file=File(context.filesDir,"orbis-topic-rounds/${UUID.fromString(assistant)}/${UUID.fromString(conversation)}.json")
     private fun read():JsonObject?=if(file.exists())Json.parseToJsonElement(AtomicFile(file).readFully().decodeToString()).jsonObject else null
     private fun save(value:JsonObject)=marketAtomic(file,value.toString().toByteArray())
-    fun action(action:String,messages:List<UIMessage>):JsonObject=synchronized(lock) {
+    fun action(action:String,messages:List<UIMessage>,address:HostUserAddress = HostUserAddress()):JsonObject=synchronized(lock) {
         val old=read()
         if(action=="game_cancel") {AtomicFile(file).delete();return@synchronized buildJsonObject {put("cancelled",true);put("history_unchanged",true)}}
-        val user=messages.lastOrNull {it.role==MessageRole.USER} ?: error("当前没有人类游戏轮次")
-        check(user.orbisEvent==null) {"请在人类明确开始或继续文字游戏的回合使用，自动提醒不能当作人类游戏回答。"}
+        val user=requireTopicHumanTurn(messages,address)
         val base=if(action=="game_begin") {
             check(old==null) {"已有文字游戏，请先结束或取消"}
             buildJsonObject {put("id",UUID.randomUUID().toString());put("users",JsonArray(emptyList()))}
@@ -69,4 +69,10 @@ internal class TopicGames(private val context:Context,private val assistant:Stri
         if(archives.saveTopicRound(assistant,conversation,state.ms("id"),source,summary)) AtomicFile(file).delete()
     }
     companion object {private val lock=Any()}
+}
+
+internal fun requireTopicHumanTurn(messages:List<UIMessage>,address:HostUserAddress = HostUserAddress()):UIMessage {
+    val user=messages.lastOrNull {it.role==MessageRole.USER} ?: error("当前没有${address.human}游戏轮次")
+    check(user.orbisEvent==null) {"请在${address.human}明确开始或继续文字游戏的回合使用，自动提醒不能当作${address.human}游戏回答。"}
+    return user
 }

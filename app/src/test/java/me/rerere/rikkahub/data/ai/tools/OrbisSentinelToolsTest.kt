@@ -250,7 +250,9 @@ class OrbisSentinelToolsTest {
             val raw = Json.parseToJsonElement("""{"type":"once","due_at_ms":20000,"prompt":"test",$extra}""").jsonObject
             val rejected = failed { call(fixture.tools(), "create", raw) }
             assertTrue(rejected is ToolRejectedBeforeExecutionException)
-            assertTrue((rejected as ToolRejectedBeforeExecutionException).publicReason.contains("尚未写入"))
+            val reason = (rejected as ToolRejectedBeforeExecutionException).publicReason
+            assertTrue(reason.contains("本次未写入或预约"))
+            assertTrue(reason.contains("due_at_ms（未来Unix毫秒）"))
         }
         assertEquals(0, fixture.writes); assertEquals(0, fixture.scheduleRequests)
         val schedulingFailure = call(fixture.tools(onChanged = { error("synthetic scheduling failure") }), "create", createArgs("once"))

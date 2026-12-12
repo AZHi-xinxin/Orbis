@@ -1,16 +1,25 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +42,7 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsAssistant
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsLabel
+import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithDeferredToolsEnabled
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithMcpSelection
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.compose.koinInject
@@ -71,32 +81,101 @@ fun AssistantMcpPage(id: String) {
         val layoutDirection = LocalLayoutDirection.current
         if (assistant == null) {
             Text("不会修改其他 AI 的工具选用，请返回原对话核对配置。", Modifier.padding(innerPadding).padding(16.dp))
-        } else McpPicker(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
-                top = innerPadding.calculateTopPadding(),
-                end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
-                bottom = innerPadding.calculateBottomPadding() + 16.dp,
-            ),
-            assistant = assistant,
-            servers = settings.mcpServers,
-            onUpdateAssistant = { proposed ->
-                if (!saving && proposed.id == assistant.id) {
-                    saving = true
-                    scope.launch {
-                        try {
-                            store.update { current -> orbisSettingsWithMcpSelection(current, id, proposed) }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            toaster.show("MCP 选用未能保存，请重新进入核对。", type = ToastType.Error)
-                        } finally {
-                            saving = false
+        } else {
+            val boundEnabledServers = settings.mcpServers.filter {
+                it.commonOptions.enable && it.id in assistant.mcpServers
+            }
+            val boundEnabledTools = boundEnabledServers.sumOf { srv ->
+                srv.commonOptions.tools.count { it.enable }
+            }
+            McpPicker(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
+                    top = innerPadding.calculateTopPadding(),
+                    end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
+                    bottom = innerPadding.calculateBottomPadding() + 16.dp,
+                ),
+                assistant = assistant,
+                servers = settings.mcpServers,
+                headerContent = {
+                    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "低频工具按需折叠（省 Token 模式）",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            text = "已启用 ${boundEnabledServers.size} 个 MCP · $boundEnabledTools 项工具",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = assistant.orbisDeferredToolsEnabled,
+                                        enabled = !saving,
+                                        onCheckedChange = { enabled ->
+                                            if (!saving) {
+                                                saving = true
+                                                scope.launch {
+                                                    try {
+                                                        store.update { current ->
+                                                            orbisSettingsWithDeferredToolsEnabled(current, id, enabled)
+                                                        }
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (_: Exception) {
+                                                        toaster.show("省 Token 模式未能保存，请重试。", type = ToastType.Error)
+                                                    } finally {
+                                                        saving = false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                Text(
+                                    text = "开启后无需关闭任何 MCP 或云端工具：高频核心工具与 StillerBrain 仍直接直出，其余工具收纳到统一按需入口（orbis_tool_discover + orbis_tool_call），固定目录不破缓存、显著降低每轮输入 Token。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                },
+                onUpdateAssistant = { proposed ->
+                    if (!saving && proposed.id == assistant.id) {
+                        saving = true
+                        scope.launch {
+                            try {
+                                store.update { current -> orbisSettingsWithMcpSelection(current, id, proposed) }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                toaster.show("MCP 选用未能保存，请重新进入核对。", type = ToastType.Error)
+                            } finally {
+                                saving = false
+                            }
                         }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 }

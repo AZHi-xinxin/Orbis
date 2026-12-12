@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.tools
 
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.ai.compaction.ConversationCompactionControl
 import kotlin.uuid.Uuid
 
@@ -19,13 +20,14 @@ internal suspend fun conversationToolSet(
     messages: List<UIMessage>,
     compaction: ConversationCompactionControl?,
     omitLocalMemory: Boolean = false,
+    address: HostUserAddress = HostUserAddress(),
     create: suspend (sourceMessageIds: Set<Uuid>) -> List<Tool>,
 ): List<Tool> {
     val tools = create(messages.map { it.id }.toSet())
-    val contextTools = compaction?.tools().orEmpty()
+    val contextTools = compaction?.tools().orEmpty().map { markBuiltinToolText(it, address) }
     return refreshOrbisHelpForTools(tools.filterNot { tool ->
         contextTools.any { it.name == tool.name } || (omitLocalMemory && tool.name == ORBIS_MEMORY_TOOL)
-    } + contextTools)
+    } + contextTools, address)
 }
 
 /** Partial regeneration keeps the same advertised schemas as approval-resume, but cannot

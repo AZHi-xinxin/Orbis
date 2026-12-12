@@ -239,8 +239,11 @@ class OpenAIRealtimeASRController(
                             val event = JSONObject()
                                 .put("type", "input_audio_buffer.append")
                                 .put("audio", encoded)
-                            socket.send(event.toString())
+                            if (!socket.send(event.toString())) {
+                                _state.update { it.copy(pcmTimelineAligned = false) }
+                            }
                         } else {
+                            _state.update { it.copy(pcmTimelineAligned = false) }
                             Log.w(TAG, "WebSocket queue full, dropping audio frame")
                         }
                     } else if (read < 0) {
@@ -269,12 +272,12 @@ class OpenAIRealtimeASRController(
         when (val type = event.optString("type")) {
             "input_audio_buffer.speech_started" -> {
                 val id = event.optString("item_id")
-                _state.update { it.copy(voiceTurn = it.voiceTurn.started(id)) }
+                _state.update { it.copy(voiceTurn = it.voiceTurn.started(id, event.optLong("audio_start_ms", -1).takeIf { ms -> ms >= 0 })) }
             }
 
             "input_audio_buffer.speech_stopped" -> {
                 val id = event.optString("item_id")
-                _state.update { it.copy(voiceTurn = it.voiceTurn.stopped(id)) }
+                _state.update { it.copy(voiceTurn = it.voiceTurn.stopped(id, event.optLong("audio_end_ms", -1).takeIf { ms -> ms >= 0 })) }
             }
 
             "conversation.item.input_audio_transcription.delta" -> {

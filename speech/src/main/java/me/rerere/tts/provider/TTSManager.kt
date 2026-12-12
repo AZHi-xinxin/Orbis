@@ -16,6 +16,7 @@ import me.rerere.tts.provider.providers.StepTTSProvider
 import me.rerere.tts.provider.providers.SystemTTSProvider
 import me.rerere.tts.provider.providers.XAITTSProvider
 import me.rerere.tts.provider.providers.VolcengineTTSProvider
+import me.rerere.tts.provider.providers.VolcengineTTS3Provider
 
 class TTSManager(private val context: Context) {
     private val openAIProvider = OpenAITTSProvider()
@@ -31,6 +32,7 @@ class TTSManager(private val context: Context) {
     private val elevenLabsProvider = ElevenLabsTTSProvider()
     private val fishAudioProvider = FishAudioTTSProvider()
     private val volcengineProvider = VolcengineTTSProvider()
+    private val volcengine3Provider = VolcengineTTS3Provider()
 
     fun generateSpeech(
         providerSetting: TTSProviderSetting,
@@ -50,6 +52,7 @@ class TTSManager(private val context: Context) {
             is TTSProviderSetting.Step -> stepProvider.generateSpeech(context, providerSetting, request)
             is TTSProviderSetting.DeepSeek -> deepSeekProvider.generateSpeech(context, providerSetting, request)
             is TTSProviderSetting.Volcengine -> volcengineProvider.generateSpeech(context, providerSetting, request)
+            is TTSProviderSetting.Volcengine3 -> volcengine3Provider.generateSpeech(context, providerSetting, request)
         }
     }
 
@@ -72,6 +75,7 @@ class TTSManager(private val context: Context) {
             is TTSProviderSetting.Step -> stepProvider.promptGuidance
             is TTSProviderSetting.DeepSeek -> deepSeekProvider.promptGuidance
             is TTSProviderSetting.Volcengine -> volcengineProvider.promptGuidance
+            is TTSProviderSetting.Volcengine3 -> volcengine3Provider.promptGuidanceFor(providerSetting)
         }
     }
 }

@@ -49,7 +49,8 @@ internal fun proHostNoticeDataLayout(messages: List<UIMessage>): List<UIMessage>
 private fun UIMessagePart.isRequestHostData(): Boolean =
             this is UIMessagePart.Text && metadata?.let { tag ->
                 (((tag["orbis_local_memory_projection"] as? JsonPrimitive)?.booleanOrNull == true &&
-                    (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_local_memory") ||
+                    (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_local_memory" &&
+                    (tag["memory_layer"] as? JsonPrimitive)?.contentOrNull != "pinned") ||
                     ((tag["orbis_body_status_projection"] as? JsonPrimitive)?.contentOrNull == "v1" &&
                     (tag["source"] as? JsonPrimitive)?.contentOrNull == "orbis_body_status") ||
                     ((tag["orbis_community_projection"] as? JsonPrimitive)?.contentOrNull == "v1" &&

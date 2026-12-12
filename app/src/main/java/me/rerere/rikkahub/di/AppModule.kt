@@ -15,6 +15,8 @@ import me.rerere.rikkahub.data.orbis.cloudtools.ManagedCloudOutputStore
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.service.ChatNotificationManager
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.OrbisFloatingChatTracker
+import me.rerere.rikkahub.ui.floating.OrbisFloatingChatWindows
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceTerminalSessionManager
 import me.rerere.rikkahub.utils.EmojiData
 import me.rerere.rikkahub.utils.EmojiUtils
@@ -71,6 +73,24 @@ val appModule = module {
             appScope = get(),
             eventBus = get(),
             settingsStore = get(),
+        )
+    }
+
+    single(createdAtStart = true) {
+        OrbisFloatingChatTracker(
+            appScope = get(),
+            lazyChatService = inject<ChatService>(),
+            settingsStore = get(),
+        )
+    }
+
+    single(createdAtStart = true) {
+        OrbisFloatingChatWindows(
+            context = get(),
+            appScope = get(),
+            tracker = get(),
+            settingsStore = get(),
+            lazyChatService = inject<ChatService>(),
         )
     }
 

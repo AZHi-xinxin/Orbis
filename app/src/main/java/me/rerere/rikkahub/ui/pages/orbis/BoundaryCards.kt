@@ -255,7 +255,8 @@ fun BoundarySettingsCard(owner: String, settingsStore: SettingsStore = org.koin.
 
 @Composable
 fun BoundaryInput(owner: String, conversation: String, onRequest: suspend (Long, String) -> String,
-    settingsStore: SettingsStore = org.koin.compose.koinInject(), content: @Composable () -> Unit) {
+    settingsStore: SettingsStore = org.koin.compose.koinInject(), pausedActions: @Composable () -> Unit = {},
+    content: @Composable () -> Unit) {
     val context = LocalContext.current
     val host = remember(context) { BoundaryHost.get(context) }
     val states by host.states.collectAsStateWithLifecycle()
@@ -307,6 +308,7 @@ fun BoundaryInput(owner: String, conversation: String, onRequest: suspend (Long,
             else if (!pause.allowRequest) Text("对方未开放继续申请。约定可在当前 AI → 工具设置 → 拒绝的权利查看。", style = MaterialTheme.typography.bodySmall)
         }
     }
+    pausedActions()
     if (showRequest) BoundaryRequestDialog(request, { request = it }, busy,
         onDismiss = { if (!busy) showRequest = false }, onSubmit = {
             busy = true; showRequest = false

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,6 +35,8 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
     private val modelTimeline: me.rerere.rikkahub.data.orbis.observation.ModelTimelineTurn? = null,
     private val toolInitiative: String? = null,
     private val voiceCallPrompt: me.rerere.rikkahub.data.orbis.voice.VoiceCallPromptTurn? = null,
+    private val address: HostUserAddress = HostUserAddress(),
+    private val hostAddressProjection: (List<UIMessage>) -> List<UIMessage> = { it },
     private val initialToolNoticeProjection: (List<UIMessage>) -> List<UIMessage> = { it }) {
     private var accepted: List<UIMessage>? = null
     private val continuationToolIds = mutableSetOf<String>()
@@ -48,9 +51,9 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
             // Publish only after successful transformation; cancellation cannot leave a half input.
             val initial = me.rerere.rikkahub.data.orbis.community.projectCommunityHint(me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
                 me.rerere.rikkahub.data.orbis.observation.projectObservation(
-                    ModelContinuity.project(initialToolNoticeProjection(buildInitial()), modelNotice), observation), bodyStatus),communityHint)
+                    ModelContinuity.project(initialToolNoticeProjection(hostAddressProjection(buildInitial())), modelNotice), observation), bodyStatus),communityHint)
             val withCallRules = voiceCallPrompt?.project(initial) ?: initial
-            accepted = projectToolInitiative(modelTimeline?.prepare(withCallRules) ?: withCallRules, toolInitiative)
+            accepted = projectToolInitiative(modelTimeline?.prepare(withCallRules) ?: withCallRules, toolInitiative, address)
                 .map(::copyGenerationMessage)
             reminderAddedThisWake = accepted!!.any { it.isCompactionReminder() }
         }
@@ -76,7 +79,7 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         val approximate = estimateCompactionTokens(frozen) + estimateCompactionTextTokens(schemaText)
         val estimate = maxOf(approximate, requestEstimateFloor ?: initialEstimate ?: 0L)
         val notice = if (includeCompactionReminder && !reminderAddedThisWake) {
-            compactionReminder(estimate, thresholdTokens)
+            compactionReminder(estimate, thresholdTokens, address)
         } else null
         if (notice != null) {
             // A tail USER would become ST's recall query and turn a tool continuation into a new
@@ -160,7 +163,10 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
                 val result = byId.getValue(part.toolCallId)
                 // Identity and authored arguments were checked above. Preserve real result metadata
                 // too, including the existing host-side unknown-tool failure marker.
-                part.copy(output = result.output, approvalState = result.approvalState, metadata = result.metadata)
+                part.copy(output = result.output, approvalState = result.approvalState,
+                    hostApproval = result.hostApproval,
+                    approvalInputFingerprint = result.approvalInputFingerprint,
+                    metadata = result.metadata)
             } else part
         })
         return completed
@@ -193,8 +199,8 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
                     // of the frozen request; retain authored parts without rerunning templates or
                     // dynamic injectors. External events still receive their non-human provenance.
                     addAll(me.rerere.rikkahub.data.ai.transformers.applyOrbisUserMessageTimes(
-                        me.rerere.rikkahub.data.ai.transformers.applyOrbisQuotes(markOrbisEvents(listOf(original))),
-                        enabled = enableUserMessageTime,
+                        me.rerere.rikkahub.data.ai.transformers.applyOrbisQuotes(markOrbisEvents(me.rerere.rikkahub.data.model.projectManualContextAddress(listOf(original), address), address = address)),
+                        enabled = enableUserMessageTime, address = address,
                     ))
                 }
             }
@@ -204,8 +210,9 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         // summary/replacement. With no USER, the completed compact tool receipt is the carrier.
         val projected = me.rerere.rikkahub.data.orbis.body.projectBodyStatus(
             me.rerere.rikkahub.data.orbis.observation.projectObservation(rebased, observation), bodyStatus)
-        val withCallRules = voiceCallPrompt?.project(projected) ?: projected
-        return projectToolInitiative(modelTimeline?.prepare(withCallRules) ?: withCallRules, toolInitiative)
+        val addressed = hostAddressProjection(projected)
+        val withCallRules = voiceCallPrompt?.project(addressed) ?: addressed
+        return projectToolInitiative(modelTimeline?.prepare(withCallRules) ?: withCallRules, toolInitiative, address)
             .map(::copyGenerationMessage)
     }
 
@@ -242,16 +249,19 @@ internal fun copyGenerationMessage(message: UIMessage): UIMessage = generationSn
  */
 internal fun snapshotGenerationTools(tools: List<Tool>): List<Tool> = tools.filter { it.isSelected() }.map { tool ->
     val schema = tool.parameters()?.let { generationSnapshotJson.encodeToString(InputSchema.serializer(), it) }
+    val canonicalSchema = tool.hostTextSource?.parameters?.let { generationSnapshotJson.encodeToString(InputSchema.serializer(), it) }
     tool.copy(parameters = {
         schema?.let { generationSnapshotJson.decodeFromString(InputSchema.serializer(), it) }
-    })
+    }, hostTextSource = tool.hostTextSource?.copy(parameters = canonicalSchema?.let {
+        generationSnapshotJson.decodeFromString(InputSchema.serializer(), it)
+    }))
 }
 
 /** A returned empty list is a completed invocation, not proof of business success or an error. */
 internal fun UIMessagePart.Tool.withGenerationToolOutput(output: List<UIMessagePart>): UIMessagePart.Tool = copy(
     output = if (output.isEmpty()) {
         listOf(UIMessagePart.Text(
-            text = "[Host receipt: tool invocation returned no content.]",
+            text = "[工具已返回，内容为空。]",
             metadata = JsonObject(mapOf("host_empty_tool_result" to JsonPrimitive(true))),
         ))
     } else output,

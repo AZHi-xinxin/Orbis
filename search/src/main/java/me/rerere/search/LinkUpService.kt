@@ -44,7 +44,7 @@ object LinkUpService : SearchService<SearchServiceOptions.LinkUpOptions> {
             properties = buildJsonObject {
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "search keyword")
+                    put("description", "搜索关键词")
                 })
             },
             required = listOf("query")
@@ -55,7 +55,7 @@ object LinkUpService : SearchService<SearchServiceOptions.LinkUpOptions> {
             properties = buildJsonObject {
                 put("url", buildJsonObject {
                     put("type", "string")
-                    put("description", "url to scrape")
+                    put("description", "要读取的网页 URL")
                 })
             },
             required = listOf("url")

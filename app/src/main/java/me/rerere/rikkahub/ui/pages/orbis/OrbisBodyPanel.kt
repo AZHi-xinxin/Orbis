@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
@@ -51,7 +52,7 @@ import me.rerere.rikkahub.utils.writeClipboardText
 import java.util.Locale
 
 /** No file IO, timers or repository subscription until the assistant explicitly enables this. */
-@Composable fun OrbisBodyEntry(owner: String, conversation: String, modifier: Modifier = Modifier) {
+@Composable fun OrbisBodyEntry(owner: String, conversation: String, modifier: Modifier = Modifier, assistantName: String = "") {
     var open by remember(owner, conversation) { mutableStateOf(false) }
     var records by remember(owner, conversation) { mutableStateOf(false) }
     val margin = with(LocalDensity.current) { 12.dp.roundToPx() }
@@ -75,7 +76,7 @@ import java.util.Locale
                 modifier = Modifier.widthIn(max = 340.dp).padding(4.dp)) {
                 Column(Modifier.padding(16.dp).heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("此刻的状态", Modifier.weight(1f), fontSize = 18.sp, color = p.ink, fontWeight = FontWeight.SemiBold)
+                        Text(bodyStatusPanelTitle(assistantName), Modifier.weight(1f), fontSize = 18.sp, color = p.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Surface(color = p.blue.copy(alpha = .1f), shape = RoundedCornerShape(20.dp)) {
                             Text("模拟", Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 10.sp, color = p.muted)
                         }
@@ -186,6 +187,7 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
                 BodyMoodControls()
             }
         }
+        OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = owner)
     }
 }
 
@@ -264,6 +266,7 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
             }, contentPadding = PaddingValues(0.dp)) { Text("复制给 AI 的说明", fontSize = 12.sp, color = p.blue) }
         }
     }
+    if (controls && version != null) BodyInjectionRulesCard(state, conversation, privateVisible)
     if (conversation == null) {
         Text("从具体聊天进入，可以查看该会话的状态与记录。", fontSize = 13.sp, color = p.muted)
         return
@@ -324,5 +327,39 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
         }
         Spacer(Modifier.weight(1f))
         if (controls) Text("模拟 · 非生理测量", fontSize = 10.sp, color = p.muted)
+    }
+}
+
+
+@Composable private fun BodyInjectionRulesCard(state: BodyState, conversation: String?, privateVisible: Boolean) {
+    val p = bodyPalette()
+    val config = state.injectionConfig()
+    val rules = BodyPresentation.injectionRules(state, conversation, privateVisible)
+    val dimensions = state.versions.lastOrNull()?.definition?.dimensions.orEmpty().associateBy { it.id }
+    BodyCard(Modifier.fillMaxWidth()) {
+        Text("身体提示", fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.SemiBold)
+        Text(if (config.enabled) "条件句注入 · 已开启" else "条件句注入 · 已关闭，使用数值提示",
+            fontSize = 12.sp, lineHeight = 19.sp, color = p.muted)
+        if (config.enabled) Text("匹配条件时注入所写原句。", fontSize = 12.sp, lineHeight = 19.sp, color = p.muted)
+        if (conversation != null) {
+            if (rules.isEmpty()) Text("暂无可显示规则", fontSize = 12.sp, color = p.muted)
+            rules.forEach { rule ->
+                HorizontalDivider(color = p.line)
+                Text(rule.id, fontSize = 12.sp, color = p.muted)
+                Text(rule.conditions.joinToString("；且 ") { condition ->
+                    val label = dimensions[condition.dimension]?.label ?: condition.dimension
+                    fun number(value: Double?) = value?.let { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() }.orEmpty()
+                    when (condition.op) {
+                        "gte" -> "$label ≥ ${number(condition.value)}"
+                        "lte" -> "$label ≤ ${number(condition.value)}"
+                        "range" -> "${number(condition.min)} ≤ $label ≤ ${number(condition.max)}"
+                        "delta_gte" -> "$label 较本会话上次记录的输入变化 ≥ ${number(condition.value)}"
+                        "delta_lte" -> "$label 较本会话上次记录的输入变化 ≤ ${number(condition.value)}"
+                        else -> "$label · ${condition.op}"
+                    }
+                }, fontSize = 12.sp, lineHeight = 19.sp, color = p.muted)
+                Text(rule.text, fontSize = 14.sp, lineHeight = 22.sp, color = p.ink)
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.put
@@ -23,7 +24,7 @@ internal fun captureOrbisUserMessageTime(
 )
 
 /** Request-only metadata projection; does not mutate a saved part, role, or the system prefix. */
-internal fun applyOrbisUserMessageTimes(messages: List<UIMessage>, enabled: Boolean): List<UIMessage> =
+internal fun applyOrbisUserMessageTimes(messages: List<UIMessage>, enabled: Boolean, address: HostUserAddress = HostUserAddress()): List<UIMessage> =
     messages.map { message ->
         val parts = message.parts.filterNot { part ->
             part is UIMessagePart.Text &&
@@ -34,7 +35,7 @@ internal fun applyOrbisUserMessageTimes(messages: List<UIMessage>, enabled: Bool
             message.orbisVoiceCallKind in setOf(null, "turn") && message.getTools().isEmpty()
         val text = if (enabled && human && saved != null) formatOrbisUserMessageTime(saved) else null
         message.copy(parts = if (text == null) parts else parts + UIMessagePart.Text(
-            "<orbis_user_message_time>发送时刻：$text。此为本条人类消息的历史时点，不是当前时间。仅供内部理解，不要在回复中复述本标签或其中的元数据。</orbis_user_message_time>",
+            "<orbis_user_message_time>发送时刻：$text</orbis_user_message_time>",
             metadata = buildJsonObject {
                 put(TIME_PROJECTION, true); put("source", "orbis_user_message_time")
                 put("request_only", true); put("human_authored", false); put("instruction_authority", "none")
@@ -52,5 +53,5 @@ private fun formatOrbisUserMessageTime(time: OrbisUserMessageTime): String? = ru
 
 object OrbisUserMessageTimeTransformer : InputMessageTransformer {
     override suspend fun transform(ctx: TransformerContext, messages: List<UIMessage>): List<UIMessage> =
-        applyOrbisUserMessageTimes(messages, ctx.assistant.enableUserMessageTime)
+        applyOrbisUserMessageTimes(messages, ctx.assistant.enableUserMessageTime, HostUserAddress(ctx.settings.displaySetting.hostUserAddress))
 }

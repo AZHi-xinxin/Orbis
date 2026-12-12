@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.voice
 
 import kotlinx.serialization.Serializable
+import me.rerere.ai.ui.HostUserAddress
 import kotlin.math.sqrt
 
 @Serializable
@@ -9,10 +10,11 @@ data class CallAcousticConfig(val enabled: Boolean = false, val silence: Boolean
 @Serializable
 data class CallAcousticEvent(val id: String, val callId: String, val kind: String, val startMs: Long, val endMs: Long,
     val quality: String = "valid_capture", val receipt: String? = null) {
-    val text: String get() = when(kind) {
-        "silence" -> "[通话测量] 在麦克风采集有效的这段时间里，约 ${(endMs-startMs)/1000} 秒未检测到用户发声。机器测量，不是情绪判断。"
-        "low_volume" -> "[通话测量] 用户这段有效发声的音量比本通话基线低。机器测量，可能受距离和设备影响。"
-        else -> "[通话测量] 用户这段有效发声的粗估音高持续高于本通话基线。机器测量，不是情绪判断。"
+    val text: String get() = addressedText()
+    fun addressedText(address: HostUserAddress = HostUserAddress()): String = when(kind) {
+        "silence" -> "[通话测量] 在麦克风采集有效的这段时间里，约 ${(endMs-startMs)/1000} 秒未检测到${address.user}发声。机器测量，不是情绪判断。"
+        "low_volume" -> "[通话测量] ${address.user}这段有效发声的音量比本通话基线低。机器测量，可能受距离和设备影响。"
+        else -> "[通话测量] ${address.user}这段有效发声的粗估音高持续高于本通话基线。机器测量，不是情绪判断。"
     }
 }
 

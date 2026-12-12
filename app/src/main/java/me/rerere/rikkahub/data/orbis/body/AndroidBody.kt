@@ -18,26 +18,53 @@ object OrbisBody {
     private var installed = false
     private var activeStart: Long? = null
     private var accumulated = 0L
-    private fun install() {
-        if(installed) return
-        installed = true
-        Handler(Looper.getMainLooper()).post {
-            ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) { synchronized(this@OrbisBody) { activeStart = SystemClock.elapsedRealtime() } }
-                override fun onStop(owner: LifecycleOwner) { synchronized(this@OrbisBody) {
-                    activeStart?.let { accumulated += (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) }
-                    activeStart = null
-                } }
-            })
+    private var observerRegistered = false
+    private fun install(context: Context) {
+        if (!installed) {
+            installed = true
+            Handler(Looper.getMainLooper()).post {
+                ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+                    override fun onStart(owner: LifecycleOwner) { synchronized(this@OrbisBody) { activeStart = SystemClock.elapsedRealtime() } }
+                    override fun onStop(owner: LifecycleOwner) { synchronized(this@OrbisBody) {
+                        activeStart?.let { accumulated += (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) }
+                        activeStart = null
+                    } }
+                })
+            }
+        }
+        if (!observerRegistered) {
+            observerRegistered = true
+            OrbisBodyDeviceObserver.get(context).addTransitionListener { conversationId ->
+                val openRepos = synchronized(this@OrbisBody) { repositories.values.toList() }
+                openRepos.forEach { repo -> runCatching { repo.syncDeviceEvents(conversationId) } }
+            }
         }
     }
     @Synchronized private fun clock(): BodyClock = BodyClock(process,
         accumulated + (activeStart?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) } ?: 0), System.currentTimeMillis())
     @Synchronized fun open(context: Context, assistantId: String): BodyRepository {
         require(BodyRules.id(assistantId)) { "body_owner_invalid" }
-        install()
-        return repositories.getOrPut(context.filesDir.canonicalPath + "/" + assistantId) {
-            BodyRepository(AndroidActivityStorage(context.applicationContext.filesDir, assistantId, "body"), ::clock)
+        val appContext = context.applicationContext
+        install(appContext)
+        val observer = OrbisBodyDeviceObserver.get(appContext)
+        return repositories.getOrPut(appContext.filesDir.canonicalPath + "/" + assistantId) {
+            BodyRepository(
+                storage = AndroidActivityStorage(appContext.filesDir, assistantId, "body"),
+                now = ::clock,
+                deviceTimeline = { observer.snapshot() },
+            )
         }
+    }
+
+    /** Cleans up a deleted conversation's body session slot only if this assistant already has a body store. */
+    @Synchronized fun pruneConversationIfExists(context: Context, assistantId: String, conversationId: String): Boolean {
+        if (!BodyRules.id(assistantId) || !BodyRules.id(conversationId)) return false
+        val appContext = context.applicationContext
+        val key = appContext.filesDir.canonicalPath + "/" + assistantId
+        val existing = repositories[key]
+        if (existing != null) return existing.pruneConversation(conversationId)
+        val storage = AndroidActivityStorage(appContext.filesDir, assistantId, "body")
+        if (storage.read() == null) return false
+        return open(appContext, assistantId).pruneConversation(conversationId)
     }
 }

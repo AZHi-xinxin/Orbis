@@ -71,6 +71,40 @@ class WebDavOverwriteTransportTest {
             assertEquals(1, server.requestCount)
         } }
     }
+    @Test fun ordinaryDavWithoutExtensionIsUsableWithoutAnyMove() = runBlocking {
+        Server().use { server -> client().use { http ->
+            server.enqueue(Response().setResponseCode(200).addHeader("DAV", "1,2").setBody(""))
+            assertFalse(dav(server, http).supportsAtomicBackupReplace().getOrThrow())
+            assertEquals("OPTIONS", server.takeRequest().method)
+            assertEquals(1, server.requestCount)
+        } }
+    }
+    @Test fun deniedOrFailedCapabilityProbeIsNotSilentlyDowngraded() = runBlocking {
+        for (code in listOf(401, 403, 500, 503)) Server().use { server -> client().use { http ->
+            server.enqueue(Response().setResponseCode(code).setBody("private-response"))
+            val error = dav(server, http).supportsAtomicBackupReplace().exceptionOrNull()!!
+            assertEquals("http_$code", backupFailureCode(error))
+            assertFalse(error.toString().contains("private-response"))
+            assertEquals(1, server.requestCount)
+        } }
+    }
+    @Test fun generatedObjectPutIsConditionalAndConflictIsNotRetried() = runBlocking {
+        for (code in listOf(201, 412)) Server().use { server -> client().use { http ->
+            val file = java.io.File.createTempFile("dav-synthetic-", ".tmp")
+            try {
+                file.writeText("synthetic-only")
+                server.enqueue(Response().setResponseCode(code).setBody(""))
+                val result = dav(server, http).put("orbis_v1_$generation.payload", file, createOnly = true)
+                assertEquals(code == 201, result.isSuccess)
+                val request = server.takeRequest()
+                assertEquals("PUT", request.method)
+                assertEquals("*", request.getHeader("If-None-Match"))
+                assertEquals(1, server.requestCount)
+                if (code == 412) assertEquals("http_412", backupFailureCode(result.exceptionOrNull()!!))
+            } finally { file.delete() }
+        } }
+    }
+
     @Test fun supportedCommitUsesSameDirectoryAndExpectedGeneration() = runBlocking {
         Server().use { server -> client().use { http ->
             server.enqueue(Response().setBody("").addHeader("X-Orbis-Atomic-Replace", "bundle-v2"))

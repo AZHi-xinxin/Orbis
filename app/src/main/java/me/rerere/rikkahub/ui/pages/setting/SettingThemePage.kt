@@ -5,10 +5,12 @@ import me.rerere.rikkahub.data.orbis.theme.isAiNativeTheme
 import android.content.ClipData
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,8 +45,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,13 +57,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
@@ -77,6 +85,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.pages.orbis.orbisColorsFromColorScheme
 import me.rerere.rikkahub.ui.pages.setting.components.PresetThemeButtonGroup
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.CustomTheme
@@ -86,6 +95,8 @@ import me.rerere.rikkahub.ui.theme.legacyThemeColorOptionEnabled
 import me.rerere.rikkahub.ui.theme.resolveThemeForAppearance
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 
@@ -364,6 +375,11 @@ private fun CustomThemeItem(
                         topLeft = Offset(x = size.width / 2, y = 0f)
                     )
                     drawRect(
+                        color = if (theme.backgroundColorArgb != null) scheme.background else scheme.surfaceContainerHigh,
+                        size = size,
+                        topLeft = Offset(x = 0f, y = size.height / 2)
+                    )
+                    drawRect(
                         color = scheme.tertiaryContainer,
                         size = size,
                         topLeft = Offset(x = size.width / 2, y = size.height / 2)
@@ -378,7 +394,7 @@ private fun CustomThemeItem(
                     Icon(
                         HugeIcons.Tick01,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = scheme.onPrimary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -405,6 +421,38 @@ private fun CustomThemeItem(
     )
 }
 
+private val ACCENT_PALETTE_SWATCHES = listOf(
+    0xFFE87CA3L, // 樱粉
+    0xFFC9567AL, // 玫瑰
+    0xFFE26D5AL, // 珊瑚
+    0xFFD48A3BL, // 琥珀
+    0xFFB8934AL, // 暖金
+    0xFF6E9B63L, // 抹茶
+    0xFF3F8F85L, // 青瓷
+    0xFF4A88B8L, // 海盐
+    0xFF3B63D9L, // 钴蓝
+    0xFF62749EL, // 雾蓝
+    0xFF7E64B8L, // 星紫
+    0xFF8F5E88L, // 暮梅
+    0xFF8B6B56L, // 咖啡
+    0xFF5B606AL, // 墨灰
+)
+
+private val BACKGROUND_PALETTE_SWATCHES = listOf(
+    0xFF808080L, // 纯中性灰（无色偏）
+    0xFFE6D7C3L, // 暖奶油
+    0xFFF2C6D6L, // 樱花粉
+    0xFFF0CCB8L, // 桃杏
+    0xFFC2D6BEL, // 抹茶雾
+    0xFFB8D9D4L, // 薄荷青
+    0xFFBDD4EAL, // 海盐蓝
+    0xFFBDC7DCL, // 雾霾蓝
+    0xFFD2C5E8L, // 薰衣草
+    0xFFD6BECFL, // 暮梅
+    0xFFC9B5A5L, // 咖啡棕
+    0xFF3A3D42L, // 深炭墨
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CustomThemeEditSheet(
@@ -415,6 +463,9 @@ private fun CustomThemeEditSheet(
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     var currentTheme by remember {
         mutableStateOf(theme ?: CustomTheme())
+    }
+    val derivedLightScheme = remember(currentTheme) {
+        currentTheme.generateColorScheme(false)
     }
 
     ModalBottomSheet(
@@ -449,48 +500,91 @@ private fun CustomThemeEditSheet(
                     singleLine = true,
                 )
 
+                ThemePreview(currentTheme)
+
                 Text(
                     text = stringResource(R.string.setting_theme_page_primary_color),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 ColorPickerRow(
                     color = Color(currentTheme.primaryColorArgb.toInt()),
+                    swatches = ACCENT_PALETTE_SWATCHES,
                     onColorChange = {
                         currentTheme = currentTheme.copy(primaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL)
                     }
                 )
 
-                Text(
-                    text = stringResource(R.string.setting_theme_page_secondary_color),
-                    style = MaterialTheme.typography.titleSmall,
+                ColorSectionHeader(
+                    title = stringResource(R.string.setting_theme_page_secondary_color),
+                    hasCustomValue = currentTheme.secondaryColorArgb != null,
+                    onReset = { currentTheme = currentTheme.copy(secondaryColorArgb = null) },
                 )
                 ColorPickerRow(
                     color = if (currentTheme.secondaryColorArgb != null) {
                         Color(currentTheme.secondaryColorArgb!!.toInt())
                     } else {
-                        Color(currentTheme.generateColorScheme(false).secondary.toArgb())
+                        derivedLightScheme.secondary
                     },
+                    swatches = ACCENT_PALETTE_SWATCHES,
                     onColorChange = {
                         currentTheme = currentTheme.copy(secondaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL)
                     }
                 )
 
-                Text(
-                    text = stringResource(R.string.setting_theme_page_tertiary_color),
-                    style = MaterialTheme.typography.titleSmall,
+                ColorSectionHeader(
+                    title = stringResource(R.string.setting_theme_page_tertiary_color),
+                    hasCustomValue = currentTheme.tertiaryColorArgb != null,
+                    onReset = { currentTheme = currentTheme.copy(tertiaryColorArgb = null) },
                 )
                 ColorPickerRow(
                     color = if (currentTheme.tertiaryColorArgb != null) {
                         Color(currentTheme.tertiaryColorArgb!!.toInt())
                     } else {
-                        Color(currentTheme.generateColorScheme(false).tertiary.toArgb())
+                        derivedLightScheme.tertiary
                     },
+                    swatches = ACCENT_PALETTE_SWATCHES,
                     onColorChange = {
                         currentTheme = currentTheme.copy(tertiaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL)
                     }
                 )
 
-                ThemePreview(currentTheme)
+                ColorSectionHeader(
+                    title = "界面背景基调（可选）",
+                    hasCustomValue = currentTheme.backgroundColorArgb != null,
+                    onReset = { currentTheme = currentTheme.copy(backgroundColorArgb = null) },
+                    inactiveActionLabel = "自选色值",
+                    onInactiveAction = {
+                        currentTheme = currentTheme.copy(
+                            backgroundColorArgb = derivedLightScheme.surfaceContainerHigh.toArgb().toLong() and 0xFFFFFFFFL
+                        )
+                    },
+                )
+                Text(
+                    text = if (currentTheme.backgroundColorArgb == null) {
+                        "当前随主色自动柔和着色；点选下方色盘可独立定制全局白天/夜间页面底色与卡片基调（选第一个纯灰可去除色偏）。"
+                    } else {
+                        "已启用自定义背景基调，白天与夜间模式均自动保持文字对比度可读。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (currentTheme.backgroundColorArgb == null) {
+                    PaletteSwatchGrid(
+                        swatches = BACKGROUND_PALETTE_SWATCHES,
+                        selectedArgb = null,
+                        onSelect = { argb ->
+                            currentTheme = currentTheme.copy(backgroundColorArgb = argb)
+                        }
+                    )
+                } else {
+                    ColorPickerRow(
+                        color = Color(currentTheme.backgroundColorArgb!!.toInt()),
+                        swatches = BACKGROUND_PALETTE_SWATCHES,
+                        onColorChange = {
+                            currentTheme = currentTheme.copy(backgroundColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL)
+                        }
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -509,6 +603,84 @@ private fun CustomThemeEditSheet(
                     enabled = currentTheme.name.isNotBlank()
                 ) {
                     Text(stringResource(R.string.setting_theme_page_save))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorSectionHeader(
+    title: String,
+    hasCustomValue: Boolean,
+    onReset: () -> Unit,
+    inactiveActionLabel: String? = null,
+    onInactiveAction: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        if (hasCustomValue) {
+            TextButton(
+                onClick = onReset,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("恢复随主色", style = MaterialTheme.typography.labelMedium)
+            }
+        } else if (inactiveActionLabel != null && onInactiveAction != null) {
+            TextButton(
+                onClick = onInactiveAction,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(inactiveActionLabel, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaletteSwatchGrid(
+    swatches: List<Long>,
+    selectedArgb: Int?,
+    onSelect: (Long) -> Unit,
+) {
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val activeRingColor = MaterialTheme.colorScheme.onSurface
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        swatches.forEach { swatchArgb ->
+            val swatchInt = swatchArgb.toInt()
+            val swatchColor = Color(swatchInt)
+            val isSelected = selectedArgb != null && ((selectedArgb and 0xFFFFFF) == (swatchInt and 0xFFFFFF))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(swatchColor)
+                    .border(
+                        width = if (isSelected) 2.5.dp else 1.dp,
+                        color = if (isSelected) activeRingColor else outlineColor.copy(alpha = 0.35f),
+                        shape = CircleShape,
+                    )
+                    .clickable { onSelect(swatchArgb) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isSelected) {
+                    Icon(
+                        HugeIcons.Tick01,
+                        contentDescription = null,
+                        tint = if (swatchColor.luminance() > 0.45f) Color(0xFF1A1A1A) else Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
         }
@@ -569,29 +741,64 @@ private fun ImportThemeDialog(
 @Composable
 private fun ColorPickerRow(
     color: Color,
+    swatches: List<Long> = ACCENT_PALETTE_SWATCHES,
     onColorChange: (Color) -> Unit,
 ) {
-    val hsl = remember(color) {
-        FloatArray(3).also { ColorUtils.colorToHSL(color.toArgb(), it) }
+    val initialArgb = color.toArgb()
+    val initialHsl = remember {
+        FloatArray(3).also { ColorUtils.colorToHSL(initialArgb, it) }
     }
-    var hue by remember(color) { mutableFloatStateOf(hsl[0]) }
-    var saturation by remember(color) { mutableFloatStateOf(hsl[1]) }
-    var lightness by remember(color) { mutableFloatStateOf(hsl[2]) }
-    var hslCode by remember(color) { mutableStateOf(formatHslCode(hsl[0], hsl[1], hsl[2])) }
-    var hslCodeError by remember(color) { mutableStateOf(false) }
+    var hue by remember { mutableFloatStateOf(initialHsl[0]) }
+    var saturation by remember { mutableFloatStateOf(initialHsl[1]) }
+    var lightness by remember { mutableFloatStateOf(initialHsl[2]) }
+    var colorCode by remember { mutableStateOf(formatThemeHexCode(initialArgb)) }
+    var colorCodeError by remember { mutableStateOf(false) }
+    var lastEmittedArgb by remember { mutableIntStateOf(initialArgb) }
 
-    fun updateColor(newHue: Float, newSaturation: Float, newLightness: Float) {
+    LaunchedEffect(color) {
+        val currentArgb = color.toArgb()
+        if (currentArgb != lastEmittedArgb) {
+            val nextHsl = FloatArray(3).also { ColorUtils.colorToHSL(currentArgb, it) }
+            hue = nextHsl[0]
+            saturation = nextHsl[1]
+            lightness = nextHsl[2]
+            colorCode = formatThemeHexCode(currentArgb)
+            colorCodeError = false
+            lastEmittedArgb = currentArgb
+        }
+    }
+
+    fun updateFromHsl(newHue: Float, newSaturation: Float, newLightness: Float) {
         hue = newHue
         saturation = newSaturation
         lightness = newLightness
-        hslCode = formatHslCode(newHue, newSaturation, newLightness)
-        hslCodeError = false
-        onColorChange(Color(ColorUtils.HSLToColor(floatArrayOf(newHue, newSaturation, newLightness))))
+        val argb = ColorUtils.HSLToColor(floatArrayOf(newHue, newSaturation, newLightness))
+        colorCode = formatThemeHexCode(argb)
+        colorCodeError = false
+        lastEmittedArgb = argb
+        onColorChange(Color(argb))
+    }
+
+    fun updateFromArgb(argb: Int) {
+        val nextHsl = FloatArray(3).also { ColorUtils.colorToHSL(argb, it) }
+        hue = nextHsl[0]
+        saturation = nextHsl[1]
+        lightness = nextHsl[2]
+        colorCode = formatThemeHexCode(argb)
+        colorCodeError = false
+        lastEmittedArgb = argb
+        onColorChange(Color(argb))
     }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        PaletteSwatchGrid(
+            swatches = swatches,
+            selectedArgb = color.toArgb(),
+            onSelect = { swatchArgb -> updateFromArgb(swatchArgb.toInt()) },
+        )
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -609,7 +816,7 @@ private fun ColorPickerRow(
                     Slider(
                         value = hue,
                         onValueChange = {
-                            updateColor(it, saturation, lightness)
+                            updateFromHsl(it, saturation, lightness)
                         },
                         valueRange = 0f..360f,
                         modifier = Modifier.weight(1f),
@@ -620,7 +827,7 @@ private fun ColorPickerRow(
                     Slider(
                         value = saturation,
                         onValueChange = {
-                            updateColor(hue, it, lightness)
+                            updateFromHsl(hue, it, lightness)
                         },
                         valueRange = 0f..1f,
                         modifier = Modifier.weight(1f),
@@ -631,7 +838,7 @@ private fun ColorPickerRow(
                     Slider(
                         value = lightness,
                         onValueChange = {
-                            updateColor(hue, saturation, it)
+                            updateFromHsl(hue, saturation, it)
                         },
                         valueRange = 0f..1f,
                         modifier = Modifier.weight(1f),
@@ -641,25 +848,27 @@ private fun ColorPickerRow(
         }
 
         OutlinedTextField(
-            value = hslCode,
+            value = colorCode,
             onValueChange = { value ->
-                hslCode = value
-                val parsedHsl = parseHslCode(value)
-                hslCodeError = parsedHsl == null
-                if (parsedHsl != null) {
+                colorCode = value
+                val parsedArgb = parseThemeColorCode(value)
+                colorCodeError = parsedArgb == null
+                if (parsedArgb != null) {
+                    val parsedHsl = FloatArray(3).also { ColorUtils.colorToHSL(parsedArgb, it) }
                     hue = parsedHsl[0]
                     saturation = parsedHsl[1]
                     lightness = parsedHsl[2]
-                    onColorChange(Color(ColorUtils.HSLToColor(parsedHsl)))
+                    lastEmittedArgb = parsedArgb
+                    onColorChange(Color(parsedArgb))
                 }
             },
-            label = { Text("HSL") },
-            placeholder = { Text("hsl(267 36% 48%)") },
+            label = { Text("色值（HEX / HSL）") },
+            placeholder = { Text("#E87CA3 或 hsl(338 69% 70%)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            isError = hslCodeError,
-            supportingText = if (hslCodeError) {
-                { Text("Use hsl(267 36% 48%)") }
+            isError = colorCodeError,
+            supportingText = if (colorCodeError) {
+                { Text("请输入 #RRGGBB 或 hsl(338 69% 70%)") }
             } else {
                 null
             },
@@ -668,6 +877,54 @@ private fun ColorPickerRow(
 }
 
 private val hslNumberRegex = Regex("""[-+]?\d*\.?\d+""")
+private val hexColorRegex = Regex("""^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$""")
+
+internal fun formatThemeHexCode(argb: Int): String =
+    String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
+
+internal fun parseThemeColorCode(value: String): Int? {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return null
+    val hexMatch = hexColorRegex.matchEntire(trimmed)
+    if (hexMatch != null) {
+        val digits = hexMatch.groupValues[1]
+        val rgb = when (digits.length) {
+            3 -> {
+                val r = digits[0].digitToInt(16) * 17
+                val g = digits[1].digitToInt(16) * 17
+                val b = digits[2].digitToInt(16) * 17
+                (r shl 16) or (g shl 8) or b
+            }
+            6 -> digits.toInt(16)
+            8 -> digits.substring(2).toInt(16)
+            else -> return null
+        }
+        return (0xFF shl 24) or (rgb and 0xFFFFFF)
+    }
+    val hsl = parseHslCode(trimmed) ?: return null
+    return hslToArgb(hsl[0], hsl[1], hsl[2])
+}
+
+internal fun hslToArgb(hue: Float, saturation: Float, lightness: Float): Int {
+    val h = ((hue % 360f) + 360f) % 360f
+    val s = saturation.coerceIn(0f, 1f)
+    val l = lightness.coerceIn(0f, 1f)
+    val c = (1f - abs(2f * l - 1f)) * s
+    val x = c * (1f - abs((h / 60f) % 2f - 1f))
+    val m = l - c / 2f
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val r = ((r1 + m) * 255f).roundToInt().coerceIn(0, 255)
+    val g = ((g1 + m) * 255f).roundToInt().coerceIn(0, 255)
+    val b = ((b1 + m) * 255f).roundToInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
 
 private fun parseHslCode(value: String): FloatArray? {
     val values = buildList {
@@ -695,36 +952,130 @@ private fun parseHslPercentOrFraction(value: Float): Float? {
     }
 }
 
-private fun formatHslCode(hue: Float, saturation: Float, lightness: Float): String {
-    return "hsl(${hue.roundToInt()} ${(saturation * 100).roundToInt()}% ${(lightness * 100).roundToInt()}%)"
-}
-
 @Composable
 private fun ThemePreview(theme: CustomTheme) {
     val darkMode = LocalDarkMode.current
-    val scheme = theme.generateColorScheme(darkMode)
+    val lightScheme = remember(theme) { theme.generateColorScheme(false) }
+    val darkScheme = remember(theme) { theme.generateColorScheme(true) }
+    val activeScheme = if (darkMode) darkScheme else lightScheme
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = stringResource(R.string.setting_theme_page_preview),
+            text = "${stringResource(R.string.setting_theme_page_preview)}（白天 / 夜间实时同步）",
             style = MaterialTheme.typography.titleSmall,
         )
         Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OrbisModePreviewCard(
+                label = "白天模式",
+                scheme = lightScheme,
+                dark = false,
+                modifier = Modifier.weight(1f),
+            )
+            OrbisModePreviewCard(
+                label = "夜间模式",
+                scheme = darkScheme,
+                dark = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surface)
-                .padding(16.dp),
+                .clip(RoundedCornerShape(14.dp))
+                .background(activeScheme.surfaceContainerLow)
+                .border(1.dp, activeScheme.outlineVariant, RoundedCornerShape(14.dp))
+                .padding(vertical = 10.dp, horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            ColorSwatch(scheme.primary, "P")
-            ColorSwatch(scheme.secondary, "S")
-            ColorSwatch(scheme.tertiary, "T")
-            ColorSwatch(scheme.primaryContainer, "PC")
-            ColorSwatch(scheme.secondaryContainer, "SC")
-            ColorSwatch(scheme.surface, "Sf")
+            ColorSwatch(activeScheme.primary, "主色")
+            ColorSwatch(activeScheme.secondary, "辅色")
+            ColorSwatch(activeScheme.tertiary, "点缀")
+            ColorSwatch(activeScheme.primaryContainer, "气泡")
+            ColorSwatch(activeScheme.surfaceContainerHigh, "卡片")
+            ColorSwatch(activeScheme.background, "底色")
+        }
+    }
+}
+
+@Composable
+private fun OrbisModePreviewCard(
+    label: String,
+    scheme: androidx.compose.material3.ColorScheme,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = remember(scheme, dark) { orbisColorsFromColorScheme(scheme, dark) }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Brush.verticalGradient(listOf(colors.pageTop, colors.page)))
+            .border(1.dp, colors.border, RoundedCornerShape(16.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.ink,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(colors.accent)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text("按钮", fontSize = 9.sp, color = colors.onAccent)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.panel)
+                .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        ) {
+            Text("界面卡片与助手消息", fontSize = 9.sp, color = colors.ink, maxLines = 1)
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.End)
+                .fillMaxWidth(0.76f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.linearGradient(listOf(colors.tintedPanel, colors.sand)))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        ) {
+            Text("用户气泡配色", fontSize = 9.sp, color = colors.ink, maxLines = 1)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(99.dp))
+                .background(colors.dock)
+                .border(0.5.dp, colors.border, RoundedCornerShape(99.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("导航栏", fontSize = 8.sp, color = colors.mutedInk)
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(colors.star)
+            )
+            Text("设置", fontSize = 8.sp, color = colors.onDock)
         }
     }
 }
@@ -737,7 +1088,7 @@ private fun ColorSwatch(color: Color, label: String) {
     ) {
         Canvas(
             modifier = Modifier
-                .size(32.dp)
+                .size(28.dp)
                 .clip(CircleShape)
         ) {
             drawCircle(color = color)

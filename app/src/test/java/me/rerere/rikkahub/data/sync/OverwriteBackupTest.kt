@@ -158,14 +158,21 @@ class OverwriteBackupTest {
         assertEquals(2, remote.replaceCalls)
     }
 
-    @Test fun listingReadsOnlyPrefixAndHidesLegacyAfterFixedObjectExists() = runBlocking {
-        val remote = Remote(); legacy(remote)
-        val latest = seed(remote)
+    @Test fun listingMergesBothFormatsByTimeAfterServerCapabilityChanges() = runBlocking {
+        val remote = Remote(); val older = legacy(remote, 1)
+        val latest = seed(remote, time = 2)
+        val newer = legacy(remote, 3)
         remote.downloads.clear()
-        val result = OverwriteBackup(remote, temporary.root).list()
-        assertEquals(listOf(latest), result)
+        val store = OverwriteBackup(remote, temporary.root)
+        assertEquals(listOf(newer, latest, older), store.list())
         assertEquals(1, remote.prefixCalls)
-        assertTrue(remote.downloads.isEmpty())
+        assertEquals(setOf(older.markerName, newer.markerName), remote.downloads.toSet())
+        assertFalse(remote.downloads.contains(OverwriteBackupNames.LATEST))
+        for (point in listOf(older, latest, newer)) {
+            val restored = temporary.newFile()
+            store.download(point, restored)
+            assertEquals(point.sha256, VersionedBackup.digest(restored))
+        }
     }
 
     @Test fun legacyCatalogAndDownloadRemainCompatibleWithoutFixedObject() = runBlocking {
@@ -476,7 +483,7 @@ class OverwriteBackupTest {
         assertEquals(listOf(old.markerName, old.payloadName), remote.deletes)
         assertTrue(listOf(corrupted.markerName, corrupted.payloadName, newer.markerName, newer.payloadName,
             unmarked, inProgress, unrelated, OverwriteBackupNames.LATEST).all { it in remote.objects })
-        assertEquals(listOf(current), store.list())
+        assertEquals(listOf(newer, current, corrupted), store.list())
     }
 
     @Test fun migrationNeverDeletesLegacyIfCurrentGenerationCannotBeVerified() = runBlocking {

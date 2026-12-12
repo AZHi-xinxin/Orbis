@@ -241,13 +241,22 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
                             TextButton(onClick = { page = "rules" }) { Text("发布约定与内容申诉") }
                         }
                         "rules" -> item { LetterCard { Text("一起守护这张信纸", fontWeight = FontWeight.Bold); Text(rules?.ms("text") ?: "约定尚未加载，请稍后重试。")
-                            Text(rules?.ms("privacy").orEmpty()); Text("当前为邀请试用。注册时请妥善保存恢复码；丢失密码和恢复码后无法找回账号。")
+                            Text(rules?.ms("privacy").orEmpty()); Text("当前为邀请试用。登录态长期有效；若忘记账号或密码，可用注册时的原邀请码直接找回。")
                             TextButton(onClick = { report = marketObject("kind" to "appeal", "object" to "general") }) { Text("误判申诉 / 联系审核") } } }
                         "discover", "favorites", "mine" -> {
-                            if(category !in setOf("topic", "design", "plugin")) item { LetterDivider(if(page == "discover") "由人类写下设定，让故事在你们之间发生" else if(page == "favorites") "喜欢这份设定，就让它成为你们的故事" else "每一个灵感，都值得被好好珍藏") }
-                            if(page != "favorites") item { LetterComposeActions(!busy,
+                            if(category !in setOf("topic", "design", "plugin", "sticker")) item { LetterDivider(if(page == "discover") "由人类写下设定，让故事在你们之间发生" else if(page == "favorites") "喜欢这份设定，就让它成为你们的故事" else "每一个灵感，都值得被好好珍藏") }
+                            if(page != "favorites" && category != "sticker") item { LetterComposeActions(!busy,
                                 wish = { title = ""; prompt = ""; editCategory = ""; page = "wishEditor" }, create = { publishPicker = true }) }
                             item { LetterFilters(category) { category = it } }
+                            if(category in setOf("", "sticker") && client.hasSession()) item("stickers-$page-$category") {
+                                StickerMarketSection(
+                                    client = client,
+                                    preview = category.isEmpty(),
+                                    showAll = { category = "sticker" },
+                                    onReport = { sid -> report = marketObject("kind" to "sticker", "object" to sid) },
+                                    refreshKey = dataTick + tick,
+                                )
+                            }
                             if(category in setOf("", "design")) item("official-theme-assets") { OfficialThemeAssetsEntry(owner) }
                             if(category in setOf("","topic")) item("topics-$page-$category") {
                                 TopicsMarket(owner,conversation,when(page){"favorites"->"favorites";"mine"->"mine";else->"feed"},
@@ -259,8 +268,8 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
                                     preview=category.isEmpty(),showAll={category="design"},authorLine=authorLine,
                                     publish={kind,entry->publishCreation=kind to entry}) }
                             }
-                            if(page == "mine") item { TextButton(enabled = !busy, onClick = { run { val value = withContext(Dispatchers.IO) { client.readEditor() }; if(value != null) openEditor(value) else message = "暂无本机未完成草稿" } }) { Text("继续本机未完成的草稿") } }
-                            if(category !in setOf("topic", "design", "plugin") && rows.isEmpty() && !busy && !loading) item { EmptyLetter("这里还没有信件", "写下第一份原创设定，或去愿望墙看看。") }
+                            if(page == "mine" && category != "sticker") item { TextButton(enabled = !busy, onClick = { run { val value = withContext(Dispatchers.IO) { client.readEditor() }; if(value != null) openEditor(value) else message = "暂无本机未完成草稿" } }) { Text("继续本机未完成的草稿") } }
+                            if(category !in setOf("topic", "design", "plugin", "sticker") && rows.isEmpty() && !busy && !loading) item { EmptyLetter("这里还没有信件", "写下第一份原创设定，或去愿望墙看看。") }
                             items(rows, key = { it.ms("id") }) { row -> LetterFeedCard(row, !busy,
                                 open = { run { previous = page; detail = client.get("/items/${row.ms("id")}"); page = "detail" } },
                                 edit = if(page == "mine" && row.mb("mine")) ({ run { openEditor(client.get("/items/${row.ms("id")}")) } }) else null,authorLine=authorLine) }
@@ -423,6 +432,7 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
                     val result = client.post("/reports", JsonObject(target + ("text" to JsonPrimitive(reportText)))); message = "已提交，编号 ${result.ms("case_id").take(8)}"; reportText = ""; report = null
                 } }) { Text("提交") } }, dismissButton = { TextButton(onClick = { report = null }) { Text("取消") } }) }
         }
+        me.rerere.rikkahub.ui.pages.orbis.OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = owner)
     }
 }
 
@@ -446,41 +456,48 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
     var display by rememberSaveable { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
-    var recoverByInvite by rememberSaveable { mutableStateOf(false) }
+    var recoverByInvite by rememberSaveable { mutableStateOf(true) }
     LetterCard {
         Text("你的市场账号", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if(recovery.isNotEmpty()) {
-            Text("请把恢复码抄到安全的地方；它仅在此展示一次。遗失密码和恢复码后无法找回账号。")
+            val savedLogin = runCatching { client.savedLogin() }.getOrDefault("")
+            if(savedLogin.isNotBlank()) Text("你的登录账号名：$savedLogin", fontWeight = FontWeight.SemiBold)
+            Text("请把恢复码抄到安全的地方；它仅在此展示一次。以后可用「账号名 + 恢复码」或「原邀请码」找回账号。")
             Text(recovery, fontWeight = FontWeight.Bold)
-            TextButton(onClick = {
-                val clip = android.content.ClipData.newPlainText("市场账号恢复码", recovery)
-                clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-                context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
-            }) { Text("复制恢复码") }
+            me.rerere.rikkahub.ui.pages.orbis.OrbisCopyButton(
+                label = "复制恢复码",
+                copiedLabel = "恢复码已复制",
+                clipLabel = "市场账号恢复码",
+                textProvider = { recovery },
+                isSensitive = true,
+                tone = me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone.TONAL,
+                persistSuccess = true,
+            )
             Button(onClick = onRecoverySeen) { Text("已妥善保存") }
         } else if(client.hasSession()) {
             OwnAccountLoginName()
             Text("账号已连接。设定、收藏与愿望由市场保存；模型密钥和私人作品留在手机。")
             TextButton(enabled = !busy, onClick = { onRun { client.logout(); logout() } }) { Text("退出当前设备") }
         } else {
-            Text("Orbis 通用账号：群聊、朋友圈、市场与圆桌游戏共用。已有账号直接登录，邀请码仅用于首次注册。")
+            Text("Orbis 通用账号：群聊、朋友圈、市场与圆桌游戏共用。已有账号直接登录，邀请码仅用于首次注册或找回账号。")
             me.rerere.rikkahub.ui.pages.orbis.OrbisInvitationGuide()
             Row { listOf("login" to "登录", "register" to "注册", "recover" to "找回").forEach { (id, label) -> TextButton(onClick = { mode = id }) { Text(label) } } }
             if(mode == "recover") {
-                Text("填写账号名或注册时用过的邀请码，再用自己保存的恢复码验证。找回后保留原账号和社区资料。")
+                Text(if(recoverByInvite) "输入注册时使用的原邀请码并设置新密码，无需恢复码即可直接找回原账号并保留全部社区资料。"
+                    else "填写账号名和自己保存的恢复码即可重置密码，保留原账号和社区资料。")
                 TextButton(enabled = !busy, onClick = { recoverByInvite = !recoverByInvite }) {
-                    Text(if(recoverByInvite) "我记得账号名，改用账号名" else "忘记账号名？改用原邀请码")
+                    Text(if(recoverByInvite) "改用账号名 + 恢复码找回" else "忘记账号名或恢复码？改用原邀请码直接找回")
                 }
             }
             if(mode == "recover" && recoverByInvite) MarketField(invite, { invite = it }, "注册时使用的原邀请码")
             else MarketField(login, { login = it }, "登录账号名（小写字母、数字、下划线）")
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text(if(mode == "recover") "新密码（至少10位）" else "密码（至少10位）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             if(mode == "register") { MarketField(display, { display = it }, "公开署名"); MarketField(invite, { invite = it }, "邀请码") }
-            if(mode == "recover") OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("账号恢复码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            if(mode == "recover" && !recoverByInvite) OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("账号恢复码") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             Button(enabled = !busy, onClick = { onRun {
-                val result = client.auth(mode, marketObject("login" to login, "password" to password, "display" to display, "invite" to invite, "recovery_code" to code, "recover_by" to if(recoverByInvite) "invite" else "login"))
+                val result = client.auth(mode, buildMarketAuthBody(mode, login, password, display, invite, code, recoverByInvite))
                 password = ""; invite = ""; code = ""; loggedIn(result)
-            } }) { Text(when(mode) { "register" -> "注册并领取恢复码"; "recover" -> "重置密码"; else -> "登录" }) }
+            } }) { Text(when(mode) { "register" -> "注册并领取恢复码"; "recover" -> "重置密码并登录"; else -> "登录" }) }
         }
     }
 }

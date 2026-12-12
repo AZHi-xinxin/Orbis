@@ -17,9 +17,8 @@ import me.rerere.rikkahub.utils.writeClipboardText
 internal fun buildClipboardTool(context: Context): Tool = Tool(
     name = "clipboard_tool",
     description = """
-        Read or write plain text from the device clipboard.
-        Use action: read or write. For write, provide text.
-        Do NOT write to the clipboard unless the user has explicitly requested it.
+        读取或写入设备剪贴板中的纯文本。
+        action=read 读取，action=write 写入并需提供 text。
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -33,11 +32,11 @@ internal fun buildClipboardTool(context: Context): Tool = Tool(
                             add("write")
                         }
                     )
-                    put("description", "Operation to perform: read or write")
+                    put("description", "操作：read读取或write写入")
                 })
                 put("text", buildJsonObject {
                     put("type", "string")
-                    put("description", "Text to write to the clipboard (required for write)")
+                    put("description", "要写入剪贴板的文本，write时必填")
                 })
             },
             required = listOf("action")
@@ -45,7 +44,7 @@ internal fun buildClipboardTool(context: Context): Tool = Tool(
     },
     execute = {
         val params = it.jsonObject
-        val action = params["action"]?.jsonPrimitive?.contentOrNull ?: error("action is required")
+        val action = params["action"]?.jsonPrimitive?.contentOrNull ?: error("请提供 action。")
         when (action) {
             "read" -> {
                 val payload = buildJsonObject {
@@ -55,7 +54,7 @@ internal fun buildClipboardTool(context: Context): Tool = Tool(
             }
 
             "write" -> {
-                val text = params["text"]?.jsonPrimitive?.contentOrNull ?: error("text is required")
+                val text = params["text"]?.jsonPrimitive?.contentOrNull ?: error("请提供 text。")
                 context.writeClipboardText(text)
                 val payload = buildJsonObject {
                     put("success", true)
@@ -64,7 +63,7 @@ internal fun buildClipboardTool(context: Context): Tool = Tool(
                 listOf(UIMessagePart.Text(payload.toString()))
             }
 
-            else -> error("unknown action: $action, must be one of [read, write]")
+            else -> error("action=$action 无效，可用值为 read、write。")
         }
     }
 )

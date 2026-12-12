@@ -19,11 +19,14 @@ internal fun conversationComposerScope(settings: Settings, ownerId: Uuid): Conve
     return ConversationComposerScope(owner, settings.findModelById(owner.chatModelId ?: settings.chatModelId))
 }
 
+internal fun conversationComposerCanSelectModel(current: Settings, ownerId: Uuid, modelId: Uuid): Boolean =
+    conversationComposerScope(current, ownerId) != null &&
+        current.findModelById(modelId)?.type == ModelType.CHAT
+
 internal fun conversationComposerWithModel(current: Settings, ownerId: Uuid, modelId: Uuid): Settings {
-    val scope = conversationComposerScope(current, ownerId) ?: return current
-    val selected = current.findModelById(modelId)?.takeIf { it.type == ModelType.CHAT } ?: return current
+    if (!conversationComposerCanSelectModel(current, ownerId, modelId)) return current
     return current.copy(assistants = current.assistants.map {
-        if (it.id == scope.assistant.id) it.copy(chatModelId = selected.id) else it
+        if (it.id == ownerId) it.copy(chatModelId = modelId) else it
     })
 }
 

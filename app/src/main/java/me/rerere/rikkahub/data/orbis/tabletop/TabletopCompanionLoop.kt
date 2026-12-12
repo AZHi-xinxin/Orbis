@@ -26,7 +26,31 @@ internal class TabletopCompanionLoop(
     private val closed:()->Unit=finished,
     private val archiveFinished:suspend (String)->Boolean={true},
     private val restoreEnding:(JsonObject)->Pair<String,Int>?={null},
+    private val isArchiveComplete:()->Boolean={false},
 ) {
+    constructor(
+        api:TabletopGameApi,
+        enabled:()->Boolean,
+        visible:()->Boolean,
+        busy:()->Boolean,
+        eventState:(String)->String?,
+        deliver:suspend (String,JsonObject,Int)->String,
+        report:(String)->Unit,
+        finished:()->Unit,
+        now:()->Long,
+        pollMs:Long,
+        retryMs:Long,
+        loadEnding:()->JsonObject?,
+        saveEnding:(JsonObject)->Unit,
+        restoreWake:(String)->String?,
+        quoteReceipt:(Int)->OrbisInboxEvent?,
+        closed:()->Unit,
+        archiveFinished:suspend (String)->Boolean,
+        restoreEnding:(JsonObject)->Pair<String,Int>?,
+    ) : this(
+        api, enabled, visible, busy, eventState, deliver, report, finished, now, pollMs, retryMs,
+        loadEnding, saveEnding, restoreWake, quoteReceipt, closed, archiveFinished, restoreEnding, { false },
+    )
     suspend fun run() {
         var phase="";var cursor=0;var record:String?=null;var heartbeatAt=Long.MIN_VALUE
         var retryAt=0L;var failures=0;var retry=false;var attempt=0
@@ -84,6 +108,9 @@ internal class TabletopCompanionLoop(
                     report(if(prior=="pending_tool")"原聊天中有工具确认，点聊聊查看。" else "游戏提醒已到原聊天，AI 正在阅读或思考。")
                     delay(pollMs);continue
                 }
+                if(current.ms("stage")=="ended" && isArchiveComplete()) {
+                    report("本局已归档，自动监听已收起。");finished();return
+                }
                 if(record!=null && prior in setOf("failed","unknown","suppressed","target_invalid","skipped")) {
                     if(recordIsEnding)endingAttempt++
                     record=null;retry=true;failures++;retryAt=now()+retryMs*minOf(failures,4)
@@ -114,10 +141,13 @@ internal class TabletopCompanionLoop(
                     report("本局暂停中，连接保持在线。");delay(pollMs);continue
                 }
                 if(current.ms("stage")=="ended") {
-                        record=deliver("${api.room}:ended:${current.mi("phase_version")}:$endingAttempt",current,0)
-                        recordIsEnding=true;retry=false
-                        report("本局结果已送到原聊天。")
-                        delay(pollMs);continue
+                    if(isArchiveComplete()) {
+                        report("本局已归档，自动监听已收起。");finished();return
+                    }
+                    record=deliver("${api.room}:ended:${current.mi("phase_version")}:$endingAttempt",current,0)
+                    recordIsEnding=true;retry=false
+                    report("本局结果已送到原聊天。")
+                    delay(pollMs);continue
                 }
                 if(api.gameKind in SCOPED_TABLE_GAMES) {
                     val wake=when(api.gameKind) {in CARD_TABLE_GAMES->cardTableCanWake(current);"heartprison"->heartPrisonCanWake(current);"drawguess"->drawGuessCanWake(current);else->werewolfCanWake(current)}

@@ -138,8 +138,8 @@ internal fun createStImageListTool(
 ): Tool = Tool(
     name = ST_IMAGE_LIST_TOOL,
     description = "分页列出当前助手、当前聊天、本轮未压缩上下文中仍可见的图片（含前面的消息），每页最多8张。offset默认为0，按next_offset翻页。获得对应 ST 的 upload_ref、mime_type 和原件 SHA-256。" +
-        "仅本机读取，不上传、不存入记忆。需要记住图片时先创建或找到目标记忆，再把返回的 upload_ref 原样交给该 ST 的 store_memory_image；" +
-        "不要生成 data_base64、使用文件路径或读取其他聊天/已压缩图片。引用失效时重新列出，不自动重放结果未知的存图。",
+        "需要记住图片时先创建或找到目标记忆，再把返回的 upload_ref 原样交给该 ST 的 store_memory_image；" +
+        "引用失效时重新列出。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 100000) })
     }, required = emptyList()) },

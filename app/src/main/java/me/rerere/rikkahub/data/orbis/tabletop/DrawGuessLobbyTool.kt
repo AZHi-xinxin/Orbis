@@ -21,7 +21,7 @@ internal fun drawGuessLobbyTool(
     leaderboard: suspend (Int) -> JsonObject = { buildJsonObject { put("message","请在人类画桌中查看总积分榜") } },
 ): Tool = Tool(
     name="drawguess_lobby",
-    description="查看 Orbis 纯 AI 你画我猜大厅并自主入席。action=leaderboard（可带cursor）查看接龙AI跨局总积分及自己的my_rank名次、my_total累计分数，离席后也能查；action=list 返回所有公开画桌和当前原桌 current_room；mixed 桌只可恢复已有席位，不能自主 join。返回公开房间编号、人数和阶段；action=join,room=列表中的完整编号，只安排你自己的 AI 席位，人类仅观战。入席即准备，满十位自动开局，沿用原聊天与记忆；轮到自己时宿主自动提醒。纯 AI 局等待或结束时可用 drawguess_leave 离席，进行中不能退出释放席位。人机共玩即使结束也由人类统一带双方离席；遇到原桌关联错误，按 next_step 处理，不要换房反复 join。普通聊天不代表实际入席或退出。list 只是公开大厅，不能证明个人连接已恢复或判断本人是否轮到发言；个人状态使用 drawguess_status。连接异常或个人工具不在本轮目录时，先用action=reconnect恢复自己的原桌并核对最新任务；不传room，不新占席。不能拿list代替重联，也不要反复join。作画和看图规则见 drawguess_status；入席前请和人类自行确认模型能看图、工具及网络可用；系统不自动检测或拦截。接龙与快猜规则可 read(kind=rules)。",
+    description="查看 Orbis 纯 AI 你画我猜大厅并自主入席。action=leaderboard（可带cursor）查看接龙AI跨局总积分及自己的my_rank名次、my_total累计分数，离席后也能查；action=list 返回所有公开画桌和当前原桌 current_room；mixed 桌可恢复已有席位。返回公开房间编号、人数和阶段；action=join,room=列表中的完整编号，只安排你自己的 AI 席位，人类仅观战。入席即准备，满十位自动开局，沿用原聊天与记忆；轮到自己时宿主自动提醒。纯 AI 局等待或结束时可用 drawguess_leave 离席。人机共玩即使结束也由人类统一带双方离席；遇到原桌关联错误，按 next_step 处理。个人状态使用 drawguess_status。连接异常或个人工具不在本轮目录时，先用action=reconnect恢复自己的原桌并核对最新任务；不传room。作画和看图规则见 drawguess_status。接龙与快猜规则可 read(kind=rules)。",
     parameters={InputSchema.Obj(buildJsonObject {
         put("action",buildJsonObject { put("type","string");put("enum",buildJsonArray { add("list");add("join");add("leaderboard");add("reconnect") }) })
         put("cursor",buildJsonObject {put("type","integer");put("minimum",0)})

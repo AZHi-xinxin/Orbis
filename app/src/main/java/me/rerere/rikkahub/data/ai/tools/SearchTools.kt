@@ -22,36 +22,11 @@ fun createSearchTools(settings: Settings): Set<Tool> {
         add(
             Tool(
                 name = "search_web",
-                description = """
-                    Search the web for up-to-date or specific information.
-                    Use this when the user asks for the latest news, current facts, or needs verification.
-                    Do not treat result order as proof of freshness. Prefer primary sources and inspect
-                    each result's title, URL, publication date, and content before making a current claim.
-                    Use the optional publication-date and domain filters only when they match the question.
-                    If a date or primary source is missing, or sources conflict, run another focused search
-                    or use scrape_web to verify the most relevant source before answering.
-                    Generate focused keywords and run multiple searches if needed.
-                    Today is ${LocalDate.now().toLocalString(true)}.
-
-                    Response format:
-                    - retrievedAt is the local retrieval time, never a publication date
-                    - items[].id (short id), index, title, url, publishedDate (if supplied), highlights (if supplied), text
-                    - images[]: image urls related to the query (may be empty)
-
-                    Citations:
-                    - After using results, add `[citation,domain](id)` after the sentence.
-                    - Multiple citations are allowed.
-                    - If no results are cited, omit citations.
-
-                    Images:
-                    - When images help the user understand the answer, embed relevant ones using Markdown: `![](url)`.
-                    - Embed 2 to 4 images, and only use urls from `images[]` (never fabricate or alter urls).
-                    - Usually place the images at the very beginning of your reply; skip them entirely if none are relevant.
-
-                    Example:
-                    The capital of France is Paris. [citation,example.com](abc123)
-                    The population is about 2.1 million. [citation,example.com](abc123) [citation,example2.com](def456)
-                    """.trimIndent(),
+                description = """搜索网页中的最新或特定信息。使用具体关键词，可按需要填写发布日期与域名筛选。
+今天：${LocalDate.now().toLocalString(true)}。
+返回retrievedAt（检索时间）、items[]（id、index、title、url、publishedDate、highlights、text）及images[]图片地址。
+核查具体页面可用scrape_web。引用结果时，在相关句后添加`[citation,domain](id)`；多个来源可并列引用。
+需要展示图片时，从images[]选择相关地址，用`![](url)`插入。""".trimIndent(),
                 parameters = {
                     val options = settings.searchServices.getOrElse(
                         index = settings.searchServiceSelected,
@@ -94,12 +69,7 @@ fun createSearchTools(settings: Settings): Set<Tool> {
             add(
                 Tool(
                     name = "scrape_web",
-                    description = """
-                        Scrape a URL for detailed page content.
-                        Use this when the user requests content from a specific page, when search snippets are insufficient,
-                        or when a current claim needs verification against a specific source.
-                        Avoid using it for common questions unless the user asks.
-                        """.trimIndent(),
+                    description = """读取指定URL的页面内容，用于查看完整文章、补充搜索片段或核查具体来源。""".trimIndent(),
                     parameters = {
                         val options = settings.searchServices.getOrElse(
                             index = settings.searchServiceSelected,

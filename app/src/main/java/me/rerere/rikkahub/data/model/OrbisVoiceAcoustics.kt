@@ -28,11 +28,11 @@ data class OrbisVoiceAcoustics(
         val density = transcript.codePoints().filter { !Character.isWhitespace(it) }.count() * 60000.0 / durationMs.coerceAtLeast(1)
         val validPitch = pitchHz.filterNotNull().sorted()
         return "时长 ${n(durationMs / 1000.0)} 秒；采样率 $sampleRate Hz，单声道 PCM16；" +
-            "转写字符密度 ${n(density / 60)} 字符/秒（不是语速判定）；RMS ${n(rmsDbfs)} dBFS，峰值 ${n(peakDbfs)} dBFS；" +
+            "转写字符密度 ${n(density / 60)} 字符/秒；RMS ${n(rmsDbfs)} dBFS，峰值 ${n(peakDbfs)} dBFS；" +
             "活跃帧 P95–P5 幅度范围 ${n(dynamicRangeDb)} dB；低能量段 ${lowEnergyPauseCount} 次、${n(lowEnergyPauseMs/1000.0)} 秒" +
             "（低于 ${n(pauseThresholdDbfs)} dBFS 且持续至少 $minimumPauseMs 毫秒，包括首尾静音）；" +
             (if (validPitch.isEmpty()) "基频无法可靠估计。" else "粗估基频中位数 ${n(validPitch[validPitch.size/2])} Hz，四分之一秒采样的有效点 ${validPitch.size}/${pitchHz.size}。") +
-            "这些是本机录音测量，受设备、降噪和环境影响，不代表情绪、身份、意图或真实心理状态。"
+            "这些是本机录音测量，受设备、降噪和环境影响。"
     }
 }
 

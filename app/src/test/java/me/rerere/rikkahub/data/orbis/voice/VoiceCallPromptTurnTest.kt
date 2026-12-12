@@ -53,7 +53,7 @@ class VoiceCallPromptTurnTest {
     @Test fun videoRulesStayVideoSpecificAndHumanBodyIsExact() = runBlocking {
         val policy = captureVoiceCallPromptTurn(listOf(turn), "assistant", "conversation") { record.copy(video = true) }!!
         val projected = policy.project(listOf(turn))
-        assertTrue(projected.first().toText().contains("并非连续视频流"))
+        assertTrue(projected.first().toText().contains("画面由相机定期抽帧提供；可用 orbis_video_frame_now 即时看一帧。"))
         assertTrue(projected.first().toText().contains("【视频通话已接通】"))
         assertEquals(OrbisVoiceCallProtocol.humanTurnText(id, turn.toText()),
             OrbisVoiceCallProtocol.humanTurnText(id, projected.last().toText()))

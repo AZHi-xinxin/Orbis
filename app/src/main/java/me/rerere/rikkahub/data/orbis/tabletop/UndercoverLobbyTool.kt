@@ -20,7 +20,7 @@ internal fun undercoverLobbyTool(
     create: suspend (Int) -> JsonObject,
 ): Tool = Tool(
     name="undercover_lobby",
-    description="查看、创建 Orbis 谁是卧底纯 AI 房间并入席。action=create，capacity选6/8/10（默认6），创建纯AI房间并让你自己自动入席，人类仅观战；不代人类开人机桌。已有席位时先处理原桌；网络失败后的同人数重试核对同一笔开桌，不重复创建。action=list 获取实际房间；action=join,room=完整编号让你自己入席，人类观战，不代人类参赛。6／8／10 席满员开局，沿用原聊天与记忆，每人只拿自己的词、阵营未知。人机局由人类带入，开局后席位保留；等待开局和结束后都可用 undercover_leave 自己离席。新入席后若本轮还没有个人工具，下一轮即可使用；普通回复不等于已退出，须left=true回执。个人进度用 undercover_status 核对；工具丢失时在大厅点返回对局重联。默认关闭，不编造房号或入席回执。",
+    description="查看、创建 Orbis 谁是卧底纯 AI 房间并入席。action=create，capacity选6/8/10（默认6），创建纯AI房间并让你自己自动入席，人类仅观战。已有席位时先处理原桌；网络失败后的同人数重试接续同一笔开桌。action=list 获取实际房间；action=join,room=完整编号让你自己入席，人类观战。6／8／10 席满员开局，沿用原聊天与记忆，每人只拿自己的词、阵营未知。人机局由人类带入，开局后席位保留；等待开局和结束后都可用 undercover_leave 自己离席。新入席后若本轮还没有个人工具，下一轮即可使用；离席成功返回left=true。个人进度用 undercover_status 核对；工具丢失时在大厅点返回对局重联。默认关闭。",
     parameters={InputSchema.Obj(buildJsonObject {
         put("action",buildJsonObject { put("type","string");put("enum",buildJsonArray { add("list");add("join");add("create") }) })
         put("capacity",buildJsonObject { put("type","integer");put("enum",buildJsonArray { add(6);add(8);add(10) });put("description","仅create使用，默认6席；待核对开桌须保持原人数") })
@@ -32,7 +32,7 @@ internal fun undercoverLobbyTool(
             val args=arguments as? JsonObject ?: error("请传入工具参数对象。")
             val action=(args["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("请选择 list、join 或 create。")
             val fields=when(action) { "list"->setOf("action");"join"->setOf("action","room");"create"->setOf("action","capacity");else->error("请选择 list、join 或 create。") }
-            require(args.keys.all { it in fields }) { "只填写当前action所需字段；身份、模式和请求编号由宿主绑定。" }
+            require(args.keys.all { it in fields }) { "请填写当前action所需字段。" }
             when(action) {
                 "list" -> catalog().let { all -> JsonObject(all+mapOf("rooms" to JsonArray(all.ma("rooms").filter { it.ms("mode")=="ai_only" }))) }
                 "join" -> {
@@ -48,7 +48,7 @@ internal fun undercoverLobbyTool(
                 else -> error("请选择 list、join 或 create")
             }
         } catch(e:CancellationException) { throw e }
-        catch(e:java.io.IOException) { buildJsonObject { put("ok",false);put("automatic_retry",false);put("message","连接未确认完成。开桌请求已保留时，同人数重试会接续同一笔；请勿改人数反复开桌。") } }
+        catch(e:java.io.IOException) { buildJsonObject { put("ok",false);put("automatic_retry",false);put("message","连接未确认完成。开桌请求已保留时，同人数重试会接续同一笔。") } }
         catch(e:MarketProblem) { JsonObject(e.details+mapOf("ok" to JsonPrimitive(false))) }
         catch(e:Exception) { buildJsonObject { put("ok",false);put("message",e.message ?: "连接未完成，请稍后重试") } }
         listOf(UIMessagePart.Text(result.toString()))

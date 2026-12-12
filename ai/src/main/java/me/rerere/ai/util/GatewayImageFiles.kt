@@ -12,6 +12,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
@@ -67,6 +68,100 @@ internal object GatewayImagePeers {
         endpoints.add(request.url.toString())
         while (endpoints.size > 64) endpoints.remove(endpoints.first())
     }
+}
+
+/** Exact non-redirected (endpoint, credential) peers verified as StillerBrain gateways.
+ * Stores only length-prefixed SHA-256 digests so raw endpoints and credentials are never saved.
+ */
+internal object StGatewayPeers {
+    private val verifiedDigests = linkedSetOf<String>()
+    private val nonStDigests = linkedSetOf<String>()
+    private var storageFile: File? = null
+
+    private fun peerDigest(endpoint: HttpUrl, authorization: String): String {
+        val e = endpoint.toString()
+        val canonical = "${e.toByteArray(Charsets.UTF_8).size}:$e\u0000${authorization.toByteArray(Charsets.UTF_8).size}:$authorization"
+        return MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun LinkedHashSet<String>.touchBounded(key: String) {
+        remove(key)
+        add(key)
+        while (size > 64) remove(first())
+    }
+
+    /** Writes digests via a temporary file rename, falling back to direct overwrite if rename fails. */
+    private fun persistLocked() {
+        val file = storageFile ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(verifiedDigests.joinToString("\n"), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(verifiedDigests.joinToString("\n"), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    @Synchronized fun configureStorage(file: File?) {
+        storageFile = file
+        if (file == null || !file.isFile) return
+        runCatching {
+            file.readLines(Charsets.UTF_8)
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.matches(Regex("[0-9a-f]{64}")) }
+                .take(64)
+                .forEach { verifiedDigests.touchBounded(it) }
+        }
+    }
+
+    @Synchronized fun known(endpoint: HttpUrl, authorization: String): Boolean =
+        peerDigest(endpoint, authorization) in verifiedDigests
+
+    @Synchronized fun knownNonSt(endpoint: HttpUrl, authorization: String): Boolean =
+        peerDigest(endpoint, authorization) in nonStDigests
+
+    @Synchronized fun recordVerified(endpoint: HttpUrl, authorization: String) {
+        val key = peerDigest(endpoint, authorization)
+        nonStDigests.remove(key)
+        verifiedDigests.touchBounded(key)
+        persistLocked()
+    }
+
+    @Synchronized fun recordNonSt(endpoint: HttpUrl, authorization: String) {
+        val key = peerDigest(endpoint, authorization)
+        if (verifiedDigests.remove(key)) persistLocked()
+        nonStDigests.touchBounded(key)
+    }
+
+    @Synchronized fun observe(request: Request, response: Response) {
+        if (!response.isSuccessful || response.priorResponse != null || response.request.url != request.url) return
+        val auth = request.headers.values("Authorization").singleOrNull()?.takeIf { it.isNotEmpty() } ?: return
+        if (response.request.headers.values("Authorization") != listOf(auth)) return
+        val isSt = response.headers.values("X-ST-Turn-Control") == listOf("st-turn-control/1") ||
+            response.headers.values("X-ST-Image-Files") == listOf("st-image-files/1")
+        // Positive evidence upgrades to verified ST. Absence of optional control headers on a 2xx response
+        // (such as ST auxiliary `--auxiliary-no-memory` / title requests) never downgrades or negative-caches.
+        if (isSt) {
+            recordVerified(request.url, auth)
+        }
+    }
+
+    @Synchronized internal fun clear(clearStorage: Boolean = false) {
+        verifiedDigests.clear()
+        nonStDigests.clear()
+        if (clearStorage) {
+            storageFile?.let { runCatching { it.delete() } }
+        }
+    }
+}
+
+fun configureStGatewayPeerStorage(file: File) {
+    StGatewayPeers.configureStorage(file)
 }
 
 internal class GatewayImageFiles(private val exchange: suspend (Request) -> Response) {

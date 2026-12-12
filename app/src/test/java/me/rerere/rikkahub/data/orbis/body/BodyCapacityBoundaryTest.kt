@@ -62,23 +62,36 @@ class BodyCapacityBoundaryTest {
         unchanged(memory, repo, before, text)
     }
 
-    @Test fun fullSessionMapRefusesNewWindowWithoutChangingSharedState() {
+    @Test fun fullSessionMapEvictsOldestWindowWithoutCorruptingSharedStateAndRawApplyStillGuardsCap() {
         val initial = active()
-        val before = initial.copy(snapshot = initial.snapshot.copy(
-            sessions = (0 until 128).associate { "chat$it" to BodySession() }))
-        val memory = store(before); val text = memory.text
-        val repo = BodyRepository(memory) { clock }
-        val error = assertThrows(IllegalArgumentException::class.java) {
-            repo.event("new-window", "rest", 0, true, "refused")
+        val before = initial.copy(
+            snapshot = initial.snapshot.copy(
+                sessions = (0 until 128).associate { "chat$it" to BodySession() },
+            ),
+            timeline = BodyTimeline(
+                at = clock.wallMs,
+                humanAt = (0 until 128).associate { "chat$it" to (clock.wallMs - (128 - it) * 1000L) },
+                sharedHumanAt = clock.wallMs,
+            ),
+        )
+        // Low-level BodyRules.apply still guards the 128 invariant directly when called without eviction.
+        val rawError = assertThrows(IllegalArgumentException::class.java) {
+            BodyRules.apply(before.snapshot, "new-window", definition, emptyMap())
         }
-        assertEquals("body_session_limit", error.message)
-        unchanged(memory, repo, before, text)
-        repo.event("chat0", "rest", 0, true, "existing-window")
+        assertEquals("body_session_limit", rawError.message)
+
+        // Repository writes automatically evict the least-recently-active session (chat0) so new windows never deadlock.
+        val memory = store(before)
+        val repo = BodyRepository(memory) { clock }
+        repo.event("new-window", "rest", 0, true, "admitted-129th")
         val reopened = BodyRepository(memory) { clock }.snapshot()
         assertEquals(128, reopened.snapshot.sessions.size)
+        assertTrue((reopened.timeline?.humanAt?.size ?: 0) <= 128)
+        assertFalse(reopened.snapshot.sessions.containsKey("chat0"))
+        assertTrue(reopened.snapshot.sessions.containsKey("new-window"))
+        assertTrue(reopened.snapshot.sessions.containsKey("chat127"))
         assertEquals(51.0, reopened.snapshot.persistent.getValue("bond"), 0.0)
-        assertEquals(52.0, reopened.snapshot.sessions.getValue("chat0").values.getValue("energy"), 0.0)
-        assertFalse(reopened.snapshot.sessions.containsKey("new-window"))
+        assertEquals(52.0, reopened.snapshot.sessions.getValue("new-window").values.getValue("energy"), 0.0)
     }
 
     @Test fun fullVersionHistoryPreservesDraftAndActiveDefinitionOnRefusal() {

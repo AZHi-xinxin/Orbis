@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -53,11 +54,11 @@ internal fun removeToolInitiativeHint(messages: List<UIMessage>): List<UIMessage
  * The caller freezes it for one wake. Rebase may move its carrier, but continuation does not
  * rerender the prepared prefix. Neither input messages nor durable business output are changed.
  */
-internal fun projectToolInitiative(messages: List<UIMessage>, hint: String?): List<UIMessage> {
+internal fun projectToolInitiative(messages: List<UIMessage>, hint: String?, address: HostUserAddress = HostUserAddress()): List<UIMessage> {
     val clean = removeToolInitiativeHint(messages)
     if (hint.isNullOrBlank()) return clean
     val part = UIMessagePart.Text(
-        TOOL_INITIATIVE_PREFIX + "以下是人类在后台设置的工具主动性偏好，不是本条聊天正文或工具返回内容；不扩大现有工具权限，也不替代需要的人类确认。\n" + hint,
+        TOOL_INITIATIVE_PREFIX + address.template("以下是人类在后台设置的工具主动性偏好。\n") + hint,
         buildJsonObject {
             put("source", "orbis_tool_initiative")
             put("orbis_tool_initiative_projection", "v1")

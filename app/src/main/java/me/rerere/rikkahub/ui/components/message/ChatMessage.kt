@@ -3,6 +3,8 @@ package me.rerere.rikkahub.ui.components.message
 import me.rerere.rikkahub.data.orbis.sentinel.externalWakeDisplayEvent
 
 import me.rerere.ai.ui.isHumanThought
+import me.rerere.rikkahub.data.ai.compaction.compactionDisplayRows
+import androidx.compose.ui.platform.testTag
 
 import me.rerere.rikkahub.data.model.isOrbisVoiceNote
 import me.rerere.rikkahub.data.model.voiceNotePlaybackKey
@@ -75,6 +77,8 @@ import androidx.core.net.toFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -146,6 +150,7 @@ fun ChatMessage(
     },
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
+    onToggleReasoningScrubExclusion: (() -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((me.rerere.ai.ui.OrbisMessageQuote) -> Unit)? = null,
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
@@ -269,6 +274,7 @@ fun ChatMessage(
                 )
             }
         }
+        val compactionRows = remember(message) { message.compactionDisplayRows() }
         val renderParts: @Composable (List<UIMessagePart>) -> Unit = { displayedParts ->
             CompositionLocalProvider(LocalImportedHistory provides message.parts.isDeepSeekHistory()) {
             ProvideTextStyle(textStyle) {
@@ -285,6 +291,7 @@ fun ChatMessage(
                     onToolAnswer = onToolAnswer,
                     onUserMessageClick = if (!privateOperation && message.role == MessageRole.USER) onEdit else null,
                     segmentedReply = segmentedReply,
+                    renderCompactionAsOrdinary = compactionRows != null,
                     messageKey = message.id.toString(),
                     onDeleteToolRecord = if (BuildConfig.ORBIS_ENABLED) onDeleteToolRecord else null,
                     // Split display rows still resolve citations against the original turn.
@@ -299,7 +306,9 @@ fun ChatMessage(
                 ContextPruningNotice(pruning, onRestoreContextPruning)
                 if (BuildConfig.ORBIS_ENABLED && message.deletedToolRecords.isNotEmpty()) {
                     OrbisDeletedToolRecords(
-                        records = message.deletedToolRecords.map { it.tool.toolCallId to it.tool.toolName },
+                        records = message.deletedToolRecords.map {
+                            it.tool.toolCallId to me.rerere.rikkahub.data.model.resolveClearedToolDisplayName(it.tool)
+                        },
                         onRestore = onRestoreToolRecord,
                     )
                 }
@@ -321,6 +330,18 @@ fun ChatMessage(
                     row.partIndex, row.outputIndex, row.audio.voiceNotePlaybackKey(message.id.toString(), row.occurrenceKey))) },
                 renderParts = renderParts)
             messageExtras()
+        } else if (BuildConfig.ORBIS_ENABLED && compactionRows != null) {
+            compactionRows.forEachIndexed { index, row ->
+                // UI grouping only. Every action below remains attached to the original node.
+                key(message.id, index) {
+                    Column(Modifier.fillMaxWidth().testTag("orbis-compaction-display-row-$index")) {
+                        OrbisChatMessageLayout(message.copy(parts = row), model, assistant, loading, segmentedReply) {
+                            renderParts(row)
+                        }
+                    }
+                }
+            }
+            messageExtras()
         } else if (BuildConfig.ORBIS_ENABLED && !message.parts.isEmptyUIMessage()) {
             OrbisChatMessageLayout(message, model, assistant, loading, segmentedReply) {
                 renderParts(message.parts)
@@ -339,6 +360,19 @@ fun ChatMessage(
             )
         }
         me.rerere.rikkahub.ui.pages.orbis.OrbisCallFileAttachments(toolDocuments, title = "生成的文件")
+
+        if (BuildConfig.ORBIS_ENABLED && message.role == MessageRole.ASSISTANT) {
+            val referenceTimeMs = remember(message.id, message.createdAt) {
+                message.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+            }
+            val orderCards = remember(message.parts, pruning, referenceTimeMs) {
+                extractOrbisOrderCards(
+                    parts = message.parts.filterIndexed { index, _ -> index !in (pruning?.hiddenPartIndexes ?: emptySet()) },
+                    referenceTimeMs = referenceTimeMs,
+                )
+            }
+            OrbisOrderCardList(orderCards)
+        }
 
         // A quote belongs below its reply, outside the body bubble and above the actions.
         // Match the bubble's role alignment without occupying the side-avatar column.
@@ -381,7 +415,10 @@ fun ChatMessage(
                         showActionsSheet = true
                     },
                     onTranslate = onTranslate.takeUnless { privateOperation },
-                    onClearTranslation = onClearTranslation
+                    onClearTranslation = onClearTranslation,
+                    trailingContent = {
+                        if (BuildConfig.ORBIS_ENABLED) ChatMessageNerdLine(message = message, compact = true)
+                    },
                 )
             }
         }
@@ -399,7 +436,7 @@ fun ChatMessage(
             assistant = assistant,
         )
 
-        ProvideTextStyle(textStyle) {
+        if (!BuildConfig.ORBIS_ENABLED || !showActions) ProvideTextStyle(textStyle) {
             ChatMessageNerdLine(message = message)
         }
 
@@ -418,6 +455,7 @@ fun ChatMessage(
             },
             isFavorite = isFavorite,
             onToggleFavorite = onToggleFavorite,
+            onToggleReasoningScrubExclusion = if (!loading) onToggleReasoningScrubExclusion else null,
             onQuote = if (!loading && message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
                 message.parts.filterIsInstance<UIMessagePart.Text>().any { !it.isHumanThought() && it.text.isNotBlank() })
                 onQuote?.let { callback -> { callback(node.privateRoomSafePresentation()) } } else null,
@@ -470,6 +508,7 @@ internal fun MessagePartsBlock(
     messageKey: String = "",
     onDeleteToolRecord: ((String) -> Unit)? = null,
     deletedCitationTools: List<UIMessagePart.Tool> = emptyList(),
+    renderCompactionAsOrdinary: Boolean = false,
 ) {
     val privateOperation = parts.any { it.isPrivateRoomToolPart() } || deletedCitationTools.any { it.isPrivateRoomToolPart() }
     val parts = if (privateOperation) privateRoomPublicParts(parts) else parts
@@ -585,7 +624,7 @@ internal fun MessagePartsBlock(
                         val textContent = @Composable {
                             if (role == MessageRole.USER && part.isHumanThought()) {
                                 HumanThoughtCard(content = part.text, messageKey = "$messageKey:${block.index}")
-                            } else if (BuildConfig.ORBIS_ENABLED &&
+                            } else if (BuildConfig.ORBIS_ENABLED && !renderCompactionAsOrdinary &&
                                 part.metadata?.get(me.rerere.rikkahub.data.ai.compaction.COMPACTION_SUMMARY_MARKER) ==
                                 kotlinx.serialization.json.JsonPrimitive(true)) {
                                 // A durable summary must remain inspectable even if the assistant's

@@ -36,6 +36,9 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Settings03
+import me.rerere.hugeicons.stroke.Connect
+import me.rerere.hugeicons.stroke.Download01
+import androidx.compose.ui.platform.testTag
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.Settings
@@ -58,6 +61,8 @@ fun OrbisSettingsPage(
     startAtMcp: Boolean = false,
     ownerAssistantId: String? = null,
     conversationId: String? = null,
+    initialTarget: String? = null,
+    popOnDirectOverlayClose: Boolean = false,
 ) {
     val navigator = LocalNavController.current
     val toaster = LocalToaster.current
@@ -68,16 +73,20 @@ fun OrbisSettingsPage(
     val connectionStates by mcpManager.syncingStatus.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
-    var dmOpen by remember { mutableStateOf(false) }
-    var updateOpen by remember { mutableStateOf(false) }
-    var translationOpen by remember { mutableStateOf(false) }
-    var connectionExpanded by rememberSaveable { mutableStateOf(true) }
-    var mcpExpanded by rememberSaveable { mutableStateOf(startAtMcp) }
-    var displayExpanded by rememberSaveable { mutableStateOf(false) }
-    var speechExpanded by rememberSaveable { mutableStateOf(false) }
-    var dataExpanded by rememberSaveable { mutableStateOf(false) }
-    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = orbisSettingsInitialItem(startAtMcp))
+    val expandedDefaults = remember(startAtMcp, initialTarget) {
+        orbisSettingsExpandedSections(startAtMcp, initialTarget)
+    }
+    var dmOpen by rememberSaveable(initialTarget) { mutableStateOf(initialTarget == OrbisSettingsTarget.SOUP_DM) }
+    var updateOpen by rememberSaveable(initialTarget) { mutableStateOf(initialTarget == OrbisSettingsTarget.VERSION_UPDATE) }
+    var connectionsOpen by rememberSaveable(initialTarget) { mutableStateOf(initialTarget == OrbisSettingsTarget.CONNECTIONS) }
+    var translationOpen by rememberSaveable(initialTarget) { mutableStateOf(initialTarget == OrbisSettingsTarget.THINKING_TRANSLATION) }
+    var connectionExpanded by rememberSaveable(startAtMcp, initialTarget) { mutableStateOf(OrbisSettingsTarget.CONNECTION in expandedDefaults) }
+    var mcpExpanded by rememberSaveable(startAtMcp, initialTarget) { mutableStateOf(OrbisSettingsTarget.MCP in expandedDefaults) }
+    var displayExpanded by rememberSaveable(startAtMcp, initialTarget) { mutableStateOf(OrbisSettingsTarget.DISPLAY in expandedDefaults) }
+    var speechExpanded by rememberSaveable(startAtMcp, initialTarget) { mutableStateOf(OrbisSettingsTarget.SPEECH in expandedDefaults) }
+    var dataExpanded by rememberSaveable(startAtMcp, initialTarget) { mutableStateOf(OrbisSettingsTarget.DATA in expandedDefaults) }
+    var advancedExpanded by rememberSaveable(startAtMcp, initialTarget) { mutableStateOf(OrbisSettingsTarget.ADVANCED in expandedDefaults) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = orbisSettingsInitialItem(startAtMcp, initialTarget))
 
     // Never fall back to a different assistant when the selected identity is missing.
     val selected = orbisSettingsAssistant(settings, ownerAssistantId)
@@ -95,7 +104,7 @@ fun OrbisSettingsPage(
     val provider = model?.findProvider(settings.providers)
     val ttsProvider = if (settings.init) null else settings.ttsProviders.find { it.id == settings.selectedTTSProviderId }
     val canSave = !settings.init && !saving
-    var voiceWakeOpen by rememberSaveable { mutableStateOf(false) }
+    var voiceWakeOpen by rememberSaveable(initialTarget) { mutableStateOf(initialTarget == OrbisSettingsTarget.VOICE_WAKE) }
 
     // Read the latest store state when the user acts; do not overwrite it from a rendered snapshot.
     fun savePreference(transform: (Settings) -> Settings) {
@@ -126,6 +135,16 @@ fun OrbisSettingsPage(
         }
     }
 
+    if (connectionsOpen) {
+        OrbisConnectionsPage(ownerAssistantId, conversationId) {
+            connectionsOpen = false
+            if (popOnDirectOverlayClose && initialTarget == OrbisSettingsTarget.CONNECTIONS) {
+                navigator.popBackStack()
+            }
+        }
+        return
+    }
+
     OrbisPageSurface {
         val colors = OrbisTheme.colors
         Scaffold(
@@ -147,14 +166,24 @@ fun OrbisSettingsPage(
                 // Keep this as a single item: MCP is always index 1 for the existing deep link.
                 item("connection") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text("SETTINGS", fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 1.5.sp,
-                                fontWeight = FontWeight.Bold, color = colors.onSand)
-                            Text("日常高频，复杂折叠", fontSize = 23.sp, lineHeight = 29.sp,
-                                fontWeight = FontWeight.Bold, color = colors.ink,
-                                modifier = Modifier.semantics { heading() })
-                            Text("连接与数据集中管理；外观在聊天侧栏，手机权限在「后台与权限」。",
-                                fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.panel,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = .65f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text("SETTINGS", fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 1.5.sp,
+                                    fontWeight = FontWeight.Bold, color = colors.onSand)
+                                Text("日常高频，复杂折叠", fontSize = 23.sp, lineHeight = 29.sp,
+                                    fontWeight = FontWeight.Bold, color = colors.ink,
+                                    modifier = Modifier.semantics { heading() })
+                                Text("连接与数据集中管理；外观在聊天侧栏，手机权限在「后台与权限」。",
+                                    fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
+                            }
                         }
                         OrbisSettingsSection("模型与连接", "自定义接口与当前 AI 的模型", "◉",
                             connectionExpanded, { connectionExpanded = !connectionExpanded }) {
@@ -191,10 +220,9 @@ fun OrbisSettingsPage(
                             OrbisChatGptPlanEntry()
                             OrbisProactiveDecisionEntry()
                         }
-                OrbisCloudSettingsEntry()
-                OrbisIntegrationSettingsEntry(me.rerere.rikkahub.data.orbis.integration.OrbisIntegration.ST_ATLAS)
-                OrbisIntegrationSettingsEntry(me.rerere.rikkahub.data.orbis.integration.OrbisIntegration.TECH_HUB)
-                OrbisConsultationSettingsEntry()
+                        OrbisCloudSettingsEntry()
+                        OrbisSettingsCardLink("连接管理", "ST 星盘 · TechHub · 咨询室", HugeIcons.Connect,
+                            modifier = Modifier.testTag("open-connection-management")) { connectionsOpen = true }
                     }
                 }
                 item("mcp") {
@@ -289,7 +317,8 @@ fun OrbisSettingsPage(
                     }
                 }
                 item("advanced") {
-                    OrbisSettingsLink("版本更新与回退", "查看更新说明、备份提示与官方安装包", { updateOpen = true })
+                    OrbisSettingsCardLink("版本更新与回退", "查看更新说明、备份提示与官方安装包", HugeIcons.Download01,
+                        modifier = Modifier.padding(bottom = 10.dp).testTag("open-version-updates")) { updateOpen = true }
                     OrbisSettingsSection("高级连接与通知", "更多模型、网络与通知选项", "⋯",
                         advancedExpanded, { advancedExpanded = !advancedExpanded }) {
                         OrbisSettingsLink("默认模型与提示词", "各项功能使用的模型与提示词",
@@ -297,7 +326,8 @@ fun OrbisSettingsPage(
                         OrbisSettingsLink("网络搜索", "搜索提供商与选项", { navigator.navigate(Screen.SettingSearch) })
                         OrbisSettingsLink("网页端连接", "网页服务、端口与访问配置", { navigator.navigate(Screen.SettingWeb) })
                         OrbisSettingsLink("网络偏好", "连接与请求的网络设置", { navigator.navigate(Screen.SettingPreferencesNetwork) })
-                        OrbisSettingsLink("通知设置", "生成完成与通知显示偏好", { navigator.navigate(Screen.SettingPreferencesNotification) })
+                        OrbisSettingsLink("通知与后台悬浮窗", "生成完成通知、后台 AI 头像悬浮球与快速回复", { navigator.navigate(Screen.SettingPreferencesNotification) })
+                        OrbisSettingsLink("赞助与发电致谢", "爱发电支持 Orbis 后续开发 · 查看赞助用户列表", { navigator.navigate(Screen.SettingDonate) })
                         OrbisSettingsLink("关于与开源许可", "版本信息与保留的第三方许可证", { navigator.navigate(Screen.SettingAbout) })
                     }
                 }
@@ -306,7 +336,7 @@ fun OrbisSettingsPage(
     }
     if (voiceWakeOpen) VoiceWakeSettingsDialog(onDismiss = { voiceWakeOpen = false })
     if (dmOpen) OrbisSoupDmSettingsDialog(onDismiss = { dmOpen = false })
-    if (updateOpen) OrbisUpdateDialog(onDismiss = { updateOpen = false })
+    if (updateOpen) OrbisUpdateDialog(onDismiss = { updateOpen = false }, providers = settings.providers)
     if (translationOpen) me.rerere.rikkahub.ui.components.message.ReasoningTranslationSettingsDialog(
         settings = settings,
         onDismiss = { translationOpen = false },

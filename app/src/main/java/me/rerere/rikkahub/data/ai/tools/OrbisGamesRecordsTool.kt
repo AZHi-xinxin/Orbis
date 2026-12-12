@@ -27,7 +27,7 @@ internal fun createOrbisGamesRecordsTool(
     readLibrary: suspend () -> OrbisMiniGameState,
 ): Tool = Tool(
     name = ORBIS_GAMES_RECORDS_TOOL_NAME,
-    description = "读取本机游戏机战绩：原生五子棋及AI写入的HTML小游戏，返回胜负、手数、宿主记录的时长及逐条规则/对手类型。HTML结果由游戏上报，不冒充宿主核验胜负。unfinished_match_present仅表示有未结算记录，不代表正在玩；HTML未结算也不保证可续局。只读，不启动游戏或联网。game_id可过滤（内置五子棋为gomoku）；limit默认20，1-100。",
+    description = "读取本机游戏机战绩：原生五子棋及AI写入的HTML小游戏，返回胜负、手数、宿主记录的时长及逐条规则/对手类型。HTML结果由游戏上报。unfinished_match_present仅表示有未结算记录；HTML未结算不保证可续局。只读。game_id可过滤（内置五子棋为gomoku）；limit默认20，1-100。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("limit", buildJsonObject {
             put("type", "integer")

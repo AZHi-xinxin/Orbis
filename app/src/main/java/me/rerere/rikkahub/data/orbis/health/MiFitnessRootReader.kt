@@ -31,7 +31,7 @@ internal object MiFitnessRootReader {
         try {
             val output=executor.submit<String>{process.inputStream.use { input ->
                 val bytes=ByteArrayOutputStream();val buffer=ByteArray(4096)
-                while(true){val n=input.read(buffer);if(n<0)break;check(bytes.size()+n<=256*1024){"health_mi_format"};bytes.write(buffer,0,n)}
+                while(true){val n=input.read(buffer);if(n<0)break;check(bytes.size()+n<=MI_FITNESS_MAX_OUTPUT_BYTES){"health_mi_format"};bytes.write(buffer,0,n)}
                 bytes.toString("UTF-8")
             }}.get(20,TimeUnit.SECONDS)
             check(process.waitFor(1,TimeUnit.SECONDS)&&process.exitValue()==0){"health_mi_unavailable"}
@@ -68,30 +68,27 @@ internal object MiFitnessRootReader {
           catch (_: SQLiteException) { error("health_mi_format") }
         try {
             requireKnownSummarySchema(db)
-            // Extract only the three requested categories and their timestamps. Exclude device IDs,
-            // oxygen, stress, menstruation, diagnoses and the unneeded raw time series.
-            val sql = """SELECT dataType,timeInZero,updateTime,
-                CASE dataType
-                WHEN 'STEP' THEN json_object('steps',json_extract(value,'$.steps'))
-                WHEN 'HR' THEN json_object('bpm',json_extract(value,'$.latestHrRecord.bpm'),
-                  'sample',json_extract(value,'$.latestHrRecord.dbTime'),
-                  'average',json_extract(value,'$.avgHr'),'minimum',json_extract(value,'$.minHr'),
-                  'maximum',json_extract(value,'$.maxHr'),'resting',json_extract(value,'$.restHr'))
-                WHEN 'SLEEP' THEN json_object('minutes',json_extract(value,'$.total_duration'),
-                  'segments',json((SELECT json_group_array(json_object(
-                    'start',json_extract(s.value,'$.bedtime'),'end',json_extract(s.value,'$.wake_up_time'),
-                    'minutes',json_extract(s.value,'$.duration'),'incomplete',json_extract(s.value,'$.is_uncomplete')))
-                    FROM json_each(daily_report.value,'$.segment_details') AS s))) END
-                FROM daily_report WHERE dataType IN ('STEP','HR','SLEEP') AND viewTag='days' AND isDeleted=0
-                  AND timeInZero>=? AND timeInZero<? ORDER BY timeInZero,dataType LIMIT 101""".trimIndent()
             val rows = JSONArray()
-            db.rawQuery(sql, arrayOf(start.atStartOfDay().toEpochSecond(ZoneOffset.UTC).toString(), end.plusDays(1).atStartOfDay().toEpochSecond(ZoneOffset.UTC).toString())).use { c ->
+            var projectedBytes = 0
+            db.rawQuery(miFitnessSummaryQuery, arrayOf(
+                MI_FITNESS_MAX_RAW_VALUE_BYTES.toString(),
+                start.atStartOfDay().toEpochSecond(ZoneOffset.UTC).toString(),
+                end.plusDays(1).atStartOfDay().toEpochSecond(ZoneOffset.UTC).toString(),
+            )).use { c ->
                 while (c.moveToNext()) {
                     check(rows.length() < 100) { "health_mi_format" }
-                    rows.put(JSONObject().put("kind", c.getString(0)).put("date", c.getLong(1)).put("updated", c.getLong(2)).put("data", JSONObject(c.getString(3))))
+                    check(!c.isNull(3)) { "health_mi_format" }
+                    val kind = c.getString(0)
+                    val row = JSONObject().put("kind", kind).put("date", c.getLong(1))
+                        .put("updated", c.getLong(2)).put("data", projectMiFitnessSummary(kind, c.getString(3)))
+                    projectedBytes += row.toString().toByteArray(Charsets.UTF_8).size
+                    check(projectedBytes <= MI_FITNESS_MAX_OUTPUT_BYTES) { "health_mi_format" }
+                    rows.put(row)
                 }
             }
-            return JSONObject().put("binding", binding).put("rows", rows).toString().also { check(it.length <= 256 * 1024) { "health_mi_format" } }
+            return JSONObject().put("binding", binding).put("rows", rows).toString().also {
+                check(it.toByteArray(Charsets.UTF_8).size <= MI_FITNESS_MAX_OUTPUT_BYTES) { "health_mi_format" }
+            }
         } catch (_: SQLiteCantOpenDatabaseException) { error("health_mi_unavailable") }
           catch (_: SQLiteException) { error("health_mi_format") }
           catch (_: org.json.JSONException) { error("health_mi_format") }

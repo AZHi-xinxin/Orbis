@@ -86,6 +86,12 @@ data class TextGenerationParams(
     val onGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)? = null,
     @kotlinx.serialization.Transient
     val onPrefixObservation: ((me.rerere.ai.provider.providers.openai.PrefixObservation) -> Unit)? = null,
+    // Main chat only (assistant-scoped); titles, summaries and background helpers stay null.
+    @kotlinx.serialization.Transient
+    val deepSeekReasoningFilter: me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig? = null,
+    // Dual-gated in GenerationLoop (assistant opt-in + model.supportsAudioInput); direct :ai callers follow model capability.
+    @kotlinx.serialization.Transient
+    val enableNativeAudioInput: Boolean = model.supportsAudioInput,
 ) {
     init { require(maxAutomaticContinuations in 0..5) { "invalid_automatic_continuation_limit" } }
 }

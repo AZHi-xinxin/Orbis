@@ -27,7 +27,7 @@ class TimeReminderTransformerTest {
         assertEquals(2, result.size)
         assertTrue(result[0].isSynthetic)
         assertTrue(getMessageText(result[0]).contains("<time_reminder>"))
-        assertFalse(getMessageText(result[0]).contains("since last message"))
+        assertFalse(getMessageText(result[0]).contains("距上条消息"))
         assertEquals("Hello", getMessageText(result[1]))
     }
 
@@ -64,7 +64,7 @@ class TimeReminderTransformerTest {
         // 注入消息在原第二条之前
         val injected = getMessageText(result[2])
         assertTrue(injected.contains("<time_reminder>"))
-        assertTrue(injected.contains("since last message"))
+        assertTrue(injected.contains("距上条消息"))
         assertEquals("World", getMessageText(result[3]))
     }
 
@@ -77,8 +77,8 @@ class TimeReminderTransformerTest {
         val result = applyTimeReminder(messages)
         val injected = getMessageText(result[2])
         // 星期几和时间之间有逗号分隔
-        assertTrue(injected.contains(","))
-        assertTrue(injected.contains("2 h since last message"))
+        assertTrue(injected.contains("，"))
+        assertTrue(injected.contains("距上条消息2小时"))
     }
 
     @Test
@@ -89,7 +89,7 @@ class TimeReminderTransformerTest {
         )
         val result = applyTimeReminder(messages)
         val injected = getMessageText(result[2])
-        assertTrue(injected.contains("2 d since last message"))
+        assertTrue(injected.contains("距上条消息2天"))
     }
 
     @Test

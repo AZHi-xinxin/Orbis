@@ -134,7 +134,7 @@ internal fun buildChatGptPlanBody(base: JsonObject): JsonObject = buildJsonObjec
     val functions = tools.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "function" }
     if (tools.isNotEmpty()) put("tools", buildJsonArray {
         if (functions.isNotEmpty()) add(buildJsonObject {
-            put("type", "namespace"); put("name", "orbis"); put("description", "Tools executed locally by Orbis under the user's permissions.")
+            put("type", "namespace"); put("name", "orbis"); put("description", "由Orbis执行的本机工具。")
             put("tools", JsonArray(functions.map { function -> buildJsonObject {
                 function.jsonObject.forEach { (key, value) -> put(key, value) }
                 // Host tools use omission for optional/action-specific arguments. Responses may

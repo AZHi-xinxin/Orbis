@@ -116,4 +116,17 @@ class CreationMarketToolsTest {
         val revoked = fixture(enabled = { allowed }, local = { _, _ -> allowed = false; listOf(UIMessagePart.Text("private")) })
         assertTrue(runCatching { revoked.execute(args("""{"action":"local_catalog"}""")) }.isFailure)
     }
+
+    @Test fun schemaOmitsEmptyEnumWhileParserAcceptsOmittedAndEmptyKind() = runBlocking {
+        val kindSchema = creationMarketToolParameters().properties["kind"]!!.jsonObject
+        val kindEnum = kindSchema["enum"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertFalse(kindEnum.contains(""))
+        assertEquals(listOf("design", "sticker", "asset_pack", "image", "vector", "theme", "plugin"), kindEnum)
+
+        val requests = mutableListOf<CreationMarketRequest>()
+        val tool = fixture(read = { req -> requests += req; buildJsonObject { put("overview", sheet) } })
+        tool.execute(args("""{"action":"catalog"}"""))
+        tool.execute(args("""{"action":"catalog","kind":""}"""))
+        assertEquals(listOf("", ""), requests.map { it.kind })
+    }
 }

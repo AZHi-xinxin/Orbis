@@ -45,9 +45,39 @@ import org.koin.compose.koinInject
 private const val TABLETOP_ORIGIN="https://appassets.androidplatform.net"
 private fun tabletopMain(url:String?)=url?.substringBefore('#') in setOf("$TABLETOP_ORIGIN/index.html","$TABLETOP_ORIGIN/undercover.html","$TABLETOP_ORIGIN/werewolf.html","$TABLETOP_ORIGIN/drawguess.html","$TABLETOP_ORIGIN/heartprison.html","$TABLETOP_ORIGIN/uno.html","$TABLETOP_ORIGIN/mahjong.html","$TABLETOP_ORIGIN/doudizhu.html","$TABLETOP_ORIGIN/leaderboard.html","$TABLETOP_ORIGIN/game-records.html")
 
+internal suspend fun handleTabletopArchiveBridgeAction(
+    action: String,
+    args: JsonObject,
+    context: android.content.Context,
+    host: TabletopConversationHost,
+    chat: ChatService,
+    repo: ConversationRepository,
+    assistantId: String,
+): JsonObject = withContext(Dispatchers.IO) {
+    when (action) {
+        "game_records" -> if (args.ms("id").isBlank()) {
+            gameArchiveList(context, assistantId, repo, chat.orbisEvents.inbox.state.value)
+        } else {
+            TabletopArchiveStore(context).query(assistantId, args.ms("id"), args["offset"]?.jsonPrimitive?.intOrNull ?: 0, humanView = true)
+        }
+        "recover_game_archive" -> host.recoverPendingArchive(chat, repo, assistantId, args.ms("room"))
+        else -> error("不支持的对局记录操作")
+    }
+}
+
 @Composable
-internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=null,gameKind:String="tabletop",close:()->Unit) {
+internal fun OrbisTabletopPage(
+    assistantId:String,
+    originConversationId:String?=null,
+    gameKind:String="tabletop",
+    useDialog: Boolean = true,
+    floatingMode: Boolean = false,
+    hostVisible: Boolean = true,
+    workspaceSessionId: String? = null,
+    close:()->Unit,
+) {
     if(gameKind=="boardgames") { OrbisBoardgamesPage(assistantId,originConversationId,close);return }
+    val workspace = LocalOrbisWorkspace.current
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val settings=koinInject<SettingsStore>();val chat=koinInject<ChatService>()
@@ -68,7 +98,7 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
     suspend fun connectAssistant() {
         if(api==null || api.room.isBlank())return
         val saved=host.current(assistantId)?.takeIf { it.room==api.room }?.conversationId ?: host.saved(assistantId,api.room)
-        val target= listOfNotNull(preferredChat,saved).distinct().firstNotNullOfOrNull { id ->
+        val target= orderedTabletopConversationCandidates(saved,preferredChat).firstNotNullOfOrNull { id ->
             repo.getConversationById(Uuid.parse(id))?.takeIf { it.assistantId.toString()==assistantId }
         } ?: repo.getConversationsOfAssistantPage(Uuid.parse(assistantId),0,1).items.firstOrNull()
         if(target==null) { localState="先和这位助手聊一句，再回圆桌一起玩。";return }
@@ -77,12 +107,31 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
         host.setVisible(assistantId,true)
         val name=settings.settingsFlow.value.assistants.firstOrNull { it.id.toString()==assistantId }?.name ?: "你的 AI"
         localState=null
-        host.report(assistantId,"本局同伴：$name · 沿用原聊天、记忆和连接；可以自由换窗口。")
+        host.report(assistantId,"本局同伴：$name · 已固定在带入本局的聊天窗口，切去其他窗口聊天不会切走本局。")
         host.listen(assistantId,chat)
+    }
+    DisposableEffect(workspace, workspaceSessionId, assistantId) {
+        if (workspace != null && workspaceSessionId != null) {
+            workspace.registerConversationHook(workspaceSessionId) { chosenId, _ ->
+                // Only update preferredChat before entering a room; once seated, opening another
+                // floating chat window must not rebind this game away from its pinned window.
+                if (api == null || api.room.isBlank()) {
+                    preferredChat = chosenId
+                }
+            }
+        }
+        onDispose {
+            if (workspace != null && workspaceSessionId != null) {
+                workspace.unregisterConversationHook(workspaceSessionId)
+            }
+        }
+    }
+    LaunchedEffect(hostVisible, assistantId) {
+        host.setVisible(assistantId, hostVisible)
     }
     DisposableEffect(lifecycle,assistantId) {
         val observer=LifecycleEventObserver { _,event ->
-            if(event==Lifecycle.Event.ON_RESUME)host.setVisible(assistantId,true)
+            if(event==Lifecycle.Event.ON_RESUME)host.setVisible(assistantId,hostVisible)
             if(event==Lifecycle.Event.ON_PAUSE)host.setVisible(assistantId,false)
         }
         lifecycle.lifecycle.addObserver(observer)
@@ -93,91 +142,108 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
     val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picker?.complete(it);picker=null }
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { exporter?.complete(it);exporter=null }
     DisposableEffect(Unit) { onDispose { picker?.cancel();exporter?.cancel() } }
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        TabletopEdgeToEdgeBars()
+    val tabletopBody: @Composable () -> Unit = {
+        if (useDialog) TabletopEdgeToEdgeBars()
         OrbisInterfaceTheme {
             Surface(Modifier.fillMaxSize(), color=androidx.compose.ui.graphics.Color(when(gameKind) {
                 "drawguess" -> 0xFF241D2D; "heartprison" -> 0xFF091222
                 "undercover" -> 0xFF181725; "werewolf" -> 0xFF20352C; else -> 0xFF1B2521
             })) {
                 Box(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize().imePadding()) {
-                    if(api==null) Surface(color=OrbisTheme.colors.page, contentColor=OrbisTheme.colors.ink) {
-                        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+                Column(Modifier.fillMaxSize().then(if (!floatingMode) Modifier.imePadding() else Modifier)) {
+                    if(api==null && gameKind!="game-records") Surface(color=OrbisTheme.colors.page, contentColor=OrbisTheme.colors.ink) {
+                        Column(Modifier.fillMaxSize().then(if (!floatingMode) Modifier.safeDrawingPadding() else Modifier).verticalScroll(rememberScrollState()).padding(20.dp),
                             verticalArrangement=Arrangement.spacedBy(12.dp)) {
                             TextButton(onClick=close) { Text("‹ 返回") }
                             Text("请先在社区完成登录和当前 AI 绑定。已有 Orbis 账号可直接登录，无需再申请邀请码。")
                             OrbisInvitationGuide()
                         }
                     }
-                    else TabletopWeb(gameKind,buildJsonObject { put("running",running);put("state",state) },audioBlocked=quickChatOpen || preparation || dressingPerson!=null) { action,args ->
+                    else TabletopWeb(
+                        gameKind = gameKind,
+                        hostStatus = buildJsonObject { put("running",running);put("state",state) },
+                        audioBlocked = !hostVisible || quickChatOpen || preparation || dressingPerson!=null,
+                        floatingMode = floatingMode,
+                        enableBackHandler = hostVisible && !floatingMode,
+                    ) { action,args ->
                         when(action) {
                             "host_status"->buildJsonObject { put("running",running);put("state",state) }
-                            "quick_chat"->{quickChatRequest++;buildJsonObject { put("opened",true) }}
-                            "wardrobe_read"->api.wardrobe(args.ms("person"))
-                            "wardrobe_save"->api.wardrobe(args.ms("person"),args["body"]!!.jsonObject)
+                            "quick_chat"->{
+                                if (!useDialog && workspace != null) {
+                                    workspace.openChatPicker(assistantId)
+                                } else {
+                                    quickChatRequest++
+                                }
+                                buildJsonObject { put("opened",true) }
+                            }
+                            "wardrobe_read"->checkNotNull(api) { "请先登录社区账号。" }.wardrobe(args.ms("person"))
+                            "wardrobe_save"->checkNotNull(api) { "请先登录社区账号。" }.wardrobe(args.ms("person"),args["body"]!!.jsonObject)
                             "wardrobe_editor"->{
-                                require(args.ms("person") in setOf("human","ai"));api.identities()
+                                require(args.ms("person") in setOf("human","ai"));checkNotNull(api) { "请先登录社区账号。" }.identities()
                                 dressingPerson=args.ms("person");buildJsonObject {put("opened",true)}
                             }
-                            "prepare"->{check(api.room.isNotBlank()) { "请先入席" };preparation=true;buildJsonObject { put("opened",true) }}
+                            "prepare"->{val client=checkNotNull(api) { "请先登录社区账号。" };check(client.room.isNotBlank()) { "请先入席" };preparation=true;buildJsonObject { put("opened",true) }}
                             "toggle_ai"->{
-                                check(api.room.isNotBlank()) { "请先和你的 AI 入席。" }
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
+                                check(client.room.isNotBlank()) { "请先和你的 AI 入席。" }
                                 if(!running && host.current(assistantId)==null)connectAssistant()
                                 check(host.current(assistantId)!=null) { "先和这位助手聊一句，再来一起玩。" }
                                 host.setAutomatic(assistantId,!running);host.listen(assistantId,chat)
                                 buildJsonObject { put("running",host.state(assistantId).value.enabled) }
                             }
                             "reconcile"->{
-                                val human=api.reconcile(false)
-                                host.confirmHumanLeave(api,human)
-                                val ai=if(api.room.isNotBlank())api.reconcile(true) else buildJsonObject {}
-                                host.report(assistantId,if(api.room.isBlank())"双方已离席，监听已停止。" else "回执已核对，本局监听继续。")
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
+                                val human=client.reconcile(false)
+                                host.confirmHumanLeave(client,human)
+                                val ai=if(client.room.isNotBlank())client.reconcile(true) else buildJsonObject {}
+                                host.report(assistantId,if(client.room.isBlank())"双方已离席，监听已停止。" else "回执已核对，本局监听继续。")
                                 buildJsonObject { put("human",human);put("ai",ai) }
                             }
                             "close"->{host.setVisible(assistantId,false);close();buildJsonObject { put("closed",true) }}
-                            "resume"->api.resume().also { if(api.room.isBlank()){if(host.currentGameKind(assistantId)==gameKind)host.clear(assistantId)} else connectAssistant() }
+                            "resume"->{val client=checkNotNull(api) { "请先登录社区账号。" };client.resume().also { if(client.room.isBlank()){if(host.currentGameKind(assistantId)==gameKind)host.clear(assistantId)} else connectAssistant() }}
                             "restore_connection"->{
-                                val result=api.resume()
-                                check(api.room.isNotBlank()) { "原席位未找到，请在大厅确认当前对局。" }
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
+                                val result=client.resume()
+                                check(client.room.isNotBlank()) { "原席位未找到，请在大厅确认当前对局。" }
                                 connectAssistant()
-                                val personal=api.game("script_status",asAi=true)
-                                check(personal.ms("id")==api.room && host.current(assistantId)?.room==api.room) { "助手连接尚未恢复，请重试。" }
+                                val personal=client.game("script_status",asAi=true)
+                                check(personal.ms("id")==client.room && host.current(assistantId)?.room==client.room) { "助手连接尚未恢复，请重试。" }
                                 if(gameKind in SCOPED_TABLE_GAMES)check(host.tools(assistantId,false).any { it.name=="${gameKind}_status" }) { "游戏工具尚未恢复，请重试。" }
                                 JsonObject(result+mapOf("assistant_verified" to JsonPrimitive(true)))
                             }
-                            "watch"->api.connect(args.ms("room"),watch=true).also { connectAssistant() }
-                            "connect"->api.connect(args.ms("room"),aiOnly=args["ai_only"]?.jsonPrimitive?.booleanOrNull==true).also { connectAssistant() }
-                            "asset"->api.asset(args.ms("name"),args.ms("observe_room"))
-                            "game_records"->withContext(Dispatchers.IO) {
-                                if(args.ms("id").isBlank())gameArchiveList(context,assistantId,repo)
-                                else TabletopArchiveStore(context).query(assistantId,args.ms("id"),args["offset"]?.jsonPrimitive?.intOrNull ?: 0,humanView=true)
-                            }
-                            "retry_upload"->api.submitUpload()
+                            "watch"->checkNotNull(api) { "请先登录社区账号。" }.connect(args.ms("room"),watch=true).also { connectAssistant() }
+                            "connect"->checkNotNull(api) { "请先登录社区账号。" }.connect(args.ms("room"),aiOnly=args["ai_only"]?.jsonPrimitive?.booleanOrNull==true).also { connectAssistant() }
+                            "asset"->checkNotNull(api) { "请先登录社区账号。" }.asset(args.ms("name"),args.ms("observe_room"))
+                            "game_records","recover_game_archive"->handleTabletopArchiveBridgeAction(action,args,context,host,chat,repo,assistantId)
+                            "retry_upload"->checkNotNull(api) { "请先登录社区账号。" }.submitUpload()
                             "api"->{
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
                                 val path=args.ms("path");val body=args["body"] as? JsonObject
-                                val requestedRoom=api.room
-                                try { if(path.startsWith("script_") || path in setOf("waiting","wardrobe"))api.game(path,body,
+                                val requestedRoom=client.room
+                                try { if(path.startsWith("script_") || path in setOf("waiting","wardrobe"))client.game(path,body,
                                     (args["query"] as? JsonObject).orEmpty().mapValues { (_,v)->v.jsonPrimitive.content }).also {
-                                        if(it.mb("left"))host.confirmHumanLeave(api,it)
+                                        if(it.mb("left"))host.confirmHumanLeave(client,it)
                                     }
-                                else api.publicApi(path,body,(args["query"] as? JsonObject).orEmpty().mapValues { (_,v)->v.jsonPrimitive.content })
+                                else client.publicApi(path,body,(args["query"] as? JsonObject).orEmpty().mapValues { (_,v)->v.jsonPrimitive.content })
                                 } catch(e:MarketProblem) {
-                                    if(gameKind=="tabletop" && e.details.ms("error") in setOf("not_member","left_table","room_missing","membership_expired"))host.invalidateConnection(api,requestedRoom)
+                                    if(gameKind=="tabletop" && e.details.ms("error") in setOf("not_member","left_table","room_missing","membership_expired"))host.invalidateConnection(client,requestedRoom)
                                     throw e
                                 }
                             }
                             "pick_room_image"->{
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
                                 check(picker==null){"文件选择器已打开"};val wait=CompletableDeferred<Uri?>();picker=wait;pick.launch(arrayOf("image/*"))
                                 val uri=wait.await() ?: error("已取消选择")
-                                api.chatImage(uri,args["phase_version"]!!.jsonPrimitive.int)
+                                client.chatImage(uri,args["phase_version"]!!.jsonPrimitive.int)
                             }
                             "upload"->{
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
                                 check(picker==null){"文件选择器已打开"};val wait=CompletableDeferred<Uri?>();picker=wait;pick.launch(arrayOf("application/zip","application/x-zip-compressed"))
-                                val uri=wait.await() ?: error("已取消选择");api.upload(uri)
+                                val uri=wait.await() ?: error("已取消选择");client.upload(uri)
                             }
                             "template"->{
-                                val bytes=api.template();check(exporter==null);val wait=CompletableDeferred<Uri?>();exporter=wait;export.launch("Orbis-剧本杀投稿模板.zip")
+                                val client=checkNotNull(api) { "请先登录社区账号。" }
+                                val bytes=client.template();check(exporter==null);val wait=CompletableDeferred<Uri?>();exporter=wait;export.launch("Orbis-剧本杀投稿模板.zip")
                                 val uri=wait.await() ?: error("已取消保存")
                                 withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("无法保存文件")}
                                 buildJsonObject { put("saved",true) }
@@ -186,15 +252,27 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
                         }
                     }
                 }
-                OrbisGardenQuickChat(true,assistantId,openRequest=quickChatRequest,
-                    onOpenChanged={ quickChatOpen=it },
-                    initialConversationId=preferredChat,tabletopPresentation=true,
-                    onConversationSelected={ chosen ->
-                        preferredChat=chosen.id.toString();host.useConversation(assistantId,chosen.id.toString(),chosen.title)
-                    })
+                if (useDialog) {
+                    OrbisGardenQuickChat(true,assistantId,openRequest=quickChatRequest,
+                        onOpenChanged={ quickChatOpen=it },
+                        initialConversationId=preferredChat,tabletopPresentation=true,
+                        onConversationSelected={ chosen ->
+                            if (api == null || api.room.isBlank()) {
+                                preferredChat=chosen.id.toString()
+                            }
+                        },
+                        localDialogHost = true)
+                }
                 }
             }
         }
+    }
+    if (useDialog) {
+        Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+            tabletopBody()
+        }
+    } else {
+        tabletopBody()
     }
     if(preparation && api!=null)TabletopPreparationDialog(assistantId,api.room) { preparation=false }
     dressingPerson?.let { person -> if(api!=null) {
@@ -210,9 +288,17 @@ internal fun OrbisTabletopPage(assistantId:String,originConversationId:String?=n
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun TabletopWeb(gameKind:String,hostStatus:JsonObject,audioBlocked:Boolean=false, command:suspend (String,JsonObject)->JsonObject) {
+private fun TabletopWeb(
+    gameKind:String,
+    hostStatus:JsonObject,
+    audioBlocked:Boolean=false,
+    floatingMode: Boolean = false,
+    enableBackHandler: Boolean = true,
+    command:suspend (String,JsonObject)->JsonObject,
+) {
     val current by rememberUpdatedState(command);val scope=rememberCoroutineScope()
     val theme by rememberUpdatedState(if(MaterialTheme.colorScheme.background.luminance()<.5f)"dark" else "light")
+    val isFloating by rememberUpdatedState(floatingMode)
     var failed by remember { mutableStateOf(false) }
     var web by remember { mutableStateOf<WebView?>(null) }
     val lifecycle=LocalLifecycleOwner.current
@@ -226,19 +312,46 @@ private fun TabletopWeb(gameKind:String,hostStatus:JsonObject,audioBlocked:Boole
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
-    BackHandler { val view=web;if(failed || view==null)scope.launch { current("close",buildJsonObject {}) } else view.evaluateJavascript("Boolean(window.tabletopNavigateBack && (window.tabletopNavigateBack(),true));") { result -> if(result!="true")scope.launch { current("close",buildJsonObject {}) } } }
+    BackHandler(enabled = enableBackHandler) { val view=web;if(failed || view==null)scope.launch { current("close",buildJsonObject {}) } else view.evaluateJavascript("Boolean(window.tabletopNavigateBack && (window.tabletopNavigateBack(),true));") { result -> if(result!="true")scope.launch { current("close",buildJsonObject {}) } } }
     if(failed || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
         Text("本机 WebView 暂时不能打开圆桌；资料没有重置。",Modifier.padding(20.dp));return
     }
-    AndroidView(modifier=Modifier.fillMaxSize().then(if(gameKind in CARD_TABLE_GAMES || gameKind in setOf("leaderboard","game-records","undercover")) Modifier.safeDrawingPadding() else Modifier),factory={context ->
-        createTabletopWebView(context,scope,{a,b->current(a,b)}, { failed=true }, {theme},gameKind,{audioActive}).also { web=it }
-    },update={view -> if(tabletopMain(view.url))view.evaluateJavascript("document.documentElement.dataset.theme="+Json.encodeToString(theme)+";window.tabletopHostStatus="+hostStatus+";"+tabletopAudioScript(audioActive),null)},onRelease={view ->runCatching { view.stopLoading() };runCatching { WebViewCompat.removeWebMessageListener(view,"OrbisTabletopBridge") };runCatching { view.destroy() }})
+    AndroidView(
+        modifier=Modifier.fillMaxSize().then(if(!floatingMode && (gameKind in CARD_TABLE_GAMES || gameKind in setOf("leaderboard","game-records","undercover"))) Modifier.safeDrawingPadding() else Modifier),
+        factory={context ->
+            createTabletopWebView(context,scope,{a,b->current(a,b)}, { failed=true }, {theme},gameKind,{audioActive},{isFloating}).also { web=it }
+        },
+        update={view ->
+            if(tabletopMain(view.url)) {
+                val safeReset = if (floatingMode) {
+                    "document.documentElement.style.setProperty('--orbis-safe-top','0px');" +
+                        "document.documentElement.style.setProperty('--orbis-safe-right','0px');" +
+                        "document.documentElement.style.setProperty('--orbis-safe-bottom','0px');" +
+                        "document.documentElement.style.setProperty('--orbis-safe-left','0px');"
+                } else {
+                    ViewCompat.requestApplyInsets(view)
+                    ""
+                }
+                view.evaluateJavascript("document.documentElement.dataset.theme="+Json.encodeToString(theme)+";window.tabletopHostStatus="+hostStatus+";"+tabletopAudioScript(audioActive)+safeReset,null)
+            }
+        },
+        onRelease={view ->runCatching { view.stopLoading() };runCatching { WebViewCompat.removeWebMessageListener(view,"OrbisTabletopBridge") };runCatching { view.destroy() }},
+    )
 }
 
 private fun tabletopAudioScript(active:Boolean)="window.tabletopAudioActive=$active;window.dispatchEvent(new Event('tabletop-audio-visibility'));"
 
 @SuppressLint("SetJavaScriptEnabled")
-internal fun createTabletopWebView(context:android.content.Context,scope:CoroutineScope,current:suspend (String,JsonObject)->JsonObject,onFailure:()->Unit,theme:()->String={"light"},gameKind:String="tabletop",audioActive:()->Boolean={true}):WebView {
+internal fun createTabletopWebView(
+    context:android.content.Context,
+    scope:CoroutineScope,
+    current:suspend (String,JsonObject)->JsonObject,
+    onFailure:()->Unit,
+    theme:()->String={"light"},
+    gameKind:String="tabletop",
+    audioActive:()->Boolean={true},
+    isFloating:()->Boolean={false},
+):WebView {
         val loader=WebViewAssetLoader.Builder().addPathHandler("/") { path ->
             if(path.contains("..") || path.startsWith('/') || path.contains('\\'))null
             else runCatching {
@@ -250,6 +363,13 @@ internal fun createTabletopWebView(context:android.content.Context,scope:Corouti
             // Insets move controls inside the page; the WebView/background stays edge to edge.
             var insetScript = ""
             fun applyPageInsets(insets: WindowInsetsCompat) {
+                if (isFloating()) {
+                    insetScript = listOf("top", "right", "bottom", "left").joinToString("") { side ->
+                        "document.documentElement.style.setProperty('--orbis-safe-$side','0px');"
+                    }
+                    if (tabletopMain(url)) evaluateJavascript(insetScript, null)
+                    return
+                }
                 val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 val density = resources.displayMetrics.density.coerceAtLeast(1f)
                 val bottom = if (insets.isVisible(WindowInsetsCompat.Type.ime())) 0 else safe.bottom

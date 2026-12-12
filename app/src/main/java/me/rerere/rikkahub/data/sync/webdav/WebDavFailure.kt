@@ -26,6 +26,7 @@ internal fun webDavFailure(operation: String, error: Throwable): WebDavOperation
         status == 404 -> "地址或目录不存在，请检查 WebDAV 地址和备份路径"
         status == 405 || status == 501 -> "服务器不支持此 WebDAV 操作，请确认填写的是 WebDAV 接口"
         status == 409 -> "目录或文件状态发生冲突，请刷新后检查父目录"
+        status == 412 -> "远端同名对象已存在或版本已变化；原件保留，请刷新后检查"
         status == 413 -> "服务器拒绝了过大的备份，请检查网盘或反向代理的上传大小限制"
         status == 423 -> "远端文件被锁定，请稍后检查"
         status == 429 -> "服务器限制了请求频率，请稍后再试"

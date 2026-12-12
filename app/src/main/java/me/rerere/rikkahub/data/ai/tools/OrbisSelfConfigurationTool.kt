@@ -20,14 +20,14 @@ import me.rerere.rikkahub.data.orbis.integration.configurationMutationReceipt
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 
 internal fun orbisSelfConfigurationTool(store: SettingsStore, owner: String, context: Context, mcp: McpManager,
-    workspaceRepository: WorkspaceRepository, stRuntimeWorkspaceForRun: () -> String? = { null }) =
+    workspaceRepository: WorkspaceRepository, address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress(store.settingsFlow.value.displaySetting.hostUserAddress), stRuntimeWorkspaceForRun: () -> String? = { null }) =
     createOrbisSelfConfigurationTool(owner, { store.settingsFlow.value }, { transform -> store.update(transform) },
         network = { action, kind, id ->
             AiConfigurationChecks.request(context.applicationContext, store, mcp, owner, action, kind, id)
         }, workspaceStatus = {
             val assistant = AiConfigurationRules.requireOwner(store.settingsFlow.value, owner)
             val id = assistant.workspaceId?.toString()
-            val readiness = workspaceRepository.readiness(id)
+            val readiness = workspaceRepository.readiness(id, address)
             val workspace = id?.let { workspaceRepository.getById(it) }
             val host = me.rerere.rikkahub.data.orbis.st.StRuntimeHost.get(context)
             JsonObject(readiness + ("st_host" to me.rerere.rikkahub.data.orbis.st.stRuntimeReadiness(
@@ -37,6 +37,7 @@ internal fun orbisSelfConfigurationTool(store: SettingsStore, owner: String, con
                 registeredForRun = workspace != null && id == stRuntimeWorkspaceForRun(),
                 configured = workspace?.let { host.saved(it.root).spec != null } == true,
                 phase = workspace?.let { host.current(it.root).phase } ?: "stopped",
+                address = address,
             )))
         }, prepareWorkspace = {
             AiWorkspacePreparation.prepare(owner, { store.settingsFlow.value }, workspaceRepository::getById,
@@ -61,10 +62,10 @@ internal fun createOrbisSelfConfigurationTool(
             put(it, buildJsonObject { put("type", "string") })
         }
         listOf("supports_tools", "auto_inject", "semantic_recall").forEach { put(it, buildJsonObject { put("type", "boolean") }) }
-        put("section", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("current", "providers", "models", "tts", "mcp").map(::JsonPrimitive))); put("description", "inspect only; default current. Catalogues are paginated.") })
-        put("query", buildJsonObject { put("type", "string"); put("maxLength", 120); put("description", "inspect catalogue name or ID filter; models can also use provider_id.") })
+        put("section", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("current", "providers", "models", "tts", "mcp").map(::JsonPrimitive))); put("description", "inspect目录选择，默认current；目录分页返回。") })
+        put("query", buildJsonObject { put("type", "string"); put("maxLength", 120); put("description", "inspect按名称或ID筛选；models也可用provider_id。") })
         put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0) })
-        put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 20); put("description", "inspect page size; default 10.") })
+        put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 20); put("description", "inspect每页数量，默认10。") })
     }, required = listOf("action")) },
     needsApproval = { it.jsonObject["action"]?.jsonPrimitive?.content !in setOf("inspect", "check_status", "st_atlas_status", "workspace_status") },
     hostApproval = HostToolApproval("orbis:configure:$owner", "native-configuration-v2",

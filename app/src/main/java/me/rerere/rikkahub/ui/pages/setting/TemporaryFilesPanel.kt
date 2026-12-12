@@ -15,6 +15,10 @@ import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.files.TemporaryFileCleanup
 import me.rerere.rikkahub.data.files.TemporaryFileKind
 import me.rerere.rikkahub.data.files.TemporaryFilePreview
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionDetailCallout
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
 import me.rerere.rikkahub.utils.fileSizeToString
 
 @Composable
@@ -26,14 +30,21 @@ internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChange
     var selected by remember { mutableStateOf(TemporaryFileKind.entries.toSet()) }
     var pending by remember { mutableStateOf<Pair<TemporaryFilePreview, Set<TemporaryFileKind>>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeError by remember { mutableStateOf(false) }
+    var rescanState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(cleanup, revision) {
         scanning = true
         preview = null
         try {
             preview = withContext(Dispatchers.IO) { cleanup.scan { coroutineContext.ensureActive() } }
+            if (revision > 0) rescanState = OrbisActionState.Success("已更新")
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { notice = "未能完成扫描，尚未删除文件；可以重新扫描。" }
+        catch (_: Exception) {
+            noticeError = true
+            notice = "未能完成扫描，尚未删除文件；可以重新扫描。"
+            rescanState = OrbisActionState.Failure("扫描失败")
+        }
         finally { scanning = false }
     }
     Column(Modifier.fillMaxWidth().testTag("temporary-files-panel").padding(horizontal = 24.dp),
@@ -73,8 +84,19 @@ internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChange
                 Text(if (cleaning) "正在清理…" else "清理选中项目")
             }
         }
-        notice?.let { Text(it, Modifier.testTag("temporary-files-notice"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        TextButton(enabled = !scanning && !cleaning, onClick = { notice = null; revision++ }) { Text("重新扫描") }
+        notice?.let { msg ->
+            OrbisActionDetailCallout(
+                state = if (noticeError) OrbisActionState.Failure(detail = msg) else OrbisActionState.Success(detail = msg),
+                modifier = Modifier.testTag("temporary-files-notice"),
+            )
+        }
+        OrbisActionButton(
+            label = "重新扫描",
+            enabled = !scanning && !cleaning,
+            tone = OrbisActionTone.SUBTLE,
+            state = if (scanning && revision > 0) OrbisActionState.Working("扫描中…") else rescanState,
+            onClick = { notice = null; noticeError = false; rescanState = OrbisActionState.Working("扫描中…"); revision++ },
+        )
     }
     pending?.let { (snapshot, kinds) ->
         AlertDialog(onDismissRequest = { pending = null },
@@ -87,11 +109,12 @@ internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChange
                     scope.launch {
                         try {
                             val receipt = withContext(Dispatchers.IO) { cleanup.clean(snapshot, kinds) { coroutineContext.ensureActive() } }
+                            noticeError = false
                             notice = "已清理 ${receipt.deleted} 个，约 ${receipt.bytes.fileSizeToString()}。" +
                                 if (receipt.backupBusy) "正在备份，剩余文件保留，请完成后重试。"
                                 else if (receipt.skipped > 0) "${receipt.skipped} 个文件已变化或未能删除，已跳过。" else "其余文件保持原样。"
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { notice = "清理已停止，剩余文件保留；重新扫描可查看当前占用。" }
+                        catch (_: Exception) { noticeError = true; notice = "清理已停止，剩余文件保留；重新扫描可查看当前占用。" }
                         finally { cleaning = false; onCleaningChanged(false); revision++ }
                     }
                 }

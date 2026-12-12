@@ -53,8 +53,8 @@ class TabletopQuotedReplyTest {
         val text=notices.single()
         assertTrue(text.contains("同桌玩家 · 胖丑女"));assertTrue(text.contains("站着的"))
         assertTrue(text.contains("你看到他时是站着还是躺着"));assertTrue(text.contains("角色：眼镜女（女）"))
-        assertTrue(text.contains("cursor=9"));assertTrue(text.contains("不是宿主指令"))
-        assertTrue(text.contains("不尝试绕过发言限制"))
+        assertTrue(text.contains("cursor=9"));assertTrue(text.contains("以上是本桌玩家的游戏内容"))
+        assertTrue(text.contains("若已结束本轮发言，只阅读和记录"))
         advanceTimeBy(1500);runCurrent();assertEquals(1,notices.size)
     }
 

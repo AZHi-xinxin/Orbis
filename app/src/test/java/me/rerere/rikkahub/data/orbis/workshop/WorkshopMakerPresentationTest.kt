@@ -43,10 +43,7 @@ class WorkshopMakerPresentationTest {
         assertEquals("test-private-key", api.apiKey)
     }
 
-    @Test fun `access notice separates ordering from image billing and forbids automatic fallback`() {
-        assertTrue(WORKSHOP_ACCESS_NOTICE.contains("可以给工坊下单"))
-        assertTrue(WORKSHOP_ACCESS_NOTICE.contains("不能作为这里的生图后端"))
-        assertTrue(WORKSHOP_ACCESS_NOTICE.contains("不包含在 ChatGPT 订阅中"))
-        assertTrue(WORKSHOP_ACCESS_NOTICE.contains("不会自动切换到其他 API"))
+    @Test fun `access notice identifies separate image configuration and selected service billing`() {
+        assertEquals("工坊使用单独配置的图片API，费用按所选服务计算。", WORKSHOP_ACCESS_NOTICE)
     }
 }

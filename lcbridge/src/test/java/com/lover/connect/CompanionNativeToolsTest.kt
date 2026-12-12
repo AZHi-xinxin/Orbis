@@ -56,6 +56,19 @@ class CompanionNativeToolsTest {
             "take_screenshot", "lock_app", "unlock_app", "focus_orbis", "redirect_to_orbis", "configure_sentinel", "test_sentinel"), writes)
     }
 
+    @Test fun anniversaryHelpIsReadOnlyAndNoNewWriteToolIsAdvertised() = runTest {
+        val runtime = FakeRuntime()
+        val bridge = CompanionNativeTools(runtime, CompanionMemoryStore(temporary.root), StandardTestDispatcher(testScheduler))
+        assertFalse(bridge.catalog().any { it.name == "set_anniversary" })
+        assertEquals("read", bridge.catalog().single { it.name == "get_anniversary" }.effect)
+        assertEquals("invalid_arguments", bridge.execute("get_anniversary", """{"action":"delete"}""").errorCode)
+        assertEquals("unknown_tool", bridge.execute("set_anniversary", """{"name":"生日","date":"2000-02-29"}""").errorCode)
+        assertEquals(0, runtime.calls)
+        runtime.action = { ANNIVERSARY_HELP }
+        assertTrue(bridge.execute("get_anniversary", """{"action":"help"}""").ok)
+        assertEquals(1, runtime.calls)
+    }
+
     @Test fun oldRedirectNamesExecuteCanonicalToolsButAreNeverAdvertised() = runTest {
         val runtime=FakeRuntime()
         val received=mutableListOf<String>()

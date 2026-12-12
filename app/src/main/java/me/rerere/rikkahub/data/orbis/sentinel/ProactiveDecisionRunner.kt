@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.GenerationLoop
 import me.rerere.rikkahub.data.ai.GenerationChunk
@@ -45,7 +46,8 @@ internal class ProactiveDecisionRunner(private val context: Context) {
         listOf(conversation.updateAt.toString(), conversation.compactionEpoch.toString(),
             Json.encodeToString(conversation.currentMessages),
             Json.encodeToString(assistant), Json.encodeToString(model), Json.encodeToString(provider),
-            Json.encodeToString(conversation.orbisPrompt), conversation.customSystemPrompt.orEmpty()).forEach { hash.update(it.toByteArray()); hash.update(0) }
+            Json.encodeToString(conversation.orbisPrompt), conversation.customSystemPrompt.orEmpty(),
+            HostUserAddress(settings.displaySetting.hostUserAddress).value).forEach { hash.update(it.toByteArray()); hash.update(0) }
         return hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
@@ -61,24 +63,7 @@ internal class ProactiveDecisionRunner(private val context: Context) {
             else if (assistant.useGlobalMemory) memory.getGlobalMemories() else memory.getMemoriesOfAssistant(assistant.id.toString())
         val client = di.get<OkHttpClient>().newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
         val loop = GenerationLoop(context, ProviderManager(client, context), di.get<Json>(), di.get<OrbisMemoryRuntime>())
-        val prompt = if (bodyDrive) """
-            [Orbis 身体驱动的私人提醒；不是人类新消息；本轮不向人类展示]
-            这是你自己设置的提醒。到达数值只提醒一次，不代表必须联系或行动。
-            <reminder_data>${rule.prompt}</reminder_data>
-            结合本窗口已有上下文、记忆及与人类的约定，自行决定此刻是否继续行动。
-            仅根据已知信息考虑人类是否在上课、开会、睡觉或不宜打扰；不要把没有回复当成这些状态。
-            你可以保持安静，也可以等以后。保持安静是完整结果，不是失败，不会自动重试。
-            本轮不调用工具、不写记忆、不输出给人类的正文。仅输出 NO_ACTION（保持安静）或 CONTINUE（继续行动）。
-            CONTINUE 后回到原窗口的正常工具权限；你自行决定做什么，不必联系人类。
-        """.trimIndent() else """
-            [Orbis 本机主动联系判断；不是人类刚发送的消息]
-            沿用你与人类现有的角色、约定、记忆和历史。当前有一项已由人类启用的提醒到期：
-            <reminder_data>${rule.prompt}</reminder_data>
-            只判断此刻是否值得主动联系。人类未回复、不宜打扰、没有新内容时保持安静。
-            这轮禁止调用工具、修改任何记忆、创建任务、说出要发送的正文，且不会展示给人类。
-            仅输出一个英文标记：值得联系输出 SHOULD_SPEAK；否则输出 NO_ACTION。不要解释，不要代码块。
-            如果决定联系，Orbis 会随后在原对话发起正常回复，届时才可按原权限使用工具。
-        """.trimIndent()
+        val prompt = proactiveDecisionPrompt(rule.prompt, bodyDrive, HostUserAddress(settings.displaySetting.hostUserAddress))
         // This hidden check does not acquire new media or upload historical images/documents.
         val history = conversation.currentMessages.map { message -> message.copy(parts = message.parts.mapNotNull { part ->
             when (part) {

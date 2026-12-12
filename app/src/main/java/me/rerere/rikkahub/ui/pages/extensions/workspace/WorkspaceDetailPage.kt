@@ -403,6 +403,10 @@ private fun WorkspaceBasicPage(
         }
 
         item {
+            workspace?.let { WorkspaceSessionCard(it) }
+        }
+
+        item {
             WorkspaceToolApprovalCard(
                 workspace = workspace,
                 onToolApprovalChange = onToolApprovalChange,

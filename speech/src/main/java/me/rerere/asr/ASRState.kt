@@ -18,6 +18,8 @@ data class ASRState(
     val echoCancellationAvailable: Boolean = false,
     val echoCancellationActive: Boolean = false,
     val errorKind: ASRFailureKind? = null,
+    /** False after a captured frame was not sent; provider offsets no longer index the local PCM. */
+    val pcmTimelineAligned: Boolean = true,
 ) {
     val isRecording: Boolean
         get() = status == ASRStatus.Connecting || status == ASRStatus.Listening || status == ASRStatus.Stopping

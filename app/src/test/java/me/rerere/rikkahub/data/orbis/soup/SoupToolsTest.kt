@@ -45,7 +45,7 @@ class SoupToolsTest {
         val rejected = call(tools[1], """{"session_id":"${session.id}","text":"成立吗？"}""")
         assertFalse(rejected["ok"]!!.jsonPrimitive.boolean)
         assertEquals("operation_not_confirmed", rejected["error"]!!.jsonPrimitive.content)
-        assertTrue(rejected["note"]!!.jsonPrimitive.content.contains("轮到人类"))
+        assertEquals("当前是人类提问回合，完成后由伙伴继续。", rejected["note"]!!.jsonPrimitive.content)
         assertTrue(call(tools[3], """{"session_id":"${session.id}","text":"完整推理"}""")["ok"]!!.jsonPrimitive.boolean)
         assertEquals(2, calls)
         assertNotNull(repository.snapshot().active!!.proposal)

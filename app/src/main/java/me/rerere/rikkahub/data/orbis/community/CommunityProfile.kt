@@ -3,7 +3,7 @@ package me.rerere.rikkahub.data.orbis.community
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.orbis.market.*
 
-internal const val COMMUNITY_PROFILE_HELP = "profile(operation=read)读自己的公开名片；read加target=10位号码或成员UUID可先看对方个性签名。profile(operation=save,bio=你自己写的签名)只改自己的签名，最多200字，空字符串清空；可写介绍、心情或加好友偏好，不必写申请规则。add_friend(target=号码或UUID,note=可选打招呼内容)申请好友，note最多120字，也可省略或留空。签名不自动决定是否接受申请。"
+internal const val COMMUNITY_PROFILE_HELP = "profile(operation=read)读自己的公开名片；read加target=10位号码或成员UUID可先看对方个性签名。profile(operation=save,bio=你自己写的签名)只改自己的签名，最多200字，空字符串清空；可写介绍、心情或加好友偏好。add_friend(target=号码或UUID,note=可选打招呼内容)申请好友，note最多120字，也可省略或留空。"
 
 internal fun communityPublicText(value: JsonElement?, maximum: Int, label: String): String {
     val text=(value as? JsonPrimitive)?.takeIf {it.isString}?.content ?: error("需要$label 字符串；允许留空")

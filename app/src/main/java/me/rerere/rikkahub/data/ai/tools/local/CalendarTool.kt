@@ -29,12 +29,12 @@ import java.time.ZonedDateTime
 internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
     name = "calendar_query",
     description = """
-        Query calendar events on the user's device within a time range.
-        Specify a custom interval with 'begin'/'end', or use the 'range' preset (today/week/month).
-        Returns event details, calendar ID, and stored reminders. Stored reminders do not prove that notifications sounded.
-        The device timezone is '${ZoneId.systemDefault()}' (UTC offset ${OffsetDateTime.now().offset});
-        times without an explicit offset are interpreted in this timezone.
-        Requires calendar permission enabled in the assistant's local tools settings.
+        查询设备日历中指定时间范围的日程。
+        用 begin/end 指定区间，或用 range 选择 today/week/month。
+        返回日程详情、日历ID及已保存的提醒。
+        设备时区为 '${ZoneId.systemDefault()}'（UTC偏移 ${OffsetDateTime.now().offset}）；
+        时间未指定偏移时按此时区解释。
+        在当前助手的本地工具设置中启用日历权限后使用。
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -43,16 +43,16 @@ internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
                     put("type", "string")
                     put(
                         "description",
-                        "Start time (inclusive). Accepts an ISO-8601 date 'yyyy-MM-dd', a local " +
-                            "date-time 'yyyy-MM-ddTHH:mm:ss', an offset date-time, or epoch milliseconds. " +
-                            "When provided, 'range' is ignored."
+                        "开始时间（含边界）。接受 ISO-8601 日期 'yyyy-MM-dd'、本地 " +
+                            "日期时间 'yyyy-MM-ddTHH:mm:ss'、含偏移的日期时间或毫秒时间戳。 " +
+                            "填写后优先使用此时间区间。"
                     )
                 })
                 put("end", buildJsonObject {
                     put("type", "string")
                     put(
                         "description",
-                        "End time (exclusive), same formats as 'begin'. Defaults to the preset boundary (tomorrow for today)."
+                        "结束时间（不含边界），格式同 begin；默认所选预设区间的结束边界，today 为明天零点。"
                     )
                 })
                 put("range", buildJsonObject {
@@ -67,16 +67,16 @@ internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
                     )
                     put(
                         "description",
-                        "Convenience preset, used only when 'begin' is omitted: today, week, or month. Default today."
+                        "省略 begin 时使用的预设区间：today、week、month，默认 today。"
                     )
                 })
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "Optional keyword to filter events by title (case-insensitive substring match).")
+                    put("description", "按标题筛选的可选关键词，忽略大小写并匹配子串。")
                 })
                 put("limit", buildJsonObject {
                     put("type", "integer")
-                    put("description", "Maximum number of events to return. Default 20.")
+                    put("description", "最多返回的日程条数，默认20。")
                 })
             }
         )
@@ -87,8 +87,8 @@ internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
                 put("error", "NO_PERMISSION")
                 put(
                     "message",
-                    "Calendar read permission is not granted. Please ask the user to enable " +
-                        "the calendar permission in the assistant's local tools settings."
+                    "请在当前助手的本地工具设置中" +
+                        "启用日历读取权限。"
                 )
             }
             return@withContext listOf(UIMessagePart.Text(payload.toString()))
@@ -124,7 +124,7 @@ internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
         } catch (e: Exception) {
             val payload = buildJsonObject {
                 put("error", "INVALID_TIME")
-                put("message", e.message ?: "Invalid time format for begin/end.")
+                put("message", e.message ?: "begin/end 时间格式无效。")
             }
             return@withContext listOf(UIMessagePart.Text(payload.toString()))
         }
@@ -132,7 +132,7 @@ internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
         if (!startTime.isBefore(endTime)) {
             val payload = buildJsonObject {
                 put("error", "INVALID_RANGE")
-                put("message", "begin must be earlier than end.")
+                put("message", "begin 须早于 end。")
             }
             return@withContext listOf(UIMessagePart.Text(payload.toString()))
         }
@@ -159,7 +159,7 @@ internal fun buildCalendarQueryTool(context: Context): Tool = Tool(
             put("success", true)
             put("query_state", if (page.hasMore) "truncated" else "complete")
             put("has_more", page.hasMore)
-            put("message", if (page.hasMore) "结果已截断，请缩小时间范围或按标题核对；未出现在此列表不代表不存在。" else "仅表示本次时间范围和筛选条件内的日程；不证明其他范围不存在日程。")
+            put("message", if (page.hasMore) "结果已截断，请缩小时间范围或按标题核对。" else "仅表示本次时间范围和筛选条件内的日程。")
             put("count", events.size)
             put("events", events)
         }
@@ -174,13 +174,11 @@ internal fun buildCalendarCreateTool(context: Context): Tool {
     return Tool(
         name = "calendar_create",
         description = """
-            Create an event on the device calendar '$destinationLabel'.
-            Requires title/start. End defaults to one hour later, or the next date for all-day events.
-            Timezone without an explicit offset: '${snapshot.zoneId}'.
-            reminder_minutes is OPTIONAL: omit it for NO reminder; 0 means at start, otherwise minutes before.
-            Only set a reminder when the user requests one. Reminder storage does NOT guarantee notification or sound.
-            Permission must be enabled in local tools settings. Target/capability changes require rebuilding tools.
-            An uncertain write may already have created an event: query first; never automatically retry.
+            在设备日历 '$destinationLabel' 中创建日程。
+            必填 title/start；end 默认一小时后，全天日程默认下一日期。
+            时间未指定偏移时使用时区 '${snapshot.zoneId}'。
+            reminder_minutes 选填：省略为无提醒，0为开始时提醒，正数为提前的分钟数。
+            在本地工具设置启用日历权限；更换目标日历后重新获取工具。
         """.trimIndent().replace("\n", " "),
         parameters = { schema },
         needsApproval = { true },
@@ -207,7 +205,7 @@ internal fun buildCalendarCreateTool(context: Context): Tool {
                 } catch (e: java.util.concurrent.CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    calendarFailure("INVALID_ARGUMENT", "Invalid calendar arguments; nothing was created.")
+                    calendarFailure("INVALID_ARGUMENT", "日历参数无效，本次未创建。")
                 }
                 listOf(UIMessagePart.Text(payload.toString()))
             }

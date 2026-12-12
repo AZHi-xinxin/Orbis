@@ -39,12 +39,12 @@ data class CompanionToolResult(
             put("images", JSONArray().apply { images.forEach { put(it.metadataJson()) } })
         }
         if (!ok) put("message", when {
-            outcome == "unknown" -> "结果不确定，请核对状态，不要自动重试。"
+            outcome == "unknown" -> "结果不确定，请核对状态。"
             errorCode in weatherProblems -> weatherProblems.getValue(errorCode!!)
-            errorCode == "anniversary_data_invalid" -> "纪念日数据无法解析。请到手机与陪伴→本地资料核对纪念日；没有删除或重写原记录。"
-            errorCode == "service_disabled" -> "陪伴服务已关闭；未自动开启。可在手机与陪伴中启动服务。"
+            errorCode == "anniversary_data_invalid" -> "纪念日数据无法解析。请到手机与陪伴→本地资料核对纪念日。"
+            errorCode == "service_disabled" -> "陪伴服务已关闭。可在手机与陪伴中启动服务。"
             errorCode == "service_unavailable" -> "已尝试恢复原先启用的陪伴服务，但尚未就绪，本次操作未执行。可调用 companion_get_runtime_status 检查状态，或在手机与陪伴中点恢复运行。"
-            else -> "本次未完成。请检查系统权限和工具参数；不会自动授权或开启原先关闭的观察。"
+            else -> "本次未完成。请检查系统权限和工具参数。"
         })
     }.toString()
 }
@@ -213,6 +213,7 @@ internal fun validateCompanionArguments(descriptor: CompanionToolDescriptor, arg
         }
     }
     when (descriptor.name) {
+        "get_anniversary" -> require(args.optString("action", "list") in setOf("list", "help"))
         "set_alarm", "cancel_alarm" -> require(args.getLong("hour") in 0L..23L && args.getLong("minute") in 0L..59L)
         "save_memory" -> require(args.getString("key").isNotBlank() && args.getString("value").isNotBlank())
         "send_notification" -> require(args.getString("message").isNotBlank())

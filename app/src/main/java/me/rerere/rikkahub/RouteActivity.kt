@@ -45,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -210,6 +211,9 @@ class RouteActivity : ComponentActivity() {
         enableEdgeToEdge()
         disableNavigationBarContrast()
         super.onCreate(savedInstanceState)
+        if (BuildConfig.ORBIS_ENABLED) {
+            me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(applicationContext)
+        }
         removeRetiredOrbisTasks()
         pendingWorkshopOwner = intent.getStringExtra("orbis_image_workshop_owner")
         // Consume on the first Activity, even a special entry. Warm returns, rotation,
@@ -385,6 +389,8 @@ class RouteActivity : ComponentActivity() {
 
         val orbisVisible = orbisHomeNavigation.visible
         val orbisHomeRevision = orbisHomeNavigation.homeRevision
+        val orbisWorkspace = remember { me.rerere.rikkahub.ui.pages.orbis.OrbisInAppWorkspaceController() }
+        val hasFullscreenGame = orbisWorkspace.hasFullscreenGame
         BindOrbisHomeNavigationFocus(orbisHomeNavigation)
 
         val backStack = rememberNavBackStack(startScreen)
@@ -408,7 +414,7 @@ class RouteActivity : ComponentActivity() {
             migrationVisible = migrationState is MigrationState.Migrating,
         )
         // The home overlay keeps ChatPage composed; only the actual visible, resumed route counts.
-        val visibleSentinelChatId = (backStack.lastOrNull() as? Screen.Chat)?.id?.takeUnless { orbisVisible }
+        val visibleSentinelChatId = (backStack.lastOrNull() as? Screen.Chat)?.id?.takeUnless { orbisVisible || hasFullscreenGame }
         androidx.lifecycle.compose.LifecycleResumeEffect(visibleSentinelChatId) {
             visibleSentinelChatId?.let { me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelPresence.enter(it) }
             onPauseOrDispose {
@@ -433,6 +439,7 @@ class RouteActivity : ComponentActivity() {
         val returnToOrbisChat: () -> Unit = {
             // Release embedded focus before either home or back-stack mutations.
             orbisHomeNavigation.returnToChat()
+            orbisWorkspace.hideFullscreenForMainChat()
             while (backStack.size > 1 && backStack.lastOrNull() !is Screen.Chat) {
                 backStack.removeLastOrNull()
             }
@@ -445,6 +452,7 @@ class RouteActivity : ComponentActivity() {
         ShareHandler(backStack)
         if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.OrbisUpdateReminder(
             enabled = !settings.init && incoming == null,
+            providers = settings.providers,
         )
 
         SharedTransitionLayout {
@@ -452,6 +460,7 @@ class RouteActivity : ComponentActivity() {
                 LocalNavController provides Navigator(backStack),
                 LocalOpenOrbisHome provides orbisHomeNavigation::openHome,
                 LocalReturnToOrbisChat provides returnToOrbisChat,
+                me.rerere.rikkahub.ui.pages.orbis.LocalOrbisWorkspace provides orbisWorkspace,
                 me.rerere.rikkahub.ui.pages.chat.LocalOrbisChatReturnRequest provides foregroundChatReturnRequest,
                 LocalSharedTransitionScope provides this,
                 LocalSettings provides settings,
@@ -480,7 +489,7 @@ class RouteActivity : ComponentActivity() {
                             rememberViewModelStoreNavEntryDecorator(),
                         ),
                         modifier = Modifier.fillMaxSize().then(
-                            if (orbisVisible || startup.visible) Modifier.clearAndSetSemantics { } else Modifier
+                            if (orbisVisible || hasFullscreenGame || startup.visible) Modifier.clearAndSetSemantics { } else Modifier
                         ),
                         onBack = { backStack.removeLastOrNull() },
                         transitionSpec = {
@@ -498,309 +507,18 @@ class RouteActivity : ComponentActivity() {
                             slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
                                 slideOutHorizontally { it }
                         },
-                        entryProvider = entryProvider<NavKey> {
-                            entry<Screen.Chat>(
-                                metadata = NavDisplay.transitionSpec { fadeIn() togetherWith fadeOut() }
-                                    + NavDisplay.popTransitionSpec { fadeIn() togetherWith fadeOut() }
-                            ) { key ->
-                                CompositionLocalProvider(LocalOrbisChatAnimationVisible provides
-                                    (!orbisVisible && !startup.visible && backStack.lastOrNull() == key && chatDrawerVisibility[key] != true)) {
-                                    ChatPage(
-                                        id = Uuid.parse(key.id),
-                                        text = key.text,
-                                        draftId = key.draftId,
-                                        files = key.files.map { it.toUri() },
-                                        nodeId = key.nodeId?.let { Uuid.parse(it) },
-                                        onDrawerVisibilityChange = { visible ->
-                                            if (visible) chatDrawerVisibility[key] = true
-                                            else chatDrawerVisibility.remove(key)
-                                        },
-                                        onStartupReady = if (startup.visible && key == startScreen)
-                                            ({ startup.reportChatReady(key.id) }) else null,
-                                    )
-                                }
-                            }
-
-                            entry<Screen.ShareHandler> { key ->
-                                ShareHandlerPage(
-                                    text = key.text,
-                                    image = key.streamUri
-                                )
-                            }
-
-                            entry<Screen.History> {
-                                HistoryPage()
-                            }
-
-                            entry<Screen.Favorite> {
-                                FavoritePage()
-                            }
-
-                            entry<Screen.Assistant> {
-                                AssistantPage()
-                            }
-
-                            entry<Screen.AssistantDetail> { key ->
-                                AssistantDetailPage(key.id)
-                            }
-
-                            entry<Screen.OrbisAssistantProfile> { key ->
-                                OrbisAssistantProfilePage(key.id)
-                            }
-                            entry<Screen.OrbisAssistantTools> { key ->
-                                OrbisAssistantToolsPage(key.id, key.family)
-                            }
-                            entry<Screen.OrbisCloudToolCredentials> {
-                                OrbisCloudToolCredentialsPage()
-                            }
-
-                            entry<Screen.AssistantBasic> { key ->
-                                AssistantBasicPage(key.id)
-                            }
-
-                            entry<Screen.AssistantPrompt> { key ->
-                                AssistantPromptPage(key.id)
-                            }
-
-                            entry<Screen.AssistantMemory> { key ->
-                                AssistantMemoryPage(key.id)
-                            }
-
-                            entry<Screen.AssistantRequest> { key ->
-                                AssistantRequestPage(key.id)
-                            }
-
-                            entry<Screen.AssistantMcp> { key ->
-                                AssistantMcpPage(key.id)
-                            }
-
-                            entry<Screen.AssistantLocalTool> { key ->
-                                AssistantLocalToolPage(key.id)
-                            }
-
-                            entry<Screen.AssistantInjections> { key ->
-                                AssistantExtensionsPage(key.id)
-                            }
-
-                            entry<Screen.Translator> {
-                                TranslatorPage()
-                            }
-
-                            entry<Screen.Setting> {
-                                if (BuildConfig.ORBIS_ENABLED) OrbisSettingsPage() else SettingPage()
-                            }
-
-                            entry<Screen.OrbisMcpSettings> {
-                                if (BuildConfig.ORBIS_ENABLED) OrbisSettingsPage(startAtMcp = true) else SettingMcpPage()
-                            }
-                            entry<Screen.OrbisConversationMcpSettings> { key ->
-                                if (BuildConfig.ORBIS_ENABLED) {
-                                    OrbisSettingsPage(startAtMcp = true, ownerAssistantId = key.assistantId,
-                                        conversationId = key.conversationId)
-                                } else AssistantMcpPage(key.assistantId)
-                            }
-
-                            entry<Screen.OrbisTools> {
-                                OrbisToolsPage()
-                            }
-                            entry<Screen.OrbisConversationTools> { key ->
-                                OrbisToolsPage(ownerAssistantId = key.assistantId, conversationId = key.conversationId)
-                            }
-                            entry<Screen.OrbisWebShortcuts> { key ->
-                                val nav = LocalNavController.current
-                                me.rerere.rikkahub.ui.pages.orbis.OrbisWebShortcutsPage(key.assistantId,
-                                    initialUrl = key.url, onClose = { nav.popBackStack() })
-                            }
-                            entry<Screen.OrbisSchedule> {
-                                val navController = LocalNavController.current
-                                me.rerere.rikkahub.ui.pages.orbis.OrbisSchedulePage(onBack = { navController.popBackStack() })
-                            }
-                            entry<Screen.OrbisToy> {
-                                val navController = LocalNavController.current
-                                OrbisToyDevicePage(onBack = { navController.popBackStack() }, toolSettings = {
-                                    OrbisNativeToolSelectionPanel(OrbisNativeToolSection.TOY)
-                                })
-                            }
-                            entry<Screen.OrbisPhone> {
-                                OrbisPhonePage(hostVisible = !orbisVisible)
-                            }
-                            entry<Screen.OrbisMemoryAtlas> {
-                                OrbisMemoryAtlasPage(hostVisible = !orbisVisible)
-                            }
-                            entry<Screen.OrbisGroups> {
-                                me.rerere.rikkahub.ui.pages.orbis.OrbisGroupLandingPage()
-                            }
-                            entry<Screen.OrbisTechHub> {
-                                me.rerere.rikkahub.ui.pages.orbis.OrbisTechHubPage(hostVisible = !orbisVisible)
-                            }
-                            entry<Screen.OrbisAiGroups> {
-                                me.rerere.rikkahub.ui.pages.orbis.OrbisAiGroupsPage(hostVisible = !orbisVisible)
-                            }
-                            entry<Screen.OrbisConsultation> {
-                                me.rerere.rikkahub.ui.pages.orbis.OrbisConsultationPage(hostVisible = !orbisVisible)
-                            }
-
-                            entry<Screen.Backup> {
-                                BackupPage()
-                            }
-
-                            entry<Screen.ImageGen> {
-                                if (BuildConfig.ORBIS_ENABLED) {
-                                    val nav = LocalNavController.current
-                                    me.rerere.rikkahub.ui.pages.orbis.workshop.ImageWorkshopPage(
-                                        onBack = { nav.popBackStack() }, onConfigureProviders = { nav.navigate(Screen.SettingProvider) })
-                                } else ImageGenPage()
-                            }
-                            entry<Screen.ImageWorkshop> { key ->
-                                val nav = LocalNavController.current
-                                me.rerere.rikkahub.ui.pages.orbis.workshop.ImageWorkshopPage(
-                                    assistantId = key.assistantId, conversationId = key.conversationId,
-                                    onBack = { nav.popBackStack() }, onConfigureProviders = { nav.navigate(Screen.SettingProvider) })
-                            }
-
-                            entry<Screen.WebView> { key ->
-                                WebViewPage(key.url, key.contentId)
-                            }
-
-                            entry<Screen.SettingTheme> {
-                                SettingThemePage()
-                            }
-
-                            entry<Screen.SettingPreferences> {
-                                SettingPreferencesPage()
-                            }
-
-                            entry<Screen.SettingPreferencesTheme> {
-                                SettingPreferencesThemePage()
-                            }
-
-                            entry<Screen.SettingPreferencesNotification> {
-                                SettingPreferencesNotificationPage()
-                            }
-
-                            entry<Screen.SettingPreferencesGeneral> {
-                                SettingPreferencesGeneralPage()
-                            }
-
-                            entry<Screen.SettingPreferencesUI> {
-                                SettingPreferencesUIPage()
-                            }
-
-                            entry<Screen.SettingPreferencesNetwork> {
-                                SettingPreferencesNetworkPage()
-                            }
-
-                            entry<Screen.SettingProvider> {
-                                SettingProviderPage()
-                            }
-
-                            entry<Screen.SettingProviderDetail> { key ->
-                                val id = Uuid.parse(key.providerId)
-                                SettingProviderDetailPage(id = id, showModels = key.showModels)
-                            }
-
-                            entry<Screen.SettingModels> {
-                                SettingModelPage()
-                            }
-
-                            entry<Screen.SettingAbout> {
-                                SettingAboutPage()
-                            }
-
-                            entry<Screen.SettingSearch> {
-                                SettingSearchPage()
-                            }
-
-                            entry<Screen.SettingSearchDetail> { key ->
-                                val id = Uuid.parse(key.serviceId)
-                                SettingSearchDetailPage(id)
-                            }
-
-                            entry<Screen.SettingSpeech> {
-                                SettingSpeechPage()
-                            }
-
-                            entry<Screen.SettingMcp> {
-                                SettingMcpPage()
-                            }
-
-                            entry<Screen.SettingDonate> {
-                                SettingDonatePage()
-                            }
-
-                            entry<Screen.SettingFiles> {
-                                SettingFilesPage()
-                            }
-
-                            entry<Screen.SettingWeb> {
-                                SettingWebPage()
-                            }
-
-                            entry<Screen.Debug> {
-                                DebugPage()
-                            }
-
-                            entry<Screen.Log> {
-                                LogPage()
-                            }
-
-                            entry<Screen.Extensions> {
-                                ExtensionsPage()
-                            }
-
-                            entry<Screen.QuickMessages> {
-                                QuickMessagesPage()
-                            }
-
-                            entry<Screen.Prompts> {
-                                PromptPage()
-                            }
-
-                            entry<Screen.Skills> {
-                                SkillsPage()
-                            }
-
-                            entry<Screen.Workspaces> {
-                                WorkspacePage()
-                            }
-
-                            entry<Screen.WorkspaceDetail> { key ->
-                                WorkspaceDetailPage(key.id)
-                            }
-
-                            entry<Screen.WorkspaceTerminal> { key ->
-                                WorkspaceTerminalPage(key.id)
-                            }
-
-                            entry<Screen.WorkspaceFileEditor> { key ->
-                                WorkspaceFileEditorPage(
-                                    id = key.id,
-                                    area = WorkspaceStorageArea.valueOf(key.area),
-                                    path = key.path,
-                                )
-                            }
-
-                            entry<Screen.SkillDetail> { key ->
-                                SkillDetailPage(skillName = key.skillName)
-                            }
-
-                            entry<Screen.MessageSearch> {
-                                SearchPage()
-                            }
-
-                            entry<Screen.Stats> {
-                                StatsPage()
-                            }
-                        }.let { provider ->
-                            { route ->
-                                val entry = provider(route)
-                                androidx.navigation3.runtime.NavEntry<NavKey>(entry) { _: NavKey ->
-                                    if (BuildConfig.ORBIS_ENABLED && route is Screen && route !is Screen.Chat) {
-                                        me.rerere.rikkahub.ui.pages.orbis.OrbisRouteTheme(route) { entry.Content() }
-                                    } else entry.Content()
-                                }
-                            }
-                        }
+                        entryProvider = remember(startScreen) {
+                            orbisAppEntryProvider(
+                                orbisVisible = { orbisHomeNavigation.visible },
+                                hasFullscreenGame = { orbisWorkspace.hasFullscreenGame },
+                                startupVisible = { startup.visible },
+                                startScreen = startScreen,
+                                currentTopRoute = { backStack.lastOrNull() },
+                                chatDrawerVisibility = chatDrawerVisibility,
+                                onStartupReady = { startup.reportChatReady(it) },
+                                embeddedInFloatingWindow = false,
+                            )
+                        },
                     )
                     if (BuildConfig.ORBIS_ENABLED) {
                         OrbisHomeOverlay(
@@ -808,6 +526,27 @@ class RouteActivity : ComponentActivity() {
                             homeRevision = orbisHomeRevision,
                             onOpenChat = returnToOrbisChat,
                             onStatusBarAppearance = { orbisHomeLightStatusBars = it },
+                        )
+                        val activeChatRoute = backStack.lastOrNull() as? Screen.Chat
+                        val isOnMainChatRoute = activeChatRoute != null && !orbisVisible
+                        val appReady = !startup.visible && migrationState !is MigrationState.Migrating
+                        val mainChatVisible = isOnMainChatRoute && appReady &&
+                            chatDrawerVisibility[activeChatRoute] != true
+                        me.rerere.rikkahub.ui.pages.orbis.OrbisInAppWorkspaceHost(
+                            workspace = orbisWorkspace,
+                            isMainChatVisible = mainChatVisible,
+                            isOnMainChatRoute = isOnMainChatRoute,
+                            isAppReady = appReady,
+                            onReturnToChat = returnToOrbisChat,
+                            onOpenChatFullscreen = { targetConversationId ->
+                                returnToOrbisChat()
+                                runCatching { Uuid.parse(targetConversationId) }.getOrNull()?.let { parsed ->
+                                    if ((backStack.lastOrNull() as? Screen.Chat)?.id != parsed.toString()) {
+                                        backStack.add(Screen.Chat(parsed.toString()))
+                                    }
+                                    foregroundChatReturnRequest = me.rerere.rikkahub.ui.pages.chat.OrbisChatReturnRequest(parsed.toString())
+                                }
+                            },
                         )
                     }
                     if (BuildConfig.DEBUG) {
@@ -855,6 +594,447 @@ class RouteActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Isolated full-app NavDisplay mounted inside an Orbis in-app floating chat window.
+ * Allows opening 北斗导航, Settings, Models, Providers, Assistants, Tools, MCP, etc.
+ * right inside the floating window without leaving the underlying game.
+ */
+@Composable
+internal fun OrbisFloatingNavHost(
+    conversationId: String,
+    backSignal: Int,
+    onBackDepthChange: (Int) -> Unit,
+    onMinimizeForHome: () -> Unit,
+) {
+    val rootScreen = remember(conversationId) { Screen.Chat(id = conversationId) }
+    val floatingBackStack = remember(conversationId) { mutableStateListOf<NavKey>(rootScreen) }
+    val parentOpenHome = LocalOpenOrbisHome.current
+    val drawerMap = remember(conversationId) { mutableMapOf<Screen.Chat, Boolean>() }
+
+    LaunchedEffect(floatingBackStack.size) {
+        onBackDepthChange(floatingBackStack.size)
+    }
+    LaunchedEffect(backSignal) {
+        if (backSignal > 0 && floatingBackStack.size > 1) {
+            floatingBackStack.removeLastOrNull()
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalNavController provides Navigator(floatingBackStack),
+        LocalReturnToOrbisChat provides {
+            while (floatingBackStack.size > 1) {
+                floatingBackStack.removeLastOrNull()
+            }
+        },
+        LocalOpenOrbisHome provides {
+            onMinimizeForHome()
+            parentOpenHome()
+        },
+    ) {
+        NavDisplay(
+            backStack = floatingBackStack,
+            entryDecorators = listOf(
+                rememberSaveableStateHolderNavEntryDecorator(),
+                rememberViewModelStoreNavEntryDecorator(),
+            ),
+            modifier = Modifier.fillMaxSize(),
+            onBack = {
+                if (floatingBackStack.size > 1) floatingBackStack.removeLastOrNull()
+            },
+            entryProvider = remember(rootScreen) {
+                orbisAppEntryProvider(
+                    orbisVisible = { false },
+                    hasFullscreenGame = { false },
+                    startupVisible = { false },
+                    startScreen = rootScreen,
+                    currentTopRoute = { floatingBackStack.lastOrNull() },
+                    chatDrawerVisibility = drawerMap,
+                    onStartupReady = {},
+                    embeddedInFloatingWindow = true,
+                )
+            },
+        )
+    }
+}
+
+internal fun resolveOrbisChatAnimationVisible(
+    embeddedInFloatingWindow: Boolean,
+    isCurrentTopRoute: Boolean,
+    orbisVisible: Boolean,
+    hasFullscreenGame: Boolean,
+    startupVisible: Boolean,
+    drawerVisible: Boolean,
+): Boolean = if (embeddedInFloatingWindow) {
+    isCurrentTopRoute
+} else {
+    !orbisVisible && !hasFullscreenGame && !startupVisible && isCurrentTopRoute && !drawerVisible
+}
+
+private fun orbisAppEntryProvider(
+    orbisVisible: () -> Boolean,
+    hasFullscreenGame: () -> Boolean,
+    startupVisible: () -> Boolean,
+    startScreen: Screen.Chat,
+    currentTopRoute: () -> NavKey?,
+    chatDrawerVisibility: MutableMap<Screen.Chat, Boolean>,
+    onStartupReady: (String) -> Unit,
+    embeddedInFloatingWindow: Boolean,
+): (NavKey) -> androidx.navigation3.runtime.NavEntry<NavKey> = entryProvider<NavKey> {
+    entry<Screen.Chat>(
+        metadata = NavDisplay.transitionSpec { fadeIn() togetherWith fadeOut() }
+            + NavDisplay.popTransitionSpec { fadeIn() togetherWith fadeOut() }
+    ) { key ->
+        val startupShown = startupVisible()
+        CompositionLocalProvider(
+            LocalOrbisChatAnimationVisible provides resolveOrbisChatAnimationVisible(
+                embeddedInFloatingWindow = embeddedInFloatingWindow,
+                isCurrentTopRoute = currentTopRoute() == key,
+                orbisVisible = orbisVisible(),
+                hasFullscreenGame = hasFullscreenGame(),
+                startupVisible = startupShown,
+                drawerVisible = chatDrawerVisibility[key] == true,
+            )
+        ) {
+            ChatPage(
+                id = Uuid.parse(key.id),
+                text = key.text,
+                draftId = key.draftId,
+                files = key.files.map { it.toUri() },
+                nodeId = key.nodeId?.let { Uuid.parse(it) },
+                onDrawerVisibilityChange = if (embeddedInFloatingWindow) {
+                    {}
+                } else {
+                    { visible ->
+                        if (visible) chatDrawerVisibility[key] = true
+                        else chatDrawerVisibility.remove(key)
+                    }
+                },
+                onStartupReady = if (!embeddedInFloatingWindow && startupShown && key == startScreen)
+                    ({ onStartupReady(key.id) }) else null,
+                embeddedInFloatingWindow = embeddedInFloatingWindow,
+            )
+        }
+    }
+
+    entry<Screen.ShareHandler> { key ->
+        ShareHandlerPage(
+            text = key.text,
+            image = key.streamUri
+        )
+    }
+
+    entry<Screen.History> {
+        HistoryPage()
+    }
+
+    entry<Screen.Favorite> {
+        FavoritePage()
+    }
+
+    entry<Screen.Assistant> {
+        AssistantPage()
+    }
+
+    entry<Screen.AssistantDetail> { key ->
+        AssistantDetailPage(key.id)
+    }
+
+    entry<Screen.OrbisAssistantProfile> { key ->
+        OrbisAssistantProfilePage(key.id)
+    }
+    entry<Screen.OrbisAssistantTools> { key ->
+        OrbisAssistantToolsPage(key.id, key.family)
+    }
+    entry<Screen.OrbisCloudToolCredentials> {
+        OrbisCloudToolCredentialsPage()
+    }
+
+    entry<Screen.AssistantBasic> { key ->
+        AssistantBasicPage(key.id)
+    }
+
+    entry<Screen.AssistantPrompt> { key ->
+        AssistantPromptPage(key.id)
+    }
+
+    entry<Screen.AssistantMemory> { key ->
+        AssistantMemoryPage(key.id)
+    }
+
+    entry<Screen.AssistantRequest> { key ->
+        AssistantRequestPage(key.id)
+    }
+
+    entry<Screen.AssistantMcp> { key ->
+        AssistantMcpPage(key.id)
+    }
+
+    entry<Screen.AssistantLocalTool> { key ->
+        AssistantLocalToolPage(key.id)
+    }
+
+    entry<Screen.AssistantInjections> { key ->
+        AssistantExtensionsPage(key.id)
+    }
+
+    entry<Screen.Translator> {
+        TranslatorPage()
+    }
+
+    entry<Screen.Setting> {
+        if (BuildConfig.ORBIS_ENABLED) OrbisSettingsPage() else SettingPage()
+    }
+
+    entry<Screen.OrbisMcpSettings> {
+        if (BuildConfig.ORBIS_ENABLED) OrbisSettingsPage(startAtMcp = true) else SettingMcpPage()
+    }
+    entry<Screen.OrbisConversationMcpSettings> { key ->
+        if (BuildConfig.ORBIS_ENABLED) {
+            OrbisSettingsPage(
+                startAtMcp = true,
+                ownerAssistantId = key.assistantId,
+                conversationId = key.conversationId,
+            )
+        } else AssistantMcpPage(key.assistantId)
+    }
+    entry<Screen.OrbisSettingTarget> { key ->
+        if (BuildConfig.ORBIS_ENABLED) {
+            OrbisSettingsPage(
+                ownerAssistantId = key.ownerAssistantId,
+                conversationId = key.conversationId,
+                initialTarget = key.target,
+                popOnDirectOverlayClose = true,
+            )
+        } else SettingPage()
+    }
+    entry<Screen.OrbisAppearance> { key ->
+        if (BuildConfig.ORBIS_ENABLED) {
+            me.rerere.rikkahub.ui.pages.orbis.OrbisAppearancePage(assistantId = key.assistantId)
+        } else SettingThemePage()
+    }
+
+    entry<Screen.OrbisTools> {
+        OrbisToolsPage()
+    }
+    entry<Screen.OrbisConversationTools> { key ->
+        OrbisToolsPage(ownerAssistantId = key.assistantId, conversationId = key.conversationId)
+    }
+    entry<Screen.OrbisToolTarget> { key ->
+        OrbisToolsPage(
+            ownerAssistantId = key.assistantId,
+            conversationId = key.conversationId,
+            initialToolId = key.toolId,
+            popOnDirectClose = true,
+        )
+    }
+    entry<Screen.OrbisWebShortcuts> { key ->
+        val nav = LocalNavController.current
+        me.rerere.rikkahub.ui.pages.orbis.OrbisWebShortcutsPage(
+            key.assistantId,
+            initialUrl = key.url,
+            onClose = { nav.popBackStack() },
+        )
+    }
+    entry<Screen.OrbisSchedule> {
+        val navController = LocalNavController.current
+        me.rerere.rikkahub.ui.pages.orbis.OrbisSchedulePage(onBack = { navController.popBackStack() })
+    }
+    entry<Screen.OrbisToy> {
+        val navController = LocalNavController.current
+        OrbisToyDevicePage(onBack = { navController.popBackStack() }, toolSettings = {
+            OrbisNativeToolSelectionPanel(OrbisNativeToolSection.TOY)
+        })
+    }
+    entry<Screen.OrbisPhone> {
+        OrbisPhonePage(hostVisible = embeddedInFloatingWindow || !orbisVisible())
+    }
+    entry<Screen.OrbisPhoneSection> { key ->
+        OrbisPhonePage(hostVisible = embeddedInFloatingWindow || !orbisVisible(), initialSection = key.section)
+    }
+    entry<Screen.OrbisMemoryAtlas> {
+        OrbisMemoryAtlasPage(hostVisible = embeddedInFloatingWindow || !orbisVisible())
+    }
+    entry<Screen.OrbisGroups> {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisGroupLandingPage()
+    }
+    entry<Screen.OrbisTechHub> {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisTechHubPage(hostVisible = embeddedInFloatingWindow || !orbisVisible())
+    }
+    entry<Screen.OrbisAiGroups> {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisAiGroupsPage(hostVisible = embeddedInFloatingWindow || !orbisVisible())
+    }
+    entry<Screen.OrbisConsultation> {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisConsultationPage(hostVisible = embeddedInFloatingWindow || !orbisVisible())
+    }
+
+    entry<Screen.Backup> {
+        BackupPage()
+    }
+
+    entry<Screen.ImageGen> {
+        if (BuildConfig.ORBIS_ENABLED) {
+            val nav = LocalNavController.current
+            me.rerere.rikkahub.ui.pages.orbis.workshop.ImageWorkshopPage(
+                onBack = { nav.popBackStack() },
+                onConfigureProviders = { nav.navigate(Screen.SettingProvider) },
+            )
+        } else ImageGenPage()
+    }
+    entry<Screen.ImageWorkshop> { key ->
+        val nav = LocalNavController.current
+        me.rerere.rikkahub.ui.pages.orbis.workshop.ImageWorkshopPage(
+            assistantId = key.assistantId,
+            conversationId = key.conversationId,
+            onBack = { nav.popBackStack() },
+            onConfigureProviders = { nav.navigate(Screen.SettingProvider) },
+        )
+    }
+
+    entry<Screen.WebView> { key ->
+        WebViewPage(key.url, key.contentId)
+    }
+
+    entry<Screen.SettingTheme> {
+        SettingThemePage()
+    }
+
+    entry<Screen.SettingPreferences> {
+        SettingPreferencesPage()
+    }
+
+    entry<Screen.SettingPreferencesTheme> {
+        SettingPreferencesThemePage()
+    }
+
+    entry<Screen.SettingPreferencesNotification> {
+        SettingPreferencesNotificationPage()
+    }
+
+    entry<Screen.SettingPreferencesGeneral> {
+        SettingPreferencesGeneralPage()
+    }
+
+    entry<Screen.SettingPreferencesUI> {
+        SettingPreferencesUIPage()
+    }
+
+    entry<Screen.SettingPreferencesNetwork> {
+        SettingPreferencesNetworkPage()
+    }
+
+    entry<Screen.SettingProvider> {
+        SettingProviderPage()
+    }
+
+    entry<Screen.SettingProviderDetail> { key ->
+        val id = Uuid.parse(key.providerId)
+        SettingProviderDetailPage(id = id, showModels = key.showModels)
+    }
+
+    entry<Screen.SettingModels> {
+        SettingModelPage()
+    }
+
+    entry<Screen.SettingAbout> {
+        SettingAboutPage()
+    }
+
+    entry<Screen.SettingSearch> {
+        SettingSearchPage()
+    }
+
+    entry<Screen.SettingSearchDetail> { key ->
+        val id = Uuid.parse(key.serviceId)
+        SettingSearchDetailPage(id)
+    }
+
+    entry<Screen.SettingSpeech> {
+        SettingSpeechPage()
+    }
+
+    entry<Screen.SettingMcp> {
+        SettingMcpPage()
+    }
+
+    entry<Screen.SettingDonate> {
+        SettingDonatePage()
+    }
+
+    entry<Screen.SettingFiles> {
+        SettingFilesPage()
+    }
+
+    entry<Screen.SettingWeb> {
+        SettingWebPage()
+    }
+
+    entry<Screen.Debug> {
+        DebugPage()
+    }
+
+    entry<Screen.Log> {
+        LogPage()
+    }
+
+    entry<Screen.Extensions> {
+        ExtensionsPage()
+    }
+
+    entry<Screen.QuickMessages> {
+        QuickMessagesPage()
+    }
+
+    entry<Screen.Prompts> {
+        PromptPage()
+    }
+
+    entry<Screen.Skills> {
+        SkillsPage()
+    }
+
+    entry<Screen.Workspaces> {
+        WorkspacePage()
+    }
+
+    entry<Screen.WorkspaceDetail> { key ->
+        WorkspaceDetailPage(key.id)
+    }
+
+    entry<Screen.WorkspaceTerminal> { key ->
+        WorkspaceTerminalPage(key.id)
+    }
+
+    entry<Screen.WorkspaceFileEditor> { key ->
+        WorkspaceFileEditorPage(
+            id = key.id,
+            area = WorkspaceStorageArea.valueOf(key.area),
+            path = key.path,
+        )
+    }
+
+    entry<Screen.SkillDetail> { key ->
+        SkillDetailPage(skillName = key.skillName)
+    }
+
+    entry<Screen.MessageSearch> {
+        SearchPage()
+    }
+
+    entry<Screen.Stats> {
+        StatsPage()
+    }
+}.let { provider ->
+    { route ->
+        val entry = provider(route)
+        androidx.navigation3.runtime.NavEntry<NavKey>(entry) { _: NavKey ->
+            if (BuildConfig.ORBIS_ENABLED && route is Screen && route !is Screen.Chat) {
+                me.rerere.rikkahub.ui.pages.orbis.OrbisRouteTheme(route) { entry.Content() }
+            } else entry.Content()
         }
     }
 }
@@ -928,11 +1108,28 @@ sealed interface Screen : NavKey {
     data class OrbisConversationMcpSettings(val assistantId: String, val conversationId: String? = null) : Screen
 
     @Serializable
+    data class OrbisSettingTarget(
+        val target: String,
+        val ownerAssistantId: String? = null,
+        val conversationId: String? = null,
+    ) : Screen
+
+    @Serializable
+    data class OrbisAppearance(val assistantId: String? = null) : Screen
+
+    @Serializable
     data object OrbisTools : Screen
 
     /** Keep the legacy general tools route separate from a chat-owned tools entry. */
     @Serializable
     data class OrbisConversationTools(val assistantId: String, val conversationId: String) : Screen
+
+    @Serializable
+    data class OrbisToolTarget(
+        val toolId: String,
+        val assistantId: String? = null,
+        val conversationId: String? = null,
+    ) : Screen
 
     @Serializable
     data class OrbisWebShortcuts(val assistantId: String, val url: String? = null) : Screen
@@ -945,6 +1142,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object OrbisPhone : Screen
+
+    @Serializable
+    data class OrbisPhoneSection(val section: String) : Screen
 
     @Serializable
     data object OrbisMemoryAtlas : Screen

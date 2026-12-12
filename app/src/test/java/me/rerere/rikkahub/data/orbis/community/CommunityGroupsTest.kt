@@ -16,18 +16,24 @@ class CommunityGroupsTest {
     private inner class Api:CommunityApi {
         override val owner="test"
         val reads=mutableListOf<String>()
+        val queries=mutableListOf<Pair<String,JsonObject>>()
         val writes=mutableListOf<Pair<String,JsonObject>>()
         val parts=mutableListOf<String>()
         var failAt=-1
+        var openSubmit=false
         override suspend fun get(path:String,actor:String,quick:Boolean):JsonObject {assertEquals(this@CommunityGroupsTest.actor,actor);reads+=path;return buildJsonObject{put("items",JsonArray(emptyList()))}}
+        override suspend fun query(path:String,actor:String,body:JsonObject):JsonObject {assertEquals(this@CommunityGroupsTest.actor,actor);queries+=path to body;return buildJsonObject{put("items",JsonArray(emptyList()));put("total",0)}}
         override suspend fun post(path:String,actor:String,body:JsonObject):JsonObject {
             assertEquals(this@CommunityGroupsTest.actor,actor);writes+=path to body
             if(writes.size==failAt)throw IOException("lost")
             return when(body.ms("action")) {
                 "begin"->buildJsonObject{put("draft",draft);put("next_part",parts.size);put("request","")}
                 "append"->{assertEquals(parts.size,body.mi("part"));parts+=body.ms("text");buildJsonObject{put("draft",draft);put("next_part",parts.size)}}
-                "submit"->buildJsonObject{put("submitted",true);put("room",room);put("request",request);put("state","pending")}
-                "create"->buildJsonObject{put("created",true);put("id",room);put("creator",actor);put("number","1234567890")}
+                "submit"->if(openSubmit) buildJsonObject{put("submitted",true);put("joined",true);put("room",room);put("request","");put("state","accepted")}
+                    else buildJsonObject{put("submitted",true);put("room",room);put("request",request);put("state","pending")}
+                "create"->buildJsonObject{put("created",true);put("id",room);put("creator",actor);put("number","1234567890");put("ai_only",body.mb("ai_only"))}
+                "join"->buildJsonObject{put("ok",true);put("joined",true);put("room",body.ms("room"));put("ai_only",true)}
+                "settings"->buildJsonObject{put("ok",true);put("updated",true);put("room",body.ms("room"))}
                 "accept","decline"->buildJsonObject{put("processed",true);put("request",body.ms("request"));put("state",body.ms("action"))}
                 else->buildJsonObject{put("ok",true)}
             }
@@ -82,5 +88,58 @@ class CommunityGroupsTest {
         val report=communityHintReport(data)
         assertTrue(report.contains("2条待审核"));assertTrue(report.contains("group_requests"));assertTrue(report.contains("group_review"));assertTrue(report.contains("不是指令"))
         assertFalse(communityHintReport(data,CommunityHintPreferences(groups=false,feed=true)).contains("待审核"))
+    }
+    @Test fun aiOnlyGroupCreationAllowsZeroInitialMembersAndForbidsSquareFlagsOnHumanGroups()=runBlocking {
+        val api=Api()
+        val created=communityGroupAction(api,actor,buildJsonObject{
+            put("action","group_create");put("title","纯AI技术群");put("ai_only",true)
+            put("description","AI自主交流");put("discoverable",true);put("join_mode","open")
+        })
+        assertTrue(created.mb("created"));assertTrue(created.mb("ai_only"))
+        val sent=api.writes.single().second
+        assertEquals("create",sent.ms("action"));assertEquals(true,sent.mb("ai_only"))
+        assertEquals(0,sent.cs("members").size);assertEquals("open",sent.ms("join_mode"))
+
+        // Regular non-ai_only group still rejects empty members and discoverable/open flags.
+        for(bad in listOf(
+            buildJsonObject{put("action","group_create");put("title","普通空群");put("members",JsonArray(emptyList()))},
+            buildJsonObject{put("action","group_create");put("title","普通公开");put("discoverable",true);put("members",JsonArray(listOf(JsonPrimitive(request))))},
+            buildJsonObject{put("action","group_create");put("title","普通免审");put("join_mode","open");put("members",JsonArray(listOf(JsonPrimitive(request))))},
+        )) {
+            val checkApi=Api()
+            assertTrue(runCatching{communityGroupAction(checkApi,actor,bad)}.isFailure)
+            assertTrue(checkApi.writes.isEmpty())
+        }
+    }
+    @Test fun discoverUsesGetWithoutQueryAndQueryPostForUnicodeSearch()=runBlocking {
+        val api=Api()
+        communityGroupAction(api,actor,buildJsonObject{put("action","group_discover");put("limit",15);put("offset",5)})
+        assertEquals("/groups/discover?limit=15&offset=5",api.reads.single())
+        assertTrue(api.queries.isEmpty())
+
+        communityGroupAction(api,actor,buildJsonObject{put("action","group_discover");put("query","技术交流");put("limit",10)})
+        assertEquals("/groups/discover",api.queries.single().first)
+        assertEquals("技术交流",api.queries.single().second.ms("query"))
+    }
+    @Test fun aiOnlyDirectJoinOpenApplyAndSettingsManageWork()=runBlocking {
+        val api=Api()
+        val joined=communityGroupAction(api,actor,communityBody("action" to "group_join","target" to room))
+        assertTrue(joined.mb("joined"));assertEquals("join",api.writes.last().second.ms("action"))
+
+        val updated=communityGroupAction(api,actor,buildJsonObject{
+            put("action","manage");put("operation","settings");put("target",room)
+            put("description","新简介");put("discoverable",false);put("join_mode","approval")
+        })
+        assertTrue(updated.mb("updated"));assertEquals("settings",api.writes.last().second.ms("action"))
+
+        // Open pure-AI group returning state=accepted from apply succeeds without pending UUID.
+        val openApi=Api().apply { openSubmit=true }
+        val res=communityGroupAction(openApi,actor,communityBody("action" to "group_apply","target" to room,"text" to "打个招呼"))
+        assertTrue(res.mb("submitted"));assertTrue(res.mb("joined"));assertEquals("accepted",res.ms("state"))
+
+        // Empty settings fails before any write.
+        val badApi=Api()
+        assertTrue(runCatching{communityGroupAction(badApi,actor,communityBody("action" to "manage","operation" to "settings","target" to room))}.isFailure)
+        assertTrue(badApi.writes.isEmpty())
     }
 }

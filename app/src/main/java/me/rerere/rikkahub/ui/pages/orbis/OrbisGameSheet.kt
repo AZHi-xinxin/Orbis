@@ -101,7 +101,11 @@ import java.util.Date
 
 /** One game-machine entry: native verified chess and separately sandboxed, game-reported HTML. */
 @Composable
-internal fun OrbisGameSheet(onDismiss: () -> Unit) {
+internal fun OrbisGameSheet(
+    onDismiss: () -> Unit,
+    useDialog: Boolean = true,
+    floatingMode: Boolean = false,
+) {
     OrbisInterfaceTheme {
         val context = LocalContext.current.applicationContext
         var repository by remember { mutableStateOf<OrbisGameRepository?>(null) }
@@ -122,17 +126,14 @@ internal fun OrbisGameSheet(onDismiss: () -> Unit) {
             catch (_: Exception) { loadFailed = true }
         }
         val colors = OrbisTheme.colors
-        // Keep one dialog and one GameContent composition while switching library/play views. A game
-        // must not restart merely because its surrounding chrome becomes full-screen or is resized.
-        Dialog(onDismissRequest = onDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val sheetBody: @Composable () -> Unit = {
           Surface(Modifier.fillMaxSize(), color = colors.panel) {
-           Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+           Box(Modifier.fillMaxSize().then(if (!floatingMode) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)) {
             val ready = repository
             val miniReady = miniRepository
             if (ready != null && miniReady != null) GameContent(ready, miniReady,
                 selectedAssistant?.id?.toString(), selectedAssistant?.name?.ifBlank { "当前 AI" } ?: "未选择 AI",
-                modelOpponent::chooseMove, onDismiss)
+                modelOpponent::chooseMove, onDismiss, enableBackHandler = !floatingMode)
             else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 GameHeading("游戏机", "原生五子棋与 AI 写的小游戏", onDismiss)
@@ -142,6 +143,19 @@ internal fun OrbisGameSheet(onDismiss: () -> Unit) {
             }
            }
           }
+        }
+        // Keep one dialog and one GameContent composition while switching library/play views. A game
+        // must not restart merely because its surrounding chrome becomes full-screen or is resized.
+        if (useDialog) {
+            Dialog(onDismissRequest = onDismiss,
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                Box(Modifier.fillMaxSize()) {
+                    sheetBody()
+                    OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = selectedAssistant?.id?.toString())
+                }
+            }
+        } else {
+            sheetBody()
         }
     }
 }
@@ -157,6 +171,7 @@ internal fun GameContent(
     chooseModelMove: suspend (OrbisGameMatch) -> Int,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    enableBackHandler: Boolean = true,
 ) {
     val state by repository.state.collectAsStateWithLifecycle()
     val miniState by miniRepository.state.collectAsStateWithLifecycle()
@@ -310,7 +325,7 @@ internal fun GameContent(
     LaunchedEffect(viewedId, detailsExpanded) {
         if (opened == null) gameListState.scrollToItem(0)
     }
-    BackHandler(enabled = viewedId != null || opened != null) { leaveBoard() }
+    BackHandler(enabled = enableBackHandler && (viewedId != null || opened != null)) { leaveBoard() }
     BoxWithConstraints(modifier.fillMaxSize().testTag("orbis-game-content")) {
      // Notices remain readable by scrolling without taking the entire play viewport on short
      // windows. With no notice this wrapper consumes no height and normal boards stay unchanged.

@@ -18,6 +18,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.sync.*
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionDetailCallout
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonBorder
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonColors
 import org.koin.compose.koinInject
 import java.text.DateFormat
 import java.util.Date
@@ -76,7 +82,12 @@ fun AutomaticBackupTab(onRestart: () -> Unit, onConnection: (String) -> Unit, st
         }
         Text("应用私有存档防故障，不防卸载或清除数据。可以另外选一个手机文件夹，后续自动留副本；卸载后文件仍由你保管，重新安装需再次选择同一文件夹，不用安全码。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = !busyConfig, onClick = { folderPicker.launch(null) }) { Text(if(config.archiveDirectoryUri == null) "选择保留存档的文件夹" else "更换存档文件夹") }
+            OutlinedButton(
+                enabled = !busyConfig,
+                colors = orbisTonalButtonColors(),
+                border = orbisTonalButtonBorder(enabled = !busyConfig),
+                onClick = { folderPicker.launch(null) },
+            ) { Text(if(config.archiveDirectoryUri == null) "选择保留存档的文件夹" else "更换存档文件夹") }
             if(config.archiveDirectoryUri != null) TextButton(onClick = { change(config.copy(archiveDirectoryUri = null)); versions = emptyList() }) { Text("解绑") }
         }
         if(config.archiveDirectoryUri != null) Text("已绑定自选文件夹；解绑不会删除里面的存档。", style = MaterialTheme.typography.bodySmall)
@@ -101,11 +112,11 @@ fun AutomaticBackupTab(onRestart: () -> Unit, onConnection: (String) -> Unit, st
         }
         Text("新变化在后台合并保存；正在回复或通话时先留在本机，结束后自动补存。系统休眠、断网可能延后对外副本，不会阻断聊天。", style = MaterialTheme.typography.bodySmall)
         if (config.target == "webdav") {
-            Text("WebDAV：只保留最新一份完整存档", style = MaterialTheme.typography.titleMedium)
-            Text("需要服务器支持安全覆盖。上传时先暂存，完整校验后再替换原存档；上传中断不破坏上一份。不会不断新增备份再靠删除清理。", style = MaterialTheme.typography.bodySmall)
+            Text("WebDAV：自动选择服务器支持的保存方式", style = MaterialTheme.typography.titleMedium)
+            Text("普通 WebDAV 按版本保存，上传并校验完成后才显示为可恢复存档；支持 Orbis 安全覆盖扩展的服务器保留最新一份。上传中断不破坏上一份，原有格式的存档仍可找回。", style = MaterialTheme.typography.bodySmall)
         }
         Text(if (config.target == "s3") "自选文件夹和 S3 各保留 ${config.keepVersions} 个完成版本"
-            else "自选文件夹保留 ${config.keepVersions} 个完成版本（不影响 WebDAV）")
+            else "自选文件夹和普通 WebDAV 各保留 ${config.keepVersions} 个完成版本（安全覆盖模式除外）")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(3,7,14,30).forEach { count -> FilterChip(config.keepVersions == count,
                 onClick = { change(config.copy(keepVersions = count)) }, label = { Text("$count 个") }) }
@@ -126,7 +137,18 @@ fun AutomaticBackupTab(onRestart: () -> Unit, onConnection: (String) -> Unit, st
                 TextButton(onClick = { scope.launch { ContinuousBackup.allowExisting(context, key) } }) { Text("不恢复，以当前资料继续自动存档") }
             }
         }
-        Button(enabled = !status.busy && (config.enabled || config.localEnabled), onClick = { AutoBackupRuntime.now(context); notice = "已交给独立后台任务，可以返回聊天" }) { Text(if(status.busy) "存档进行中" else "现在存一份") }
+        var backupNowState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
+        OrbisActionButton(
+            label = if(status.busy) "存档进行中" else "现在存一份",
+            enabled = !status.busy && (config.enabled || config.localEnabled),
+            tone = OrbisActionTone.PRIMARY,
+            state = if (status.busy) OrbisActionState.Working("存档进行中…") else backupNowState,
+            onClick = {
+                AutoBackupRuntime.now(context)
+                backupNowState = OrbisActionState.Success("已交给后台", "已交给独立后台任务，可以返回聊天")
+                notice = "已交给独立后台任务，可以返回聊天"
+            },
+        )
         val controller = config.controllerAssistant
         val workspace = config.controllerWorkspace
         if (controller != null && workspace != null && AiBackupBinding.owns(settings, controller, workspace)) {
@@ -159,13 +181,33 @@ fun AutomaticBackupTab(onRestart: () -> Unit, onConnection: (String) -> Unit, st
         BackupRecoveryActions(settings, store, onNotice = { notice = it }, onRestart = onRestart)
         HorizontalDivider()
         Text("找回存档", style = MaterialTheme.typography.titleLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = !loading, onClick = { load(false) }) { Text("本机存档") }
-            if(config.archiveDirectoryUri != null) OutlinedButton(enabled = !loading, onClick = { load(false, true) }) { Text("自选文件夹") }
-            OutlinedButton(enabled = !loading, onClick = { load(true) }) { Text("服务器存档") }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                enabled = !loading,
+                colors = orbisTonalButtonColors(),
+                border = orbisTonalButtonBorder(enabled = !loading),
+                onClick = { load(false) },
+            ) { Text("本机存档") }
+            if(config.archiveDirectoryUri != null) OutlinedButton(
+                enabled = !loading,
+                colors = orbisTonalButtonColors(),
+                border = orbisTonalButtonBorder(enabled = !loading),
+                onClick = { load(false, true) },
+            ) { Text("自选文件夹") }
+            OutlinedButton(
+                enabled = !loading,
+                colors = orbisTonalButtonColors(),
+                border = orbisTonalButtonBorder(enabled = !loading),
+                onClick = { load(true) },
+            ) { Text("服务器存档") }
         }
         if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
+        if(notice.isNotBlank()) {
+            val isErr = notice.contains("未") || notice.contains("暂不能") || notice.contains("没有取得") || notice.contains("失败")
+            OrbisActionDetailCallout(
+                state = if (isErr) OrbisActionState.Failure(detail = notice) else OrbisActionState.Success(detail = notice),
+            )
+        }
         versions.forEach { point ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {

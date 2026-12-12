@@ -24,6 +24,7 @@ import me.rerere.hugeicons.stroke.Connect
 import me.rerere.hugeicons.stroke.Favourite
 import me.rerere.hugeicons.stroke.Files02
 import me.rerere.hugeicons.stroke.Folder01
+import me.rerere.hugeicons.stroke.Idea01
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.Package
 import me.rerere.hugeicons.stroke.Sparkles
@@ -40,40 +41,76 @@ import org.koin.androidx.compose.koinViewModel
 
 /** One entry per capability. Configuration belongs to system settings, not this launcher. */
 @Composable
-fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = null, conversationId: String? = null) {
+fun OrbisToolsPage(
+    vm: SettingVM = koinViewModel(),
+    ownerAssistantId: String? = null,
+    conversationId: String? = null,
+    initialToolId: String? = null,
+    popOnDirectClose: Boolean = false,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val owner = orbisToolsScope(settings, ownerAssistantId, conversationId)?.assistant?.id?.toString()
-    if (owner == null) OrbisInterfaceTheme { OrbisToolsContent(vm, ownerAssistantId, conversationId) }
-    else AssistantThemeProvider(owner) { OrbisInterfaceTheme { OrbisToolsContent(vm, ownerAssistantId, conversationId) } }
+    if (owner == null) OrbisInterfaceTheme { OrbisToolsContent(vm, ownerAssistantId, conversationId, initialToolId, popOnDirectClose) }
+    else AssistantThemeProvider(owner) { OrbisInterfaceTheme { OrbisToolsContent(vm, ownerAssistantId, conversationId, initialToolId, popOnDirectClose) } }
 }
 
-@Composable private fun OrbisToolsContent(vm: SettingVM, ownerAssistantId: String?, conversationId: String?) {
+@Composable private fun OrbisToolsContent(
+    vm: SettingVM,
+    ownerAssistantId: String?,
+    conversationId: String?,
+    initialToolId: String? = null,
+    popOnDirectClose: Boolean = false,
+) {
     val navigator = LocalNavController.current
+    val workspace = LocalOrbisWorkspace.current
     val settings by vm.settings.collectAsStateWithLifecycle()
     val ownerScope = orbisToolsScope(settings, ownerAssistantId, conversationId)
     val selected = ownerScope?.assistant
-    var showToolCatalog by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showGames by rememberSaveable { mutableStateOf(false) }
-    var showStickers by rememberSaveable { mutableStateOf(false) }
-    var showPet by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showStudy by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showMusic by rememberSaveable { mutableStateOf(false) }
-    var showPlugins by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showAgentWork by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showHealth by rememberSaveable { mutableStateOf(false) }
-    var showBody by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
+    var directDismissed by rememberSaveable(initialToolId) { mutableStateOf(false) }
+    fun startsOpen(id: String): Boolean = !directDismissed && initialToolId == id
+    fun closeOverlay(id: String, reset: () -> Unit) {
+        reset()
+        if (popOnDirectClose && initialToolId == id && !directDismissed) {
+            directDismissed = true
+            navigator.popBackStack()
+        }
+    }
+    var showToolCatalog by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("TOOL_CATALOG")) }
+    var showIntroduction by rememberSaveable { mutableStateOf(false) }
+    val introductionOwner = if (ownerAssistantId != null || conversationId != null)
+        if (selected == null && !settings.init) "原助手或会话入口不可用，请从原聊天重新打开；没有切换到其他助手。"
+        else "格子、秘密基地与生图作品归当前会话的助手所有；不会更改全局助手。"
+        else "这是通用工具入口，内容归属上方显示的全局助手。"
+    var showGames by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("GAMES")) }
+    var showStickers by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("STICKERS")) }
+    var showPet by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("PET")) }
+    var showStudy by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("STUDY")) }
+    var showMusic by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("MUSIC")) }
+    var showPlugins by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("PLUGINS")) }
+    var showAgentWork by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("AGENT_WORK")) }
+    var showHealth by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("HUMAN_HEALTH")) }
+    var showBody by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("BODY")) }
     val activityScope = rememberCoroutineScope()
     val activitySettings = org.koin.compose.koinInject<me.rerere.rikkahub.data.datastore.SettingsStore>()
-    var showCalls by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showConnections by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showGallery by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showMarket by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showTopicReminder by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var showCommunity by rememberSaveable { mutableStateOf(false) }
-    var showWerewolf by rememberSaveable { mutableStateOf(false) }
-    var showTabletop by rememberSaveable { mutableStateOf(false) }
-    var showPrivateRoom by rememberSaveable(selected?.id?.toString()) { mutableStateOf(false) }
-    var companionSpace by rememberSaveable(selected?.id?.toString()) { mutableStateOf<CompanionSpaceSection?>(null) }
+    var showCalls by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("CALLS")) }
+    var showConnections by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("CONNECTIONS")) }
+    var showGallery by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("GALLERY")) }
+    var showMarket by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("MARKET")) }
+    var showTopicReminder by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("TOPIC_REMINDER")) }
+    var showCommunity by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("COMMUNITY")) }
+    var showWerewolf by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("BOARDGAMES")) }
+    var showTabletop by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("TABLETOP")) }
+    var showPrivateRoom by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("PRIVATE_ROOM")) }
+    var companionSpace by rememberSaveable(initialToolId, selected?.id?.toString()) {
+        mutableStateOf(
+            when {
+                startsOpen("SECRET_BASE") -> CompanionSpaceSection.SECRET
+                startsOpen("SHARED_SPACE") -> CompanionSpaceSection.SOCIAL
+                startsOpen("PHOTO_WALL") -> CompanionSpaceSection.PHOTOS
+                else -> null
+            }
+        )
+    }
     val context = LocalContext.current
     var galleryName by remember(selected?.id) { mutableStateOf("") }
     LaunchedEffect(selected?.id, showGallery) {
@@ -91,6 +128,12 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
                 OrbisPageHeader(title = "工具与娱乐", subtitle = selected?.let { "内容归属：${it.name.ifBlank { "未命名助手" }}" }
                     ?: if (settings.init) "正在读取助手配置…" else "助手配置不可用，未切换到其他助手",
                     avatar = { Icon(HugeIcons.Package, contentDescription = null) },
+                    titleAccessory = {
+                        IconButton(onClick = { showIntroduction = true },
+                            modifier = Modifier.testTag("tools-help-button")) {
+                            Icon(HugeIcons.Idea01, "工具与娱乐使用说明", Modifier.size(22.dp), tint = colors.accent)
+                        }
+                    },
                     navigationIcon = { BackButton() }, modifier = Modifier.statusBarsPadding())
             },
             bottomBar = { OrbisChatDock(currentLabel = "当前 工具", ownerAssistantId = ownerAssistantId, conversationId = conversationId) },
@@ -100,21 +143,12 @@ fun OrbisToolsPage(vm: SettingVM = koinViewModel(), ownerAssistantId: String? = 
             } }
             OrbisLauncherGrid(launcher, Modifier.fillMaxSize().padding(innerPadding), header = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OrbisToolsIntroduction(
-                        description = if (ownerAssistantId != null || conversationId != null)
-                            if (selected == null && !settings.init) "原助手或会话入口不可用，请从原聊天重新打开；没有切换到其他助手。"
-                            else "格子、秘密基地与生图作品归当前会话的助手所有；不会更改全局助手。"
-                            else "这是通用工具入口，内容归属上方显示的全局助手。",
-                    )
                     OrbisInterfaceActionButton(onClick = { showToolCatalog = true },
                         enabled = selected != null && !settings.init,
                         modifier = Modifier.fillMaxWidth().testTag("open-ai-tool-catalog")) {
                         Text("AI工具目录 · 分组管理")
                     }
                     }
-            }, footer = {
-                Text("打开入口不代表执行操作；设备权限仍在「后台与权限」管理。",
-                    Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
             }, assistantName = selected?.name.orEmpty(), toolGroupsForEntry = ::orbisToolGroupsForLauncher,
                 onStopToolGroups = if (selected != null && !settings.init) {
                     { ids: Set<String> ->
@@ -149,7 +183,15 @@ when (item.destination) {
                                                             navigator.navigate(Screen.AssistantLocalTool(it))
                                                         }
                                                         OrbisToolDestination.IMAGE_WORKSHOP -> ownerScope?.let { navigator.navigate(it.imageWorkshopRoute()) }
-                                                        OrbisToolDestination.GAMES -> showGames = true
+                                                        OrbisToolDestination.GAMES -> {
+                                                            if (workspace != null) {
+                                                                workspace.openFullscreenGame(
+                                                                    OrbisActiveGameSession.GameSheet(assistantId = selected?.id?.toString())
+                                                                )
+                                                            } else {
+                                                                showGames = true
+                                                            }
+                                                        }
                                                         OrbisToolDestination.STICKERS -> showStickers = true
                                                         OrbisToolDestination.BLUETOOTH_TOY -> navigator.navigate(Screen.OrbisToy)
                                                         OrbisToolDestination.GALLERY -> showGallery = true
@@ -167,7 +209,20 @@ when (item.destination) {
                     } }
                 } else {
                     val action: () -> Unit = { if (!editing) when (id) {
-                        "TABLETOP" -> showTabletop = true
+                        "TABLETOP" -> {
+                            if (workspace != null && selected != null) {
+                                workspace.openFullscreenGame(
+                                    OrbisActiveGameSession.Tabletop(
+                                        sessionId = OrbisActiveGameSession.tabletopSessionId(selected.id.toString(), "tabletop"),
+                                        assistantId = selected.id.toString(),
+                                        originConversationId = ownerScope?.conversationId,
+                                        gameKind = "tabletop",
+                                    )
+                                )
+                            } else {
+                                showTabletop = true
+                            }
+                        }
                         "BOARDGAMES" -> showWerewolf = true
                         "TOPIC_REMINDER" -> showTopicReminder = true
                         "AGENT_WORK" -> showAgentWork = true
@@ -197,44 +252,77 @@ when (item.destination) {
                 }
             }
         }
+        if (showIntroduction) OrbisToolsHelpDialog(introductionOwner) { showIntroduction = false }
         if (showToolCatalog && selected != null)
-            OrbisToolCatalogManager(selected.id.toString()) { showToolCatalog = false }
-        if (showGames) OrbisGameSheet(onDismiss = { showGames = false })
-        if (showMusic) me.rerere.rikkahub.ui.pages.orbis.music.MusicLibraryLauncher(selected?.name ?: "AI") { showMusic = false }
+            OrbisToolCatalogManager(selected.id.toString()) { closeOverlay("TOOL_CATALOG") { showToolCatalog = false } }
+        if (showGames) {
+            if (workspace != null) {
+                LaunchedEffect(Unit) {
+                    workspace.openFullscreenGame(OrbisActiveGameSession.GameSheet(assistantId = selected?.id?.toString()))
+                    closeOverlay("GAMES") { showGames = false }
+                }
+            } else {
+                OrbisGameSheet(onDismiss = { closeOverlay("GAMES") { showGames = false } })
+            }
+        }
+        if (showMusic) me.rerere.rikkahub.ui.pages.orbis.music.MusicLibraryLauncher(selected?.name ?: "AI") { closeOverlay("MUSIC") { showMusic = false } }
         if (selected != null) key(selected.id) {
-            if (showAgentWork) AgentWorkbenchPage(selected.id.toString()) { showAgentWork = false }
+            if (showAgentWork) AgentWorkbenchPage(selected.id.toString()) { closeOverlay("AGENT_WORK") { showAgentWork = false } }
             if (showPlugins) me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage(selected.id.toString(), selected.name,
-                conversationId, close = { showPlugins = false })
-            if (showHealth) OrbisHealthPage { showHealth = false }
-            if (showBody) OrbisBodyDetails(selected.id.toString(), conversationId) { showBody = false }
-            if (showConnections) OrbisConnectionProposals(selected.id.toString(), onClose = { showConnections = false })
+                conversationId, close = { closeOverlay("PLUGINS") { showPlugins = false } })
+            if (showHealth) OrbisHealthPage { closeOverlay("HUMAN_HEALTH") { showHealth = false } }
+            if (showBody) OrbisBodyDetails(selected.id.toString(), conversationId) { closeOverlay("BODY") { showBody = false } }
+            if (showConnections) OrbisConnectionProposals(selected.id.toString(), onClose = { closeOverlay("CONNECTIONS") { showConnections = false } })
             if (showPet) OrbisPetPage(selected.id.toString(), selected.name, selected.orbisPetEnabled,
                 onToggle = { value -> activityScope.launch { activitySettings.update { current ->
                     current.copy(assistants = current.assistants.map { if(it.id == selected.id) it.copy(orbisPetEnabled = value) else it })
-                } } }, onClose = { showPet = false }, conversationId = conversationId)
+                } } }, onClose = { closeOverlay("PET") { showPet = false } }, conversationId = conversationId)
             if (showStudy) OrbisStudyPage(selected.id.toString(), selected.name, selected.orbisStudyEnabled,
                 onToggle = { value -> activityScope.launch { activitySettings.update { current ->
                     current.copy(assistants = current.assistants.map { if(it.id == selected.id) it.copy(orbisStudyEnabled = value) else it })
-                } } }, onClose = { showStudy = false })
-            if (companionSpace != null) OrbisCompanionSpacesPage(selected.id.toString(), selected.name,
-                companionSpace!!, onClose = { companionSpace = null })
+                } } }, onClose = { closeOverlay("STUDY") { showStudy = false } })
+            companionSpace?.let { space ->
+                val spaceKey = when (space) {
+                    CompanionSpaceSection.SECRET -> "SECRET_BASE"
+                    CompanionSpaceSection.SOCIAL -> "SHARED_SPACE"
+                    CompanionSpaceSection.PHOTOS -> "PHOTO_WALL"
+                }
+                OrbisCompanionSpacesPage(selected.id.toString(), selected.name,
+                    space, onClose = { closeOverlay(spaceKey) { companionSpace = null } })
+            }
             if (showPrivateRoom) OrbisPrivateRoomPage(selected.id.toString(), selected.name,
-                onClose = { showPrivateRoom = false })
-            if (showGallery) OrbisGalleryPage(selected.id.toString(), selected.name, onClose = { showGallery = false })
-            if (showMarket) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(selected.id.toString(), conversationId) { showMarket = false }
-            if (showTopicReminder) me.rerere.rikkahub.ui.pages.orbis.market.TopicReminderPanel(selected.id.toString(),conversationId) {showTopicReminder=false}
-            if (showCommunity) me.rerere.rikkahub.ui.pages.orbis.community.CommunityPage(selected.id.toString()) { showCommunity = false }
-            if (showWerewolf) OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId,gameKind="boardgames") { showWerewolf = false }
-            if (showTabletop) OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId) { showTabletop = false }
+                onClose = { closeOverlay("PRIVATE_ROOM") { showPrivateRoom = false } })
+            if (showGallery) OrbisGalleryPage(selected.id.toString(), selected.name, onClose = { closeOverlay("GALLERY") { showGallery = false } })
+            if (showMarket) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(selected.id.toString(), conversationId) { closeOverlay("MARKET") { showMarket = false } }
+            if (showTopicReminder) me.rerere.rikkahub.ui.pages.orbis.market.TopicReminderPanel(selected.id.toString(),conversationId) { closeOverlay("TOPIC_REMINDER") { showTopicReminder = false } }
+            if (showCommunity) me.rerere.rikkahub.ui.pages.orbis.community.CommunityPage(selected.id.toString()) { closeOverlay("COMMUNITY") { showCommunity = false } }
+            if (showWerewolf) OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId,gameKind="boardgames") { closeOverlay("BOARDGAMES") { showWerewolf = false } }
+            if (showTabletop) {
+                if (workspace != null) {
+                    LaunchedEffect(selected.id) {
+                        workspace.openFullscreenGame(
+                            OrbisActiveGameSession.Tabletop(
+                                sessionId = OrbisActiveGameSession.tabletopSessionId(selected.id.toString(), "tabletop"),
+                                assistantId = selected.id.toString(),
+                                originConversationId = ownerScope.conversationId,
+                                gameKind = "tabletop",
+                            )
+                        )
+                        closeOverlay("TABLETOP") { showTabletop = false }
+                    }
+                } else {
+                    OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId) { closeOverlay("TABLETOP") { showTabletop = false } }
+                }
+            }
             if (showCalls) OrbisVoiceCallHistorySheet(chatService.voiceCalls,
                 assistantId = selected.id.toString(), onRetry = chatService::retryVoiceCallArchive,
-                onDismiss = { showCalls = false })
+                onDismiss = { closeOverlay("CALLS") { showCalls = false } })
         }
         if (showStickers) AlertDialog(
-            onDismissRequest = { showStickers = false }, containerColor = colors.panel,
+            onDismissRequest = { closeOverlay("STICKERS") { showStickers = false } }, containerColor = colors.panel,
             title = { Text("你和伙伴的表情库", fontSize = 18.sp) },
             text = { OrbisStickerPanel() },
-            confirmButton = { TextButton(onClick = { showStickers = false }) { Text("完成") } },
+            confirmButton = { TextButton(onClick = { closeOverlay("STICKERS") { showStickers = false } }) { Text("完成") } },
         )
     }
 }

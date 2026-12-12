@@ -77,4 +77,88 @@ class VoiceUtterancePcmCaptureTest {
         assertArrayEquals(ByteArray(160) { 2 }, next.pcm)
         assertEquals(10L, next.durationMs)
     }
+
+    @Test fun boundedTimelineRetainsTheNextFullSentenceAfterLongIdle() {
+        val capture = VoiceUtterancePcmCapture(maxDurationMs = 1_000)
+        repeat(1_300) { capture.append(ByteArray(320) { 1 }, 16000, true) }
+        repeat(20) { capture.append(ByteArray(320) { 7 }, 16000, true) }
+        capture.complete("等了一会儿再说", true, 13_000, 13_200)
+        assertArrayEquals(ByteArray(6400) { 7 }, capture.take("等了一会儿再说")!!.pcm)
+    }
+
+    @Test fun openingPlaybackDoesNotPermanentlyInvalidateLaterSentence() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.append(ByteArray(3200) { 0 }, 16000, true) // 0..100 ms
+        capture.playbackStarted()
+        repeat(10) { capture.append(ByteArray(3200) { 9 }, 16000, true) } // 100..1100
+        capture.playbackEnded()
+        repeat(5) { capture.append(ByteArray(3200), 16000, true) } // tail plus silence
+        capture.append(ByteArray(6400) { 7 }, 16000, true) // 1600..1800
+        capture.complete("开场之后的人声", true, 1600, 1800)
+        assertArrayEquals(ByteArray(6400) { 7 }, capture.take("开场之后的人声")!!.pcm)
+    }
+
+    @Test fun overlappingPlaybackNeverReturnsASplicedOrMixedUtterance() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.playbackStarted()
+        capture.append(ByteArray(32000) { 9 }, 16000, true)
+        capture.playbackEnded()
+        capture.append(ByteArray(32000) { 1 }, 16000, true)
+        capture.complete("打断时完整原话仍可转写", true, 800, 1800)
+        assertNull(capture.take("打断时完整原话仍可转写"))
+    }
+
+    @Test fun possiblePlaybackPredicateAlsoMarksNewRecorderStartedDuringOutput() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.append(ByteArray(32000), 16000, true, possiblePlayback = true)
+        capture.append(ByteArray(32000), 16000, true)
+        capture.complete("重叠", true, 0, 1000)
+        assertNull(capture.take("重叠"))
+    }
+
+    @Test fun unknownBoundariesCannotReturnAWholePlaybackRecording() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.append(ByteArray(32000), 16000, true, possiblePlayback = true)
+        capture.append(ByteArray(32000), 16000, true)
+        capture.complete("没有句界的代理", true)
+        assertNull(capture.take("没有句界的代理"))
+    }
+
+    @Test fun invalidMissingAndEvictedBoundsCannotBeClampedToPartialAudio() {
+        for ((from, until) in listOf(-1L to 50L, 0L to 200L, 80L to 60L, 20L to 20L,
+            Long.MAX_VALUE to Long.MAX_VALUE, null to 50L, 20L to null)) {
+            val capture = VoiceUtterancePcmCapture(maxDurationMs = 100)
+            capture.append(ByteArray(3200), 16000, true)
+            capture.complete("边界", true, from, until)
+            assertNull(capture.take("边界"))
+        }
+        val evicted = VoiceUtterancePcmCapture(maxDurationMs = 100)
+        repeat(20) { evicted.append(ByteArray(320), 16000, true) }
+        evicted.complete("不能漏前半句", true, 80, 150)
+        assertNull(evicted.take("不能漏前半句"))
+    }
+
+    @Test fun providerAudioLossDisablesOptionalObservationWithoutChangingFinalWords() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.append(ByteArray(3200), 16000, true)
+        capture.complete("原话", true, 0, 100, timelineAligned = false)
+        assertNull(capture.take("原话"))
+    }
+
+    @Test fun endpointExcludesSubsequentMicFramesAndKeepsByteExactRegion() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.append(ByteArray(6400) { (it % 251).toByte() }, 16000, true)
+        capture.append(ByteArray(3200) { 9 }, 16000, true)
+        capture.complete("精确句界", true, 20, 150)
+        val pcm = capture.take("精确句界")!!.pcm
+        assertArrayEquals(ByteArray(6400) { (it % 251).toByte() }.copyOfRange(640, 4800), pcm)
+    }
+
+    @Test fun endingPlaybackBeforeFirstFrameStillFencesItsPossibleTail() {
+        val capture = VoiceUtterancePcmCapture()
+        capture.playbackStarted(); capture.playbackEnded()
+        capture.append(ByteArray(3200), 16000, true)
+        capture.complete("紧接着的声音", true, 0, 100)
+        assertNull(capture.take("紧接着的声音"))
+    }
 }

@@ -310,6 +310,7 @@ sealed class TTSProviderSetting {
                 Step::class,
                 FishAudio::class,
                 Volcengine::class,
+                Volcengine3::class,
                 DeepSeek::class,
             )
         }
@@ -329,6 +330,31 @@ sealed class TTSProviderSetting {
         val speaker: String = "",
         val format: String = "pcm",
         val sampleRate: Int = 24000,
+    ) : TTSProviderSetting() {
+        override fun copyProvider(id: Uuid, name: String): TTSProviderSetting = copy(id = id, name = name)
+    }
+
+    @Serializable
+    @SerialName("volcengine-tts-3.0")
+    data class Volcengine3(
+        override val id: Uuid = Uuid.random(),
+        override val name: String = "豆包 TTS 3.0",
+        val baseUrl: String = "https://voice.cn-beijing.volces.com",
+        val apiKey: String = "",
+        val modelId: String = "doubao-seed-tts-3.0",
+        val voiceId: String = "",
+        val languageCode: String = "auto",
+        val format: String = "mp3",
+        val sampleRate: Int = 24000,
+        val bitRate: Int = 64000,
+        val speed: Float = 1.0f,
+        val volume: Float = 1.0f,
+        val pitch: Int = 0,
+        val enableInlineTag: Boolean = true,
+        val fidelityBoost: Boolean = false,
+        val similarityBoost: Boolean = false,
+        val instructions: String = "",
+        val dialectBoost: Boolean = false,
     ) : TTSProviderSetting() {
         override fun copyProvider(id: Uuid, name: String): TTSProviderSetting = copy(id = id, name = name)
     }

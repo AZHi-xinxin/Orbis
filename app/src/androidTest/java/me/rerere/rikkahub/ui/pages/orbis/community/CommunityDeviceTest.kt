@@ -25,6 +25,23 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CommunityDeviceTest {
+    @Test fun gatheringCapacityPassesClientArgumentValidation() = runBlocking {
+        check(InstrumentationRegistry.getInstrumentation() is IsolatedGenerationLoopRunner)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (capacity in listOf(2, 4, 6, 8)) {
+            var reachedClient = false
+            val tool = CommunityRuntime.tool(context, UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+                client = { reachedClient = true; error("synthetic_client_reached") }, allowed = { true })
+            val parts = tool.execute(buildJsonObject {
+                put("action", "gathering_create"); put("game", "uno"); put("mode", "ai_only")
+                put("capacity", capacity); put("starts_at", 1800000000); put("timezone", "Asia/Shanghai")
+            })
+            val result = Json.parseToJsonElement((parts.single() as me.rerere.ai.ui.UIMessagePart.Text).text).jsonObject
+            assertTrue("capacity=$capacity must pass the advertised tool arguments", reachedClient)
+            assertEquals("synthetic_client_reached", result.ms("message"))
+        }
+    }
+
     @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     private val assistant=Assistant(name="合成AI")

@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.ai.contextpruning.ContextPruningStorage
 import me.rerere.rikkahub.data.ai.contextpruning.MemoryContextPruningStorage
 import me.rerere.rikkahub.data.ai.contextpruning.pruningTestMessages
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.OrbisContextPruningScope
 import me.rerere.rikkahub.data.model.toMessageNode
 import org.junit.Assert.*
 import org.junit.Test
@@ -21,8 +22,11 @@ class OrbisContextPruningToolTest {
     private val conversation = Conversation(assistantId = Uuid.random(), messageNodes = pruningTestMessages().map { it.toMessageNode() })
     private val storage = MemoryContextPruningStorage()
     private val repo = ContextPruningRepository(conversation.assistantId.toString(), conversation.id.toString(), storage)
-    private fun tool(enabled: Boolean = true, current: Conversation? = conversation) =
-        createOrbisContextPruningTool(repo, readConversation = { current }, isEnabled = { enabled })
+    private fun tool(
+        enabled: Boolean = true,
+        current: Conversation? = conversation,
+        scope: OrbisContextPruningScope = OrbisContextPruningScope.BOTH,
+    ) = createOrbisContextPruningTool(repo, readConversation = { current }, isEnabled = { enabled }, allowedScope = { scope })
     private suspend fun invoke(tool: Tool, json: String) = Json.parseToJsonElement(
         (tool.execute(Json.parseToJsonElement(json)).single() as UIMessagePart.Text).text).jsonObject
 
@@ -164,6 +168,44 @@ class OrbisContextPruningToolTest {
             """{"action":"preview","mode":true}""", """{"action":"restore","batch_id":"../other"}""")) {
             try { invoke(tool(), invalid); fail("must reject") } catch (_: IllegalArgumentException) { } catch (_: IllegalStateException) { }
         }
+        assertEquals(0, storage.writes)
+    }
+
+    @Test fun `tools only scope defaults to tools and refuses reasoning or both without writes`() = runTest {
+        val t = tool(scope = OrbisContextPruningScope.TOOLS_ONLY)
+        val schema = t.parameters() as me.rerere.ai.core.InputSchema.Obj
+        val modeEnum = schema.properties["mode"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("tools"), modeEnum)
+
+        val preview = invoke(t, """{"action":"preview"}""")
+        assertEquals("preview", preview["status"]!!.jsonPrimitive.content)
+        assertEquals("tools", preview["mode"]!!.jsonPrimitive.content)
+        assertEquals("0", preview["reasoning_parts"]!!.jsonPrimitive.content)
+        assertEquals("1", preview["tool_pairs"]!!.jsonPrimitive.content)
+
+        val refusedReasoning = invoke(t, """{"action":"preview","mode":"reasoning"}""")
+        assertEquals("rejected", refusedReasoning["status"]!!.jsonPrimitive.content)
+        assertEquals("context_pruning_scope_disallowed", refusedReasoning["reason"]!!.jsonPrimitive.content)
+        assertEquals(listOf("tools"), refusedReasoning["allowed_modes"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val refusedBoth = invoke(t, """{"action":"apply","mode":"both","plan_id":"${preview["plan_id"]!!.jsonPrimitive.content}"}""")
+        assertEquals("rejected", refusedBoth["status"]!!.jsonPrimitive.content)
+        assertEquals("context_pruning_scope_disallowed", refusedBoth["reason"]!!.jsonPrimitive.content)
+        assertEquals(0, storage.writes)
+    }
+
+    @Test fun `reasoning only scope defaults to reasoning and refuses tools or both without writes`() = runTest {
+        val t = tool(scope = OrbisContextPruningScope.REASONING_ONLY)
+        val schema = t.parameters() as me.rerere.ai.core.InputSchema.Obj
+        val modeEnum = schema.properties["mode"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("reasoning"), modeEnum)
+
+        val status = invoke(t, """{"action":"status"}""")
+        assertEquals(listOf("reasoning"), status["allowed_modes"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val refusedTools = invoke(t, """{"action":"preview","mode":"tools"}""")
+        assertEquals("rejected", refusedTools["status"]!!.jsonPrimitive.content)
+        assertEquals("context_pruning_scope_disallowed", refusedTools["reason"]!!.jsonPrimitive.content)
         assertEquals(0, storage.writes)
     }
 }

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.theme
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
@@ -30,12 +31,12 @@ private val themeAuthoringText: Map<String, String> = mapOf(
     "limits" to "UTF-8主题/色盘JSON≤32KiB；主题名非空≤80；ThemePackage schemaVersion=1、basedOn=builtin:default；最多8张图片，PNG/JPG/WebP单张≤10MiB，宽高≤8192且像素≤32000000。ZIP≤64MiB、展开≤128MiB、≤200条、manifest≤256KiB，主题ZIP恰好1个theme+至多8个image，文件集与真实SHA256精确对应。每气泡≤4贴纸，drawing≤12层/path≤4096字符/≤160段，motion2..12帧、1000..60000ms；expression.scene≤24层。所有具体字段按相应topic读取。颜色用#RRGGBB，透明度另列；文字对背景/表面≥4.5、次文字对背景≥3，图片实际效果还需预览。没有HTML/CSS/JavaScript、整份SVG/字体/音视频资源、任意新字段、网络字体、URL背景、Settings覆盖或light/dark分支。系统色盘用ARGB整数并生成浅深色，完整主题浅深需两份。主题库30份，每份近20历史；导入不放开AI权限，保存不等于应用。",
 )
 
-internal fun themeAuthoringTopicGuide(topic: String): JsonObject {
+internal fun themeAuthoringTopicGuide(topic: String, address: HostUserAddress = HostUserAddress()): JsonObject {
     val content = themeAuthoringText[topic] ?: throw ThemeParameterException("topic", listOf("action", "topic"),
         "未知主题说明。使用guide(topic=overview)，或选择：${themeAuthoringTopics.keys.joinToString()}。")
     return buildJsonObject {
         put("ok", true); put("guide_version", 1); put("topic", topic)
-        put("title", themeAuthoringTopics.getValue(topic)); put("content", content)
+        put("title", themeAuthoringTopics.getValue(topic)); put("content", address.template(content))
         put("topics", JsonObject(themeAuthoringTopics.mapValues { JsonPrimitive(it.value) }))
         put("next_action", "只需action=guide及需要的topic；不传topic保留原完整guide。")
         if (topic == "palette") put("minimal_example", buildJsonObject { put("name", "我的色盘"); put("primaryColorArgb", 4283777899L) })

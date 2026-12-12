@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -40,6 +41,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
@@ -309,71 +311,86 @@ private fun SettingProviderConfigPage(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("修改后点保存。获取模型、连接测试都由你主动操作；保存配置不会证明 API 已经可用。",
-            style = MaterialTheme.typography.bodySmall)
-        ProviderConfigure(
-            provider = internalProvider,
-            onEdit = {
-                internalProvider = it
-            }
-        )
-
-        if (internalProvider is ProviderSetting.OpenAI && (internalProvider as ProviderSetting.OpenAI).chatGptAccountId == null) {
-            SettingProviderBalanceOption(
-                provider = internalProvider,
-                balanceOption = internalProvider.balanceOption,
-                onEdit = { internalProvider = internalProvider.copyProvider(balanceOption = it) }
-            )
-            ProviderBalanceText(providerSetting = provider, style = MaterialTheme.typography.labelSmall)
-        }
-
-        Row(
+        Card(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = CustomColors.listItemColors.containerColor,
+            ),
         ) {
-            ProviderConnectionTester(
-                internalProvider = internalProvider,
-                currentModelId = currentModelId,
-            )
-
-            Spacer(Modifier.weight(1f))
-
-            if (!internalProvider.builtIn) {
-                IconButton(
-                    onClick = {
-                        showDeleteDialog = true
-                    },
-                ) {
-                    Icon(HugeIcons.Delete01, null)
-                }
-            }
-
-            IconButton(
-                onClick = {
-                    internalProvider = internalProvider.resetBaseUrlToDefault()
-                },
-                enabled = !internalProvider.isUsingDefaultBaseUrl(),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Icon(
-                    imageVector = HugeIcons.Refresh03,
-                    contentDescription = stringResource(R.string.setting_model_page_reset_to_default)
+                Text("修改后点保存。获取模型、连接测试都由你主动操作；保存配置不会证明 API 已经可用。",
+                    style = MaterialTheme.typography.bodySmall)
+                ProviderConfigure(
+                    provider = internalProvider,
+                    onEdit = {
+                        internalProvider = it
+                    }
                 )
-            }
 
-            Button(
-                onClick = {
-                    onEdit(internalProvider)
+                if (internalProvider is ProviderSetting.OpenAI && (internalProvider as ProviderSetting.OpenAI).chatGptAccountId == null) {
+                    SettingProviderBalanceOption(
+                        provider = internalProvider,
+                        balanceOption = internalProvider.balanceOption,
+                        onEdit = { internalProvider = internalProvider.copyProvider(balanceOption = it) }
+                    )
+                    ProviderBalanceText(providerSetting = provider, style = MaterialTheme.typography.labelSmall)
                 }
-            ) {
-                Text(stringResource(R.string.setting_provider_page_save))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ProviderConnectionTester(
+                        internalProvider = internalProvider,
+                        currentModelId = currentModelId,
+                    )
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (!internalProvider.builtIn) {
+                        IconButton(
+                            onClick = {
+                                showDeleteDialog = true
+                            },
+                        ) {
+                            Icon(HugeIcons.Delete01, null)
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            internalProvider = internalProvider.resetBaseUrlToDefault()
+                        },
+                        enabled = !internalProvider.isUsingDefaultBaseUrl(),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Refresh03,
+                            contentDescription = stringResource(R.string.setting_model_page_reset_to_default)
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            onEdit(internalProvider)
+                        }
+                    ) {
+                        Text(stringResource(R.string.setting_provider_page_save))
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { onAddModels(internalProvider) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("保存并添加模型") }
             }
         }
-
-        OutlinedButton(
-            onClick = { onAddModels(internalProvider) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("保存并添加模型") }
 
         // 硅基流动图标
         if (provider is ProviderSetting.OpenAI && provider.baseUrl.contains("siliconflow.cn")) {
@@ -423,19 +440,35 @@ private fun SettingProviderModelPage(
 ) {
     Column(Modifier.fillMaxSize()) {
         if (provider.models.any { it.type == ModelType.CHAT }) {
-            Text(
-                if (provider.enabled) "选择模型后用于当前聊天" else "此连接已关闭，请先在「配置」中启用并保存。",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (provider.enabled) {
-                ModelSelector(
-                    modelId = selectedModelId,
-                    providers = listOf(provider),
-                    type = ModelType.CHAT,
-                    modifier = Modifier.fillMaxWidth(),
-                    onSelect = onSelectModel,
-                )
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = CustomColors.listItemColors.containerColor,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        if (provider.enabled) "选择模型后用于当前聊天" else "此连接已关闭，请先在「配置」中启用并保存。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (provider.enabled) {
+                        ModelSelector(
+                            modelId = selectedModelId,
+                            providers = listOf(provider),
+                            type = ModelType.CHAT,
+                            modifier = Modifier.fillMaxWidth(),
+                            onSelect = onSelectModel,
+                        )
+                    }
+                }
             }
         }
         ModelList(
@@ -680,6 +713,43 @@ private fun ModelSettingsForm(
                                 onModelChange(model.copy(outputModalities = it))
                             }
                         )
+
+                        if (model.type == ModelType.CHAT) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "原生音频输入（支持当轮听原声）",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = "仅在当前模型/路由确实支持原生音频输入（如 Gemini / ST 的 Gemini 路由）时开启；还需在助手设置中开启“主模型原生听觉直传”才会发原声，且仅当轮发送，历史轮自动退回文字。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = model.supportsAudioInput,
+                                        onCheckedChange = { enabled ->
+                                            onModelChange(model.copy(supportsAudioInput = enabled))
+                                        }
+                                    )
+                                }
+                            }
+                        }
 
                         if (model.type == ModelType.CHAT) {
                             val planReasoning = ChatGptPlanCapabilities.reasoningLevels(model, parentProvider) != null

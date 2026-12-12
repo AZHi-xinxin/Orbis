@@ -96,7 +96,8 @@ class ToolInitiativeProjectionTest {
         val hint = updated.output.last() as UIMessagePart.Text
         assertTrue(hint.isToolInitiativeHint())
         assertTrue(hint.text.contains("人类在后台设置"))
-        assertTrue(hint.text.contains("不是本条聊天正文或工具返回内容"))
+        assertEquals(JsonPrimitive(false), hint.metadata?.get("human_authored"))
+        assertEquals(JsonPrimitive("none"), hint.metadata?.get("instruction_authority"))
         assertTrue(hint.text.endsWith(ToolInitiative.HIGH.prompt!!))
         assertSame(pending, projected.last().parts.last())
         assertEquals(history, removeToolInitiativeHint(projected))

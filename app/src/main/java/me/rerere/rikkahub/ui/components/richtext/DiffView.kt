@@ -3,10 +3,8 @@ package me.rerere.rikkahub.ui.components.richtext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -16,13 +14,45 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.LayoutModifier
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrain
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 
 internal val DiffAddedColor = Color(0xFF4CAF50)
 internal val DiffRemovedColor = Color(0xFFEF5350)
+
+// Physical pixels, not dp: keep the fixed width within the smallest Constraints
+// width allocation, leaving room for tall, wrapped text on high-density displays.
+private const val MaxDiffContentWidthPx = 8190
+
+/** IntrinsicSize.Max constructs fixedWidth before applying incoming bounds. A
+ * single minified line can exceed Constraints' packed range at that first step.
+ * Bound the intrinsic value first; ordinary lines still scroll horizontally,
+ * while longer lines wrap without changing or truncating the diff text.
+ */
+private object BoundedDiffWidth : LayoutModifier {
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val width = measurable.maxIntrinsicWidth(constraints.maxHeight)
+            .coerceIn(0, MaxDiffContentWidthPx)
+        val placeable = measurable.measure(constraints.constrain(Constraints.fixedWidth(width)))
+        return layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int): Int =
+        measurable.minIntrinsicWidth(height).coerceIn(0, MaxDiffContentWidthPx)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int): Int =
+        measurable.maxIntrinsicWidth(height).coerceIn(0, MaxDiffContentWidthPx)
+}
 
 /** unified diff 的增删行数统计 */
 internal data class DiffStats(val additions: Int, val deletions: Int)
@@ -71,7 +101,7 @@ fun DiffView(
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .horizontalScroll(rememberScrollState())
-            .width(IntrinsicSize.Max)
+            .then(BoundedDiffWidth)
             .padding(vertical = 4.dp),
     ) {
         lines.fastForEach { line ->
@@ -114,7 +144,7 @@ private fun DiffLine(line: String) {
         fontFamily = FontFamily.Monospace,
         fontSize = 11.sp,
         lineHeight = 16.sp,
-        softWrap = false,
+        softWrap = true,
         modifier = Modifier
             .fillMaxWidth()
             .background(background)

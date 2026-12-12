@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.orbis.ORBIS_HISTORY_RECEIPT_RETENTION_DAYS
 import me.rerere.rikkahub.data.orbis.OrbisHistoryCleanupReceipt
 import me.rerere.rikkahub.data.orbis.OrbisHistoryPreview
 import me.rerere.rikkahub.data.orbis.OrbisHistoryCompletion
@@ -24,9 +25,13 @@ class OrbisSentinelRuleStore(
     private val read: () -> String?,
     private val write: (String) -> Unit,
     private val lock: Any = LOCK,
+    private val fingerprint: (() -> Any?)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var seenPersisted = false
+    private var cachedFingerprint: Any? = null
+    private var cachedRaw: String? = null
+    private var cachedState: OrbisSentinelState? = null
     private val mutable = MutableStateFlow(synchronized(lock) { load() })
     val state = mutable.asStateFlow()
 
@@ -355,7 +360,7 @@ class OrbisSentinelRuleStore(
     /** Freeze the complete outgoing event text before invoking the durable inbox. */
     fun stageEventText(id: String, eventId: String, text: String, observedAtMs: Long? = null): OrbisSentinelRule = synchronized(lock) {
         observedAtMs?.let(::validateTime)
-        require(text.isNotBlank() && text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES) { "invalid_sentinel_event_text" }
+        require(text.isNotBlank() && withinUtf8Limit(text, MAX_TEXT_BYTES)) { "invalid_sentinel_event_text" }
         val before = current()
         val old = pending(before, id, eventId)
         require(before.enabled && old.enabled && !old.pendingBlocked) { "sentinel_event_blocked" }
@@ -373,7 +378,7 @@ class OrbisSentinelRuleStore(
     /** Acknowledge only after an event inbox has durably accepted this exact event ID. */
     fun completeFire(id: String, eventId: String, now: Long, skippedReason: String? = null): OrbisSentinelRule = synchronized(lock) {
         validateTime(now)
-        require(skippedReason == null || ERROR_CODE.matches(skippedReason)) { "invalid_sentinel_error_code" }
+        require(skippedReason == null || isValidErrorCode(skippedReason)) { "invalid_sentinel_error_code" }
         val before = current()
         val existing = before.rules.firstOrNull { it.id == id }
         if (existing != null && existing.pendingEventId == null && (before.executions.any {
@@ -417,7 +422,7 @@ class OrbisSentinelRuleStore(
     /** Explicit reconciliation of an unaccepted/cancelled outbox; never an automatic replay. */
     fun abandonPending(id: String, eventId: String, now: Long, reason: String): OrbisSentinelRule = synchronized(lock) {
         validateTime(now)
-        require(ERROR_CODE.matches(reason)) { "invalid_sentinel_error_code" }
+        require(isValidErrorCode(reason)) { "invalid_sentinel_error_code" }
         val before = current()
         val old = pending(before, id, eventId)
         val updated = old.copy(pendingEventId = null, pendingSinceMs = null, pendingText = null,
@@ -435,7 +440,7 @@ class OrbisSentinelRuleStore(
 
     /** Record a bounded reason code without losing the identity needed to reconcile a retry. */
     fun markPendingError(id: String, eventId: String, reason: String): OrbisSentinelRule = synchronized(lock) {
-        require(ERROR_CODE.matches(reason)) { "invalid_sentinel_error_code" }
+        require(isValidErrorCode(reason)) { "invalid_sentinel_error_code" }
         val before = current()
         val old = pending(before, id, eventId)
         val updated = old.copy(lastError = reason)
@@ -452,7 +457,7 @@ class OrbisSentinelRuleStore(
     fun recordFailure(id: String, expected: OrbisSentinelBinding, eventId: String?,
         diagnostic: OrbisSentinelDiagnostic, reason: String? = null): OrbisSentinelRule? = synchronized(lock) {
         diagnostic.validate()
-        require(reason == null || ERROR_CODE.matches(reason)) { "invalid_sentinel_error_code" }
+        require(reason == null || isValidErrorCode(reason)) { "invalid_sentinel_error_code" }
         val before = current()
         val old = before.rules.firstOrNull { it.id == id } ?: return@synchronized null
         if (old.binding != expected || old.pendingEventId != eventId) return@synchronized null
@@ -510,6 +515,40 @@ class OrbisSentinelRuleStore(
         commitIfChanged(before, before.copy(historyRetention = before.historyRetention.copy(lastAttemptAt = now)))
     }
 
+    fun markReceiptPruneAttempt(now: Long) = synchronized(lock) {
+        validateTime(now)
+        val before = current()
+        commitIfChanged(before, before.copy(historyRetention = before.historyRetention.copy(lastReceiptPruneAt = now)))
+    }
+
+    private fun retainRecentHistoryReceipts(
+        receipts: List<OrbisSentinelHistoryReceipt>,
+        now: Long,
+        receiptKeepDays: Int = ORBIS_HISTORY_RECEIPT_RETENTION_DAYS,
+    ): List<OrbisSentinelHistoryReceipt> {
+        val cutoff = historyCutoff(now, receiptKeepDays)
+        if (cutoff <= 0L) return receipts
+        return receipts.filter { receipt ->
+            val recorded = receipt.recordedAtMs
+            recorded != null && recorded >= cutoff
+        }
+    }
+
+    /** Prunes archived history receipts older than [keepDays] (including legacy untimestamped receipts). */
+    fun pruneExpiredHistoryReceipts(
+        now: Long,
+        keepDays: Int = ORBIS_HISTORY_RECEIPT_RETENTION_DAYS,
+    ): Int = synchronized(lock) {
+        validateTime(now)
+        val before = current()
+        val kept = retainRecentHistoryReceipts(before.historyReceipts, now, keepDays)
+        val removed = before.historyReceipts.size - kept.size
+        if (removed > 0) {
+            commit(before.copy(historyReceipts = kept))
+        }
+        removed
+    }
+
     private fun historyCandidates(before: OrbisSentinelState, cutoff: Long, completedEventIds: Set<OrbisHistoryCompletion>): List<OrbisSentinelExecution> {
         val pending = before.rules.mapNotNull { it.pendingEventId }.toSet()
         return before.executions.filter { it.eventId !in pending && it.createdAtMs < cutoff && it.updatedAtMs < cutoff &&
@@ -530,8 +569,24 @@ class OrbisSentinelRuleStore(
         before.lastCleanup?.takeIf { it.operationId == operationId }?.let { return@synchronized it }
         val found = historyCandidates(before, historyCutoff(now, keepDays), completedEventIds)
         val ids = found.map { it.eventId }.toSet()
-        val after = before.copy(executions = before.executions.filterNot { it.eventId in ids }, historyReceipts = before.historyReceipts +
-            found.map { OrbisSentinelHistoryReceipt(it.eventId, it.ruleId, it.status) })
+        val combinedReceipts = before.historyReceipts + found.map {
+            OrbisSentinelHistoryReceipt(
+                eventId = it.eventId,
+                ruleId = it.ruleId,
+                status = it.status,
+                recordedAtMs = maxOf(it.updatedAtMs, it.createdAtMs),
+            )
+        }
+        val retainedReceipts = retainRecentHistoryReceipts(combinedReceipts, now)
+        val after = before.copy(
+            executions = before.executions.filterNot { it.eventId in ids },
+            historyReceipts = retainedReceipts,
+            historyRetention = if (historyCutoff(now, ORBIS_HISTORY_RECEIPT_RETENTION_DAYS) > 0L) {
+                before.historyRetention.copy(lastReceiptPruneAt = now)
+            } else {
+                before.historyRetention
+            },
+        )
         var result = OrbisHistoryCleanupReceipt(operationId, found.size, after.executions.size, before.executions.size - found.size,
             json.encodeToString(before).toByteArray().size, 0, now)
         repeat(3) { result = result.copy(bytesAfter = json.encodeToString(after.copy(lastCleanup = result)).toByteArray().size) }
@@ -540,14 +595,29 @@ class OrbisSentinelRuleStore(
     }
 
     private fun load(): OrbisSentinelState {
+        val fp = fingerprint?.invoke()
+        val cached = cachedState
+        if (fp != null && fp == cachedFingerprint && cached != null) {
+            return cached
+        }
         val encoded = read() ?: run {
             check(!seenPersisted) { "sentinel_store_disappeared" }
+            cachedFingerprint = null
+            cachedRaw = null
+            cachedState = null
             return OrbisSentinelState()
         }
-        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "sentinel_store_too_large" }
+        if (cached != null && encoded == cachedRaw) {
+            cachedFingerprint = fp
+            return cached
+        }
+        require(withinUtf8Limit(encoded, MAX_BYTES)) { "sentinel_store_too_large" }
         return json.decodeFromString<OrbisSentinelState>(encoded).also {
             validateState(it)
             seenPersisted = true
+            cachedRaw = encoded
+            cachedState = it
+            cachedFingerprint = fp
         }
     }
 
@@ -559,10 +629,17 @@ class OrbisSentinelRuleStore(
     private fun commit(value: OrbisSentinelState) {
         validateState(value)
         val encoded = json.encodeToString(value)
-        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "sentinel_store_too_large" }
+        require(withinUtf8Limit(encoded, MAX_BYTES)) { "sentinel_store_too_large" }
+        // Invalidate before writing so any failure after committing forces a fresh storage read.
+        cachedFingerprint = null
+        cachedRaw = null
+        cachedState = null
         write(encoded)
         if (read() != encoded) throw IOException("sentinel_store_verify_failed")
         seenPersisted = true
+        cachedRaw = encoded
+        cachedState = value
+        cachedFingerprint = fingerprint?.invoke()
         mutable.value = value
     }
 
@@ -574,16 +651,29 @@ class OrbisSentinelRuleStore(
         value.resumedAtMs?.let(::validateTime)
         historyCutoff(0, value.historyRetention.keepDays)
         value.historyRetention.lastAttemptAt?.let(::validateTime)
-        require((value.executions.map { it.eventId } + value.historyReceipts.map { it.eventId }).distinct().size ==
-            value.executions.size + value.historyReceipts.size) { "sentinel_duplicate_execution" }
-        value.historyReceipts.forEach {
-            validateEventId(it.eventId); validateId(it.ruleId)
-            require(it.status in setOf(OrbisSentinelExecutionStatus.ACCEPTED, OrbisSentinelExecutionStatus.CANCELLED, OrbisSentinelExecutionStatus.SKIPPED)) { "invalid_history_receipt" }
+        value.historyRetention.lastReceiptPruneAt?.let(::validateTime)
+        val seenEventIds = HashSet<String>(value.executions.size + value.historyReceipts.size + 1)
+        value.executions.forEach {
+            require(seenEventIds.add(it.eventId)) { "sentinel_duplicate_execution" }
         }
-        require(value.rules.map { it.id }.distinct().size == value.rules.size) { "sentinel_duplicate_rule" }
-        val pendingIds = value.rules.mapNotNull { it.pendingEventId }
-        require(pendingIds.distinct().size == pendingIds.size) { "sentinel_duplicate_pending_event" }
-        require(value.executions.map { it.eventId }.distinct().size == value.executions.size) { "sentinel_duplicate_execution" }
+        value.historyReceipts.forEach {
+            require(seenEventIds.add(it.eventId)) { "sentinel_duplicate_execution" }
+            validateEventId(it.eventId); validateId(it.ruleId)
+            it.recordedAtMs?.let(::validateTime)
+            require(
+                it.status == OrbisSentinelExecutionStatus.ACCEPTED ||
+                    it.status == OrbisSentinelExecutionStatus.CANCELLED ||
+                    it.status == OrbisSentinelExecutionStatus.SKIPPED,
+            ) { "invalid_history_receipt" }
+        }
+        val seenRuleIds = HashSet<String>(value.rules.size + 1)
+        val seenPendingIds = HashSet<String>()
+        value.rules.forEach { rule ->
+            require(seenRuleIds.add(rule.id)) { "sentinel_duplicate_rule" }
+            rule.pendingEventId?.let { pendingId ->
+                require(seenPendingIds.add(pendingId)) { "sentinel_duplicate_pending_event" }
+            }
+        }
         value.executions.forEach {
             validateEventId(it.eventId); validateId(it.ruleId); validateBinding(it.binding)
             validateTime(it.createdAtMs); validateTime(it.updatedAtMs)
@@ -593,15 +683,21 @@ class OrbisSentinelRuleStore(
                 it.skippedCount > 0 && it.scheduledAtMs != null && it.scheduledUntilMs != null &&
                     it.scheduledUntilMs >= it.scheduledAtMs)) { "invalid_sentinel_skip_receipt" }
             it.diagnostic?.validate()
-            require(it.detail == null || ERROR_CODE.matches(it.detail)) { "invalid_sentinel_error_code" }
+            require(it.detail == null || isValidErrorCode(it.detail)) { "invalid_sentinel_error_code" }
         }
         value.rules.forEach(::validateRule)
-        value.rules.filter { it.pendingEventId != null }.forEach { rule ->
-            val receipt = value.executions.singleOrNull { it.eventId == rule.pendingEventId }
-            require(receipt != null && receipt.ruleId == rule.id && receipt.binding == rule.binding &&
-                receipt.action == rule.action && receipt.notificationLevel == rule.notificationLevel &&
-                receipt.status in setOf(OrbisSentinelExecutionStatus.PENDING, OrbisSentinelExecutionStatus.STAGED,
-                    OrbisSentinelExecutionStatus.BLOCKED)) { "sentinel_pending_receipt_mismatch" }
+        if (seenPendingIds.isNotEmpty()) {
+            val executionsByEventId = HashMap<String, OrbisSentinelExecution>(value.executions.size + 1)
+            value.executions.forEach { executionsByEventId[it.eventId] = it }
+            value.rules.forEach { rule ->
+                val pendingId = rule.pendingEventId ?: return@forEach
+                val receipt = executionsByEventId[pendingId]
+                require(receipt != null && receipt.ruleId == rule.id && receipt.binding == rule.binding &&
+                    receipt.action == rule.action && receipt.notificationLevel == rule.notificationLevel &&
+                    (receipt.status == OrbisSentinelExecutionStatus.PENDING ||
+                        receipt.status == OrbisSentinelExecutionStatus.STAGED ||
+                        receipt.status == OrbisSentinelExecutionStatus.BLOCKED)) { "sentinel_pending_receipt_mismatch" }
+            }
         }
     }
 
@@ -610,7 +706,7 @@ class OrbisSentinelRuleStore(
         validateBinding(rule.binding)
         require(rule.name.length <= 120) { "invalid_sentinel_name" }
         require((rule.type in SENTINEL_SYSTEM_TYPES || rule.prompt.isNotBlank()) &&
-            rule.prompt.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES) { "invalid_sentinel_prompt" }
+            withinUtf8Limit(rule.prompt, MAX_TEXT_BYTES)) { "invalid_sentinel_prompt" }
         validateNativeConfiguration(rule)
         validateTime(rule.createdAtMs)
         validateTime(rule.updatedAtMs)
@@ -627,7 +723,7 @@ class OrbisSentinelRuleStore(
                     rule.dueAtMs == null && rule.appPackage == null) { "invalid_sentinel_chat_condition" }
             OrbisSentinelType.APP_USAGE -> require(rule.thresholdMs != null && rule.thresholdMs in 1..MAX_TIME &&
                 rule.intervalMs == null && rule.dueAtMs == null && rule.appPackage != null &&
-                PACKAGE.matches(rule.appPackage)) { "invalid_sentinel_app_condition" }
+                isValidPackageName(rule.appPackage)) { "invalid_sentinel_app_condition" }
             OrbisSentinelType.RITUAL, OrbisSentinelType.LOW_BATTERY, OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH -> require(
                 rule.intervalMs == null && rule.thresholdMs == null && rule.dueAtMs == null && rule.appPackage == null) { "invalid_sentinel_native_shape" }
             OrbisSentinelType.SCREEN_OBSERVATION -> require(rule.intervalMs != null && rule.thresholdMs == null &&
@@ -644,9 +740,9 @@ class OrbisSentinelRuleStore(
         rule.pendingEventId?.let(::validateEventId)
         rule.pendingSinceMs?.let(::validateTime)
         require(rule.pendingText == null || (rule.pendingEventId != null && rule.pendingText.isNotBlank() &&
-            rule.pendingText.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES)) { "invalid_sentinel_pending_text" }
+            withinUtf8Limit(rule.pendingText, MAX_TEXT_BYTES))) { "invalid_sentinel_pending_text" }
         rule.lastDiagnostic?.validate()
-        require(rule.lastError == null || ERROR_CODE.matches(rule.lastError)) { "invalid_sentinel_error_code" }
+        require(rule.lastError == null || isValidErrorCode(rule.lastError)) { "invalid_sentinel_error_code" }
         rule.policy.pendingScheduledAtMs?.let(::validateTime)
         rule.policy.intervalConsumedThroughMs?.let(::validateTime)
         require(rule.policy.pendingScheduledAtMs == null || rule.pendingEventId != null) { "invalid_sentinel_pending_schedule" }
@@ -662,19 +758,17 @@ class OrbisSentinelRuleStore(
     }
 
     private fun validateBinding(binding: OrbisSentinelBinding) {
-        listOf(binding.assistantId, binding.conversationId).forEach { id ->
-            require(runCatching { UUID.fromString(id).toString().equals(id, ignoreCase = true) }.getOrDefault(false)) {
-                "invalid_sentinel_binding"
-            }
+        require(isCanonicalUuid(binding.assistantId) && isCanonicalUuid(binding.conversationId)) {
+            "invalid_sentinel_binding"
         }
     }
 
     private fun validateId(id: String) {
-        require(ID.matches(id)) { "invalid_sentinel_rule_id" }
+        require(isValidId(id)) { "invalid_sentinel_rule_id" }
     }
 
     private fun validateEventId(id: String) {
-        require(EVENT_ID.matches(id)) { "invalid_sentinel_event_id" }
+        require(isValidEventId(id)) { "invalid_sentinel_event_id" }
     }
 
     private fun validateTime(value: Long) {
@@ -686,9 +780,77 @@ class OrbisSentinelRuleStore(
         const val MAX_TEXT_BYTES = 64 * 1024
         const val MAX_BYTES = 8 * 1024 * 1024
         private const val MAX_TIME = 253402300799999L
-        private val ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-        private val EVENT_ID = Regex("[A-Za-z0-9][A-Za-z0-9:._-]{0,179}")
-        private val ERROR_CODE = Regex("[A-Za-z][A-Za-z0-9_]{0,95}")
-        private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
+        private fun isAsciiLetter(c: Char): Boolean = c in 'A'..'Z' || c in 'a'..'z'
+        private fun isAsciiAlnum(c: Char): Boolean = isAsciiLetter(c) || c in '0'..'9'
+        private fun isAsciiHex(c: Char): Boolean = c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+
+        private fun withinUtf8Limit(value: String, maxBytes: Int): Boolean {
+            if (value.length > maxBytes) return false
+            if (value.length <= maxBytes / 3) return true
+            return value.toByteArray(Charsets.UTF_8).size <= maxBytes
+        }
+
+        private fun isValidId(id: String): Boolean {
+            val len = id.length
+            if (len !in 1..128 || !isAsciiAlnum(id[0])) return false
+            for (i in 1 until len) {
+                val c = id[i]
+                if (!isAsciiAlnum(c) && c != '_' && c != '-') return false
+            }
+            return true
+        }
+
+        private fun isValidEventId(id: String): Boolean {
+            val len = id.length
+            if (len !in 1..180 || !isAsciiAlnum(id[0])) return false
+            for (i in 1 until len) {
+                val c = id[i]
+                if (!isAsciiAlnum(c) && c != ':' && c != '.' && c != '_' && c != '-') return false
+            }
+            return true
+        }
+
+        private fun isValidErrorCode(code: String): Boolean {
+            val len = code.length
+            if (len !in 1..96 || !isAsciiLetter(code[0])) return false
+            for (i in 1 until len) {
+                val c = code[i]
+                if (!isAsciiAlnum(c) && c != '_') return false
+            }
+            return true
+        }
+
+        private fun isValidPackageName(pkg: String): Boolean {
+            val len = pkg.length
+            if (len < 3) return false
+            var segments = 0
+            var i = 0
+            while (i < len) {
+                if (!isAsciiLetter(pkg[i])) return false
+                i++
+                while (i < len && pkg[i] != '.') {
+                    val c = pkg[i]
+                    if (!isAsciiAlnum(c) && c != '_') return false
+                    i++
+                }
+                segments++
+                if (i < len) {
+                    if (i == len - 1) return false
+                    i++
+                }
+            }
+            return segments >= 2
+        }
+
+        private fun isCanonicalUuid(value: String): Boolean {
+            if (value.length != 36) return false
+            if (value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-') return false
+            for (i in 0 until 36) {
+                if (i == 8 || i == 13 || i == 18 || i == 23) continue
+                if (!isAsciiHex(value[i])) return false
+            }
+            return true
+        }
     }
 }

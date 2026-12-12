@@ -127,11 +127,14 @@ internal fun creationStatusLabel(status: String) = when (status) {
     Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BackHandler(onBack = close)
         MarketLetterTheme {
-            Column(Modifier.fillMaxSize().background(LetterPaper).safeDrawingPadding().imePadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(close) { Text("返回") }; Text(title, Modifier.weight(1f).padding(12.dp), fontWeight = FontWeight.Bold)
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().background(LetterPaper).safeDrawingPadding().imePadding()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(close) { Text("返回") }; Text(title, Modifier.weight(1f).padding(12.dp), fontWeight = FontWeight.Bold)
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+                me.rerere.rikkahub.ui.pages.orbis.OrbisGlobalDialogFloatingChatOverlay()
             }
         }
     }

@@ -16,7 +16,7 @@ internal fun createOrbisStRuntimeTool(
     stop: () -> Unit,
 ) = Tool(
     name = "orbis_st_runtime",
-    description = "管理用户已选定且启用托管的本手机ST（StillerBrain记忆系统）：start/status/stop。先确认部署位置；指南按需查orbis_help guide/st_phone。只托管已安装实例，不安装、不修改Termux。starting不是连通；ready只说明本地健康与MCP目录通过，模型/记忆仍需测试。",
+    description = "管理本手机已安装并启用托管的ST（StillerBrain记忆系统）：start/status/stop。指南见orbis_help guide/st_phone。starting表示启动中；ready表示本地健康检查与MCP目录通过。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("start", "status", "stop").map(::JsonPrimitive))) })
         put("target", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf(JsonPrimitive("this_phone_orbis")))) })
@@ -53,7 +53,7 @@ internal fun createOrbisStRuntimeTool(
         } catch (e: CancellationException) { throw e
         } catch (_: Exception) { buildJsonObject {
             put("ok", false); put("code", "st_host_request_rejected")
-            put("help", "先确认部署位置；本手机托管须在当前工作区开启ST持续运行且Rootfs就绪。start须target=this_phone_orbis及已安装源码、Python、配置的绝对路径，不传密钥。先status核对，勿重复安装。")
+            put("help", "先确认部署位置；本手机托管须在当前工作区开启ST持续运行且Rootfs就绪。start须target=this_phone_orbis及已安装源码、Python、配置的绝对路径，不传密钥。先status核对。")
         } }
         listOf(UIMessagePart.Text(result.toString()))
     },

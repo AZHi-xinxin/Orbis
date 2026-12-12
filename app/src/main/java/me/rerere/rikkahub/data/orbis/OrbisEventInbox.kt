@@ -39,7 +39,7 @@ fun isVoiceWakeEventSource(source: String): Boolean = source.startsWith("voice_w
 fun isBodyDriveEventSource(source: String): Boolean = source.startsWith("body_drive.") && runCatching {
     UUID.fromString(source.removePrefix("body_drive.")).toString() == source.removePrefix("body_drive.")
 }.getOrDefault(false)
-private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isExternalChatSource(source) || isBodyDriveEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
+private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
 
 @Serializable
 data class OrbisEventBinding(val assistantId: String, val conversationId: String, val enabled: Boolean = true)
@@ -290,6 +290,34 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         return OrbisHistoryPreview(found.size, before.events.size - found.size, json.encodeToString(before).toByteArray().size)
     }
 
+    private fun retainRecentHistoryReceipts(
+        receipts: List<OrbisEventHistoryReceipt>,
+        now: Long,
+        receiptKeepDays: Int = ORBIS_HISTORY_RECEIPT_RETENTION_DAYS,
+    ): List<OrbisEventHistoryReceipt> {
+        val cutoff = historyCutoff(now, receiptKeepDays)
+        if (cutoff <= 0L) return receipts
+        return receipts.filter { receipt ->
+            maxOf(receipt.event.receivedAt, receipt.event.updatedAt ?: 0L) >= cutoff
+        }
+    }
+
+    /** Prunes archived inbox history receipts older than [keepDays]. */
+    @Synchronized
+    fun pruneExpiredHistoryReceipts(
+        now: Long,
+        keepDays: Int = ORBIS_HISTORY_RECEIPT_RETENTION_DAYS,
+    ): Int {
+        ensureReadable()
+        val before = state.value
+        val kept = retainRecentHistoryReceipts(before.historyReceipts, now, keepDays)
+        val removed = before.historyReceipts.size - kept.size
+        if (removed > 0) {
+            commit(before.copy(historyReceipts = kept))
+        }
+        return removed
+    }
+
     /** Receipt and history replacement are one atomic-file commit. Retrying an operation is safe. */
     @Synchronized
     fun cleanHistory(now: Long, keepDays: Int, protectedEventIds: Set<String>, operationId: String): OrbisHistoryCleanupReceipt {
@@ -299,9 +327,13 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         before.lastCleanup?.takeIf { it.operationId == operationId }?.let { return it }
         val found = candidates(before, historyCutoff(now, keepDays), protectedEventIds)
         val ids = found.map { it.id }.toSet()
-        val after = before.copy(events = before.events.filterNot { it.id in ids }, historyReceipts = before.historyReceipts + found.map {
+        val combinedReceipts = before.historyReceipts + found.map {
             OrbisEventHistoryReceipt(it.copy(text = "", error = null, externalResult = null, externalChat = it.externalChat?.copy(parts = emptyList(), callbackUrl = null, callbackHeaders = emptyMap())), contentHash(it.text, it.wake, it.localImage, it.workshopImages))
-        })
+        }
+        val after = before.copy(
+            events = before.events.filterNot { it.id in ids },
+            historyReceipts = retainRecentHistoryReceipts(combinedReceipts, now),
+        )
         var result = OrbisHistoryCleanupReceipt(operationId, found.size, after.events.size, before.events.size - found.size,
             json.encodeToString(before).toByteArray().size, 0, now)
         // Include the persisted operation receipt itself in the actual serialized-byte count.

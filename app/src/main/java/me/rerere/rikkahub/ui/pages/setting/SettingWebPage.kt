@@ -214,6 +214,7 @@ fun SettingWebPage() {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item { StackchanConnectionCard(serverState) }
+            item { DeviceEventConnectionCard(serverState) }
             item {
                 CardGroup(
                     modifier = Modifier

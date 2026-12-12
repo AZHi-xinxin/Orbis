@@ -47,11 +47,11 @@ object FirecrawlSearchService : SearchService<SearchServiceOptions.FirecrawlOpti
             properties = buildJsonObject {
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "Search query string")
+                    put("description", "搜索查询文字")
                 })
                 put("sources", buildJsonObject {
                     put("type", "array")
-                    put("description", "Optional list of sources: `web`, `news`, default value is `web`")
+                    put("description", "可选来源列表：web（网页）、news（新闻），默认 web。")
                     put("items", buildJsonObject {
                         put("type", "string")
                     })
@@ -60,7 +60,7 @@ object FirecrawlSearchService : SearchService<SearchServiceOptions.FirecrawlOpti
                     put("type", "array")
                     put(
                         "description",
-                        "Optional list of categories to filter search results by: `github`, `research`, empty value means no filtering, default value is empty"
+                        "可选结果分类：github、research；默认留空，返回全部分类。"
                     )
                     put("items", buildJsonObject {
                         put("type", "string")
@@ -75,11 +75,11 @@ object FirecrawlSearchService : SearchService<SearchServiceOptions.FirecrawlOpti
             properties = buildJsonObject {
                 put("url", buildJsonObject {
                     put("type", "string")
-                    put("description", "URL to scrape")
+                    put("description", "要读取的网页 URL")
                 })
                 put("onlyMainContent", buildJsonObject {
                     put("type", "boolean")
-                    put("description", "Whether to only scrape main content, default is true")
+                    put("description", "是否只读取网页正文，默认 true。")
                 })
             },
             required = listOf("url")

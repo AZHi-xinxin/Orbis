@@ -15,7 +15,7 @@ import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRepository
 internal fun openDesires(context: Context, owner: String) = LocalDesireRepository(AndroidActivityStorage(context.filesDir,owner,"desires"))
 internal fun localDesireTool(context: Context, owner: String, memory: OrbisMemoryRepository, enabled: () -> Boolean) = Tool(
     name="orbis_desire",
-    description="当前助手的本机愿望，依附已存在的一条本机记忆，与ST分开。action=list/read/put/archive/restore/delete/plan_draft。先用本机记忆工具保存记忆，再用put绑定memory_id，text最多200字，新建expected_revision=0，修改/归档/删除需最新revision。归档仅改变愿望，不删除父记忆；delete清除当前愿望，历史仍可审计。list分页每20条。plan_draft只返回可用于日程/计划工具的文字，不代表计划已创建；确认实际创建后再归档。当前被系统召回的非置顶记忆可在原预算内附带愿望，同轮冻结，不额外改写稳定前缀。超过10条未完成愿望时，本机星图提示。人类星图只看数量，不显示愿望或记忆正文。",
+    description="当前助手的本机愿望，依附已存在的一条本机记忆。action=list/read/put/archive/restore/delete/plan_draft。先用本机记忆工具保存记忆，再用put绑定memory_id，text最多200字，新建expected_revision=0，修改/归档/删除需最新revision。归档改变愿望状态；delete清除当前愿望，历史仍可审计。list分页每20条。plan_draft只返回可用于日程/计划工具的文字；创建完成后可归档。当前被系统召回的非置顶记忆可在原预算内附带愿望。超过10条未完成愿望时，本机星图提示。人类星图显示数量。",
     parameters={ InputSchema.Obj(properties=buildJsonObject {
         listOf("action","memory_id","text").forEach { put(it,buildJsonObject { put("type","string") }) }
         listOf("expected_revision","offset").forEach { put(it,buildJsonObject { put("type","integer") }) }

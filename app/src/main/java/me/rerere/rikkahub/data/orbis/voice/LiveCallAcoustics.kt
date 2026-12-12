@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRStatus
+import me.rerere.ai.ui.HostUserAddress
 
 /** Fail-open side channel: two short PCM frames, no microphone, no model requests, no audio control. */
 internal class LiveCallAcoustics(
@@ -24,7 +25,7 @@ internal class LiveCallAcoustics(
     private val repository = OrbisVoiceCallRepository(context)
     private val rules = CallAcousticRules(callId)
     private val lock = Any(); private val pending = ArrayDeque<CallAcousticEvent>()
-    private val receipts = linkedMapOf<String, String>(); private var deliveries = 0
+    private val receipts = linkedMapOf<String, List<CallAcousticEvent>>(); private var deliveries = 0
     private val mutable = MutableStateFlow<List<CallAcousticEvent>>(emptyList())
     val events = mutable.asStateFlow()
     @Volatile private var closed = false
@@ -89,16 +90,16 @@ internal class LiveCallAcoustics(
         return recorder
     }
     /** Same real message gets the same receipt on retries. No other message/call can consume it twice. */
-    fun claim(messageId: String): String? = synchronized(lock) {
+    fun claim(messageId: String, address: HostUserAddress = HostUserAddress()): String? = synchronized(lock) {
         if(closed || !config().enabled) return null
-        receipts[messageId]?.let { return it }
+        receipts[messageId]?.let { return it.joinToString("\n") { event -> event.addressedText(address) } }
         val now = SystemClock.elapsedRealtime()
         val fresh = pending.filter { now-it.endMs in 0..30_000 }.take(3)
         pending.clear()
         if(fresh.isEmpty() || deliveries >= 5) return null
         deliveries++
-        val text = fresh.joinToString("\n") { it.text }
-        receipts[messageId] = text
+        val text = fresh.joinToString("\n") { it.addressedText(address) }
+        receipts[messageId] = fresh
         val ids = fresh.map { it.id }.toSet()
         mutable.value = mutable.value.map { if(it.id in ids) it.copy(receipt = messageId) else it }
         scope.launch(Dispatchers.IO) { runCatching { repository.update(callId) { record ->

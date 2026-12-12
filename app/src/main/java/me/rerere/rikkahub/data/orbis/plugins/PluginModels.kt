@@ -14,6 +14,8 @@ internal const val PLUGIN_TIMEOUT_MS = 5_000L
 internal val pluginPermissions = linkedMapOf(
     "all" to "全部插件能力：代表当前助手调用工具、任意网络、文件、界面与后台事件（系统权限仍需开启）",
     "chat.send" to "向当前助手的聊天投递外部文字与附件、触发回复并读取本插件请求的结果",
+    "mcp.connection" to "由人类连接此插件声明的 MCP 服务并读取能力，关闭插件后停止连接",
+    "mcp.call" to "由人类使用此插件专属连接调用 MCP 服务",
     "tools.call" to "代表当前助手调用已开启的宿主及 MCP 工具，按本插件授权执行",
     "events" to "接收当前助手的新消息及手机屏幕、电源和定时事件",
     "secrets" to "保存和读取仅供此插件使用的连接密钥",
@@ -148,9 +150,259 @@ internal fun sortedPlugins(entries: List<PluginEntry>, order: PluginOrder, now: 
     entries.sortedWith(if (order == PluginOrder.FREQUENCY) compareByDescending<PluginEntry> { it.recentUses(now) }
         .thenByDescending { it.updatedAt }.thenBy { it.id } else compareByDescending<PluginEntry> { it.updatedAt }.thenBy { it.id })
 
-internal fun pluginError(error: Throwable): String = error.message?.takeIf {
-    it.matches(Regex("(?:plugin|external_chat|event)_[a-z0-9_]{1,100}"))
-} ?: "plugin_execution_failed"
+internal val PLUGIN_NOT_STARTED_ERRORS = setOf(
+    "plugin_permission_denied",
+    "plugin_hook_read_only",
+    "plugin_capability_unknown",
+    "plugin_host_scope_denied",
+    "plugin_host_arguments_invalid",
+    "plugin_host_rejected",
+    "plugin_conversation_required",
+    "plugin_sentinel_type_unsupported",
+    "plugin_module_disabled",
+    "plugin_human_action_required",
+)
+
+internal data class PluginHostBridgeFailure(
+    val index: Int,
+    val method: String,
+    val code: String,
+    val message: String,
+    val callOutcome: String,
+)
+
+internal data class PluginRecordedCallOutcome(
+    val index: Int,
+    val method: String,
+    val outcome: String,
+)
+
+internal fun pluginError(error: Throwable): String = when (error) {
+    is kotlinx.coroutines.TimeoutCancellationException -> "plugin_timeout"
+    is me.rerere.rikkahub.data.ai.ToolRejectedBeforeExecutionException -> "plugin_host_rejected"
+    else -> error.message?.takeIf {
+        it.matches(Regex("(?:plugin|external_chat|event)_[a-z0-9_]{1,100}"))
+    } ?: "plugin_execution_failed"
+}
+
+/** Curated host reason only: never expose raw exception text or caller arguments. */
+internal fun pluginHostErrorMessage(
+    error: Throwable,
+    code: String = pluginError(error),
+    callOutcome: String = if (pluginHostCallRejectedBeforeExecution(error, code)) "not_started" else "unknown",
+): String {
+    if (error is me.rerere.rikkahub.data.ai.ToolRejectedBeforeExecutionException && callOutcome == "not_started") {
+        return error.publicReason.trim().take(400).ifBlank { pluginErrorText(code) }
+    }
+    val base = pluginErrorText(code)
+    return if (callOutcome == "unknown" && !base.contains("结果未知") && !base.contains("原记录已保留")) {
+        "$base 该步骤已派发，结果未知，请先核对外部状态后再决定是否重试。"
+    } else base
+}
+
+internal fun pluginHostCallRejectedBeforeExecution(
+    error: Throwable,
+    code: String = pluginError(error),
+    dispatched: Boolean = false,
+): Boolean = !dispatched && (
+    error is me.rerere.rikkahub.data.ai.ToolRejectedBeforeExecutionException || code in PLUGIN_NOT_STARTED_ERRORS
+)
+
+internal val PLUGIN_RUNNER_ERROR_CODES = setOf(
+    "plugin_async_not_supported",
+    "plugin_output_limit",
+    "plugin_module_missing",
+    "plugin_request_size",
+    "plugin_host_request_invalid",
+)
+
+internal fun pluginResolveSandboxFailureCode(
+    result: JsonObject,
+    checked: Boolean,
+    hostFailures: Map<Int, PluginHostBridgeFailure>,
+): Pair<String?, Int?> {
+    val ok = result["ok"]?.jsonPrimitive?.booleanOrNull == true
+    if (ok && checked) return null to null
+    if (ok && !checked) return "plugin_response_check_failed" to null
+    val source = result["error_source"]?.jsonPrimitive?.contentOrNull
+    val rawCode = result["error"]?.jsonPrimitive?.contentOrNull
+    val hostIndex = result["host_call_index"]?.jsonPrimitive?.intOrNull
+    return when (source) {
+        "host" -> {
+            val matched = hostIndex?.let { hostFailures[it] }
+            if (matched != null) matched.code to matched.index else "plugin_script_error" to null
+        }
+        "runner" -> {
+            val runnerCode = rawCode?.takeIf { it in PLUGIN_RUNNER_ERROR_CODES } ?: "plugin_script_error"
+            runnerCode to null
+        }
+        "script" -> "plugin_script_error" to null
+        else -> {
+            val matched = hostIndex?.let { hostFailures[it] }
+            when {
+                matched != null && matched.code == rawCode -> matched.code to matched.index
+                rawCode in PLUGIN_RUNNER_ERROR_CODES -> rawCode to null
+                else -> "plugin_script_error" to null
+            }
+        }
+    }
+}
+
+internal fun pluginExecutionReceipt(
+    result: JsonObject,
+    runId: String,
+    versionNumber: Int,
+    success: Boolean,
+    code: String?,
+    uncaughtHostCallIndex: Int?,
+    hostFailures: Map<Int, PluginHostBridgeFailure>,
+    callOutcomes: List<PluginRecordedCallOutcome>,
+    localDiagnosticSaved: Boolean = false,
+): JsonObject {
+    val cleaned = JsonObject(result.filterKeys { it != "host_call_index" && it != "error_source" })
+    val extra = mutableMapOf<String, JsonElement>(
+        "execution_id" to JsonPrimitive(runId),
+        "version" to JsonPrimitive(versionNumber),
+    )
+    if (!success) {
+        val failureCode = code ?: "plugin_execution_failed"
+        extra["error"] = JsonPrimitive(failureCode)
+        val hostFailure = uncaughtHostCallIndex?.let { hostFailures[it] }?.takeIf { it.code == failureCode }
+        val priorCalls = if (hostFailure != null) callOutcomes.filter { it.index != hostFailure.index } else callOutcomes
+        val priorCompleted = priorCalls.count { it.outcome == "returned" }
+        val priorNotCompleted = priorCalls.count { it.outcome == "not_completed" }
+        val priorUnknown = priorCalls.count { it.outcome == "unknown" }
+        val totalCompleted = callOutcomes.count { it.outcome == "returned" }
+        val totalNotCompleted = callOutcomes.count { it.outcome == "not_completed" }
+        val totalUnknown = callOutcomes.count { it.outcome == "unknown" }
+        val runState = when {
+            totalCompleted > 0 && totalUnknown > 0 -> "partial_with_unknown"
+            totalCompleted > 0 -> "partial_completed"
+            totalUnknown > 0 -> "unknown"
+            totalNotCompleted > 0 -> "not_completed"
+            else -> "not_started"
+        }
+        val baseMessage = hostFailure?.message ?: pluginErrorText(failureCode)
+        val suffix = when {
+            priorCompleted > 0 && priorUnknown > 0 ->
+                " 本次运行中已有 ${priorCompleted} 步宿主调用完成、${priorUnknown} 步结果未知；请先核对已有结果，勿直接重跑以免重复执行。"
+            priorCompleted > 0 ->
+                " 本次运行中已有 ${priorCompleted} 步宿主调用完成；请先核对已有结果，勿直接重跑以免重复执行。"
+            priorUnknown > 0 ->
+                " 本次运行中有 ${priorUnknown} 步宿主调用结果未知；请先核对状态后再决定是否重试。"
+            else -> ""
+        }
+        if (cleaned["message"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
+            extra["message"] = JsonPrimitive(baseMessage + suffix)
+        }
+        if (hostFailure != null) {
+            extra["failed_step"] = JsonPrimitive(hostFailure.method)
+            extra["failed_step_label"] = JsonPrimitive(pluginCallLabel(hostFailure.method))
+            extra["failed_call_index"] = JsonPrimitive(hostFailure.index)
+            extra["failed_call_outcome"] = JsonPrimitive(hostFailure.callOutcome)
+        }
+        extra["prior_calls_completed"] = JsonPrimitive(priorCompleted)
+        extra["prior_calls_not_completed"] = JsonPrimitive(priorNotCompleted)
+        extra["prior_calls_unknown"] = JsonPrimitive(priorUnknown)
+        extra["run_execution_state"] = JsonPrimitive(runState)
+        when {
+            totalCompleted > 0 -> extra["execution_performed"] = JsonPrimitive(true)
+            runState == "not_started" && (hostFailure == null || hostFailure.callOutcome == "not_started") ->
+                extra["execution_performed"] = JsonPrimitive(false)
+        }
+        val logsText = cleaned["logs"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        extra["logs_captured"] = JsonPrimitive(logsText.isNotEmpty())
+        if (localDiagnosticSaved) extra["local_diagnostic_saved"] = JsonPrimitive(true)
+    }
+    return JsonObject(cleaned + extra)
+}
+
+private val CHAT_SAFE_FAILURE_KEYS = setOf(
+    "ok",
+    "error",
+    "message",
+    "execution_id",
+    "version",
+    "failed_step",
+    "failed_step_label",
+    "failed_call_index",
+    "failed_call_outcome",
+    "prior_calls_completed",
+    "prior_calls_not_completed",
+    "prior_calls_unknown",
+    "run_execution_state",
+    "execution_performed",
+    "logs_captured",
+    "logs_truncated",
+    "local_diagnostic_saved",
+)
+
+/** Strip script-authored console logs and raw JS detail from failed chat tool receipts. */
+internal fun sanitizePluginToolOutputForChat(result: JsonObject): JsonObject {
+    if (result["ok"]?.jsonPrimitive?.booleanOrNull != false) return result
+    return JsonObject(result.filterKeys { it in CHAT_SAFE_FAILURE_KEYS })
+}
+
+@Serializable
+internal data class PluginLocalFailureDiagnostic(
+    val runId: String,
+    val version: Int,
+    val recordedAt: Long,
+    val error: String,
+    val message: String,
+    val failedStep: String? = null,
+    val failedCallIndex: Int? = null,
+    val failedCallOutcome: String? = null,
+    val runExecutionState: String? = null,
+    val priorCallsCompleted: Int = 0,
+    val priorCallsUnknown: Int = 0,
+    val detail: String = "",
+    val logs: String = "",
+    val logsTruncated: Boolean = false,
+)
+
+/** Device-local failure troubleshooting store; never read by AI tools or exported in backups. */
+internal class PluginLocalDiagnostics(private val file: java.io.File) {
+    private val lock = locks.getOrPut(file.absolutePath) { Any() }
+    fun readAll(): List<PluginLocalFailureDiagnostic> = synchronized(lock) {
+        if (!file.isFile || file.length() !in 1..MAX_BYTES) return@synchronized emptyList()
+        runCatching { pluginJson.decodeFromString<List<PluginLocalFailureDiagnostic>>(file.readText()) }
+            .getOrDefault(emptyList())
+    }
+    fun append(record: PluginLocalFailureDiagnostic) = synchronized(lock) {
+        val bounded = record.copy(
+            error = record.error.take(120),
+            message = record.message.take(600),
+            detail = record.detail.take(600),
+            logs = record.logs.take(1024),
+        )
+        val next = (readAll().filterNot { it.runId == bounded.runId } + bounded).takeLast(MAX_RECORDS)
+        val bytes = pluginJson.encodeToString(next).toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_BYTES) return@synchronized
+        file.parentFile?.mkdirs()
+        val temp = java.io.File(file.parentFile, "diag-${java.util.UUID.randomUUID()}.tmp")
+        try {
+            java.io.FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
+            java.nio.file.Files.move(
+                temp.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally { temp.delete() }
+    }
+    fun deleteAll() = synchronized(lock) { file.delete() }
+    companion object {
+        private const val MAX_RECORDS = 10
+        private const val MAX_BYTES = 64 * 1024
+        private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        fun open(context: android.content.Context, owner: String, id: String): PluginLocalDiagnostics {
+            require(owner.matches(Regex("[A-Za-z0-9_-]{1,80}")) && id.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+            val target = java.io.File(context.noBackupFilesDir.canonicalFile, "personal-plugin-diagnostics/$owner/$id.json")
+            check(target.canonicalFile == target.absoluteFile) { "plugin_store_invalid" }
+            return PluginLocalDiagnostics(target)
+        }
+    }
+}
 
 internal fun pluginErrorText(code: String): String = when (code) {
     "plugin_timeout" -> "运行已达到这个插件的时间上限，本次已停止。"
@@ -162,6 +414,7 @@ internal fun pluginErrorText(code: String): String = when (code) {
     "plugin_update_id_required" -> "更新插件必须同时提交 read 返回的 id 和 revision（填入 expected_revision）；不能只传名称或版本号。"
     "plugin_revision_invalid" -> "expected_revision 必须是非负整数；新建填 0，更新填 read 返回的 revision。"
     "plugin_revision_conflict" -> "提交的修订号与当前插件记录不一致。请重新 read，使用其 id 和 revision；不要用 latest_version 或 active_version 代替。"
+    "plugin_human_action_required" -> "这项操作由人类在插件页面或歌曲创作中点击执行，AI不能自动提交。"
     "plugin_permission_denied" -> "调用的能力未声明或未获准使用。"
     "plugin_network_host_denied" -> "这个网站不在已批准的网站列表中。"
     "plugin_network_private_address" -> "插件的网络能力仅允许公开 HTTPS 地址。"
@@ -174,6 +427,14 @@ internal fun pluginErrorText(code: String): String = when (code) {
     "plugin_store_invalid" -> "插件记录暂时无法读取，原文件已保留。"
     "plugin_conversation_required" -> "此能力需要原对话的有效绑定，请从原聊天调用。"
     "plugin_host_scope_denied" -> "只能操作此插件在原对话创建的哨兵。"
+    "plugin_host_rejected" -> "宿主前置校验未通过，本次未执行写入；请核对参数与绑定状态后重试。"
+    "plugin_host_arguments_invalid" -> "传给宿主能力的参数格式或取值无效，本次未执行。"
+    "plugin_sentinel_type_unsupported" -> "插件哨兵仅支持 once、ritual、agreement、low_battery、screen_on、night_usage、geofence 类型。"
+    "plugin_async_not_supported" -> "个人插件主脚本须为同步函数，不支持 async/await 或返回 Promise。"
+    "plugin_module_missing" -> "插件引用的附带模块不存在，请检查脚本中的模块名称。"
+    "plugin_request_size" -> "发给宿主能力的请求体积超出限制，已停止本次调用。"
+    "plugin_host_request_invalid" -> "发给宿主能力的请求格式无效，本次未执行。"
+    "plugin_capability_unknown" -> "调用了不存在或未开放的宿主能力。"
     "plugin_response_check_failed" -> "交稿前检查尚未通过，请查看插件记录并修改后再试。"
     "plugin_job_interval_invalid" -> "Android 周期任务的最短间隔为 15 分钟；更短间隔可用插件 timer 事件。"
     "plugin_busy" -> "已有插件正在运行，请稍后再试。"

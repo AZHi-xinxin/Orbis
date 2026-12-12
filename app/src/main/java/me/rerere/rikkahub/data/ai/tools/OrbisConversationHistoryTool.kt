@@ -24,10 +24,10 @@ internal fun createOrbisConversationHistoryTool(
     verifyCurrent: suspend (Conversation) -> Unit,
 ): Tool = Tool(
     name = "orbis_current_history",
-    description = "按需只读当前对话的非当前回复分支或已删除记录；不查其他窗口或助手。" +
+    description = "按需读取当前对话的其他回复分支或已删除记录。" +
         "action=list，source=alternatives/deleted，limit默认20最大50，offset分页；只列ID和时间。" +
         "action=read，加message_id读取正文与历史工具记录，text_offset/max_chars分段，返回quoted_json文本。" +
-        "对应原轮次被压缩移出后删除缓存清除。不会把旧回复放回对话或重跑旧工具。",
+        "对应原轮次被压缩移出后删除缓存清除。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "read").map(::JsonPrimitive))) })
         put("source", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("alternatives", "deleted").map(::JsonPrimitive))) })

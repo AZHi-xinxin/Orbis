@@ -4,9 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -16,6 +18,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.orbis.contact.IncomingCallAttempt
 import me.rerere.rikkahub.service.OrbisIncomingCallRuntime
 import me.rerere.rikkahub.service.OrbisCallFailure
+import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -42,14 +45,23 @@ fun OrbisIncomingCallHistoryButton() {
             finally { loading = false }
         }
     }
-    Column {
-        TextButton(onClick = { show = true; load(true) }) { Text("查看全部主动来电日志") }
-        if (Build.VERSION.SDK_INT >= 34) TextButton(onClick = {
-            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                Uri.parse("package:${context.packageName}"))) }
-        }) { Text("系统来电全屏提醒权限") }
-        Text("后台能否弹出全屏由系统决定；接听前不开麦。拒接或无人接后冷却，不自动回拨。",
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+    val colors = OrbisTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        color = colors.panel,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { show = true; load(true) }) { Text("查看全部主动来电日志") }
+            if (Build.VERSION.SDK_INT >= 34) TextButton(onClick = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:${context.packageName}"))) }
+            }) { Text("系统来电全屏提醒权限") }
+            Text("后台能否弹出全屏由系统决定；接听前不开麦。拒接或无人接后冷却，不自动回拨。",
+                style = MaterialTheme.typography.bodySmall, color = colors.mutedInk,
+                modifier = Modifier.padding(horizontal = 8.dp))
+        }
     }
     if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("主动来电日志") },
         text = {

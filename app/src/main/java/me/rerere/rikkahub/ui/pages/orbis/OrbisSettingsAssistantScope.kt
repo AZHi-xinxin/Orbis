@@ -24,3 +24,15 @@ internal fun orbisSettingsWithMcpSelection(
         if (assistant.id == owner.id) assistant.copy(mcpServers = proposed.mcpServers) else assistant
     })
 }
+
+/** Apply only the requested owner's deferred tool proxy switch to the latest store snapshot. */
+internal fun orbisSettingsWithDeferredToolsEnabled(
+    current: Settings,
+    ownerId: String,
+    enabled: Boolean,
+): Settings {
+    val owner = orbisSettingsAssistant(current, ownerId) ?: return current
+    return current.copy(assistants = current.assistants.map { assistant ->
+        if (assistant.id == owner.id) assistant.copy(orbisDeferredToolsEnabled = enabled) else assistant
+    })
+}

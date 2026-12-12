@@ -13,13 +13,14 @@ import kotlinx.serialization.json.intOrNull
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.orbis.soup.createSoupTools
 
 internal const val ORBIS_HELP_TOOL_NAME = "orbis_help"
-internal const val ORBIS_MANUAL_VERSION = "orbis-help/50"
+internal const val ORBIS_MANUAL_VERSION = "orbis-help/51"
 private val manualTopics = listOf("overview", "tools", "permissions", "limits", "local_tools", "chapters", "guide", "tool")
-private const val manualHostUi = "同一 App 内的原 Orbis 本地主页、原生聊天、同一 AI 的会话历史/搜索/重命名/分组、外观 DIY、本地动态星图演示与独立 ST 元信息连接设置、TechHub 和多 AI 群聊独立入口，以及模型/MCP/语音/文件/工作区/技能配置入口。"
+private const val manualHostUi = "同一 App 内的原 Orbis 主页、原生聊天、北斗搜索直达、应用内全局浮窗与后台悬浮球、同一 AI 的会话历史/多选整理/窗口合并、外观 DIY、本地动态星图演示与独立 ST 元信息设置、TechHub 和多 AI 群聊，以及模型/MCP/按需工具折叠/语音/文件/工作区/技能入口。"
 private const val manualStarMapDemoScope = "星点为本地合成数据，仅展示示例时间、类型与无标签关联，不读取真实 ST 记忆。"
 
 /** Public build constants only. Never pass Settings, an Assistant, paths, or provider configuration. */
@@ -30,6 +31,14 @@ internal data class OrbisHelpBuild(
     val buildType: String,
 )
 
+/** Only manualLimits/manualPermissions, whose values are fixed host prose (never runtime data). */
+private fun renderStaticManualValues(value: JsonElement, address: HostUserAddress): JsonElement = when (value) {
+    is JsonObject -> JsonObject(value.mapValues { (_, child) -> renderStaticManualValues(child, address) })
+    is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(value.map { renderStaticManualValues(it, address) })
+    is JsonPrimitive -> if (value.isString) JsonPrimitive(manualHostTemplate(value.content, address)) else value
+    else -> value
+}
+
 private data class ManualToolCategory(val id: String, val names: List<String>, val description: String, val prefix: String? = null) {
     fun matches(name: String): Boolean = name in names || prefix?.let(name::startsWith) == true
 }
@@ -37,9 +46,9 @@ private data class ManualToolCategory(val id: String, val names: List<String>, v
 private val manualToolCategories = listOf(
     ManualToolCategory("local_gallery", listOf("list", "read", "answers", "answer_list", "begin", "append", "patch", "publish", "cancel", "delete", "answer", "answer_begin", "answer_publish").map { "orbis_gallery_$it" }, "格子：改单字/单句用orbis_gallery_patch，须当前版本及唯一原文。作品/答案显式分页读取；写入须启用和批准。详见guide/appearance。", prefix = "orbis_gallery_"),
     ManualToolCategory("undercover", listOf("orbis_undercover"), "谁是卧底：guide/undercover_ai；每人只看自己的词，胜方积分计入总榜。", prefix = "undercover_"),
-    ManualToolCategory("tabletop", listOf("orbis_tabletop_submit"), "投稿：guide/tabletop_submission；剧本杀：guide/tabletop_ai；狼人杀及重联：guide/werewolf_ai。", prefix = "werewolf_"),
+    ManualToolCategory("tabletop", listOf("orbis_tabletop_submit", "orbis_game_record", "orbis_game_archive_submit"), "桌游、狼人杀及旧局补档见guide/tabletop_ai、werewolf_ai与tabletop_submission。", prefix = "werewolf_"),
     ManualToolCategory("community", listOf("orbis_community"), "好友、群聊、朋友圈与艾特。contacts/send_message无需预约；详见tool/orbis_community。"),
-    ManualToolCategory("agent_work", listOf("orbis_tool_discover", "orbis_task", "orbis_phone", "orbis_shizuku", "orbis_root"), "工具发现、任务卡与手机操作见guide/agent_work；系统Shell见guide/shizuku或guide/root。"),
+    ManualToolCategory("agent_work", listOf("orbis_tool_discover", "orbis_tool_call", "orbis_task", "orbis_phone", "orbis_shizuku", "orbis_root"), "工具发现、按需代理、任务卡与手机操作见guide/agent_work与deferred_tools_and_reasoning；Shell见guide/shizuku或root。"),
     ManualToolCategory("zip_files", listOf("orbis_zip_read", "orbis_zip_create"), "收发文字 ZIP，按需读目录/UTF-8 文本，不执行。见guide/zip_files。"),
     ManualToolCategory("local_schedule", listOf("orbis_schedule_list", "orbis_schedule_read", "orbis_schedule_create", "orbis_schedule_update", "orbis_schedule_delete"), "本机课表/日程：批准与revision核验后写入，不自动提醒。重复、日期与标红参数见guide/schedule。"),
     ManualToolCategory("local_kaomoji", listOf("orbis_kaomoji_list", "orbis_kaomoji_add", "orbis_kaomoji_update"), "文字库：批准后写入，保存不发送；人类点选发送。见guide/expressions。"),
@@ -50,7 +59,7 @@ private val manualToolCategories = listOf(
     ManualToolCategory("local_reading", listOf("orbis_reading_list", "orbis_reading_read_chapter", "orbis_reading_annotate", "orbis_reading_list_annotations"), "本机藏书阁：按需读目录/章节/批注，不改人类进度或上传全书。批注须选用及批准；详见guide/reading。"),
     ManualToolCategory("local_soup", listOf("orbis_soup_current", "orbis_soup_ask", "orbis_soup_hint", "orbis_soup_submit", "orbis_soup_reveal"), "本机海龟汤，未开局为空；current只读，其余须选用及批准。ask/submit是待页面确认建议，非执行回执；开局/下一题在人类页面。参数见local_tools。"),
     ManualToolCategory("local_garden", listOf("orbis_garden_list", "orbis_garden_read", "orbis_garden_create"), "本机共用花园，需人类为具体AI开启读写。list目录/read正文/create批准后新增，不覆盖删除；云端独立，不自动迁移。明文备份不含附件，聊天ZIP不能替代；详见guide/garden。"),
-    ManualToolCategory("native_sentinels", listOf("orbis_sentinel_guide", "orbis_sentinel_list", "orbis_sentinel_read", "orbis_sentinel_create", "orbis_sentinel_update", "orbis_sentinel_pause", "orbis_sentinel_resume", "orbis_sentinel_delete"), "AI设置本机哨兵，参数查orbis_sentinel_guide，人类操作/排错见guide/automation。目标固定；总开关仅人类控制，恢复不补发。设备事实不得代写；accepted不等于回复/出声，不证明外部检测已接通或旧VPS停用。"),
+    ManualToolCategory("native_sentinels", listOf("orbis_sentinel_guide", "orbis_sentinel_list", "orbis_sentinel_read", "orbis_sentinel_create", "orbis_sentinel_update", "orbis_sentinel_rebind", "orbis_sentinel_pause", "orbis_sentinel_resume", "orbis_sentinel_delete"), "AI管本机哨兵，参数查orbis_sentinel_guide，换窗迁目标用orbis_sentinel_rebind，排错见guide/automation。总开关仅人类控制，恢复不补发；事实不得代写，accepted不等于回复或旧VPS停用。"),
     ManualToolCategory("voice_calls", listOf("orbis_call_records", "orbis_call_read", "start_voice_call", "end_voice_call", "orbis_incoming_call_records"), "CALL_MODE输入是转写，不是原始声音；可靠回声控制才可插话，否则半双工；本轮真机声学效果未验收。静音接听是关麦、保留扬声器，接听前不开麦；关喇叭时播放时间轴继续。start_voice_call须写来电原因，接通后一次自由开场；拒接/无人接进入冷却，不自动回拨。end_voice_call仅挂本轮通话。原文独存、分页查询，不每轮自动注入全文；补档不恢复旧队列。语音台、声学与后台限制见guide/voice和limits。"),
     ManualToolCategory("connection_proposals", listOf("orbis_propose_connection", "orbis_configure", "orbis_self_check"), "AI填写模型/TTS/MCP，管理工具型号与记忆并测试；人类填必要key、开启MCP。支持以后允许；inspect读配置。自检查orbis_self_check；未开时当前助手设置→本地工具→AI自检。详情guide/self_check。"),
     ManualToolCategory("backup", listOf("orbis_backup"), "工作区连接文件经inspect校验后bind；检查/存档/恢复走后台。绑定不等于备份完成，详见guide/rescue。"),
@@ -81,7 +90,7 @@ private fun manualLimits(): JsonObject = buildJsonObject {
     put("native_st_star_map", "available_when_metadata_endpoint_explicitly_configured; remote_health_not_checked")
     put("native_st_star_map_scope", "星盘→连接设置：已有ST连接配对只读授权，或专用地址/Token；不把聊天/MCP高权限凭证当星图Token。仅类型、时间、关联，最多2000星/5000边并标截断；无正文或摘要、无写入。演示另选，保存不证明连通。")
     put("companion_spaces_and_video", "本地空间、5种信纸、4种照片布局及抽帧视频用法见guide/secret_base、shared_space、photo_wall、video。AI耳朵仅计划，未实现。")
-    put("local_presentation_and_files", "四季壁纸/漂浮物、轻量/银河切换见guide/appearance；附件多选锁定和备份范围见guide/attachments；多行emoji见guide/expressions；当前安装包的救援能力与限制见guide/rescue，勿卸载或清数据。")
+    put("local_presentation_and_files", "四季/银河见guide/appearance；附件见guide/attachments；多行emoji/表情包市场见guide/expressions；浮窗见floating_and_nav；窗口合并见chat_management；工具折叠见deferred_tools_and_reasoning；救援见guide/rescue。")
     put("native_st_star_map_demo_ui", "available_local_synthetic_demo_only")
     put("native_st_star_map_demo_scope", manualStarMapDemoScope)
     put("sentinel", "available_when_explicitly_bound_and_server_cutover_verified")
@@ -172,13 +181,13 @@ internal fun orbisPublicStaticManual(): JsonObject = buildJsonObject {
  * allowlisted metadata; refreshOrbisHelpForTools binds the final run's live selection callbacks.
  * Neither path invokes another tool or exposes settings.
  */
-internal fun appendOrbisHelpTool(tools: List<Tool>, build: OrbisHelpBuild, enabled: Boolean): List<Tool> {
+internal fun appendOrbisHelpTool(tools: List<Tool>, build: OrbisHelpBuild, enabled: Boolean, address: HostUserAddress = HostUserAddress()): List<Tool> {
     if (!enabled || tools.any { it.name == ORBIS_HELP_TOOL_NAME }) return tools
-    return tools + createOrbisHelpTool(tools.map { it.name }, build)
+    return tools + createOrbisHelpTool(tools.map { it.name }, build, address = address)
 }
 
 /** Conversation-scoped tools are attached after the shared factory; describe the final run list. */
-internal fun refreshOrbisHelpForTools(tools: List<Tool>): List<Tool> {
+internal fun refreshOrbisHelpForTools(tools: List<Tool>, address: HostUserAddress? = null): List<Tool> {
     if (!BuildConfig.ORBIS_ENABLED || tools.none { it.name == ORBIS_HELP_TOOL_NAME }) return tools
     val build = OrbisHelpBuild(
         BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.BUILD_TYPE,
@@ -186,12 +195,12 @@ internal fun refreshOrbisHelpForTools(tools: List<Tool>): List<Tool> {
     // Definitions stay frozen for this request; an explicit help call must respect a live human stop.
     return tools.map { tool -> if (tool.name == ORBIS_HELP_TOOL_NAME) tool.copy(execute = { arguments ->
         createOrbisHelpTool(tools.filter { it.isSelected() }.map { it.name }, build,
-            catalogScope = "current_run_live_selection").execute(arguments)
+            catalogScope = "current_run_live_selection", address = address ?: tool.hostTextSource?.address ?: HostUserAddress()).execute(arguments)
     }) else tool }
 }
 
 internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelpBuild,
-    catalogScope: String = "generation_start_registration_snapshot"): Tool {
+    catalogScope: String = "generation_start_registration_snapshot", address: HostUserAddress = HostUserAddress()): Tool {
     val names = registeredNames.toSortedSet()
     val categories = buildJsonArray {
         manualToolCategories.forEach { category ->
@@ -201,7 +210,7 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
                 put("category", category.id)
                 put("registered_for_this_run", present.isNotEmpty())
                 put("tools", buildJsonArray { present.forEach { add(it) } })
-                put("use", category.description)
+                put("use", manualHostTemplate(category.description, address))
             })
         }
     }
@@ -225,21 +234,21 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
         put("presentation", "not_observed")
         put("identity_source", "compiled_host_registration_not_model_inference")
     }
-    val limits = manualLimits()
-    val permissions = manualPermissions()
+    val limits = renderStaticManualValues(manualLimits(), address)
+    val permissions = renderStaticManualValues(manualPermissions(), address)
     // Stable keys/order and no clocks, per-wake identifiers, or live callbacks.
     val bodies = mapOf(
         "overview" to buildJsonObject {
             put("purpose", "这个家的按需说明书：先了解真实能力，再按工具 schema 使用；不用每轮重新读取。")
             put("available_categories", availableCategories)
             put("host_ui", manualHostUi)
-            put("presentation_note", "本工具证明由该 Android 宿主执行；不判断用户此刻在原生页面还是配套 Web 页面，也不扫描其他应用。")
+            put("presentation_note", manualHostTemplate("本工具证明由该 Android 宿主执行；不判断用户此刻在原生页面还是配套 Web 页面，也不扫描其他应用。", address))
             put("permission_note", "注册不等于授权或远程健康；本工具不作这两项检查。")
             put("star_map_demo", manualStarMapDemoScope)
             put("sentinel_note", "外部事件接收须显式绑定固定会话，并核验服务器切换；本说明不检查部署或收件实时状态。")
             put("not_integrated", buildJsonArray { add("群聊私人工具/记忆共享与多人语音通话"); add("群聊记录纳入普通备份 ZIP") })
             put("more", buildJsonArray { add("tools"); add("permissions"); add("limits"); add("local_tools") })
-            put("guide_lookup", "chapters: query搜索、offset/limit分页目录；guide: chapter读章节，offset/limit分页段落。涵盖用法、原因/解决和指导人类的路径，不必每轮读取。")
+            put("guide_lookup", address.template("chapters: query搜索、offset/limit分页目录；guide: chapter读章节，offset/limit分页段落。涵盖用法、原因/解决和指导人类的路径，不必每轮读取。"))
         },
         "tools" to buildJsonObject {
             put("categories", categories)
@@ -253,7 +262,7 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
         },
         "permissions" to permissions,
         "limits" to limits,
-        "local_tools" to localToolReference(names),
+        "local_tools" to localToolReference(names, address),
     )
     val responses = bodies.mapValues { (topic, body) ->
         buildJsonObject {
@@ -271,18 +280,18 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
     }
     return Tool(
         name = ORBIS_HELP_TOOL_NAME,
-        description = "topic=tool+tool_name查工具。ST指StillerBrain记忆系统，非SillyTavern；guide/st_overview概览、guide/st_readme原文、guide/st_install部署：先查最新版，用日常8入口。专用线路：guide/network_routing。位置不明先问；离线按需读，不常驻。",
+        description = "topic=tool+tool_name查工具。ST指StillerBrain记忆系统，非SillyTavern；guide/st_overview概览、guide/st_readme原文、guide/st_install部署：先查最新版，用日常8入口。专用线路：guide/network_routing。位置不明先问。",
         parameters = { InputSchema.Obj(properties = buildJsonObject {
             put("topic", buildJsonObject {
                 put("type", "string")
                 put("enum", buildJsonArray { manualTopics.forEach { add(it) } })
-                put("description", "Optional section; default overview.")
+                put("description", "可选章节，默认overview。")
             })
-            put("query", buildJsonObject { put("type", "string"); put("maxLength", 80); put("description", "Only for chapters: public manual search, not private data.") })
-            put("tool_name", buildJsonObject { put("type", "string"); put("maxLength", 80); put("description", "Required for topic=tool; use the exact built-in tool name whose description points here.") })
-            put("chapter", buildJsonObject { put("type", "string"); put("enum", buildJsonArray { orbisManualChapters.forEach { add(it.id) } }); put("description", "Required for guide; choose ID from chapters.") })
-            put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 500); put("description", "Only for chapters/guide; default 0.") })
-            put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 10); put("description", "Only for chapters/guide; default 5 chapters or 3 guide sections.") })
+            put("query", buildJsonObject { put("type", "string"); put("maxLength", 80); put("description", "chapters的手册检索词。") })
+            put("tool_name", buildJsonObject { put("type", "string"); put("maxLength", 80); put("description", "topic=tool时填写工具名称。") })
+            put("chapter", buildJsonObject { put("type", "string"); put("enum", buildJsonArray { orbisManualChapters.forEach { add(it.id) } }); put("description", "guide使用的章节ID，可从chapters获取。") })
+            put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 500); put("description", "chapters/guide的起始位置，默认0。") })
+            put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 10); put("description", "chapters默认5章，guide默认3节。") })
         }) },
         // Tool.systemPrompt remains empty: the long manual enters context only after a call.
         needsApproval = { false },
@@ -295,15 +304,19 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
                         require(request.toolName in names && doc != null) { "orbis_help_unknown_tool" }
                         buildJsonObject {
                             put("ok", true); put("manual_version", ORBIS_MANUAL_VERSION); put("topic", "tool")
-                            put("tool_name", request.toolName); put("description", doc.details)
+                            put("tool_name", request.toolName); put("description", when {
+                                request.toolName == "orbis_community" -> me.rerere.rikkahub.data.orbis.community.communityLocalUserTemplate(doc.details, address)
+                                request.toolName in collectiveToolDescriptions -> doc.details
+                                else -> manualHostTemplate(doc.details, address)
+                            })
                         }.toString()
                     }
                     "chapters", "guide" -> buildJsonObject {
                         put("ok", true); put("manual_version", ORBIS_MANUAL_VERSION); put("topic", request.topic); put("host", host)
                         put("scope", catalogScope); put("read_only", true); put("network_requested", false)
                         put("permissions_checked", false); put("remote_health_checked", false)
-                        put("content", if (request.topic == "chapters") orbisManualChapterIndex(request.query, request.offset, request.limit)
-                            else orbisManualReadChapter(request.chapter, names, request.offset, request.limit))
+                        put("content", if (request.topic == "chapters") orbisManualChapterIndex(request.query, request.offset, request.limit, address)
+                            else orbisManualReadChapter(request.chapter, names, request.offset, request.limit, address))
                     }.toString()
                     else -> responses.getValue(request.topic)
                 }
@@ -315,7 +328,7 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
 }
 
 /** Uses only our pure built-in factories, never callbacks from the actual run's tools or settings. */
-private fun localToolReference(registeredNames: Set<String>): JsonObject {
+private fun localToolReference(registeredNames: Set<String>, address: HostUserAddress = HostUserAddress()): JsonObject {
     val localTools = createOrbisGardenReadingTools { error("manual_must_not_execute") } +
         createSoupTools { _, _ -> error("manual_must_not_execute") } +
         me.rerere.rikkahub.data.orbis.schedule.createOrbisScheduleTools { error("manual_must_not_execute") } +
@@ -326,8 +339,8 @@ private fun localToolReference(registeredNames: Set<String>): JsonObject {
                 val schema = tool.parameters() as InputSchema.Obj
                 add(buildJsonObject {
                     put("name", tool.name)
-                    put("description", tool.description)
-                    put("parameters", Json.encodeToJsonElement(InputSchema.serializer(), schema))
+                    put("description", manualHostTemplate(tool.description, address))
+                    put("parameters", Json.encodeToJsonElement(InputSchema.serializer(), renderHostSchema(schema, address)))
                     put("requires_host_approval", tool.hostApproval != null)
                 })
             }
@@ -335,10 +348,10 @@ private fun localToolReference(registeredNames: Set<String>): JsonObject {
         put("schema_source", "same_local_builtin_factories_as_current_registration; no_runtime_callbacks")
         put("storage", "phone_local_only; no_automatic_cloud_sync")
         put("reading_mapping", "本地orbis_reading_*与云reading_*/cloud_reading_*是不同工具；必须使用本轮真实名称。book_id只能来自本机list；chapter/paragraph从0起。云端chunkId、quoteOffset不能直接换成章/段编号；expected_revision是本机书库版本，不是云端revision。list_annotations的offset是筛选后批注分页位置，paragraph是段序号；read_chapter的text_offset是段内UTF-16字符偏移。")
-        put("soup_mapping", "本地状态入口是orbis_soup_current，不是status/haiguitang_current。session_id来自current；ask/submit保存建议后须人类在游戏页确认，再读current。start/next不提供AI工具，不会自动揭底或新开局。")
-        put("schedule_mapping", "orbis_schedule_* 是本机课表，不是系统 calendar_* 或闹铃；写入先取 revision，update完整替换一条，delete每周规则影响全部日期。")
+        put("soup_mapping", address.template("本地状态入口是orbis_soup_current，不是status/haiguitang_current。session_id来自current；ask/submit保存建议后须人类在游戏页确认，再读current。start/next不提供AI工具，不会自动揭底或新开局。"))
+        put("schedule_mapping", "orbis_schedule_* 是本机课表，不是系统 calendar_* 或闹铃；写入先取 revision，update支持局部更新（仅传需改字段，未传字段保留原值）或提交完整entry，delete每周规则影响全部日期。")
         put("kaomoji_mapping", "orbis_kaomoji_* 为文字库，保存不发送；orbis_stickers 是图片表情目录，两者ID不能互换。")
-        put("unsupported", "本主题只列本轮已注册能力；未列出的回复批注/笔记审阅、阅读search/mark_read、卡片、AI导入导出删除等不可猜名调用。人类界面已有的能力不等于有AI工具。")
+        put("unsupported", address.template("本主题只列本轮已注册能力；未列出的回复批注/笔记审阅、阅读search/mark_read、卡片、AI导入导出删除等不可猜名调用。人类界面已有的能力不等于有AI工具。"))
         put("permission_note", "列名和schema不检查远端健康、不执行工具、不扩大权限；批注读取只在明确指定的一本书内分页，材料进入当前模型上下文。")
     }
 }

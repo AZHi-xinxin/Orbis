@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.orbis.integration
 
 import kotlinx.serialization.json.*
 import me.rerere.ai.provider.*
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -41,6 +42,22 @@ class DeploymentOnboardingTest {
         assertFalse(ready.getValue("execution_performed").jsonPrimitive.boolean)
         assertTrue(workspaceReadiness(null,false).toString().contains("workspace_prepare"))
         assertTrue(workspaceReadiness(w.copy(shellStatus="INSTALLING"),false).toString().contains("不要重复"))
+    }
+    @Test fun readinessPermissionHintUsesLiteralAddressAndKeepsWorkspaceDataAndApproval() {
+        val workspace = WorkspaceEntity("id", "人类用户原工作区名", "/workspace/用户人类", "READY", 0, 0)
+        val canonical = workspaceReadiness(workspace, true)
+        val addressed = workspaceReadiness(workspace, true, HostUserAddress("昕昕人类用户"))
+        assertEquals("需要审批不等于功能关闭；不要让昕昕人类用户一律打开所有权限。",
+            addressed.getValue("permissions").jsonObject.getValue("note").jsonPrimitive.content)
+        assertEquals("需要审批不等于功能关闭；不要让用户一律打开所有权限。",
+            canonical.getValue("permissions").jsonObject.getValue("note").jsonPrimitive.content)
+        assertEquals(workspace.name, addressed.getValue("workspace_name").jsonPrimitive.content)
+        assertEquals(canonical.getValue("permissions").jsonObject.getValue("shell_requires_approval"),
+            addressed.getValue("permissions").jsonObject.getValue("shell_requires_approval"))
+        assertFalse(addressed.getValue("execution_performed").jsonPrimitive.boolean)
+        assertTrue(addressed.getValue("next_steps").jsonPrimitive.content.contains("由昕昕人类用户选择允许一次"))
+        assertEquals(canonical.filterKeys { it !in setOf("next_steps", "permissions") },
+            addressed.filterKeys { it !in setOf("next_steps", "permissions") })
     }
     @Test fun nativeCredentialParserReadsOnlyTwoGeneratedKeysAndRejectsShellOrBrokenInput() {
         val gateway="synthetic-gateway-0001"; val mcp="synthetic-mcp-0002"

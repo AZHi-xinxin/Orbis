@@ -208,4 +208,99 @@ class OpenAIStreamSafetyTest {
         assertSame(refusal, openAIStreamFailure(refusal, null))
         assertTrue(openAIStreamFailure(null, null) is HttpException)
     }
+
+    @Test(timeout = 10_000) fun `surfaces MMDB-PG, FastAPI, Google RPC, and non-standard error envelopes while keeping redaction`() = both {
+        val mmdb = replay(
+            it, 400, "application/json",
+            """{"error":{"message":"Google RPC 3: GenerateContentRequest.tools[0].function_declarations[54].parameters.properties[kind].enum[0]: cannot be empty","type":"relay_error","code":"upstream_rpc_error"}}""",
+        ).failure as HttpException
+        assertEquals(400, mmdb.httpStatus)
+        assertEquals("upstream_rpc_error", mmdb.code)
+        assertEquals("relay_error", mmdb.errorType)
+        assertTrue(mmdb.message.orEmpty().contains("properties[kind].enum[0]: cannot be empty"))
+
+        val shadowed = replay(
+            it, 400, "application/json",
+            """{"error":true,"detail":null,"message":"upstream rejected empty enum"}""",
+        ).failure as HttpException
+        assertEquals("HTTP 400: upstream rejected empty enum", shadowed.message)
+
+        val fastApi = replay(
+            it, 422, "application/json",
+            """{"detail":[{"type":"string_too_short","loc":["body","tools",0,"parameters","properties","kind","enum",0],"msg":"String should have at least 1 character","input":"SECRET_INPUT"}]}""",
+        ).failure as HttpException
+        assertTrue(fastApi.message.orEmpty().contains("body.tools[0].parameters.properties.kind.enum[0]: String should have at least 1 character"))
+        assertFalse(fastApi.message.orEmpty().contains("SECRET_INPUT"))
+
+        val googleRpc = replay(
+            it, 400, "application/json",
+            """{"error":{"code":400,"message":"Invalid argument","details":[{"fieldViolations":[{"field":"tools[0].enum[0]","description":"cannot be empty"}]}]}}""",
+        ).failure as HttpException
+        assertTrue(googleRpc.message.orEmpty().contains("Invalid argument"))
+        assertTrue(googleRpc.message.orEmpty().contains("tools[0].enum[0]: cannot be empty"))
+
+        val blankMsg = replay(
+            it, 502, "application/json",
+            """{"error":{"message":"   "}}""",
+        ).failure as HttpException
+        assertEquals("连接返回 HTTP 502，本轮未完成。", blankMsg.message)
+    }
+
+    @Test(timeout = 10_000) fun `multi-item HTTP and SSE errors keep readable text without synthesizing ST or busy identity`() = both { responses ->
+        val crossIdentityArray =
+            """{"error":[{"message":"Request failed","code":"upstream_empty_completion"},{"message":"Independent gateway error","type":"stiller_gateway_error"}]}"""
+        val httpCross = replay(responses, 400, "application/json", crossIdentityArray).failure as HttpException
+        assertEquals("HTTP 400: Request failed; Independent gateway error", httpCross.message)
+        assertEquals("400", httpCross.code)
+        assertEquals("openai_transport_error", httpCross.errorType)
+        assertFalse(httpCross.gatewayBusyBeforeGeneration)
+
+        val sseCrossPayload =
+            """{"type":"error","error":[{"message":"Request failed","code":"upstream_empty_completion"},{"message":"Independent gateway error","type":"stiller_gateway_error"}]}"""
+        val sseCross = replay(responses, 200, "text/event-stream", "data: $sseCrossPayload\n\n").failure as HttpException
+        assertEquals("Request failed; Independent gateway error", sseCross.message)
+        assertNull(sseCross.code)
+        assertEquals(if (responses) "error" else null, sseCross.errorType)
+
+        val msgPlusDetails =
+            """{"error":{"message":{"message":"Primary","code":"upstream_empty_completion"},"details":[{"message":"Gateway","type":"stiller_gateway_error"}]}}"""
+        val httpDetails = replay(responses, 400, "application/json", msgPlusDetails).failure as HttpException
+        assertEquals("HTTP 400: Primary (Gateway)", httpDetails.message)
+        assertEquals("upstream_empty_completion", httpDetails.code)
+        assertEquals("openai_transport_error", httpDetails.errorType)
+
+        val sseFourthPayload =
+            """{"type":"error","error":[{"message":"M1"},{"message":"M2"},{"message":"M3"},{"message":"M4","code":"upstream_empty_completion","type":"stiller_gateway_error"}]}"""
+        val sseFourth = replay(responses, 200, "text/event-stream", "data: $sseFourthPayload\n\n").failure as HttpException
+        assertEquals("M1; M2; M3; ...", sseFourth.message)
+        assertNull(sseFourth.code)
+        assertEquals(if (responses) "error" else null, sseFourth.errorType)
+
+        val mixedBusy =
+            """{"error":[{"message":"A started","code":"human_turn_in_progress","generation_started":true},{"message":"B busy","code":"human_turn_in_progress","type":"stiller_gateway_error","retry_class":"busy_before_generation","generation_started":false}]}"""
+        val http409 = replay(responses, 409, "application/json", mixedBusy).failure as HttpException
+        assertFalse(http409.gatewayBusyBeforeGeneration)
+        assertEquals("409", http409.code)
+
+        val validBusy =
+            """{"error":{"message":"Human turn active","code":"human_turn_in_progress","type":"stiller_gateway_error","retry_class":"busy_before_generation","generation_started":false}}"""
+        val valid409 = replay(responses, 409, "application/json", validBusy).failure as HttpException
+        assertTrue(valid409.gatewayBusyBeforeGeneration)
+        assertEquals("human_turn_in_progress", valid409.code)
+        assertEquals("stiller_gateway_error", valid409.errorType)
+
+        val parentChildErrors =
+            """{"code":"quota_exceeded","type":"stiller_gateway_error","errors":[{"message":"Request failed","code":"upstream_empty_completion"}]}"""
+        val httpParentChild = replay(responses, 400, "application/json", parentChildErrors).failure as HttpException
+        assertEquals("HTTP 400: Request failed", httpParentChild.message)
+        assertEquals("upstream_empty_completion", httpParentChild.code)
+        assertEquals("openai_transport_error", httpParentChild.errorType)
+        assertFalse(httpParentChild.gatewayBusyBeforeGeneration)
+
+        val outerPlainTextSt =
+            """{"code":"upstream_empty_completion","type":"stiller_gateway_error","error":"Only reasoning returned"}"""
+        val httpOuterSt = replay(responses, 502, "application/json", outerPlainTextSt).failure as HttpException
+        assertEquals("upstream_empty_completion", httpOuterSt.code)
+        assertEquals("stiller_gateway_error", httpOuterSt.errorType)
+    }
 }

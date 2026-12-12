@@ -128,4 +128,102 @@ class MiFitnessReaderDeviceTest {
             assertEquals(5,db.rawQuery("SELECT count(*) FROM daily_report",null).use{it.moveToFirst();it.getInt(0)})
         } finally {db.close();SQLiteDatabase.deleteDatabase(f)}
     }
+
+    @Test fun optionalHeartFieldsAndNapFirstSleepKeepUtcDateThroughDatabaseRead() {
+        withSummaryDatabase { file, db ->
+            val day = LocalDate.parse("2026-11-25")
+            val epoch = day.atStartOfDay().toEpochSecond(ZoneOffset.UTC)
+            fun insert(kind: String, value: String) = db.execSQL(
+                "INSERT INTO daily_report VALUES (?,?,?,?,?,?)",
+                arrayOf<Any>(kind, epoch, 1795647540000L, value, "days", 0),
+            )
+            insert("HR", """{"avgHr":79,"maxHr":104,"private":"must-not-cross"}""")
+            insert("SLEEP", """{"total_duration":390,"segment_details":[
+                {"bedtime":1795636800,"wake_up_time":1795638600,"duration":30,"is_uncomplete":false},
+                {"bedtime":1795593600,"wake_up_time":1795615200,"duration":360,"is_uncomplete":false,
+                 "avg_hr":65,"items":[{"state":"must-not-cross"}]}
+            ]}""")
+            val raw = MiFitnessRootReader.readDatabase(file, day.toString(), day.toString(), "a".repeat(64))
+            assertFalse(raw.contains("must-not-cross"))
+            val batch = parseMiFitnessData(raw, day, day, ZoneId.of("America/Los_Angeles"), Instant.parse("2026-11-25T23:00:00Z"))
+            assertEquals(setOf(day.toString()), batch.days.keys)
+            val values = batch.days.getValue(day.toString())
+            assertEquals("79", values.getValue("averageHeart").value.content)
+            assertFalse(values.containsKey("heartRate"))
+            assertFalse(values.containsKey("restingHeart"))
+            assertEquals("390", values.getValue("sleepMinutes").value.content)
+            assertEquals("00:00", values.getValue("bedtime").value.content)
+            assertEquals("06:00", values.getValue("wakeTime").value.content)
+        }
+    }
+
+    @Test fun selectedRawValueIsBoundedBeforeEnteringCursorWindow() {
+        withSummaryDatabase { file, db ->
+            val epoch = LocalDate.parse("2026-11-25").atStartOfDay().toEpochSecond(ZoneOffset.UTC)
+            val oversized = "{\"steps\":12,\"unused\":\"" + "x".repeat(4 * MI_FITNESS_MAX_RAW_VALUE_BYTES) + "\"}"
+            fun insert(kind: String, date: Long, view: String, deleted: Int, value: String) = db.execSQL(
+                "INSERT INTO daily_report VALUES (?,?,?,?,?,?)",
+                arrayOf<Any>(kind, date, 1795647540000L, value, view, deleted),
+            )
+            insert("SPO2", epoch, "days", 0, oversized)
+            insert("STEP", epoch - 86400, "days", 0, oversized)
+            insert("STEP", epoch + 86400, "days", 0, oversized)
+            insert("STEP", epoch, "weeks", 0, oversized)
+            insert("STEP", epoch, "days", 1, oversized)
+            insert("STEP", epoch, "days", 0, "{\"steps\":1234}")
+            val raw = MiFitnessRootReader.readDatabase(file, "2026-11-25", "2026-11-25", "a".repeat(64))
+            assertEquals(1, JSONObject(raw).getJSONArray("rows").length())
+            insert("STEP", epoch, "days", 0, oversized)
+            assertEquals("health_mi_format", assertThrows(IllegalStateException::class.java) {
+                MiFitnessRootReader.readDatabase(file, "2026-11-25", "2026-11-25", "a".repeat(64))
+            }.message)
+            // The producer's source row is still present and has its original byte count.
+            assertEquals(oversized.toByteArray(Charsets.UTF_8).size,
+                db.rawQuery("SELECT max(length(CAST(value AS BLOB))) FROM daily_report", null).use { it.moveToFirst(); it.getInt(0) })
+        }
+    }
+
+    @Test fun rowAndSevenDayLimitsRemainEnforced() {
+        withSummaryDatabase { file, db ->
+            val epoch = LocalDate.parse("2026-11-25").atStartOfDay().toEpochSecond(ZoneOffset.UTC)
+            fun insert() = db.execSQL("INSERT INTO daily_report VALUES (?,?,?,?,?,?)",
+                arrayOf<Any>("STEP", epoch, 1795647540000L, "{\"steps\":1234}", "days", 0))
+            repeat(100) { insert() }
+            assertEquals(100, JSONObject(MiFitnessRootReader.readDatabase(file, "2026-11-19", "2026-11-25", "a".repeat(64))).getJSONArray("rows").length())
+            insert()
+            assertEquals("health_mi_format", assertThrows(IllegalStateException::class.java) {
+                MiFitnessRootReader.readDatabase(file, "2026-11-19", "2026-11-25", "a".repeat(64))
+            }.message)
+            assertEquals("health_mi_format", assertThrows(IllegalArgumentException::class.java) {
+                MiFitnessRootReader.readDatabase(file, "2026-11-18", "2026-11-25", "a".repeat(64))
+            }.message)
+        }
+    }
+
+    @Test fun projectedOutputLimitCountsUtf8Bytes() {
+        withSummaryDatabase { file, db ->
+            val epoch = LocalDate.parse("2026-11-25").atStartOfDay().toEpochSecond(ZoneOffset.UTC)
+            val value = "{\"steps\":\"" + "中".repeat(90 * 1024) + "\"}"
+            assertTrue(value.length < MI_FITNESS_MAX_OUTPUT_BYTES)
+            assertTrue(value.toByteArray(Charsets.UTF_8).size < MI_FITNESS_MAX_RAW_VALUE_BYTES)
+            db.execSQL("INSERT INTO daily_report VALUES (?,?,?,?,?,?)",
+                arrayOf<Any>("STEP", epoch, 1795647540000L, value, "days", 0))
+            assertEquals("health_mi_format", assertThrows(IllegalStateException::class.java) {
+                MiFitnessRootReader.readDatabase(file, "2026-11-25", "2026-11-25", "a".repeat(64))
+            }.message)
+        }
+    }
+
+    private fun withSummaryDatabase(action: (File, SQLiteDatabase) -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(context.cacheDir, "mi-json-compat-fixture-${System.nanoTime()}.sqlite")
+        val db = SQLiteDatabase.openOrCreateDatabase(file, null)
+        try {
+            db.execSQL("CREATE TABLE daily_report(dataType TEXT,timeInZero INTEGER,updateTime INTEGER,value TEXT,viewTag TEXT,isDeleted INTEGER)")
+            action(file, db)
+        } finally {
+            db.close()
+            SQLiteDatabase.deleteDatabase(file)
+        }
+    }
 }

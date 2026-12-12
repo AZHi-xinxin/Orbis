@@ -30,31 +30,46 @@ import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Favourite
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.api.ORBIS_AFDIAN_URL
+import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonBorder
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonColors
 import me.rerere.rikkahub.utils.openUrl
 
-private const val SUPPORT_URL = "https://afdian.com/a/azhi1"
+private const val SUPPORT_URL = ORBIS_AFDIAN_URL
 private const val SUPPORT_IMAGE_NAME = "Orbis-Afdian-azhi1.jpg"
 
 @Composable
-internal fun OrbisSupportCard() {
+internal fun OrbisSupportCard(showSponsorsShortcut: Boolean = true) {
     val context = LocalContext.current
+    val navigator = LocalNavController.current
     val colors = OrbisTheme.colors
     val scope = rememberCoroutineScope()
     var showCode by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var saveState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
         if (uri != null) scope.launch {
             saving = true
-            message = try {
+            saveState = OrbisActionState.Working("正在保存…")
+            try {
                 withContext(Dispatchers.IO) {
                     checkNotNull(context.contentResolver.openOutputStream(uri, "w")).use { out ->
                         context.resources.openRawResource(R.drawable.orbis_support_afdian).use { it.copyTo(out) }
                     }
                 }
-                "爱发电二维码已保存"
-            } catch (_: Exception) { "保存失败，请重试或直接打开爱发电主页" }
+                message = "爱发电二维码已保存"
+                saveState = OrbisActionState.Success("已保存")
+            } catch (_: Exception) {
+                message = "保存失败，请重试或直接打开爱发电主页"
+                saveState = OrbisActionState.Failure("保存失败")
+            }
             finally { saving = false }
         }
     }
@@ -75,9 +90,20 @@ internal fun OrbisSupportCard() {
             }
             Text("如果 Orbis 陪伴到了你，欢迎支持后续开发。谢谢每一份心意。",
                 color = colors.mutedInk, fontSize = 13.sp, lineHeight = 21.sp)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { context.openUrl(SUPPORT_URL) }) { Text("打开爱发电主页") }
-                OutlinedButton(onClick = { showCode = true; message = null }) { Text("查看支持二维码") }
+                OutlinedButton(
+                    onClick = { showCode = true; message = null; saveState = OrbisActionState.Idle },
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = true),
+                ) { Text("查看支持二维码") }
+                if (showSponsorsShortcut) {
+                    OutlinedButton(
+                        onClick = { navigator.navigate(Screen.SettingDonate) },
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = true),
+                    ) { Text("查看发电用户列表") }
+                }
             }
             Text("afdian.com/a/azhi1 · 自愿支持", color = colors.mutedInk, fontSize = 11.sp)
         }
@@ -95,18 +121,29 @@ internal fun OrbisSupportCard() {
                 }
                 Text(message ?: "可以保存图片后扫码，也可以直接打开爱发电主页。",
                     color = colors.mutedInk, fontSize = 12.sp, lineHeight = 18.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(enabled = !saving, onClick = {
-                        if (Build.VERSION.SDK_INT < 29) export.launch(SUPPORT_IMAGE_NAME)
-                        else scope.launch {
-                            saving = true
-                            message = try {
-                                withContext(Dispatchers.IO) { saveSupportCode(context) }
-                                "爱发电二维码已保存到相册"
-                            } catch (_: Exception) { "保存失败，请重试或直接打开爱发电主页" }
-                            finally { saving = false }
-                        }
-                    }) { Text(if (saving) "正在保存" else "保存二维码") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OrbisActionButton(
+                        label = "保存二维码",
+                        enabled = !saving,
+                        tone = OrbisActionTone.PRIMARY,
+                        state = saveState,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT < 29) export.launch(SUPPORT_IMAGE_NAME)
+                            else scope.launch {
+                                saving = true
+                                saveState = OrbisActionState.Working("正在保存…")
+                                try {
+                                    withContext(Dispatchers.IO) { saveSupportCode(context) }
+                                    message = "爱发电二维码已保存到相册"
+                                    saveState = OrbisActionState.Success("已保存到相册")
+                                } catch (_: Exception) {
+                                    message = "保存失败，请重试或直接打开爱发电主页"
+                                    saveState = OrbisActionState.Failure("保存失败")
+                                }
+                                finally { saving = false }
+                            }
+                        },
+                    )
                     TextButton(onClick = { context.openUrl(SUPPORT_URL) }) { Text("打开主页") }
                     TextButton(onClick = { showCode = false }) { Text("关闭") }
                 }

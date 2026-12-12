@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -26,6 +27,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.dokar.sonner.ToastType
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +39,10 @@ import me.rerere.rikkahub.data.orbis.OrbisSticker
 import me.rerere.rikkahub.data.orbis.OrbisStickerLimits
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.orbis.OrbisStickers
+import me.rerere.rikkahub.data.orbis.market.MarketClient
+import me.rerere.rikkahub.data.orbis.market.compressStaticStickerForMarket
+import me.rerere.rikkahub.data.orbis.market.mi
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceTheme
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 
@@ -77,6 +83,7 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
     onSendImage: (suspend (String) -> Boolean)?, onSendText: ((String) -> Boolean)?, sendEnabled: Boolean,
     onSendTextAsync: (suspend (String) -> Boolean)?, sendUnavailableReason: String?) {
     val context = LocalContext.current.applicationContext
+    val toaster = LocalToaster.current
     val diagnosticOwner = me.rerere.rikkahub.ui.context.LocalSettings.current.getCurrentAssistant().id.toString()
     val snapshot by repository.state.collectAsStateWithLifecycle()
     val writeBlocked by repository.writeBlocked.collectAsStateWithLifecycle()
@@ -91,18 +98,90 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var operationError by remember { mutableStateOf<String?>(null) }
+    val marketClient = remember(context) { MarketClient(context) }
+
+    fun shareStickerToMarket(sticker: OrbisSticker, file: File?, customTags: List<String>? = null) {
+        if (busy) return
+        if (file == null) {
+            toaster.show("本机图片暂不可用，无法分享到市场。", type = ToastType.Warning)
+            return
+        }
+        if (!marketClient.hasSession()) {
+            val msg = "请先在「Orbis 市场」登录账号，再一键分享到表情包市场。"
+            operationError = msg
+            toaster.show(msg, type = ToastType.Warning)
+            return
+        }
+        val shareTags = (customTags ?: sticker.tags).ifEmpty { listOf("共享表情") }
+        val tagErr = stickerEditorError(shareTags)
+        if (tagErr != null) {
+            operationError = tagErr
+            toaster.show(tagErr, type = ToastType.Warning)
+            return
+        }
+        busy = true
+        operationError = null
+        scope.launch {
+            try {
+                val compressed = withContext(Dispatchers.IO) {
+                    compressStaticStickerForMarket(file.readBytes())
+                }
+                val res = marketClient.stickerUpload(compressed.base64, shareTags)
+                val evicted = res.mi("evicted_count")
+                val okMsg = if (evicted > 0) "已分享到表情包市场（自动清理了 $evicted 张旧表情）" else "已分享到表情包市场！"
+                notice = okMsg
+                toaster.show(okMsg, type = ToastType.Success)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val errMsg = error.message ?: "分享到表情包市场失败，请稍后重试。"
+                operationError = errMsg
+                toaster.show(errMsg, type = ToastType.Warning)
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     fun sendImage(id: String) {
-        if (busy || !sendEnabled || repository.writeBlocked.value || onSendImage == null) return
+        if (busy) {
+            toaster.show("上一张表情正在处理，请稍后再点选。", type = ToastType.Warning)
+            return
+        }
+        if (repository.writeBlocked.value) {
+            val msg = "表情库需要重新核验，请先点“重新读取”。"
+            notice = msg
+            toaster.show(msg, type = ToastType.Warning)
+            return
+        }
+        if (!sendEnabled) {
+            val msg = sendUnavailableReason ?: "当前暂时不能发送表情，请稍后重试。"
+            notice = msg
+            toaster.show(msg, type = ToastType.Warning)
+            return
+        }
+        if (onSendImage == null) return
         busy = true // Set before launching so a second tap cannot start another send.
         notice = null
         scope.launch {
             try {
-                notice = if (onSendImage(id)) "图片已发送，原草稿保持不变。"
-                    else "本次点选未被接收，请核对聊天记录后重新点选；不会自动补发。"
+                if (onSendImage(id)) {
+                    notice = "表情已发送，原草稿保持不变。"
+                } else {
+                    val msg = "本次点选未被接收，请核对聊天记录后重新点选；不会自动补发。"
+                    notice = msg
+                    toaster.show(msg, type = ToastType.Warning)
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: OrbisStickerSendNotice) { notice = error.userMessage }
-            catch (_: Exception) { notice = "图片暂未发送，请检查本机图片和模型设置后重试。草稿仍在。" }
+            catch (error: OrbisStickerSendNotice) {
+                notice = error.userMessage
+                toaster.show(error.userMessage, type = ToastType.Warning)
+            }
+            catch (_: Exception) {
+                val msg = "表情暂未发送，请检查本机图片和模型设置后重试。草稿仍在。"
+                notice = msg
+                toaster.show(msg, type = ToastType.Error)
+            }
             finally { busy = false }
         }
     }
@@ -143,7 +222,7 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         onSendImage != null, sendEnabled, sendUnavailableReason)) {
             item(key = "privacy", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    StickerNote(if (onSendImage != null) "点图片立即发送真实图片，草稿保留。模型需支持图片；管理不上传。"
+                    StickerNote(if (onSendImage != null) "点图片立即发送（支持图片模型发原图，纯文本模型自动发代号）；草稿保留。"
                         else "本机表情管理。导入与编辑不上传；回聊天点选图片才会发送。")
                 }
             }
@@ -196,11 +275,25 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
             items(visible, key = { it.id }) { sticker ->
                 val image = rememberStickerImage(repository, sticker, writeBlocked)
                 val file = image.file
-                StickerTile(enabled = !busy && !writeBlocked && (managing || onSendImage == null || sendEnabled) && file != null, onClick = {
+                val canInteract = !busy && !writeBlocked && (managing || onSendImage == null || sendEnabled) && file != null
+                StickerTile(enabled = true, dimmed = !canInteract, onClick = {
                     operationError = null
-                    if (managing) editingId = sticker.id
-                    else if (onSendImage != null) sendImage(sticker.id)
-                    else selectedId = sticker.id
+                    when {
+                        writeBlocked -> {
+                            val msg = "表情库需要重新核验，请先点“重新读取”。"
+                            notice = msg
+                            toaster.show(msg, type = ToastType.Warning)
+                        }
+                        busy -> toaster.show("上一张表情正在处理，请稍后再点选。", type = ToastType.Warning)
+                        managing -> editingId = sticker.id
+                        file == null -> {
+                            val msg = if (image.loading) "表情图片正在读取中，请稍候再点。" else "本机图片缺失，请重新导入该表情。"
+                            notice = msg
+                            toaster.show(msg, type = ToastType.Warning)
+                        }
+                        onSendImage != null -> sendImage(sticker.id)
+                        else -> selectedId = sticker.id
+                    }
                 }) {
                     StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxWidth().aspectRatio(1f))
                     Text(sticker.id, fontSize = 9.sp, lineHeight = 13.sp, maxLines = 1)
@@ -238,6 +331,9 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                     selectedId = null
                 }) { Text("立即发送图片") }
             } else StickerNote("这是管理入口；回聊天中点表情可发送。")
+            TextButton(modifier = Modifier.fillMaxWidth(), enabled = !busy && !writeBlocked && file != null, onClick = {
+                shareStickerToMarket(sticker, file)
+            }) { Text(if (busy) "正在上传到市场…" else "分享到表情包市场") }
             TextButton(modifier = Modifier.fillMaxWidth(), enabled = !writeBlocked, onClick = {
                 selectedId = null
                 editingId = sticker.id
@@ -297,6 +393,11 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                         finally { busy = false }
                     }
                 }) { Text(if (busy) "正在保存…" else "保存到本机表情库") }
+            if (existing != null) OutlinedButton(
+                enabled = !busy && !writeBlocked && existingFile != null && validation == null,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { shareStickerToMarket(existing, existingFile, tags) },
+            ) { Text(if (busy) "正在上传到市场…" else "直接分享到表情包市场") }
             TextButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                 pendingUri = null; editingId = null; operationError = null
             }) { Text("取消") }
@@ -336,8 +437,14 @@ private fun rememberStickerImage(repository: AndroidStickerRepository, sticker: 
 }
 
 @Composable
-private fun StickerTile(enabled: Boolean = true, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Surface(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+private fun StickerTile(
+    enabled: Boolean = true,
+    dimmed: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(onClick = onClick, enabled = enabled,
+        modifier = Modifier.fillMaxWidth().alpha(if (dimmed) 0.58f else 1f),
         shape = RoundedCornerShape(12.dp), color = OrbisTheme.colors.raisedPanel,
         border = BorderStroke(1.dp, OrbisTheme.colors.border.copy(alpha = .6f))) {
         Column(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(5.dp),

@@ -11,6 +11,11 @@ internal data class OrbisCompactionUiState(
     val loading: Boolean = false,
     val busy: Boolean = false,
     val error: String? = null,
+    // Null until the service has read and filtered the persisted conversation/assistant scope.
+    val pairedCompactionEnabled: Boolean? = null,
+    val pairedCompactionLoading: Boolean = false,
+    val pairedCompactionError: String? = null,
+    val pairedCompactionActionError: String? = null,
 )
 
 /** Explanatory UI only. The storage transaction always checks the live value again. */

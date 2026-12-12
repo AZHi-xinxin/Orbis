@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.claude
 
+import me.rerere.ai.util.projectCompactionPairsForProvider
 import me.rerere.ai.util.deepSeekFileId
 import me.rerere.ai.util.deepSeekFileBlock
 import me.rerere.ai.core.validateToolSchemaReferences
@@ -588,7 +589,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         promptCaching: Boolean,
         promptCacheTtl: ClaudePromptCacheTtl
     ) = buildJsonArray {
-        messages
+        messages.projectCompactionPairsForProvider(native = false)
             .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
             .forEach { message ->
                 if (message.role == MessageRole.ASSISTANT) {

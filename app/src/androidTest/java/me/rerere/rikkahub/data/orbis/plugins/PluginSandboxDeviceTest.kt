@@ -42,6 +42,7 @@ class PluginSandboxDeviceTest {
             }
         }).build()
         var ownsKoin=false
+        var boundConversationId: String?=null
         val workspaceRoot=File(context.cacheDir,"plugin-test-${Uuid.random()}")
         val manager=WorkspaceManager(workspaceRoot)
         val workspaces=WorkspaceRepository(db.workspaceDao(),manager,RootfsInstaller(manager),settings)
@@ -51,7 +52,7 @@ class PluginSandboxDeviceTest {
         suspend fun install(body: PluginManifest,permissions: Set<String> = body.permissions.toSet()): PluginEntry {
             val e=host.repository.propose(body,null,0)
             host.approve(e.id,e.revision,1,permissions)
-            return host.repository.snapshot().entries.single()
+            return host.repository.snapshot().entries.first { it.id==e.id }
         }
         suspend fun run(e: PluginEntry,args: JsonElement=JsonObject(emptyMap()))=host.execute(e.id,e.active()!!.hash,args)
         suspend fun bindConversation(factory: Boolean = false): PluginHost {
@@ -60,6 +61,7 @@ class PluginSandboxDeviceTest {
             val repo=me.rerere.rikkahub.data.repository.ConversationRepository(db.conversationDao(),db.messageNodeDao(),db.favoriteDao(),db,files,me.rerere.rikkahub.data.db.fts.MessageFtsManager(db))
             val conversation=me.rerere.rikkahub.data.model.Conversation(assistantId=assistant.id,messageNodes=emptyList())
             repo.insertConversation(conversation)
+            boundConversationId=conversation.id.toString()
             org.koin.core.context.startKoin { modules(org.koin.dsl.module {
                 single {settings};single {workspaces};single {repo};single {files};single {me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRepository(db)}
                 if(factory) single { me.rerere.rikkahub.data.ai.tools.ChatToolFactory(
@@ -80,6 +82,7 @@ class PluginSandboxDeviceTest {
             File(context.noBackupFilesDir,"personal-plugin-grants/${assistant.id}").deleteRecursively()
             File(context.noBackupFilesDir,"personal-plugin-bindings/${assistant.id}").deleteRecursively()
             File(context.noBackupFilesDir,"personal-plugin-secrets/${assistant.id}").deleteRecursively()
+            File(context.noBackupFilesDir,"personal-plugin-diagnostics/${assistant.id}").deleteRecursively()
             workspaceRoot.deleteRecursively();db.close()
         }
     }
@@ -495,6 +498,527 @@ class PluginSandboxDeviceTest {
             assertEquals("2000",native["stdout"]!!.jsonPrimitive.content.trim())
         }
     }
+    @Test fun sentinelPluginCreatesPersistsAndManagesRuleInBoundConversation()=runBlocking {
+        Fixture().use { f ->
+            val bound=f.bindConversation()
+            val sentinels=me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(f.context)
+            sentinels.setHumanEnabled(false)
+            val beforeIds=sentinels.rules.refresh().rules.map { it.id }.toSet()
+            try {
+                val manifest=f.body(
+                    "console.log('creating-sentinel'); return orbis.sentinel.create(args);",
+                    listOf("sentinel"),
+                ).copy(
+                    name="sentinel_sync_probe",
+                    parameters=buildJsonObject {
+                        put("type","object")
+                        put("properties",buildJsonObject {
+                            put("type",buildJsonObject { put("type","string") })
+                            put("name",buildJsonObject { put("type","string") })
+                            put("daily_at_local",buildJsonObject { put("type","string") })
+                            put("prompt",buildJsonObject { put("type","string") })
+                        })
+                        put("required",JsonArray(listOf(JsonPrimitive("type"))))
+                    },
+                    tools=listOf(
+                        PluginToolDefinition(
+                            "manage",
+                            "核对并停启同一版本创建的哨兵",
+                            "const r=orbis.sentinel.read(args.rule_id); orbis.sentinel.pause(args.rule_id); const p=orbis.sentinel.read(args.rule_id); orbis.sentinel.resume(args.rule_id); return {read_deleted:r.rule_deleted,paused_enabled:p.rule.enabled};",
+                            buildJsonObject {
+                                put("type","object")
+                                put("properties",buildJsonObject { put("rule_id",buildJsonObject { put("type","string") }) })
+                                put("required",JsonArray(listOf(JsonPrimitive("rule_id"))))
+                            },
+                        ),
+                    ),
+                )
+                val e=f.install(manifest)
+                val pluginTools=personalPluginTools(bound)
+                val named=pluginTools.single { it.name=="orbis_plugin_sentinel_sync_probe" }
+                val raw=(named.execute(buildJsonObject {
+                    put("type","ritual")
+                    put("name","隔离合成仪式")
+                    put("daily_at_local","09:30")
+                    put("prompt","隔离测试合成提醒")
+                }).single() as UIMessagePart.Text).text
+                val receipt=pluginJson.parseToJsonElement(raw).jsonObject
+                assertTrue(receipt.toString(),receipt["ok"]!!.jsonPrimitive.boolean)
+                assertTrue(receipt["logs"]!!.jsonPrimitive.content,receipt["logs"]!!.jsonPrimitive.content.contains("creating-sentinel"))
+                assertFalse(receipt["logs_truncated"]!!.jsonPrimitive.boolean)
+                val created=receipt["result"]!!.jsonObject
+                assertTrue(created["saved"]!!.jsonPrimitive.boolean)
+                val ruleId=created["rule"]!!.jsonObject["rule_id"]!!.jsonPrimitive.content
+                val persisted=sentinels.rules.refresh().rules.firstOrNull { it.id==ruleId }
+                assertNotNull(persisted)
+                assertEquals(f.assistant.id.toString(),persisted!!.assistantId)
+                assertEquals(f.boundConversationId,persisted.conversationId)
+                assertEquals(me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelPlugin(e.id,e.active()!!.hash,"sentinel"),persisted.plugin)
+                val run=f.host.repository.snapshot().entries.single().runs.last()
+                assertEquals("succeeded",run.status)
+                assertEquals("returned",run.calls.single().outcome)
+                assertEquals(1L,f.host.repository.snapshot().entries.single().totalUses)
+
+                // Same approved v1 manages its own persisted rule via read/pause/resume
+                val manageTool=pluginTools.single { it.name.contains("_manage_") }
+                val managedRaw=(manageTool.execute(buildJsonObject { put("rule_id",ruleId) }).single() as UIMessagePart.Text).text
+                val managed=pluginJson.parseToJsonElement(managedRaw).jsonObject
+                assertTrue(managed.toString(),managed["ok"]!!.jsonPrimitive.boolean)
+                assertFalse(managed["result"]!!.jsonObject["read_deleted"]!!.jsonPrimitive.boolean)
+                assertFalse(managed["result"]!!.jsonObject["paused_enabled"]!!.jsonPrimitive.boolean)
+                assertTrue(sentinels.rules.refresh().rules.first { it.id==ruleId }.enabled)
+
+                // Approving v2 rotates hash (and pauses old plugin rules); old v1 rule must be scope-denied to v2
+                val v2=f.host.repository.propose(
+                    f.body("return orbis.sentinel.read(args.rule_id);",listOf("sentinel")).copy(
+                        name="sentinel_sync_probe",
+                        parameters=buildJsonObject {
+                            put("type","object")
+                            put("properties",buildJsonObject { put("rule_id",buildJsonObject { put("type","string") }) })
+                            put("required",JsonArray(listOf(JsonPrimitive("rule_id"))))
+                        },
+                    ),
+                    e.id,e.revision,
+                )
+                f.host.approve(v2.id,v2.revision,2,setOf("sentinel"))
+                val activeV2=f.host.repository.snapshot().entries.single()
+                assertFalse(sentinels.rules.refresh().rules.first { it.id==ruleId }.enabled)
+                val denied=bound.execute(activeV2.id,activeV2.active()!!.hash,buildJsonObject { put("rule_id",ruleId) })
+                assertFalse(denied.toString(),denied["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_host_scope_denied",denied["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.read",denied["failed_step"]!!.jsonPrimitive.content)
+                assertEquals("not_started",denied["failed_call_outcome"]!!.jsonPrimitive.content)
+                assertFalse(denied["execution_performed"]!!.jsonPrimitive.boolean)
+            } finally {
+                sentinels.rules.refresh().rules.filter { it.id !in beforeIds && it.assistantId==f.assistant.id.toString() }.forEach {
+                    runCatching { sentinels.rules.delete(it.id,it.binding) }
+                }
+            }
+        }
+    }
+
+    @Test fun sentinelDualStepPartialCompletionAndPrivacyAndSameCodeAndPostDispatchControls(): Unit = runBlocking {
+        Fixture().use { f ->
+            val bound=f.bindConversation()
+            val sentinels=me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(f.context)
+            sentinels.setHumanEnabled(false)
+            val beforeIds=sentinels.rules.refresh().rules.map { it.id }.toSet()
+            fun createdByThisAssistant()=sentinels.rules.refresh().rules.filter { it.id !in beforeIds && it.assistantId==f.assistant.id.toString() }
+            try {
+                // 1) Dual-step plugin via chat tool: step 1 creates rule, step 2 fails expired once.
+                //    Must report failed_call_outcome=not_started, prior_calls_completed=1, run_execution_state=partial_completed,
+                //    execution_performed=true (NEVER false), AND redact script console/detail from chat tool result while saving local diagnostic.
+                val logMarker="SYNTHETIC_CONSOLE_MARKER_8812"
+                val dualManifest=f.body(
+                    "console.log('$logMarker'); const r1=orbis.sentinel.create(args.first); const r2=orbis.sentinel.create(args.second); return {r1,r2};",
+                    listOf("sentinel"),
+                ).copy(
+                    name="sentinel_dual_probe",
+                    parameters=buildJsonObject {
+                        put("type","object")
+                        put("properties",buildJsonObject {
+                            put("first",buildJsonObject { put("type","object") })
+                            put("second",buildJsonObject { put("type","object") })
+                        })
+                        put("required",JsonArray(listOf(JsonPrimitive("first"),JsonPrimitive("second"))))
+                    },
+                )
+                val dualEntry=f.install(dualManifest)
+                val chatTools=personalPluginTools(bound)
+                val dualTool=chatTools.single { it.name=="orbis_plugin_sentinel_dual_probe" }
+                val dualChatText=(dualTool.execute(buildJsonObject {
+                    put("first",buildJsonObject {
+                        put("type","ritual"); put("name","合成第一步"); put("daily_at_local","08:30"); put("prompt","合成早间提醒")
+                    })
+                    put("second",buildJsonObject {
+                        put("type","once"); put("due_at_ms",1_000L); put("prompt","合成过期第二步")
+                    })
+                }).single() as UIMessagePart.Text).text
+                val dualChat=pluginJson.parseToJsonElement(dualChatText).jsonObject
+                assertFalse(dualChatText,dualChat["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_host_rejected",dualChat["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",dualChat["failed_step"]!!.jsonPrimitive.content)
+                assertEquals(2,dualChat["failed_call_index"]!!.jsonPrimitive.int)
+                assertEquals("not_started",dualChat["failed_call_outcome"]!!.jsonPrimitive.content)
+                assertEquals(1,dualChat["prior_calls_completed"]!!.jsonPrimitive.int)
+                assertEquals(0,dualChat["prior_calls_unknown"]!!.jsonPrimitive.int)
+                assertEquals("partial_completed",dualChat["run_execution_state"]!!.jsonPrimitive.content)
+                assertTrue("Dual-step partial completion must NOT claim execution_performed=false",dualChat["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(dualChat["message"]!!.jsonPrimitive.content.contains("一次性预约的时间必须在未来"))
+                assertTrue(dualChat["message"]!!.jsonPrimitive.content.contains("已有 1 步宿主调用完成"))
+                assertTrue(dualChat["logs_captured"]!!.jsonPrimitive.boolean)
+                assertTrue(dualChat["local_diagnostic_saved"]!!.jsonPrimitive.boolean)
+                assertNull("Chat failure receipt must strip raw logs",dualChat["logs"])
+                assertNull("Chat failure receipt must strip raw detail",dualChat["detail"])
+                assertFalse("Chat failure receipt must not leak console marker",dualChatText.contains(logMarker))
+                assertEquals(1,createdByThisAssistant().size)
+                val dualRun=f.host.repository.snapshot().entries.first { it.id==dualEntry.id }.runs.last()
+                assertEquals(listOf("returned","not_started"),dualRun.calls.map { it.outcome })
+                val localDiags=bound.localDiagnostics(dualEntry.id)
+                assertTrue(localDiags.any { it.runId==dualRun.id && it.logs.contains(logMarker) })
+
+                // Also verify orbis_personal_plugins(action=read) never exposes local failure console marker to chat
+                val mgmt=chatTools.single { it.name=="orbis_personal_plugins" }
+                val readText=(mgmt.execute(buildJsonObject { put("action","read"); put("id",dualEntry.id) }).single() as UIMessagePart.Text).text
+                assertFalse(readText.contains(logMarker))
+
+                // 2) Script catches host error and throws a brand-new Error with the SAME code + synthetic detail marker.
+                //    By error source: BOTH human-visible (bound.execute) and model-visible (chat tool) receipts MUST emit
+                //    error=plugin_script_error and pluginErrorText("plugin_script_error") (NEVER plugin_host_rejected / "宿主前置校验未通过"),
+                //    MUST NOT attribute to host call #1, and custom script exception text is ONLY inspectable in local-only diagnostics.
+                val detailMarker="SYNTHETIC_DETAIL_MARKER_7723"
+                val sameCodeLog="SYNTHETIC_SAME_CODE_LOG_6614"
+                val sameCodeEntry=f.install(f.body(
+                    "console.log('$sameCodeLog'); try { orbis.sentinel.create({type:'once',due_at_ms:1000,prompt:'x'}); } catch(e) { throw new Error(e.code + ' $detailMarker'); }",
+                    listOf("sentinel"),
+                ).copy(name="sentinel_same_code_probe"))
+                // Human-side execution receipt (used directly by PluginWorkbench UI)
+                val sameCodeHuman=bound.execute(sameCodeEntry.id,sameCodeEntry.active()!!.hash,JsonObject(emptyMap()))
+                assertFalse(sameCodeHuman.toString(),sameCodeHuman["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_script_error",sameCodeHuman["error"]!!.jsonPrimitive.content)
+                assertEquals(pluginErrorText("plugin_script_error"),sameCodeHuman["message"]!!.jsonPrimitive.content)
+                assertFalse(sameCodeHuman["message"]!!.jsonPrimitive.content.contains("宿主前置校验未通过"))
+                assertNull(sameCodeHuman["failed_step"])
+                assertNull(sameCodeHuman["failed_call_index"])
+                assertNull(sameCodeHuman["failed_call_outcome"])
+                assertNull(sameCodeHuman["error_source"])
+                // Model-side chat tool receipt
+                val sameCodeTool=personalPluginTools(bound).single { it.name=="orbis_plugin_sentinel_same_code_probe" }
+                val sameCodeChatText=(sameCodeTool.execute(JsonObject(emptyMap())).single() as UIMessagePart.Text).text
+                val sameCodeChat=pluginJson.parseToJsonElement(sameCodeChatText).jsonObject
+                assertFalse(sameCodeChatText,sameCodeChat["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_script_error",sameCodeChat["error"]!!.jsonPrimitive.content)
+                assertEquals(pluginErrorText("plugin_script_error"),sameCodeChat["message"]!!.jsonPrimitive.content)
+                assertFalse(sameCodeChat["message"]!!.jsonPrimitive.content.contains("宿主前置校验未通过"))
+                assertNull("Caught host error then new throw of same code must not be attributed to call #1",sameCodeChat["failed_step"])
+                assertNull(sameCodeChat["failed_call_index"])
+                assertNull(sameCodeChat["failed_call_outcome"])
+                assertNull(sameCodeChat["error_source"])
+                assertNull(sameCodeChat["logs"])
+                assertNull(sameCodeChat["detail"])
+                assertFalse(sameCodeChatText.contains(detailMarker))
+                assertFalse(sameCodeChatText.contains(sameCodeLog))
+                val sameReadText=(mgmt.execute(buildJsonObject { put("action","read"); put("id",sameCodeEntry.id) }).single() as UIMessagePart.Text).text
+                assertFalse(sameReadText.contains(detailMarker))
+                assertFalse(sameReadText.contains(sameCodeLog))
+                val sameLocal=bound.localDiagnostics(sameCodeEntry.id).last()
+                assertEquals("plugin_script_error",sameLocal.error)
+                assertEquals(pluginErrorText("plugin_script_error"),sameLocal.message)
+                assertTrue(sameLocal.detail.contains(detailMarker))
+                assertTrue(sameLocal.logs.contains(sameCodeLog))
+
+                // 2b) Arbitrary script exception containing a host error code cannot spoof host error,
+                //     while sandbox runner's own known errors (async / module_missing) preserve their runner codes & messages.
+                val spoofEntry=f.install(f.body("throw new Error('plugin_permission_denied SYNTHETIC_SPOOF_TEXT');").copy(name="spoof_code_probe"))
+                val spoofHuman=bound.execute(spoofEntry.id,spoofEntry.active()!!.hash,JsonObject(emptyMap()))
+                assertEquals("plugin_script_error",spoofHuman["error"]!!.jsonPrimitive.content)
+                assertEquals(pluginErrorText("plugin_script_error"),spoofHuman["message"]!!.jsonPrimitive.content)
+                val spoofChat=pluginJson.parseToJsonElement(
+                    (personalPluginTools(bound).single { it.name=="orbis_plugin_spoof_code_probe" }.execute(JsonObject(emptyMap())).single() as UIMessagePart.Text).text
+                ).jsonObject
+                assertEquals("plugin_script_error",spoofChat["error"]!!.jsonPrimitive.content)
+                assertEquals(pluginErrorText("plugin_script_error"),spoofChat["message"]!!.jsonPrimitive.content)
+                assertFalse(spoofChat.toString().contains("SYNTHETIC_SPOOF_TEXT"))
+                assertTrue(bound.localDiagnostics(spoofEntry.id).last().detail.contains("SYNTHETIC_SPOOF_TEXT"))
+
+                val asyncEntry=f.install(f.body("return Promise.resolve(1);").copy(name="runner_async_probe"))
+                val asyncRes=bound.execute(asyncEntry.id,asyncEntry.active()!!.hash,JsonObject(emptyMap()))
+                assertEquals("plugin_async_not_supported",asyncRes["error"]!!.jsonPrimitive.content)
+                assertTrue(asyncRes["message"]!!.jsonPrimitive.content.contains("同步"))
+
+                val missingModEntry=f.install(f.body("return require('missing_helper');").copy(name="runner_module_probe"))
+                val missingModRes=bound.execute(missingModEntry.id,missingModEntry.active()!!.hash,JsonObject(emptyMap()))
+                assertEquals("plugin_module_missing",missingModRes["error"]!!.jsonPrimitive.content)
+                assertTrue(missingModRes["message"]!!.jsonPrimitive.content.contains("附带模块不存在"))
+
+                val reqSizeEntry=f.install(f.body("return orbis.files.write('big.txt', 'x'.repeat(100000));",listOf("filesystem.write")).copy(name="runner_reqsize_probe"))
+                val reqSizeRes=bound.execute(reqSizeEntry.id,reqSizeEntry.active()!!.hash,JsonObject(emptyMap()))
+                assertEquals("plugin_request_size",reqSizeRes["error"]!!.jsonPrimitive.content)
+                assertTrue(reqSizeRes["message"]!!.jsonPrimitive.content.contains("请求体积超出限制"))
+
+                // 3) Simulated remote endpoint: permission is revoked AFTER remote HTTP download is dispatched.
+                //    Post-dispatch plugin_permission_denied MUST record outcome=unknown (NEVER not_started) and omit execution_performed.
+                val remoteReceived=CompletableDeferred<Unit>()
+                val releaseBody=CompletableDeferred<Unit>()
+                val server=java.net.ServerSocket(0,5,java.net.InetAddress.getByName("127.0.0.1"))
+                val remoteJob=async(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.soTimeout=10_000
+                        val reader=socket.getInputStream().bufferedReader()
+                        while(true) { val line=reader.readLine(); if(line.isNullOrEmpty()) break }
+                        val firstChunk=ByteArray(4096) { 'A'.code.toByte() }
+                        val secondChunk=ByteArray(4096) { 'B'.code.toByte() }
+                        val out=socket.getOutputStream()
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: ${firstChunk.size + secondChunk.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.write(firstChunk); out.flush()
+                        remoteReceived.complete(Unit)
+                        withTimeout(10_000) { releaseBody.await() }
+                        runCatching { out.write(secondChunk); out.flush() }
+                    }
+                }
+                try {
+                    val url="http://127.0.0.1:${server.localPort}/remote-op"
+                    val remoteEntry=f.install(f.body("return orbis.network.download({url:'$url',name:'remote.bin'});",listOf("all")).copy(name="remote_post_dispatch_probe",runtimeSeconds=20))
+                    val pending=async { bound.execute(remoteEntry.id,remoteEntry.active()!!.hash,JsonObject(emptyMap())) }
+                    withTimeout(10_000) { remoteReceived.await() }
+                    // Revoke permission mid-stream AFTER remote server already accepted the dispatched request
+                    f.host.grants.approve(remoteEntry.id,remoteEntry.active()!!,emptySet(),null)
+                    releaseBody.complete(Unit)
+                    val remoteResult=pending.await()
+                    assertFalse(remoteResult.toString(),remoteResult["ok"]!!.jsonPrimitive.boolean)
+                    assertEquals("plugin_permission_denied",remoteResult["error"]!!.jsonPrimitive.content)
+                    assertEquals("network.download",remoteResult["failed_step"]!!.jsonPrimitive.content)
+                    assertEquals("unknown",remoteResult["failed_call_outcome"]!!.jsonPrimitive.content)
+                    assertEquals("unknown",remoteResult["run_execution_state"]!!.jsonPrimitive.content)
+                    assertNull("Post-dispatch plugin_permission_denied must NEVER claim execution_performed=false",remoteResult["execution_performed"])
+                    assertTrue(remoteResult["message"]!!.jsonPrimitive.content.contains("已派发，结果未知"))
+                    val remoteCall=f.host.repository.snapshot().entries.first { it.id==remoteEntry.id }.runs.last().calls.single()
+                    assertEquals("network.download",remoteCall.method)
+                    assertEquals("unknown",remoteCall.outcome)
+                    withTimeout(10_000) { remoteJob.await() }
+                } finally {
+                    releaseBody.complete(Unit)
+                    server.close()
+                    remoteJob.cancelAndJoin()
+                }
+            } finally {
+                createdByThisAssistant().forEach { runCatching { sentinels.rules.delete(it.id,it.binding) } }
+            }
+        }
+    }
+
+    @Test fun sentinelPluginFailureControlsReportStepReasonLogsAndPersistZeroRules()=runBlocking {
+        Fixture().use { f ->
+            val bound=f.bindConversation()
+            val sentinels=me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(f.context)
+            sentinels.setHumanEnabled(false)
+            val beforeIds=sentinels.rules.refresh().rules.map { it.id }.toSet()
+            fun createdByThisAssistant()=sentinels.rules.refresh().rules.filter { it.id !in beforeIds && it.assistantId==f.assistant.id.toString() }
+            try {
+                val manifest=f.body(
+                    "console.log(args.log_tag || 'before-fail'); return orbis.sentinel.create(args.payload);",
+                    listOf("sentinel"),
+                ).copy(
+                    name="sentinel_fail_probe",
+                    parameters=buildJsonObject {
+                        put("type","object")
+                        put("properties",buildJsonObject {
+                            put("log_tag",buildJsonObject { put("type","string") })
+                            put("payload",buildJsonObject { put("type","object") })
+                        })
+                        put("required",JsonArray(listOf(JsonPrimitive("payload"))))
+                    },
+                )
+                val e=f.install(manifest)
+                val hash=e.active()!!.hash
+
+                // Control A: past due_at_ms -> actionable publicReason + failed_step + logs preserved + not_started
+                val past=bound.execute(e.id,hash,buildJsonObject {
+                    put("log_tag","step-past-once")
+                    put("payload",buildJsonObject {
+                        put("type","once")
+                        put("due_at_ms",1_000L)
+                        put("prompt","合成过期提醒")
+                    })
+                })
+                assertFalse(past.toString(),past["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_host_rejected",past["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",past["failed_step"]!!.jsonPrimitive.content)
+                assertEquals("插件哨兵",past["failed_step_label"]!!.jsonPrimitive.content)
+                assertEquals(1,past["failed_call_index"]!!.jsonPrimitive.int)
+                assertFalse(past["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(past["logs"]!!.jsonPrimitive.content,past["logs"]!!.jsonPrimitive.content.contains("step-past-once"))
+                assertFalse(past["logs_truncated"]!!.jsonPrimitive.boolean)
+                assertTrue(past["message"]!!.jsonPrimitive.content,past["message"]!!.jsonPrimitive.content.contains("一次性预约的时间必须在未来"))
+                assertEquals("not_started",f.host.repository.snapshot().entries.single().runs.last().calls.single().outcome)
+                assertTrue(createdByThisAssistant().isEmpty())
+
+                // Control B: invalid params + >1024 char log truncation + no raw arg leak
+                val secretArg="SECRET_PAYLOAD_SHOULD_NOT_APPEAR"
+                val invalid=bound.execute(e.id,hash,buildJsonObject {
+                    put("log_tag","L".repeat(1500))
+                    put("payload",buildJsonObject {
+                        put("type","ritual")
+                        put("prompt","缺少每日时间")
+                        put("extra_secret",secretArg)
+                    })
+                })
+                assertFalse(invalid.toString(),invalid["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_host_rejected",invalid["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",invalid["failed_step"]!!.jsonPrimitive.content)
+                assertFalse(invalid["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(invalid["logs_truncated"]!!.jsonPrimitive.boolean)
+                assertTrue(invalid["logs"]!!.jsonPrimitive.content.length<=1024)
+                assertTrue(invalid["message"]!!.jsonPrimitive.content.contains("哨兵参数无效"))
+                assertFalse(invalid.toString(),invalid.toString().contains(secretArg))
+                assertTrue(createdByThisAssistant().isEmpty())
+
+                // Control C: unsupported sentinel type
+                val unsupported=bound.execute(e.id,hash,buildJsonObject {
+                    put("log_tag","step-unsupported")
+                    put("payload",buildJsonObject { put("type","interval"); put("duration_seconds",60); put("prompt","x") })
+                })
+                assertFalse(unsupported.toString(),unsupported["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_sentinel_type_unsupported",unsupported["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",unsupported["failed_step"]!!.jsonPrimitive.content)
+                assertFalse(unsupported["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(unsupported["logs"]!!.jsonPrimitive.content,unsupported["logs"]!!.jsonPrimitive.content.contains("step-unsupported"))
+                assertTrue(unsupported["message"]!!.jsonPrimitive.content.contains("ritual"))
+                assertTrue(createdByThisAssistant().isEmpty())
+
+                // Control D: missing / blank conversationId
+                val unboundNull=f.host.execute(e.id,hash,buildJsonObject {
+                    put("log_tag","step-unbound")
+                    put("payload",buildJsonObject { put("type","ritual"); put("daily_at_local","09:00"); put("prompt","x") })
+                })
+                assertEquals("plugin_conversation_required",unboundNull["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",unboundNull["failed_step"]!!.jsonPrimitive.content)
+                assertTrue(unboundNull["logs"]!!.jsonPrimitive.content,unboundNull["logs"]!!.jsonPrimitive.content.contains("step-unbound"))
+                val unboundBlank=PluginHost(f.context,f.assistant.id.toString(),f.settings,f.workspaces,"").execute(e.id,hash,buildJsonObject {
+                    put("log_tag","step-blank")
+                    put("payload",buildJsonObject { put("type","ritual"); put("daily_at_local","09:00"); put("prompt","x") })
+                })
+                assertEquals("plugin_conversation_required",unboundBlank["error"]!!.jsonPrimitive.content)
+                assertTrue(unboundBlank["logs"]!!.jsonPrimitive.content,unboundBlank["logs"]!!.jsonPrimitive.content.contains("step-blank"))
+                assertTrue(createdByThisAssistant().isEmpty())
+
+                // Control E: JS try/catch sees backward-compatible e.message plus structured e.code/e.method/e.reason/e.execution_performed
+                val v2=f.host.repository.propose(
+                    f.body(
+                        "try { orbis.sentinel.create({type:'ritual', prompt:'缺少时间'}); return {unexpected:true}; } catch(err) { return {message:err.message, code:err.code, method:err.method, reason:err.reason, performed:err.execution_performed}; }",
+                        listOf("sentinel"),
+                    ).copy(name="sentinel_fail_probe"),
+                    e.id,e.revision,
+                )
+                f.host.approve(v2.id,v2.revision,2,setOf("sentinel"))
+                val caught=bound.execute(v2.id,f.host.repository.snapshot().entries.single().active()!!.hash,JsonObject(emptyMap()))
+                assertTrue(caught.toString(),caught["ok"]!!.jsonPrimitive.boolean)
+                val caughtObj=caught["result"]!!.jsonObject
+                assertEquals("plugin_host_rejected",caughtObj["message"]!!.jsonPrimitive.content)
+                assertEquals("plugin_host_rejected",caughtObj["code"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",caughtObj["method"]!!.jsonPrimitive.content)
+                assertFalse(caughtObj["performed"]!!.jsonPrimitive.boolean)
+                assertTrue(caughtObj["reason"]!!.jsonPrimitive.content.contains("哨兵参数无效"))
+
+                // Control F: permission declared but unchecked at approval
+                val v3=f.host.repository.propose(
+                    f.body("console.log('perm-check'); return orbis.sentinel.create({type:'ritual',daily_at_local:'09:00',prompt:'x'});",listOf("sentinel"))
+                        .copy(name="sentinel_fail_probe"),
+                    v2.id,f.host.repository.snapshot().entries.single().revision,
+                )
+                f.host.approve(v3.id,v3.revision,3,emptySet())
+                val denied=bound.execute(v3.id,f.host.repository.snapshot().entries.single().active()!!.hash,JsonObject(emptyMap()))
+                assertFalse(denied.toString(),denied["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_permission_denied",denied["error"]!!.jsonPrimitive.content)
+                assertEquals("sentinel.create",denied["failed_step"]!!.jsonPrimitive.content)
+                assertFalse(denied["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(denied["logs"]!!.jsonPrimitive.content,denied["logs"]!!.jsonPrimitive.content.contains("perm-check"))
+                assertEquals("not_started",f.host.repository.snapshot().entries.single().runs.last().calls.single().outcome)
+                assertTrue(createdByThisAssistant().isEmpty())
+            } finally {
+                createdByThisAssistant().forEach { runCatching { sentinels.rules.delete(it.id,it.binding) } }
+            }
+        }
+    }
+
+    @Test fun inFlightHttpCallTimeoutReportsUnknownWithZeroCallAndCompletedControls(): Unit = runBlocking {
+        Fixture().use { f ->
+            val bound=f.bindConversation()
+            val sentinels=me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(f.context)
+            sentinels.setHumanEnabled(false)
+            val beforeIds=sentinels.rules.refresh().rules.map { it.id }.toSet()
+            fun createdByThisAssistant()=sentinels.rules.refresh().rules.filter { it.id !in beforeIds && it.assistantId==f.assistant.id.toString() }
+            val server=java.net.ServerSocket(0,5,java.net.InetAddress.getByName("127.0.0.1"))
+            val req1Received=CompletableDeferred<Unit>()
+            val req2Received=CompletableDeferred<Unit>()
+            val releaseSockets=CompletableDeferred<Unit>()
+            val serverJob=async(Dispatchers.IO) {
+                // Accept 2 hanging requests sequentially and keep both sockets open until released
+                val openSockets=mutableListOf<java.net.Socket>()
+                try {
+                    for (gate in listOf(req1Received,req2Received)) {
+                        val sock=server.accept()
+                        openSockets.add(sock)
+                        sock.soTimeout=15_000
+                        val reader=sock.getInputStream().bufferedReader()
+                        while(true) { val line=reader.readLine(); if(line.isNullOrEmpty()) break }
+                        gate.complete(Unit)
+                    }
+                    withTimeout(15_000) { releaseSockets.await() }
+                } finally {
+                    openSockets.forEach { runCatching { it.close() } }
+                }
+            }
+            try {
+                // Case 1: In-flight HTTP call received by fake server, server holds without replying while sandbox watchdog kills worker at 2s.
+                // Waiting 700ms before calling network.request ensures sandbox watchdog (2s from start) fires BEFORE OkHttp callTimeout (2s from call),
+                // proving outer catch sees the in-flight call immediately as unknown (NEVER execution_performed=false).
+                val url1="http://127.0.0.1:${server.localPort}/hang-1"
+                val hangEntry=f.install(f.body(
+                    "const until=Date.now()+700; while(Date.now()<until){}; return orbis.network.request({url:'$url1'});",
+                    listOf("all"),
+                ).copy(name="inflight_hang_probe",runtimeSeconds=2))
+                val hangTool=personalPluginTools(bound).single { it.name=="orbis_plugin_inflight_hang_probe" }
+                val hangChatText=(hangTool.execute(JsonObject(emptyMap())).single() as UIMessagePart.Text).text
+                val hangChat=pluginJson.parseToJsonElement(hangChatText).jsonObject
+                assertTrue("Fake server must have received the dispatched HTTP request before timeout",req1Received.isCompleted)
+                assertFalse(hangChatText,hangChat["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_timeout",hangChat["error"]!!.jsonPrimitive.content)
+                assertNull("Outer sandbox timeout fired while host call was still in-flight",hangChat["failed_step"])
+                assertEquals(0,hangChat["prior_calls_completed"]!!.jsonPrimitive.int)
+                assertEquals(1,hangChat["prior_calls_unknown"]!!.jsonPrimitive.int)
+                assertEquals("unknown",hangChat["run_execution_state"]!!.jsonPrimitive.content)
+                assertNull("In-flight timeout must NEVER emit execution_performed=false",hangChat["execution_performed"])
+                assertTrue(hangChat["message"]!!.jsonPrimitive.content.contains("1 步宿主调用结果未知"))
+                val hangRun=f.host.repository.snapshot().entries.first { it.id==hangEntry.id }.runs.last()
+                assertEquals("timed_out",hangRun.status)
+                assertEquals(listOf("unknown"),hangRun.calls.map { it.outcome })
+                val hangDiag=bound.localDiagnostics(hangEntry.id).last()
+                assertEquals("unknown",hangDiag.runExecutionState)
+                assertEquals(1,hangDiag.priorCallsUnknown)
+
+                // Case 2: True zero-call timeout control -> not_started & execution_performed=false
+                val zeroEntry=f.install(f.body("while(true){}").copy(name="zero_call_timeout_probe",runtimeSeconds=2))
+                val zeroChatText=(personalPluginTools(bound).single { it.name=="orbis_plugin_zero_call_timeout_probe" }.execute(JsonObject(emptyMap())).single() as UIMessagePart.Text).text
+                val zeroChat=pluginJson.parseToJsonElement(zeroChatText).jsonObject
+                assertFalse(zeroChatText,zeroChat["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_timeout",zeroChat["error"]!!.jsonPrimitive.content)
+                assertEquals(0,zeroChat["prior_calls_completed"]!!.jsonPrimitive.int)
+                assertEquals(0,zeroChat["prior_calls_unknown"]!!.jsonPrimitive.int)
+                assertEquals("not_started",zeroChat["run_execution_state"]!!.jsonPrimitive.content)
+                assertFalse(zeroChat["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(f.host.repository.snapshot().entries.first { it.id==zeroEntry.id }.runs.last().calls.isEmpty())
+
+                // Case 3: Step 1 completes sentinel.create (persisting 1 rule), then Step 2 hangs in-flight until sandbox watchdog kills worker.
+                // Must report prior_calls_completed=1, prior_calls_unknown=1, run_execution_state=partial_with_unknown, execution_performed=true!
+                val url2="http://127.0.0.1:${server.localPort}/hang-2"
+                val partialEntry=f.install(f.body(
+                    "orbis.sentinel.create({type:'ritual',name:'合成已完成第一步',daily_at_local:'08:45',prompt:'合成已完成步骤'}); const until=Date.now()+700; while(Date.now()<until){}; return orbis.network.request({url:'$url2'});",
+                    listOf("all","sentinel"),
+                ).copy(name="partial_inflight_timeout_probe",runtimeSeconds=2))
+                val partialChatText=(personalPluginTools(bound).single { it.name=="orbis_plugin_partial_inflight_timeout_probe" }.execute(JsonObject(emptyMap())).single() as UIMessagePart.Text).text
+                val partialChat=pluginJson.parseToJsonElement(partialChatText).jsonObject
+                assertTrue("Fake server must have received step 2 HTTP request before timeout",req2Received.isCompleted)
+                assertFalse(partialChatText,partialChat["ok"]!!.jsonPrimitive.boolean)
+                assertEquals("plugin_timeout",partialChat["error"]!!.jsonPrimitive.content)
+                assertEquals(1,partialChat["prior_calls_completed"]!!.jsonPrimitive.int)
+                assertEquals(1,partialChat["prior_calls_unknown"]!!.jsonPrimitive.int)
+                assertEquals("partial_with_unknown",partialChat["run_execution_state"]!!.jsonPrimitive.content)
+                assertTrue("Completed step 1 + in-flight step 2 must report execution_performed=true",partialChat["execution_performed"]!!.jsonPrimitive.boolean)
+                assertTrue(partialChat["message"]!!.jsonPrimitive.content.contains("已有 1 步宿主调用完成、1 步结果未知"))
+                assertEquals(1,createdByThisAssistant().size)
+                val partialRun=f.host.repository.snapshot().entries.first { it.id==partialEntry.id }.runs.last()
+                assertEquals("timed_out",partialRun.status)
+                assertEquals(listOf("returned","unknown"),partialRun.calls.map { it.outcome })
+            } finally {
+                releaseSockets.complete(Unit)
+                runCatching { server.close() }
+                serverJob.cancelAndJoin()
+                createdByThisAssistant().forEach { runCatching { sentinels.rules.delete(it.id,it.binding) } }
+            }
+        }
+    }
+
     @Test fun undeclaredShizukuCannotExecute()=runBlocking {
         Fixture().use { f ->
             val e=f.install(f.body("return orbis.shizuku.exec({command:'id -u'});"))

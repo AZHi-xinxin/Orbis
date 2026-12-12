@@ -9,18 +9,72 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrbisManualChaptersTest {
-    @Test fun appearanceExplainsAiThemeFeaturesAndHumanGrant() {
+    @Test fun `appearanceExplainsAiThemeFeaturesAndHumanGrant`() {
         val appearance = guide("appearance")
         listOf("orbis_theme", "shape", "pattern", "decoration", "chrome", "import_asset",
             "opacity", "tail", "cat/curl", "交给AI自由装扮", "AI不能自己授权").forEach {
             assertTrue(it, appearance.contains(it))
         }
     }
+
+    @Test fun `recent features chapters document exact human UI labels and updated behaviors`() {
+        val floating = guide("floating_and_nav")
+        listOf("北斗导航", "搜索", "搜索工具与设置", "应用内全局聊天悬浮窗", "加载更多聊天",
+            "正在进行的游戏", "Orbis 后台悬浮窗", "授予悬浮窗权限").forEach {
+            assertTrue(it, floating.contains(it))
+        }
+        val chatMgmt = guide("chat_management")
+        listOf("☑ 多选整理", "合并窗口…", "合并聊天窗口", "互换主窗 / 被合并窗",
+            "合并并停止该原窗口哨兵", "同时备份合并前的主窗（仅聊天记录）", "确认合并", "撤回合并",
+            "一键清理本窗口卡住的队列 / 旧工具（不删聊天）", "待发消息管理", "一键清理队列与旧工具",
+            "一键清理本窗口工具记录", "清理全部工具记录", "仅清理旧思考记录",
+            "工具 + 思考", "仅工具（保留思考）", "仅思考（保留工具）",
+            "按前缀分组", "按前缀选", "命中全开", "命中全关").forEach {
+            assertTrue(it, chatMgmt.contains(it))
+        }
+        val deferred = guide("deferred_tools_and_reasoning")
+        listOf("低频工具按需折叠（省 Token 模式）", "管理当前 AI 的选用", "自定义请求", "任务与能力",
+            "orbis_tool_discover", "orbis_tool_call", "DeepSeek 历史思考回传筛选",
+            "回传时置空此思考", "清除全部手动排除", "预览最近对话命中").forEach {
+            assertTrue(it, deferred.contains(it))
+        }
+        val schedule = guide("schedule")
+        assertTrue(schedule.contains("支持局部更新"))
+        assertFalse(schedule.contains("update 是完整替换"))
+        val expressions = guide("expressions")
+        listOf("表情包市场", "从相册选图", "从 Orbis 库选", "上传共享", "搜索标签或编号", "举报").forEach {
+            assertTrue(it, expressions.contains(it))
+        }
+        val photoWall = guide("photo_wall")
+        listOf("看背面", "看正面", "保存备注").forEach {
+            assertTrue(it, photoWall.contains(it))
+        }
+        val community = guide("community_use")
+        listOf("忘记账号或密码（支持原邀请码找回）", "退出登录", "键入 @ 时会自动弹出").forEach {
+            assertTrue(it, community.contains(it))
+        }
+        val updates = guide("updates")
+        listOf("StillerBrain（ST）版本检查", "一键更新ST.bat", "赞助与发电致谢").forEach {
+            assertTrue(it, updates.contains(it))
+        }
+    }
     private val build = OrbisHelpBuild("org.orbis.agent", "1.0", "1", "release")
     private fun call(tool: Tool, args: String) = runBlocking {
         Json.parseToJsonElement((tool.execute(Json.parseToJsonElement(args)).single() as UIMessagePart.Text).text).jsonObject
     }
-    private fun guide(id: String) = orbisManualReadChapter(id, emptySet(), limit = 10).toString()
+    private fun guidePages(id: String): List<JsonObject> {
+        val pages = mutableListOf<JsonObject>()
+        var offset = 0
+        while (true) {
+            val page = orbisManualReadChapter(id, emptySet(), offset = offset, limit = 10)
+            pages += page
+            val next = page["next_offset"]?.jsonPrimitive?.intOrNull ?: break
+            check(next > offset) { "Chapter pagination must advance" }
+            offset = next
+        }
+        return pages
+    }
+    private fun guide(id: String) = guidePages(id).joinToString("\n")
 
     @Test fun `zip guide describes bidirectional files with bounded text support and no execution`() {
         val chapter = orbisManualChapters.single { it.id == "zip_files" }
@@ -48,7 +102,9 @@ class OrbisManualChaptersTest {
             assertTrue(it.sections.isNotEmpty())
             assertTrue(it.title.isNotBlank())
             assertTrue(it.uiPath.isNotBlank())
-            assertTrue("${it.id} too large", guide(it.id).length < 6000)
+            guidePages(it.id).forEachIndexed { index, page ->
+                assertTrue("${it.id} page $index too large", page.toString().length < 6000)
+            }
         }
     }
 

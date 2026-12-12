@@ -138,8 +138,9 @@ fun lcAlertConditionMismatch(event: LcValidatedAlert, config: LcAlertPolicyConfi
     else -> null
 }
 
-fun lcAlertText(event: LcValidatedAlert, config: LcAlertPolicyConfig): String? =
-    config.prompt ?: if (config.useLegacyFormatter) formatLegacyLcAlert(event, ZoneId.of(config.legacyTimeZone)) else null
+fun lcAlertText(event: LcValidatedAlert, config: LcAlertPolicyConfig,
+    address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): String? =
+    config.prompt ?: if (config.useLegacyFormatter) formatLegacyLcAlert(event, ZoneId.of(config.legacyTimeZone), address) else null
 
 fun lcAlertStableEventId(ruleId: String, rawEventId: String, legacyIdentity: Boolean): String =
     "lc:" + lcAlertSha256(if (legacyIdentity) "lc:alert:$rawEventId" else "native-lc:$ruleId:$rawEventId")

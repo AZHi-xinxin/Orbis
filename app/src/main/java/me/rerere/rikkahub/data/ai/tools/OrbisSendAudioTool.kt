@@ -26,7 +26,7 @@ internal fun existingAudioExtension(path: String, bytes: ByteArray): String {
 internal fun createOrbisSendAudioTool(notes: OrbisVoiceNotes, workspaceId: String,
     repository: WorkspaceRepository, stillBound: () -> Boolean) = Tool(
     name = "orbis_send_audio",
-    description = "把当前已绑定工作区里现成的 WAV/MP3/OGG 发成可点播的原生语音气泡，不调用TTS、不自动播放。path必须是/workspace/下的文件，最大32MiB，不接收URL或手机其他目录。transcript可选，只填已知准确转写，不知道就省略，不要猜。成功气泡即已发出，无需重复路径。可记住此助手、此工作区的发送授权；失败不自动重试。",
+    description = "把当前工作区的WAV/MP3/OGG文件发送为可点播的原生语音气泡。path使用/workspace/下的文件，最大32MiB；transcript可填对应转写。成功后气泡已发出，可保存此助手与工作区的发送授权。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("path", buildJsonObject { put("type", "string") })
         put("transcript", buildJsonObject { put("type", "string"); put("maxLength", 32000) })
@@ -50,6 +50,6 @@ internal fun createOrbisSendAudioTool(notes: OrbisVoiceNotes, workspaceId: Strin
             check(stillBound())
             listOf(notes.save(bytes, extension, transcript))
         } catch(cancelled: CancellationException) { throw cancelled }
-        catch(_: Exception) { listOf(UIMessagePart.Text("音频未发送，原文件保留。需为当前绑定工作区/workspace/下完整的WAV、MP3或OGG，最大32MiB；不能使用网址、其他目录或符号链接。未调用TTS，未自动重试。")) }
+        catch(_: Exception) { listOf(UIMessagePart.Text("音频未发送，原文件保留。请使用当前工作区/workspace/下的完整WAV、MP3或OGG文件，最大32MiB。")) }
     },
 )

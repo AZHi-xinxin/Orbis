@@ -77,7 +77,7 @@ internal fun createChatImageReadTool(scope: ChatImageReadScope,
     read: suspend () -> Conversation?, enabled: () -> Boolean,
     present: suspend (UIMessagePart.Image) -> List<UIMessagePart> = { listOf(it) }) = Tool(
     name = READ_CHAT_IMAGE,
-    description = "按历史消息中的图片码查看本对话的一张原图。传image_code；返回图片（纯文本模型使用已配置的图片识别）。每次只取一张，需要时再取；不会删除原图。",
+    description = "按历史消息中的图片码查看本对话的一张原图。传image_code；返回图片（纯文本模型使用已配置的图片识别）。每次只取一张，需要时再取。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("image_code", buildJsonObject { put("type", "string") })
     }, required = listOf("image_code")) },

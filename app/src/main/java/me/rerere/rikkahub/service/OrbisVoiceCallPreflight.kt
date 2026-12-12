@@ -140,6 +140,13 @@ internal object OrbisVoiceCallPreflight {
                 if (key.isBlank()) return OrbisCallFailure.TTS_CREDENTIAL
                 if (!endpoint.startsWith("https://")) return OrbisCallFailure.TTS_ENDPOINT
             }
+            is TTSProviderSetting.Volcengine3 -> {
+                endpoint = provider.baseUrl
+                key = provider.apiKey
+                modelAndVoicePresent = provider.modelId.isNotBlank() && provider.voiceId.isNotBlank()
+                if (key.isBlank()) return OrbisCallFailure.TTS_CREDENTIAL
+                if (!endpoint.startsWith("https://")) return OrbisCallFailure.TTS_ENDPOINT
+            }
             is TTSProviderSetting.SystemTTS -> return null
         }
         val host = endpointHost(endpoint, false) ?: return OrbisCallFailure.TTS_ENDPOINT
@@ -156,7 +163,7 @@ internal object OrbisVoiceCallPreflight {
 
     private val batchSampleRates = setOf(8000, 16000, 24000, 32000, 44100, 48000)
     private val authenticatedSpeechHosts = setOf(
-        "api.deepseek.com", "api.siliconflow.cn", "api.siliconflow.com", "api.openai.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "openspeech.bytedance.com",
+        "api.deepseek.com", "api.siliconflow.cn", "api.siliconflow.com", "api.openai.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "openspeech.bytedance.com", "voice.cn-beijing.volces.com",
         "api.xiaomimimo.com", "api.stepfun.com", "generativelanguage.googleapis.com", "api.minimaxi.com",
         "api.minimax.io", "api.minimax.chat", "api.groq.com", "api.x.ai", "api.elevenlabs.io", "api.fish.audio",
     )

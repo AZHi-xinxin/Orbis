@@ -152,16 +152,40 @@ import java.io.File
                 Text("导入本机主题", style = MaterialTheme.typography.titleLarge)
                 Text("支持设置色盘 JSON、工作室主题 JSON、带图片的 Orbis 主题 ZIP。只保存到本机，不上传市场。")
                 if (onExport != null) {
-                    OutlinedButton(onClick = onExport, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("theme-local-export-guide")) {
+                    OutlinedButton(
+                        onClick = onExport,
+                        enabled = !busy,
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = !busy),
+                        modifier = Modifier.fillMaxWidth().testTag("theme-local-export-guide"),
+                    ) {
                         Text("导出主题制作指南与示例")
                     }
                     Text("离线 ZIP 含制作指南、三份示例和可编辑源文件，可给外部 AI 参考，再把做好的主题导入这里。")
                 }
-                exportNotice?.let { Text(it, modifier = Modifier.testTag("theme-local-export-notice")) }
-                OutlinedButton(onClick = onFile, enabled = !busy && !saved, modifier = Modifier.fillMaxWidth().testTag("theme-local-pick")) { Text("选择 JSON / ZIP 文件") }
+                exportNotice?.let { msg ->
+                    val failed = msg.contains("失败") || msg.contains("未能") || msg.contains("未保存")
+                    OrbisActionDetailCallout(
+                        state = if (failed) OrbisActionState.Failure(detail = msg) else OrbisActionState.Success(detail = msg),
+                        modifier = Modifier.testTag("theme-local-export-notice"),
+                    )
+                }
+                OutlinedButton(
+                    onClick = onFile,
+                    enabled = !busy && !saved,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !busy && !saved),
+                    modifier = Modifier.fillMaxWidth().testTag("theme-local-pick"),
+                ) { Text("选择 JSON / ZIP 文件") }
                 OutlinedTextField(text, onText, label = { Text("或粘贴主题 JSON") }, minLines = 3, maxLines = 6,
                     enabled = !busy && !saved, modifier = Modifier.fillMaxWidth().testTag("theme-local-json"))
-                OutlinedButton(onClick = onInspect, enabled = !busy && !saved && text.isNotBlank(), modifier = Modifier.fillMaxWidth().testTag("theme-local-inspect")) { Text("检查并预览") }
+                OutlinedButton(
+                    onClick = onInspect,
+                    enabled = !busy && !saved && text.isNotBlank(),
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !busy && !saved && text.isNotBlank()),
+                    modifier = Modifier.fillMaxWidth().testTag("theme-local-inspect"),
+                ) { Text("检查并预览") }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("theme-local-error")) }
                 when (reviewed) {
@@ -183,9 +207,18 @@ import java.io.File
                     }
                     null -> Unit
                 }
-                if (saved) Text(if (applied) "已保存并应用。" else "已保存到本机，尚未应用。", modifier = Modifier.testTag("theme-local-saved"))
+                if (saved) OrbisActionDetailCallout(
+                    state = OrbisActionState.Success(detail = if (applied) "已保存并应用。" else "已保存到本机，尚未应用。"),
+                    modifier = Modifier.testTag("theme-local-saved"),
+                )
                 if (reviewed != null && !applied) {
-                    if (!saved) OutlinedButton(onClick = { onSave(false) }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("theme-local-save")) { Text("仅保存，不更换外观") }
+                    if (!saved) OutlinedButton(
+                        onClick = { onSave(false) },
+                        enabled = !busy,
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = !busy),
+                        modifier = Modifier.fillMaxWidth().testTag("theme-local-save"),
+                    ) { Text("仅保存，不更换外观") }
                     Button(onClick = { onSave(true) }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("theme-local-apply")) { Text(if (saved) "应用已保存的主题" else "保存并应用") }
                 }
                 TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("theme-local-close")) { Text(if (saved) "完成" else "取消") }

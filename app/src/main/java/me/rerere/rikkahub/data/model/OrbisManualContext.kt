@@ -92,11 +92,11 @@ fun prepareOrbisManualContext(
         node.copy(messages = node.messages.map { it.copy(usage = null) })
     }
     val text = if (summary.isBlank()) {
-        "[Orbis 人工上下文整理说明；不是 AI 撰写的摘要]\n" +
+        "[Orbis 人工上下文整理说明]\n" +
             "人类已将本窗口开头的 $start 条记录移出活动上下文，完整原文另存于独立的“原文存档”窗口。" +
             "本段仅说明整理操作，没有生成或补写历史摘要；被归档的细节未包含在当前上下文中。"
     } else {
-        "[Orbis 人工上下文整理说明；以下内容由人类提供，不是 AI 自写摘要]\n" + summary
+        "[Orbis 人工上下文整理说明；由人类提供]\n" + summary
     }
     val summaryMessage = UIMessage.assistant(text).copy(parts = listOf(UIMessagePart.Text(text, buildJsonObject {
         put(COMPACTION_SUMMARY_MARKER, true)

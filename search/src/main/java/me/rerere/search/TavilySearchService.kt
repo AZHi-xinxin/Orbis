@@ -47,11 +47,11 @@ object TavilySearchService : SearchService<SearchServiceOptions.TavilyOptions> {
             properties = buildJsonObject {
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "search keyword")
+                    put("description", "搜索关键词")
                 })
                 put("topic", buildJsonObject {
                     put("type", "string")
-                    put("description", "search topic (one of `general`, `news`, `finance`)")
+                    put("description", "搜索主题：general（综合）、news（新闻）或 finance（财经）。")
                     put("enum", buildJsonArray {
                         add("general")
                         add("news")
@@ -67,7 +67,7 @@ object TavilySearchService : SearchService<SearchServiceOptions.TavilyOptions> {
             properties = buildJsonObject {
                 put("url", buildJsonObject {
                     put("type", "string")
-                    put("description", "url to scrape")
+                    put("description", "要读取的网页 URL")
                 })
             },
             required = listOf("url")

@@ -61,7 +61,8 @@ class TabletopMechanicToolTest {
         val api=Api();val tools=tabletopTools(api,false){}
         tools.single{it.name=="script_read"}.execute(obj("""{"kind":"tasks"}"""))
         assertEquals("tasks",api.reads.single()["kind"])
-        assertTrue(TABLETOP_PROMPT.contains("不能替人类同意"))
+        assertTrue(TABLETOP_PROMPT.contains("consent带proposal_revision和approve"))
+        assertTrue(TABLETOP_PROMPT.contains("全桌同意只确认本席已读到的同一完整提案"))
         assertTrue(TABLETOP_PROMPT.contains("跨幕累计"))
         assertTrue(tools.single{it.name=="script_pass"}.description.contains("mechanic"))
     }

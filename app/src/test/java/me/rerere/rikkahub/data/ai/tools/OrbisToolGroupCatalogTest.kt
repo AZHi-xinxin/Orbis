@@ -57,7 +57,7 @@ class OrbisToolGroupCatalogTest {
             .flatMap { tabletopTools(UnusedApi(it), supportsImages = true, active = {}) }
         verify("tabletop", actual, exact = false)
         val outsideGameFactories = orbisToolGroupNames.getValue("tabletop") - actual.map { it.name }.toSet()
-        assertEquals(setOf("orbis_game_record", "orbis_tabletop_submit", "cardtable_lobby", "heartprison_lobby", "drawguess_lobby", "undercover_lobby", "werewolf_lobby"), outsideGameFactories)
+        assertEquals(setOf("orbis_game_record", "orbis_game_archive_submit", "orbis_tabletop_submit", "cardtable_lobby", "heartprison_lobby", "drawguess_lobby", "undercover_lobby", "werewolf_lobby"), outsideGameFactories)
         verify("tabletop", listOf(
             drawGuessLobbyTool({ true }, { error("network") }, { error("network") }),
             undercoverLobbyTool({ true }, { error("network") }, { error("network") }, { error("network") }),

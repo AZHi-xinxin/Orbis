@@ -74,15 +74,17 @@ class VersionedBackup(private val remote: BackupObjectStore, private val tempora
         val check = temp()
         val marker = temp()
         try {
-            remote.upload(point.payloadName, archive)
             // An HTTP success or an ETag is not proof of the bytes stored remotely.
-            remote.download(point.payloadName, check, point.bytes)
-            verifyPayload(point, check)
+            verifyBackupUpload(upload = { remote.upload(point.payloadName, archive) }, verify = {
+                remote.download(point.payloadName, check, point.bytes)
+                verifyPayload(point, check)
+            })
             marker.writeText(json.encodeToString(point), Charsets.UTF_8)
             currentCoroutineContext().ensureActive()
-            remote.upload(point.markerName, marker)
-            remote.download(point.markerName, check, BackupRestorePoint.MAX_MARKER_BYTES)
-            require(readMarker(check, point.markerName) == point) { "backup_marker_mismatch" }
+            verifyBackupUpload(upload = { remote.upload(point.markerName, marker) }, verify = {
+                remote.download(point.markerName, check, BackupRestorePoint.MAX_MARKER_BYTES)
+                require(readMarker(check, point.markerName) == point) { "backup_marker_mismatch" }
+            })
             return point
         } finally {
             check.delete(); marker.delete()

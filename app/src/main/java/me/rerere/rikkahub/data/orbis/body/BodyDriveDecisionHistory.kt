@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.body
 
+import me.rerere.ai.ui.HostUserAddress
 import android.content.Context
 import android.util.AtomicFile
 import kotlinx.serialization.encodeToString
@@ -57,7 +58,14 @@ class BodyDriveDecisionHistory(private val root: File) {
         }
         return Page(all.size, offset, all.drop(offset).take(limit).map { read(it, owner, conversation) })
     }
-    fun report(owner: String, conversation: String): String? = bodyDriveMemoryReport(page(owner, conversation, limit = 8).records)
+    /** Request-local projection knows the full immutable key; never enumerate private history. */
+    @Synchronized fun readExact(owner: String, conversation: String, eventId: String, occurredAt: Long): BodyDriveDecisionMemory? {
+        require(UUID.fromString(eventId).toString() == eventId && occurredAt > 0) { "body_parameters_invalid" }
+        val file = File(directory(owner, conversation), "$occurredAt-$eventId.json")
+        if (!file.isFile) return null
+        return read(file, owner, conversation)
+    }
+    fun report(owner: String, conversation: String, address: HostUserAddress = HostUserAddress()): String? = bodyDriveMemoryReport(page(owner, conversation, limit = 8).records, address)
 
     companion object {
         private const val MAX_BYTES = 2L * 1024 * 1024

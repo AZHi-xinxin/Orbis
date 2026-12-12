@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.sync
 
 import android.content.Context
 import kotlinx.serialization.json.*
+import me.rerere.rikkahub.data.sync.webdav.WebDavOperationFailure
 import me.rerere.rikkahub.data.sync.webdav.WebDavException
 
 /** Progress is separate from a verified receipt and from check/restore operations. */
@@ -24,6 +25,7 @@ internal object BackupAttempt {
 /** Never include exception messages, remote bodies, file paths, or connection credentials. */
 internal fun backupFailureCode(error: Throwable): String {
     val causes = generateSequence(error) { it.cause }.take(8).toList()
+    causes.filterIsInstance<WebDavOperationFailure>().firstOrNull { it.code > 0 }?.let { return "http_${it.code}" }
     causes.filterIsInstance<WebDavException>().firstOrNull()?.let { return "http_${it.statusCode}" }
     if (causes.any { it is AtomicBackupUnsupportedException }) return "atomic_replace_unsupported"
     if (causes.any { it is java.net.SocketTimeoutException }) return "network_timeout"

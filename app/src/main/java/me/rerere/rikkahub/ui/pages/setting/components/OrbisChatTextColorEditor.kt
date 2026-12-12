@@ -52,6 +52,11 @@ internal fun OrbisChatTextColorEditor(
     defaultColor: Color,
     onColorChange: (Int?) -> Unit,
     modifier: Modifier = Modifier,
+    defaultLabel: String = "随主题",
+    resetLabel: String = "恢复默认",
+    tagPrefix: String = "chat-text-color",
+    lightnessDescription: String = "聊天字体亮度",
+    previewAlpha: Float = 1f,
 ) {
     val defaultArgb = defaultColor.copy(alpha = 1f).toArgb()
     val initialArgb = color?.opaqueChatTextColor() ?: defaultArgb
@@ -102,15 +107,15 @@ internal fun OrbisChatTextColorEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (color == null) "随主题" else previewArgb.chatTextHex(),
+                text = if (color == null) defaultLabel else previewArgb.chatTextHex(),
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.testTag("chat-text-color-value"),
+                modifier = Modifier.testTag("$tagPrefix-value"),
             )
             TextButton(onClick = {
                 lastEmittedColor = null
                 acceptColor(defaultArgb)
                 onColorChange(null)
-            }) { Text("恢复默认") }
+            }) { Text(resetLabel) }
         }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -122,7 +127,7 @@ internal fun OrbisChatTextColorEditor(
             ).forEach { (label, argb) ->
                 OutlinedButton(
                     onClick = { acceptColor(argb); emitColor(argb) },
-                    modifier = Modifier.testTag("chat-text-color-preset-$label"),
+                    modifier = Modifier.testTag("$tagPrefix-preset-$label"),
                 ) {
                     Box(
                         Modifier.padding(end = 6.dp).size(16.dp)
@@ -139,16 +144,17 @@ internal fun OrbisChatTextColorEditor(
             value = lightness,
             onValueChange = { lightness = it; emitHsl() },
             valueRange = 0f..1f,
-            modifier = Modifier.fillMaxWidth().testTag("chat-text-color-lightness")
-                .semantics { contentDescription = "聊天字体亮度" },
+            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-lightness")
+                .semantics { contentDescription = lightnessDescription },
         )
         Text(
             "亮度调整颜色的明暗，不会让文字变透明。请同时检查深浅背景的可读性。",
             style = MaterialTheme.typography.bodySmall,
         )
+        val previewColor = Color(previewArgb).copy(alpha = previewAlpha.coerceIn(0.35f, 1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatTextPreview("深色背景", Color(0xFF17182B), Color.White, Color(previewArgb), Modifier.weight(1f))
-            ChatTextPreview("浅色背景", Color(0xFFF8F4EC), Color(0xFF272530), Color(previewArgb), Modifier.weight(1f))
+            ChatTextPreview("深色背景", Color(0xFF17182B), Color.White, previewColor, tagPrefix, Modifier.weight(1f))
+            ChatTextPreview("浅色背景", Color(0xFFF8F4EC), Color(0xFF272530), previewColor, tagPrefix, Modifier.weight(1f))
         }
 
         TextButton(onClick = { customExpanded = !customExpanded }) {
@@ -160,7 +166,7 @@ internal fun OrbisChatTextColorEditor(
                 value = hue,
                 onValueChange = { hue = it; emitHsl() },
                 valueRange = 0f..360f,
-                modifier = Modifier.fillMaxWidth().testTag("chat-text-color-hue")
+                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-hue")
                     .semantics { contentDescription = "聊天字体色相" },
             )
             Text("饱和度：${(saturation * 100).roundToInt()}%")
@@ -168,7 +174,7 @@ internal fun OrbisChatTextColorEditor(
                 value = saturation,
                 onValueChange = { saturation = it; emitHsl() },
                 valueRange = 0f..1f,
-                modifier = Modifier.fillMaxWidth().testTag("chat-text-color-saturation")
+                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-saturation")
                     .semantics { contentDescription = "聊天字体饱和度" },
             )
             OutlinedTextField(
@@ -177,33 +183,40 @@ internal fun OrbisChatTextColorEditor(
                 label = { Text("HEX（#RRGGBB）") },
                 isError = parsedHex == null,
                 supportingText = {
-                    Text(if (parsedHex == null) "请输入 #RRGGBB，例如 #F5EAD2；不接受透明度。" else "点击应用后更改聊天字体颜色。")
+                    Text(if (parsedHex == null) "请输入 #RRGGBB，例如 #F5EAD2；不接受透明度。" else "点击应用后更改字体颜色。")
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     parsedHex?.let { acceptColor(it); emitColor(it) }
                 }),
-                modifier = Modifier.fillMaxWidth().testTag("chat-text-color-hex"),
+                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-hex"),
             )
             Button(
                 enabled = parsedHex != null,
                 onClick = { parsedHex?.let { acceptColor(it); emitColor(it) } },
-                modifier = Modifier.testTag("chat-text-color-apply"),
+                modifier = Modifier.testTag("$tagPrefix-apply"),
             ) { Text("应用 HEX 颜色") }
         }
     }
 }
 
 @Composable
-private fun ChatTextPreview(label: String, background: Color, labelColor: Color, textColor: Color, modifier: Modifier) {
+private fun ChatTextPreview(
+    label: String,
+    background: Color,
+    labelColor: Color,
+    textColor: Color,
+    tagPrefix: String,
+    modifier: Modifier,
+) {
     Column(
         modifier.background(background, RoundedCornerShape(12.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(label, color = labelColor, style = MaterialTheme.typography.labelSmall)
         Text("聊天文字 Aa", color = textColor, style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.testTag("chat-text-color-preview-$label"))
+            modifier = Modifier.testTag("$tagPrefix-preview-$label"))
     }
 }
 

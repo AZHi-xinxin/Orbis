@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.soup
 
 import kotlinx.serialization.Serializable
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.json.*
 
 @Serializable internal enum class SoupMode(val label: String, val questions: Int?, val hints: Int) {
@@ -93,7 +94,7 @@ internal fun soupParseScore(text: String, player: SoupPlayer, submitted: String,
 }
 
 /** The only player-facing projection. Never expose private fields or model grading prose before reveal. */
-internal fun soupPublicSession(session: SoupSession): JsonObject {
+internal fun soupPublicSession(session: SoupSession, address: HostUserAddress = HostUserAddress()): JsonObject {
     val puzzle = SoupCatalogue.get(session.puzzleId)
     return buildJsonObject {
         put("session_id", session.id); put("title", puzzle.title); put("soup_face", puzzle.face)
@@ -116,11 +117,11 @@ internal fun soupPublicSession(session: SoupSession): JsonObject {
         session.proposal?.let { put("pending_proposal", buildJsonObject {
             put("proposal_id", it.id); put("action", it.action.name); put("player", SoupPlayer.TEAMMATE.name); put("text", it.text)
             put("state", "awaiting_human_confirmation")
-            put("note", "只保存了伙伴的建议，尚未调用主持、未扣提问次数。请等人类在本机游戏页面逐次确认，再查询主持结果。")
+            put("note", address.template("只保存了伙伴的建议，尚未调用主持、未扣提问次数。请等人类在本机游戏页面逐次确认，再查询主持结果。"))
         }) }
         session.pending?.let { put("pending", buildJsonObject {
             put("action", it.action.name); put("player", it.player.name); put("state", it.state.name)
-            put("text", it.text); put("note", "调用结果未确认；不会自动重试。请在人类游戏页面核对后决定。")
+            put("text", it.text); put("note", address.template("调用结果未确认；不会自动重试。请在人类游戏页面核对后决定。"))
         }) }
         if (session.revealed) put("soup_bottom", puzzle.solution)
     }

@@ -16,6 +16,9 @@ import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.sync.*
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
 
 /** Connection documents are deliberately user-selected, never scanned from arbitrary shared files. */
 @Composable
@@ -24,6 +27,9 @@ internal fun BackupRecoveryActions(settings: Settings, store: SettingsStore,
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var saveConnState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
+    var loadConnState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
+    var restoreState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     var exportConsent by remember { mutableStateOf(false) }
     var exportBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingConnection by remember { mutableStateOf<BackupRecoveryConnection?>(null) }
@@ -33,15 +39,20 @@ internal fun BackupRecoveryActions(settings: Settings, store: SettingsStore,
         exportBytes = null
         if (uri != null && bytes != null) scope.launch {
             busy = true
+            saveConnState = OrbisActionState.Working("正在保存…")
             try {
                 withContext(Dispatchers.IO) {
                     VerifiedBackupExport.copy({ bytes.inputStream() },
                         { requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) },
                         { requireNotNull(context.contentResolver.openInputStream(uri)) })
                 }
+                saveConnState = OrbisActionState.Success("已保存")
                 onNotice("恢复连接已保存并校验。请私密保管；它不是备份本身，还需确认服务器存档成功。")
-            } catch (e: CancellationException) { throw e
-            } catch (_: Exception) { onNotice("恢复连接文件未确认写好，原连接设置未改动。") }
+            } catch (e: CancellationException) { saveConnState = OrbisActionState.Idle; throw e
+            } catch (_: Exception) {
+                saveConnState = OrbisActionState.Failure("未保存")
+                onNotice("恢复连接文件未确认写好，原连接设置未改动。")
+            }
             finally { busy = false; bytes.fill(0) }
         } else bytes?.fill(0)
     }
@@ -62,14 +73,28 @@ internal fun BackupRecoveryActions(settings: Settings, store: SettingsStore,
     Text("重装后找回", style = MaterialTheme.typography.titleMedium)
     Text("先把恢复连接文件存到应用外。重装后选择该文件即可重新绑定，再一键拉取最新完整存档；不用另记安全码，也不用重新抄服务器配置。",
         style = MaterialTheme.typography.bodySmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = !busy && BackupRecoveryConnection.ready(settings),
-            onClick = { exportConsent = true }) { Text("保存恢复连接") }
-        OutlinedButton(enabled = !busy, onClick = { open.launch(arrayOf("application/json", "application/octet-stream")) }) {
-            Text("读取恢复连接")
-        }
-        Button(enabled = !busy && BackupRecoveryConnection.ready(settings),
-            onClick = { pendingRestore = settings }) { Text("一键找回云端最新存档") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OrbisActionButton(
+            label = "保存恢复连接",
+            enabled = !busy && BackupRecoveryConnection.ready(settings),
+            tone = OrbisActionTone.TONAL,
+            state = saveConnState,
+            onClick = { exportConsent = true },
+        )
+        OrbisActionButton(
+            label = "读取恢复连接",
+            enabled = !busy,
+            tone = OrbisActionTone.TONAL,
+            state = loadConnState,
+            onClick = { open.launch(arrayOf("application/json", "application/octet-stream")) },
+        )
+        OrbisActionButton(
+            label = "一键找回云端最新存档",
+            enabled = !busy && BackupRecoveryConnection.ready(settings),
+            tone = OrbisActionTone.PRIMARY,
+            state = restoreState,
+            onClick = { pendingRestore = settings },
+        )
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (exportConsent) AlertDialog(onDismissRequest = { exportConsent = false },
@@ -90,9 +115,13 @@ internal fun BackupRecoveryActions(settings: Settings, store: SettingsStore,
                 scope.launch {
                     try {
                         check(store.update { connection.applyTo(it) })
+                        loadConnState = OrbisActionState.Success("已读取绑定")
                         onNotice("连接已读取，自动上传保持关闭。现在可以一键找回云端最新存档。")
-                    } catch (e: CancellationException) { throw e
-                    } catch (_: Exception) { onNotice("连接未确认保存；现有聊天未改动。") }
+                    } catch (e: CancellationException) { loadConnState = OrbisActionState.Idle; throw e
+                    } catch (_: Exception) {
+                        loadConnState = OrbisActionState.Failure("未保存")
+                        onNotice("连接未确认保存；现有聊天未改动。")
+                    }
                     finally { busy = false }
                 }
             }) { Text("使用这处连接") } },
@@ -104,14 +133,19 @@ internal fun BackupRecoveryActions(settings: Settings, store: SettingsStore,
             confirmButton = { TextButton(onClick = {
                 pendingRestore = null; busy = true
                 scope.launch {
+                    restoreState = OrbisActionState.Working("拉取校验中…")
                     try {
                         val point = newestCompleteBackup(AutoBackupRuntime.list(context, true, source))
                         AutoBackupRuntime.stage(context, point, true, source)
+                        restoreState = OrbisActionState.Success("已校验准备")
                         onNotice("云端存档已下载、校验并准备恢复。")
                         // Restart dialog remains explicit and rechecks its existing process lease.
                         onRestart()
-                    } catch (e: CancellationException) { throw e
-                    } catch (_: Exception) { onNotice("这次没有完成恢复准备，现有聊天未替换。请确认服务器有完整存档，并等待通话或回复结束。也可在下方选择其他版本。") }
+                    } catch (e: CancellationException) { restoreState = OrbisActionState.Idle; throw e
+                    } catch (_: Exception) {
+                        restoreState = OrbisActionState.Failure("未完成")
+                        onNotice("这次没有完成恢复准备，现有聊天未替换。请确认服务器有完整存档，并等待通话或回复结束。也可在下方选择其他版本。")
+                    }
                     finally { busy = false }
                 }
             }) { Text("拉取并校验") } },

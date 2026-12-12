@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.diagnostics
 
+import me.rerere.ai.ui.HostUserAddress
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -22,7 +23,7 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 /** No network, tool execution, setting mutation or chat reads. Callable from UI without an LLM. */
 internal class SelfCheckHost(private val context: Context, private val settings: SettingsStore,
     private val mcp: McpManager, private val workspace: WorkspaceRepository) {
-    suspend fun check(owner: String, focus: String, conversationId: String? = null): SelfCheckReport = withContext(Dispatchers.IO) {
+    suspend fun check(owner: String, focus: String, conversationId: String? = null, address: HostUserAddress = HostUserAddress()): SelfCheckReport = withContext(Dispatchers.IO) {
         require(focus in selfCheckFocus)
         val snapshot = settings.settingsFlow.value
         val a = AiConfigurationRules.requireOwner(snapshot, owner)
@@ -30,7 +31,7 @@ internal class SelfCheckHost(private val context: Context, private val settings:
         val items = selfCheckConfiguration(snapshot, owner, focus, boundary, conversationId).toMutableList()
         items.add(SelfCheckItem("fault_report_entry","闪退与按钮故障报告","info",
             "配置自检与系统退出记录是两类证据；未分类故障不能据此确定闪退原因。",
-            "人类打开自检→故障记录与导出，开启30分钟记录，复现一次，重开后导出并自行分享；也可从设置→关于进入。不会收集聊天或密钥，不自动上传。","human"))
+            "${address.human}打开自检→故障记录与导出，开启30分钟记录，复现一次，重开后导出并自行分享；也可从设置→关于进入。不会收集聊天或密钥，不自动上传。","human"))
         fun add(code: String, title: String, status: String, evidence: String, next: String, by: String = "human") {
             items.add(SelfCheckItem(code, title, status, evidence, next, by))
         }
@@ -42,7 +43,7 @@ internal class SelfCheckHost(private val context: Context, private val settings:
             section("approval") {
                 val approvals = ToolApprovalStore.get(context)
                 add("execution_approval", "工具执行确认", "info",
-                    if (approvals.allowsAll(owner)) "人类已为当前AI保存执行授权；仍受工具开启和系统权限限制。" else "当前AI未开启全部执行自动允许；单项已记住授权仍有效，其余执行时显示确认卡。",
+                    if (approvals.allowsAll(owner)) "${address.human}已为当前AI保存执行授权；仍受工具开启和系统权限限制。" else "当前AI未开启全部执行自动允许；单项已记住授权仍有效，其余执行时显示确认卡。",
                     "工具调用出现确认卡时选择本次允许或按需记住；不是把工具开关打开就自动允许所有操作。")
             }
             if (focus == "permissions") {
@@ -76,10 +77,10 @@ internal class SelfCheckHost(private val context: Context, private val settings:
                     "用orbis_theme list查看已有图片，重新导入后patch对应字段；纯色背景设type=solid、asset=null。旧发布版本保留。", "ai_with_existing_tools")
             }
             add("theme_apply_grant", "自动应用外观", "info",
-                if (state.allowAiApply) "交给AI自由装扮已开启。" else "全局自动应用未开启；已单独允许${state.autoApply.size}套主题，其余需要人类预览确认。",
+                if (state.allowAiApply) "交给AI自由装扮已开启。" else "全局自动应用未开启；已单独允许${state.autoApply.size}套主题，其余需要${address.human}预览确认。",
                 "侧栏→自定义美化→预览并应用；需要自动切换时打开交给AI自由装扮。此开关不影响写草稿和发布版本。")
-            add("theme_pending", "待预览主题", "info", if (state.pending == null) "没有等待人类确认的已发布主题。" else "有已发布主题正在等待人类预览确认。",
-                if (state.pending == null) "人类可在自定义美化点草稿查看示例，再发布并预览；AI用publish再apply请求应用。" else "侧栏→自定义美化→打开待确认预览→应用。")
+            add("theme_pending", "待预览主题", "info", if (state.pending == null) "没有等待${address.human}确认的已发布主题。" else "有已发布主题正在等待${address.human}预览确认。",
+                if (state.pending == null) "${address.human}可在自定义美化点草稿查看示例，再发布并预览；AI用publish再apply请求应用。" else "侧栏→自定义美化→打开待确认预览→应用。")
         }
         if (focus == "mcp") section("mcp") {
             val selected = snapshot.mcpServers.filter { it.id in a.mcpServers }
@@ -92,14 +93,14 @@ internal class SelfCheckHost(private val context: Context, private val settings:
                     !server.commonOptions.enable -> "应用连接开关关闭。"
                     !boundary.permits("mcp", server.id.toString()) -> "当前AI自行停用了此MCP。"
                     status is McpStatus.Connected -> "最近连接状态为已连接；不等于全部工具已验收。"
-                    status is McpStatus.NeedsAuthorization -> "需要人类完成连接认证。"
+                    status is McpStatus.NeedsAuthorization -> "需要${address.human}完成连接认证。"
                     status is McpStatus.Error -> "最近连接报错；未读取或转发远端错误正文。"
                     status is McpStatus.Connecting || status is McpStatus.Reconnecting || status is McpStatus.Authorizing -> "正在连接或认证。"
                     else -> "尚无已连接状态。"
                 }
                 add("mcp_${i + 1}", "MCP ${i + 1}", if (blocked || status is McpStatus.Error) "blocked" else "info",
                     "id=${server.id}；$text 已开启${server.commonOptions.tools.count { it.enable }}项工具。",
-                    "用orbis_configure inspect把id对应到名称；check(kind=mcp,id=${server.id})可经批准握手检查。认证由人类在设置→MCP完成。", "ai_with_existing_tools")
+                    "用orbis_configure inspect把id对应到名称；check(kind=mcp,id=${server.id})可经批准握手检查。认证由${address.human}在设置→MCP完成。", "ai_with_existing_tools")
             }
         }
         if (focus in setOf("tools", "model", "mcp")) section("tool_schema") {
@@ -124,7 +125,7 @@ internal class SelfCheckHost(private val context: Context, private val settings:
             val count = me.rerere.rikkahub.data.orbis.agentwork.PhoneGrants(context,owner).read().size
             add("phone_control_status", "通用手机操作", if (selected && (!connected || count == 0)) "blocked" else "info",
                 "当前助手开关=$selected；系统服务已连接=$connected；已选应用数=$count。未读取屏幕或执行操作。",
-                "工具与娱乐→任务与能力→手机操作。开启助手开关、选择允许应用，再由人类启用Orbis手机操作无障碍服务。")
+                "工具与娱乐→任务与能力→手机操作。开启助手开关、选择允许应用，再由${address.human}启用Orbis手机操作无障碍服务。")
         }
         if (focus == "tools") section("prepared_tools") {
             val receipt = me.rerere.rikkahub.data.orbis.agentwork.catalogPrefs(context).getString(owner,null)?.let {
@@ -133,10 +134,10 @@ internal class SelfCheckHost(private val context: Context, private val settings:
             add("prepared_tool_catalog", "最近工具目录记录", "info",
                 receipt?.let { "本机准备${it.names.size}项函数工具，记录时间=${it.at}；未核对服务商实际接收数量，数量本身不能证明目录被截断。" }
                     ?: "没有近期目录记录。开启工具发现后发起新一轮生成可记录。",
-                "工具与娱乐→任务与能力→工具与诊断查看名称；AI可调用orbis_tool_discover按用途查找。本项不会自动收起工具；只有核实服务商报数量超限后，才按需由人类手动收起暂不用的工具。")
+                "工具与娱乐→任务与能力→工具与诊断查看名称；AI可调用orbis_tool_discover按用途查找。本项不会自动收起工具；只有核实服务商报数量超限后，才按需由${address.human}手动收起暂不用的工具。")
         }
         if (focus == "workspace") section("workspace") {
-            val ready = workspace.readiness(a.workspaceId?.toString())
+            val ready = workspace.readiness(a.workspaceId?.toString(), address)
             add("workspace_readiness", "当前助手工作区", "info", JsonObject(ready.filterKeys { it in setOf("shell_status", "rootfs_installed", "shell_ready", "permissions") }).toString(), ready["next_steps"]?.jsonPrimitive?.content ?: "先查询orbis_configure workspace_status。", "ai_with_existing_tools")
             val bound = a.workspaceId?.toString()?.let { workspace.getById(it) }
             if (bound != null) {
@@ -146,7 +147,7 @@ internal class SelfCheckHost(private val context: Context, private val settings:
             }
         }
         if (focus == "stickers") {
-            add("sticker_import", "人类保存表情包", "info", "保存表情包不需要开启AI工具。图片支持PNG/JPEG/GIF/WebP，单张最多8MiB、边长最多4096像素。",
+            add("sticker_import", "${address.human}保存表情包", "info", "保存表情包不需要开启AI工具。图片支持PNG/JPEG/GIF/WebP，单张最多8MiB、边长最多4096像素。",
                 "重新选择原图或截图；具体失败看最近故障代码。没有失败记录时不能确认是格式、空间还是文件读取问题。")
             add("storage_space", "本机剩余空间", "info", "应用所在分区可用${context.filesDir.usableSpace / (1024 * 1024)}MiB。", "空间不足时先在系统存储管理释放空间，再重开表情库核对保存结果。")
         }

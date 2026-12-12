@@ -26,6 +26,7 @@ import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.ui.hooks.rememberAmoledDarkMode
 import me.rerere.rikkahub.ui.hooks.rememberCurrentColorMode
 import me.rerere.rikkahub.ui.hooks.rememberUserSettingsState
+import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisCustomTheme
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisSeason
 import me.rerere.rikkahub.ui.theme.presets.orbisSeasonForTheme
@@ -64,6 +65,7 @@ fun RikkahubTheme(
     val savedAmoledDarkMode = if (BuildConfig.ORBIS_ENABLED) false else rememberAmoledDarkMode().value
     val amoledDarkMode = legacyThemeColorOptionEnabled(savedAmoledDarkMode)
     val selectedTheme = resolveThemeForAppearance(settings.themeId, settings.customThemes)
+    val activeCustomTheme = activeCustomThemeForAppearance(settings.themeId, settings.customThemes)
 
     val colorScheme = when {
         legacyThemeColorOptionEnabled(settings.dynamicColor) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -107,6 +109,7 @@ fun RikkahubTheme(
         LocalDarkMode provides darkTheme,
         LocalOrbisDeepSeekStyle provides isDeepSeekAppearance(selectedTheme),
         LocalOrbisSeason provides orbisSeasonForTheme(selectedTheme),
+        LocalOrbisCustomTheme provides activeCustomTheme,
         LocalStatusBarAppearanceOverride provides statusBarAppearanceOverride,
         LocalExtendColors provides extendColors,
         LocalOverscrollFactory provides null

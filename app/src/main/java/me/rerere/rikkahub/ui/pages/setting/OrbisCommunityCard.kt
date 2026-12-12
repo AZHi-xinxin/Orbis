@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +29,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionDetailCallout
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
+import me.rerere.rikkahub.ui.pages.orbis.OrbisCopyButton
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonBorder
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonColors
 
 private const val COMMUNITY_NUMBER = "1129700652"
 
@@ -40,34 +48,53 @@ internal fun OrbisCommunityCard() {
     var showCode by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
-    fun copyNumber() {
-        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-            .setPrimaryClip(ClipData.newPlainText("ST / Orbis QQ群", COMMUNITY_NUMBER))
-        message = "群号已复制，可在 QQ 搜索加群"
-    }
+    var saveState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
         if (uri != null) scope.launch {
             saving = true
-            message = try {
+            saveState = OrbisActionState.Working("正在保存…")
+            try {
                 withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "w")!!.use { out ->
                     context.resources.openRawResource(R.drawable.orbis_community_qr).use { it.copyTo(out) }
                 } }
-                "二维码已保存"
-            } catch (_: Exception) { "保存失败，请重试或复制群号" }
+                message = "二维码已保存"
+                saveState = OrbisActionState.Success("已保存")
+            } catch (_: Exception) {
+                message = "保存失败，请重试或复制群号"
+                saveState = OrbisActionState.Failure("保存失败")
+            }
             finally { saving = false }
         }
     }
-    Surface(color = colors.indigo.copy(alpha = .1f), shape = RoundedCornerShape(26.dp)) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.panel,
+        shape = RoundedCornerShape(26.dp),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = .65f)),
+    ) {
         Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("一起把 Orbis 变得更好", color = colors.ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text("ST / Orbis · QQ 交流群", color = colors.mutedInk, fontSize = 14.sp)
             Text(COMMUNITY_NUMBER, color = colors.indigo, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text("交流使用体验、反馈问题，或分享你的新发现。", color = colors.mutedInk, fontSize = 13.sp)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = ::copyNumber) { Text("复制群号") }
-                OutlinedButton(onClick = { showCode = true; message = null }) { Text("查看二维码") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OrbisCopyButton(
+                    label = "复制群号",
+                    copiedLabel = "群号已复制",
+                    clipLabel = "ST / Orbis QQ群",
+                    textProvider = { COMMUNITY_NUMBER },
+                    tone = OrbisActionTone.PRIMARY,
+                    onCopied = { message = "群号已复制，可在 QQ 搜索加群" },
+                )
+                OutlinedButton(
+                    onClick = { showCode = true; message = null; saveState = OrbisActionState.Idle },
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = true),
+                ) { Text("查看二维码") }
             }
-            if (!showCode) message?.let { Text(it, color = colors.mutedInk, fontSize = 12.sp) }
+            if (!showCode) message?.let {
+                OrbisActionDetailCallout(state = OrbisActionState.Success(detail = it))
+            }
         }
     }
     if (showCode) Dialog(onDismissRequest = { showCode = false },
@@ -80,19 +107,36 @@ internal fun OrbisCommunityCard() {
                         Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
                 }
                 Text(message ?: "保存后在 QQ 扫一扫中选择相册；也可直接搜索群号。", color = colors.mutedInk, fontSize = 12.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !saving, onClick = {
-                        if (Build.VERSION.SDK_INT < 29) export.launch("ST-Orbis-QQ-$COMMUNITY_NUMBER.jpg")
-                        else scope.launch {
-                            saving = true
-                            message = try {
-                                withContext(Dispatchers.IO) { saveCommunityCode(context) }
-                                "已保存到相册，请用 QQ 扫一扫识别"
-                            } catch (_: Exception) { "保存失败，请重试或复制群号" }
-                            finally { saving = false }
-                        }
-                    }) { Text(if (saving) "正在保存" else "保存二维码") }
-                    TextButton(onClick = ::copyNumber) { Text("复制群号") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OrbisActionButton(
+                        label = "保存二维码",
+                        enabled = !saving,
+                        tone = OrbisActionTone.PRIMARY,
+                        state = saveState,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT < 29) export.launch("ST-Orbis-QQ-$COMMUNITY_NUMBER.jpg")
+                            else scope.launch {
+                                saving = true
+                                saveState = OrbisActionState.Working("正在保存…")
+                                try {
+                                    withContext(Dispatchers.IO) { saveCommunityCode(context) }
+                                    message = "已保存到相册，请用 QQ 扫一扫识别"
+                                    saveState = OrbisActionState.Success("已保存到相册")
+                                } catch (_: Exception) {
+                                    message = "保存失败，请重试或复制群号"
+                                    saveState = OrbisActionState.Failure("保存失败")
+                                }
+                                finally { saving = false }
+                            }
+                        },
+                    )
+                    OrbisCopyButton(
+                        label = "复制群号",
+                        copiedLabel = "已复制",
+                        clipLabel = "ST / Orbis QQ群",
+                        textProvider = { COMMUNITY_NUMBER },
+                        onCopied = { message = "群号已复制，可在 QQ 搜索加群" },
+                    )
                     TextButton(onClick = { showCode = false }) { Text("关闭") }
                 }
             }

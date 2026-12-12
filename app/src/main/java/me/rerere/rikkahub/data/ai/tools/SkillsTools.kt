@@ -25,14 +25,11 @@ fun createSkillTools(
     return listOf(
         Tool(
             name = "use_skill",
-            description = """
-                Load and apply a skill to get specialized instructions or capabilities.
-                Call this tool when the user's request matches one of the available skills.
-            """.trimIndent(),
+            description = """加载技能说明以完成对应任务。选择可用技能的名称调用use_skill，返回该技能的使用指引。""".trimIndent(),
             systemPrompt = { _, _ ->
                 buildString {
-                    appendLine("**Skills**")
-                    appendLine("You have access to the following skills. Use the `use_skill` tool to load a skill's instructions when the user's request matches.")
+                    appendLine("**技能**")
+                    appendLine("以下为可用技能，可用use_skill按名称加载对应说明。")
                     appendLine("<available_skills>")
                     available.forEach { skill ->
                         appendLine("  <skill>")
@@ -49,13 +46,13 @@ fun createSkillTools(
                     properties = buildJsonObject {
                         put("name", buildJsonObject {
                             put("type", "string")
-                            put("description", "The name of the skill to use")
+                            put("description", "要使用的技能名称")
                         })
                         put("path", buildJsonObject {
                             put("type", "string")
                             put(
                                 "description",
-                                "Optional relative path to a file inside the skill directory. Omit to read the default SKILL.md instructions. Only use paths extracted from Markdown links in the SKILL.md content. Do NOT guess or infer paths."
+                                "技能目录内的相对路径；省略时读取SKILL.md，参考文件路径可从其中的Markdown链接取得。"
                             )
                         })
                     },
@@ -64,16 +61,16 @@ fun createSkillTools(
             },
             execute = { workspaceSkillReceipt("use_skill") {
                 val name = it.jsonObject["name"]?.jsonPrimitive?.content
-                    ?: error("name is required")
+                    ?: error("请填写name")
                 val skill = available.firstOrNull { skill -> skill.name == name }
                     ?: throw WorkspaceSkillFailure("skill_not_available", "此name不在当前AI已启用的技能清单中。请核对清单；工作区新登记的技能应通过orbis_skill_register(operation=read,name=技能名)读取。")
                 val path = it.jsonObject["path"]?.jsonPrimitive?.content
                 val content = withContext(Dispatchers.IO) {
                     val target = if(path.isNullOrBlank()) skill.skillFile else {
                         SkillPaths.resolveSkillFile(skill.skillDir, path)
-                            ?: throw WorkspaceSkillFailure("skill_path_denied", "参考文件path必须位于此技能目录内，不能读取外部路径。")
+                            ?: throw WorkspaceSkillFailure("skill_path_denied", "参考文件path必须位于此技能目录内。")
                     }
-                    if(!target.isFile) throw WorkspaceSkillFailure("skill_file_missing", "技能文件不存在或不是普通文件，请核对SKILL.md及其引用文件，未读取其他目录。")
+                    if(!target.isFile) throw WorkspaceSkillFailure("skill_file_missing", "技能文件不存在或不是普通文件，请核对SKILL.md及其引用文件。")
                     try {
                         val text=target.readText()
                         if(path.isNullOrBlank()) SkillFrontmatterParser.extractBody(text) else text

@@ -113,16 +113,23 @@ fun Context.openUsageAccessSettings() {
 }
 
 /**
- * Open a url
+ * Open a url and report whether the launcher succeeded without swallowing errors.
  */
-fun Context.openUrl(url: String) {
+fun Context.tryOpenUrl(url: String): Result<Unit> {
     Log.i(TAG, "openUrl: $url")
-    runCatching {
+    return runCatching {
         val intent = CustomTabsIntent.Builder()
             .setShowTitle(true)
             .build()
         intent.launchUrl(this, url.toUri())
-    }.onFailure {
+    }
+}
+
+/**
+ * Open a url
+ */
+fun Context.openUrl(url: String) {
+    tryOpenUrl(url).onFailure {
         it.printStackTrace()
         Toast.makeText(this, "Failed to open URL: $url", Toast.LENGTH_SHORT).show()
     }

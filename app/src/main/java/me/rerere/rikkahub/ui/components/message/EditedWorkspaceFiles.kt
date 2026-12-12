@@ -7,6 +7,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.workspaceIdFromToolBinding
 import me.rerere.rikkahub.ui.pages.chat.safeRootfsFilePath
 
 /** A host-confirmed file and its write-time workspace, never the assistant's current binding. */
@@ -33,12 +34,7 @@ private fun successfulEditedWorkspaceFile(tool: UIMessagePart.Tool): EditedWorks
     if (tool.toolName != "workspace_write_file" && tool.toolName != "workspace_edit_file") return null
     if (!tool.isExecuted || tool.approvalState !in listOf(ToolApprovalState.Auto, ToolApprovalState.Approved) ||
         tool.metadata?.containsKey("orbis_host_tool_failure") == true) return null
-    val prefix = "workspace:"
-    val suffix = ":${tool.toolName}"
-    val binding = tool.hostApproval?.stableId ?: return null
-    if (!binding.startsWith(prefix) || !binding.endsWith(suffix)) return null
-    val workspaceId = binding.removePrefix(prefix).removeSuffix(suffix)
-    if (!workspaceBindingId.matches(workspaceId)) return null
+    val workspaceId = workspaceIdFromToolBinding(tool) ?: return null
 
     // These built-ins emit one small structured Text receipt. Output merely existing is not success.
     val output = tool.output.singleOrNull() as? UIMessagePart.Text ?: return null

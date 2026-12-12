@@ -8,9 +8,10 @@ import kotlinx.serialization.json.*
 import me.rerere.ai.core.HostToolApproval
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 
-internal fun healthTool(context:Context,owner:String,enabled:()->Boolean)=Tool(
+internal fun healthTool(context:Context,owner:String,enabled:()->Boolean,address:HostUserAddress=HostUserAddress())=Tool(
     name="orbis_health",
     description=me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_health"),
     parameters={InputSchema.Obj(properties=buildJsonObject{
@@ -33,16 +34,16 @@ internal fun healthTool(context:Context,owner:String,enabled:()->Boolean)=Tool(
             val result=withContext(Dispatchers.IO){check(enabled()){"health_disabled"};executeHealthTool(openHealth(context),owner,raw)}
             listOf(UIMessagePart.Text(result.toString()))
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){listOf(UIMessagePart.Text(healthToolError(e).toString()))}
+        catch(e:Exception){listOf(UIMessagePart.Text(healthToolError(e,address).toString()))}
     },
 )
-internal fun healthToolError(e:Exception):JsonObject = buildJsonObject {
+internal fun healthToolError(e:Exception,address:HostUserAddress=HostUserAddress()):JsonObject = buildJsonObject {
     put("ok",false);put("code",e.message?.takeIf{it.matches(Regex("health_[a-z_]+"))}?:"health_invalid_parameters_or_storage")
     if(e is HealthParameterError) {
         put("field",e.field);put("expected_type",e.expected);put("actual_type",e.actual)
         if(e.hint.isNotBlank())put("next_step",e.hint)
     }
-    if(e is HealthHumanConflict){put("protected_fields",JsonArray(e.fields.sorted().map(::JsonPrimitive)));put("next_step","这些字段由人类修正过，未覆盖；可提交propose供本人确认。")}
+    if(e is HealthHumanConflict){put("protected_fields",JsonArray(e.fields.sorted().map(::JsonPrimitive)));put("next_step",address.template("这些字段由人类修正过，未覆盖；可提交propose供本人确认。"))}
     if(e.message=="health_revision_conflict")put("next_step","先read读取该日最新revision，再决定是否提交；不要盲目重复写入。")
     put("automatic_retry",false)
 }

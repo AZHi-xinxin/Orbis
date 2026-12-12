@@ -373,7 +373,7 @@ private fun UIMessage.appendMessage(delta: UIMessage): UIMessage {
     val taggedResponse = delta.role == MessageRole.ASSISTANT &&
         !delta.hasPart<UIMessagePart.Reasoning>() &&
         delta.parts.filterIsInstance<UIMessagePart.Text>().firstOrNull { it.text.isNotBlank() }
-            ?.let { LEADING_THINKING_TAG.find(it.text) != null } == true
+            ?.let { extractLeadingThinkingBlocks(it.text) != null } == true
     val responseStartIndex = parts.size
     var newParts = delta.parts.fold(parts) { acc, deltaPart ->
         when (deltaPart) {

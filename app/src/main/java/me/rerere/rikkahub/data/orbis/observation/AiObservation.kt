@@ -59,6 +59,7 @@ internal fun observationTts(settings: Settings): String = when (val p = settings
     is TTSProviderSetting.SystemTTS -> "系统TTS"
     is TTSProviderSetting.XAI -> "xAI TTS"
     is TTSProviderSetting.Volcengine -> p.resourceId
+    is TTSProviderSetting.Volcengine3 -> p.modelId
     else -> {
         // Serialize only in memory and allowlist model, never key/url/header/voice-reference.
         Json.encodeToJsonElement(TTSProviderSetting.serializer(), p).jsonObject["model"]

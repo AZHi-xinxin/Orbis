@@ -23,7 +23,7 @@ internal fun orbisGameArchiveTimeline(nodes: List<MessageNode>, entries: List<Or
     if(!enabled)return entries
     val messages=nodes.map {it.currentMessage}
     val valid=archives.filter {me.rerere.rikkahub.data.orbis.tabletop.archiveProjectionReason(messages,it)=="ready_to_exclude"}
-    val summaries=valid.associateBy {it.summaryId}
+    val summaries=valid.associateBy {it.anchorId ?: it.summaryId}
     val hidden=valid.flatMap {it.sourceDigests.keys}.toSet()-summaries.keys
     return entries.mapNotNull {entry ->
         if(entry.callId!=null)return@mapNotNull entry

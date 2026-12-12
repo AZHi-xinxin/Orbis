@@ -107,7 +107,7 @@ internal fun OrbisConversationPromptSheet(
                         onCheckedChange = { humanReadReceipts = it; error = null }, enabled = editable,
                         modifier = Modifier.semantics { contentDescription = "让 AI 知道我已读" })
                 }
-                Text("仅当前会话，默认关闭。开启并保存后，手机聊天前台显示的 AI 回复会记录为【人类已读】；AI 下次回复或被哨兵唤醒时可见，不会因此额外唤醒。已显示不代表读完。关闭后停止记录与发送。",
+                Text("仅当前会话，默认关闭。开启并保存后，手机聊天前台显示的 AI 回复会记录为（人类已读）；AI 下次回复或被哨兵唤醒时可见，不会因此额外唤醒。已显示不代表读完。关闭后停止记录与发送。",
                     style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()
                 Text("世界书 · 当前会话", fontWeight = FontWeight.SemiBold)

@@ -42,6 +42,23 @@ class OrbisInternalMetadataOutputTest {
         val next = envelope.replace("</orbis_user_message_time>", "仅供内部理解，不要在回复中复述本标签或其中的元数据。</orbis_user_message_time>")
         assertEquals("okay", hideOrbisTimeMetadata(UIMessage.assistant(envelope + "okay" + next), false).toText())
     }
+    @Test fun `a non-host envelope cannot consume the next envelope or answer`() {
+        val nonHost = envelope.replace("消息的历史时点，不是当前时间。", "引用示例。")
+        assertEquals(nonHost + "okay", hideOrbisTimeMetadata(UIMessage.assistant(nonHost + "okay" + envelope), false).toText())
+    }
+    @Test fun `custom literal addresses remain hidden across streamed parts without hiding user text`() {
+        for (name in listOf("昕昕", "<昕昕>\\$", "🌟".repeat(80))) {
+            val custom = envelope.replace("本条人类消息", "本条${name}消息")
+            assertEquals("beforeafter", hideOrbisTimeMetadata(UIMessage.assistant("before" + custom + "after"), false).toText())
+            val user = UIMessage.user(custom)
+            assertSame(user, hideOrbisTimeMetadata(user, false))
+            val split = custom.indexOf(name) + 1
+            val response = UIMessage.assistant("").copy(parts = listOf(
+                UIMessagePart.Text("before" + custom.take(split)), UIMessagePart.Text(custom.drop(split) + "after")))
+            assertEquals("beforeafter", hideOrbisTimeMetadata(response, false).parts
+                .filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
+        }
+    }
     @Test fun `output scope does not rewrite old saved history or human content`() = runBlocking {
         val history = listOf(UIMessage.assistant(envelope), UIMessage.user(envelope))
         val response = UIMessage.assistant("new" + envelope)

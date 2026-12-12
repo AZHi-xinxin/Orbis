@@ -27,6 +27,14 @@ interface MessageNodeDAO {
     @Query("SELECT EXISTS(SELECT 1 FROM message_node WHERE conversation_id != :excludedConversationId AND instr(messages, :encodedFileUrl) > 0)")
     suspend fun hasFileReferenceOutsideConversation(encodedFileUrl: String, excludedConversationId: String): Boolean
 
+    @Query(
+        "SELECT mn.* FROM message_node mn " +
+            "INNER JOIN ConversationEntity c ON mn.conversation_id = c.id " +
+            "WHERE c.assistant_id = :assistantId AND instr(mn.messages, :needle) > 0 " +
+            "AND length(CAST(mn.messages AS BLOB)) <= 786432"
+    )
+    suspend fun getNodesContainingTextForAssistant(assistantId: String, needle: String): List<MessageNodeEntity>
+
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId ORDER BY node_index ASC")
     suspend fun getNodesOfConversation(conversationId: String): List<MessageNodeEntity>
 

@@ -51,6 +51,7 @@ internal fun MessageQueuePanel(
     gatewayStopNotice: String? = null,
     recovery: QueueRecoveryState = QueueRecoveryState(),
     onDismissRecoveryResult: (QueueRecoveryState) -> Unit = {},
+    onClearStuckQueueAndTools: (() -> Unit)? = null,
 ) {
     var editing by remember { mutableStateOf<QueuedMessage?>(null) }
     var showManagement by remember { mutableStateOf(false) }
@@ -155,6 +156,15 @@ internal fun MessageQueuePanel(
         },
         confirmButton = { TextButton(onClick = ::closeManagement,
             modifier = Modifier.testTag("chat_queue_close_management")) { Text("关闭") } },
+        dismissButton = if (onClearStuckQueueAndTools != null) ({
+            TextButton(
+                onClick = {
+                    closeManagement()
+                    onClearStuckQueueAndTools()
+                },
+                modifier = Modifier.testTag("chat_queue_clear_all_stuck"),
+            ) { Text("一键清理队列与旧工具") }
+        }) else null,
     )
 
     rawMessage?.let { message -> AlertDialog(onDismissRequest = { rawMessage = null },

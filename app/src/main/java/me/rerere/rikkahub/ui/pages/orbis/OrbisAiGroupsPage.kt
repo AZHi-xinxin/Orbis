@@ -380,10 +380,15 @@ private fun GroupMessageBubble(message: OrbisGroupMessage, member: OrbisGroupMem
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (message.text.isNotEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(message.text)) }) { Text("复制") }
-                    if (message.errorReason != null) TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(groupFailureDiagnostic(message)))
-                    }) { Text("复制诊断") }
+                    if (message.text.isNotEmpty()) OrbisCopyButton(
+                        label = "复制",
+                        textProvider = { message.text },
+                    )
+                    if (message.errorReason != null) OrbisCopyButton(
+                        label = "复制诊断",
+                        copiedLabel = "诊断已复制",
+                        textProvider = { groupFailureDiagnostic(message) },
+                    )
                     TextButton(onClick = onReply, enabled = actionsEnabled) { Text("引用") }
                     if (message.text.isNotBlank() && ttsAvailable) TextButton(onClick = { scope.launch {
                         if (speaking) tts.stop() else tts.speak(message.text)

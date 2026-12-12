@@ -62,7 +62,12 @@ import org.koin.compose.koinInject
             }
             Text(if (includedInAgentWork) "工具发现与任务卡已允许AI自检，可在任务与能力中关闭；详细结果仅在查询时返回。"
                 else "你随时可以直接检查；开启后AI也能调用。详细结果仅在查询时返回。", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = { open = true; runCheck() }, modifier = Modifier.testTag("self-check-open")) { Text("检查当前助手") }
+            OutlinedButton(
+                onClick = { open = true; runCheck() },
+                modifier = Modifier.testTag("self-check-open"),
+                colors = orbisTonalButtonColors(),
+                border = orbisTonalButtonBorder(enabled = true),
+            ) { Text("检查当前助手") }
             FaultDiagnosticsButton()
         }
     }
@@ -109,7 +114,12 @@ import org.koin.compose.koinInject
                     }
                 }
             }
-        }, confirmButton = { TextButton(enabled = report != null && !busy, onClick = {
-            report?.let { clipboard.setText(AnnotatedString(Json { prettyPrint = true }.encodeToString(it))) }
-        }) { Text("复制报告") } }, dismissButton = { TextButton(enabled = !busy, onClick = { open = false }) { Text("返回") } })
+        }, confirmButton = {
+            OrbisCopyButton(
+                label = "复制报告",
+                copiedLabel = "报告已复制",
+                enabled = report != null && !busy,
+                textProvider = { report?.let { Json { prettyPrint = true }.encodeToString(it) }.orEmpty() },
+            )
+        }, dismissButton = { TextButton(enabled = !busy, onClick = { open = false }) { Text("返回") } })
 }

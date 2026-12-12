@@ -10,33 +10,31 @@ import me.rerere.ai.core.Tool
 internal fun buildAskUserTool(): Tool = Tool(
     name = "ask_user",
     description = """
-        Ask the user one or more questions when you need clarification, additional information, or confirmation.
-        Each question can optionally provide a list of suggested options for the user to choose from.
-        The user may select an option or provide their own free-text answer for each question.
-        The answers will be returned as a JSON object mapping question IDs to the user's responses.
+        向人类提出一个或多个问题，每题可提供选项，也可输入文字回答。
+        返回 JSON 对象，以问题ID为键、对应回答为值。
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 put("questions", buildJsonObject {
                     put("type", "array")
-                    put("description", "List of questions to ask the user")
+                    put("description", "要提出的问题列表")
                     put("items", buildJsonObject {
                         put("type", "object")
                         put("properties", buildJsonObject {
                             put("id", buildJsonObject {
                                 put("type", "string")
-                                put("description", "Unique identifier for this question")
+                                put("description", "此问题的唯一ID")
                             })
                             put("question", buildJsonObject {
                                 put("type", "string")
-                                put("description", "The question text to display to the user")
+                                put("description", "展示给人类的问题正文")
                             })
                             put("options", buildJsonObject {
                                 put("type", "array")
                                 put(
                                     "description",
-                                    "Optional list of suggested options for the user to choose from"
+                                    "可选的回答选项列表"
                                 )
                                 put("items", buildJsonObject {
                                     put("type", "string")
@@ -54,7 +52,7 @@ internal fun buildAskUserTool(): Tool = Tool(
                                 )
                                 put(
                                     "description",
-                                    "Answer type: text (free text input, default), single (select exactly one option), multi (select one or more options)"
+                                    "回答类型：text文字输入（默认）；single单选；multi多选。"
                                 )
                             })
                         })

@@ -37,7 +37,7 @@ object SearXNGService : SearchService<SearchServiceOptions.SearXNGOptions> {
             properties = buildJsonObject {
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "search keyword")
+                    put("description", "搜索关键词")
                 })
             },
             required = listOf("query")

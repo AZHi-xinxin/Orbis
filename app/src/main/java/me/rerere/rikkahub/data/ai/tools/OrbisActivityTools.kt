@@ -6,13 +6,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.orbis.activities.*
 
 internal fun petTool(enabled: () -> Boolean, react: (String, String) -> Unit = { _, _ -> },
     artwork: suspend (String,PetState)->JsonElement = { _,_ -> buildJsonObject {put("status","artwork_host_unavailable")} },
     open: () -> PetRepository) = Tool(
-    name = "orbis_pet", description = "照料当前助手名下宠物（不含其他助手）。status读状态；feed/water/pet/play/tidy/board/return/sleep/decorate。decorate的decoration为sage草绿、rose暖粉、sky雾蓝，原画也支持配色。原画现在按需下载，不再内置全部大图。人类入口：工具与娱乐→宠物区→布置→下载并使用这只宠物的原画；也可导入对应ZIP。art_info读取当前宠物的官方包地址、大小和安装状态；人类明确希望使用原画时可install_art，宿主只下载当前宠物并验哈希安装，不需要工作区中转或用户写系统提示词；不自行安装别人的宠物。talk带text向独立宠物模型说话，立即返回；之后status读动物语。translate带saying_id消耗已积累机会，同一句不重复扣除。人类领养，一助手一只不换养；不死亡、不货币。模块关闭不调用。动作operation_id本次唯一，重试沿用；不自动重复操作。",
+    name = "orbis_pet", description = "照料当前助手名下宠物。status读状态；feed/water/pet/play/tidy/board/return/sleep/decorate。decorate的decoration为sage草绿、rose暖粉、sky雾蓝，原画也支持配色。原画按需下载。人类入口：工具与娱乐→宠物区→布置→下载并使用这只宠物的原画；也可导入对应ZIP。art_info读取当前宠物的官方包地址、大小和安装状态；人类明确希望使用原画时可install_art，宿主只下载当前宠物并验哈希安装。talk带text向独立宠物模型说话，立即返回；之后status读动物语。translate带saying_id消耗已积累机会，同一句不重复扣除。由人类领养，每位助手照料一只。动作operation_id本次唯一，重试沿用。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray((listOf("status", "talk", "translate","art_info","install_art") + PetRules.actions).map(::JsonPrimitive))) })
         put("operation_id", buildJsonObject { put("type", "string") })
@@ -32,7 +33,7 @@ internal fun petTool(enabled: () -> Boolean, react: (String, String) -> Unit = {
             "talk" -> {
                 val text = a.string("text"); require(text.isNotBlank() && text.length <= 1000) { "invalid_text" }
                 if (!repo.snapshot().aiConsent) buildJsonObject { put("status", "pet_ai_not_enabled"); put("note", "请先在小窝设置选择并开启宠物模型，本地照料仍可用。") }
-                else { react(action, text); buildJsonObject { put("status", "requested"); put("note", "已请求独立回应；不等候或重试，不代表宠物已回应。稍后status读动物语。") } }
+                else { react(action, text); buildJsonObject { put("status", "requested"); put("note", "已请求独立回应。稍后status读动物语。") } }
             }
             "translate" -> buildJsonObject { put("translation", repo.translate(a.string("saying_id"))) }
             else -> {
@@ -44,7 +45,7 @@ internal fun petTool(enabled: () -> Boolean, react: (String, String) -> Unit = {
     } },
 )
 
-internal fun studyTool(enabled: () -> Boolean, open: () -> StudyRepository) = Tool(
+internal fun studyTool(enabled: () -> Boolean, address: HostUserAddress = HostUserAddress(), open: () -> StudyRepository) = Tool(
     name = "orbis_study", description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_study"),
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("overview", "library", "sessions", "session", "focus", "statistics", "read_progress", "commit", "pending", "judge", "wrongbook").map(::JsonPrimitive))) })
@@ -83,15 +84,15 @@ internal fun studyTool(enabled: () -> Boolean, open: () -> StudyRepository) = To
             "overview" -> buildJsonObject {
                 put("subjects", Json.encodeToJsonElement(state.progress))
                 put("question_count", state.questions.size); put("session_count", state.sessions.size)
-                put("statistics", Json.encodeToJsonElement(repo.statistics()))
+                put("statistics", Json.encodeToJsonElement(repo.statistics().let { it.copy(durationNote = address.template(it.durationNote)) }))
                 put("read_actions", "library / sessions / session / wrongbook / pending / focus；offset从0开始，按next_offset继续")
             }
-            "statistics" -> Json.encodeToJsonElement(repo.statistics(subject))
+            "statistics" -> Json.encodeToJsonElement(repo.statistics(subject).let { it.copy(durationNote = address.template(it.durationNote)) })
             "library" -> activityPage(state.questions.filter { subject.isBlank() || it.subject == subject }, a, ::question)
             "focus" -> buildJsonObject {
-                put("statistics", Json.encodeToJsonElement(repo.statistics(subject)))
+                put("statistics", Json.encodeToJsonElement(repo.statistics(subject).let { it.copy(durationNote = address.template(it.durationNote)) }))
                 put("records", activityPage(state.focusSessions.filter { subject.isBlank() || it.subject == subject }, a) { Json.encodeToJsonElement(it) })
-                put("note", "只读真实已保存时长；finishedAt为空表示未结束，不表示仍在计时。后台与离页暂停，不自动补算。")
+                put("note", "只读真实已保存时长；finishedAt为空表示未结束，不表示仍在计时。后台与离页暂停。")
             }
             "sessions" -> activityPage(state.sessions.filter { subject.isBlank() || it.subject == subject }, a) { s -> buildJsonObject {
                 put("session_id", s.id); put("subject", s.subject); put("created_at", s.createdAt)

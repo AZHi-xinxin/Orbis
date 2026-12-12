@@ -175,7 +175,12 @@ private fun gatheringTime(t:Long)=DateTimeFormatter.ofPattern("MM 月 dd 日 HH:
                         HorizontalDivider(color=CommunityLine)
                         Row(verticalAlignment=Alignment.CenterVertically) {
                             Text(d.ms("code"),fontSize=19.sp,modifier=Modifier.weight(1f))
-                            TextButton(onClick={clipboard.setText(AnnotatedString(d.ms("code")));message="桌号已复制"}) {Text("复制桌号")}
+                            me.rerere.rikkahub.ui.pages.orbis.OrbisCopyButton(
+                                label = "复制桌号",
+                                copiedLabel = "桌号已复制",
+                                textProvider = { d.ms("code") },
+                                onCopied = { message = "桌号已复制" },
+                            )
                         }
                     }
                 }

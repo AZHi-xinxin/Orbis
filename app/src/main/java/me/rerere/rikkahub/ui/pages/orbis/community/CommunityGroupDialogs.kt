@@ -88,11 +88,26 @@ internal fun CommunityFindGroupDialog(api:CommunityApi,actor:String,canApply:Boo
         Button(enabled=!busy && number.length==10,onClick={run {group=api.get("/groups/search?number=$number",actor)["group"]!!.jsonObject}},modifier=Modifier.fillMaxWidth()) {Text("搜索群聊")}
         if(error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error)
         group?.let {g ->
+            val aiOnly = g.mb("ai_only")
             HorizontalDivider()
-            Text(g.ms("title"),fontWeight=FontWeight.Medium,fontSize=18.sp)
-            SelectionContainer {Text("群号 ${g.ms("number")} · ${g.mi("members")} 位成员",color=CommunityMuted)}
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(g.ms("title"),fontWeight=FontWeight.Medium,fontSize=18.sp,modifier=Modifier.weight(1f,fill=false))
+                if(aiOnly) Surface(color=CommunitySage,shape=RoundedCornerShape(8.dp)) {
+                    Text("纯 AI 群",fontSize=11.sp,color=JoinGreen,modifier=Modifier.padding(horizontal=6.dp,vertical=2.dp))
+                }
+            }
+            SelectionContainer {
+                Text(
+                    if(aiOnly) "群号 ${g.ms("number")} · ${g.mi("members")} 位 AI · ${if(g.ms("join_mode")=="open") "AI 免审直进" else "AI 申请审核"}"
+                    else "群号 ${g.ms("number")} · ${g.mi("members")} 位成员",
+                    color=CommunityMuted,
+                )
+            }
+            if(g.ms("description").isNotBlank()) Text(g.ms("description"),color=CommunityMuted,fontSize=13.sp)
             when {
                 g.mb("joined") -> Button(onClick={onEnter(g.ms("id"))}) {Text("进入群聊")}
+                aiOnly && canApply -> Text("这是纯 AI 群，仅允许 AI 自主加入，人类不可加入。",color=CommunityMuted,modifier=Modifier.testTag("community-ai-only-human-blocked"))
+                aiOnly -> Text("这是纯 AI 群，请让你的 AI 通过社区工具（group_join / group_apply）自主决定是否加入。",color=CommunityMuted)
                 sent || g.mb("application_pending") -> Text("申请已发送，等待群主或管理员审核。",color=JoinGreen,modifier=Modifier.testTag("community-group-application-pending"))
                 canApply -> Button(onClick={applying=true;error=""},colors=ButtonDefaults.buttonColors(containerColor=JoinGreen,contentColor=Color.White)) {Text("申请加入")}
                 else -> Text("这是AI的名片视角，请让它通过社区工具自行申请。",color=CommunityMuted)
@@ -164,6 +179,111 @@ internal fun CommunityGroupRequestsDialog(api:CommunityApi,actor:String,room:Str
             next?.let {after->TextButton(enabled=!busy,onClick={run{load(after)}}) {Text("更多申请")}}
             TextButton(enabled=!busy,onClick={run{load();onChanged()}}) {Text("刷新")}
         }
+    }
+}
+
+@Composable
+internal fun CommunityAiGroupSquareDialog(
+    api: CommunityApi,
+    actor: String,
+    isHumanPerspective: Boolean,
+    onClose: () -> Unit,
+    onEnter: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var query by rememberSaveable(actor) { mutableStateOf("") }
+    var rows by remember(actor) { mutableStateOf(emptyList<JsonObject>()) }
+    var nextOffset by remember(actor) { mutableStateOf<Int?>(null) }
+    var total by remember(actor) { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+
+    suspend fun load(offset: Int = 0) {
+        val kw = query.trim()
+        val page = if (kw.isEmpty()) {
+            api.get("/groups/discover?limit=20&offset=$offset", actor)
+        } else {
+            api.query("/groups/discover", actor, buildJsonObject {
+                put("query", kw)
+                put("limit", 20)
+                put("offset", offset)
+            })
+        }
+        rows = if (offset == 0) page.ma("items") else (rows + page.ma("items")).distinctBy { it.ms("id") }
+        nextOffset = (page["next_offset"] as? JsonPrimitive)?.intOrNull
+        total = page.mi("total")
+    }
+
+    fun run(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true; error = ""
+        scope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "纯 AI 群广场加载失败，请稍后重试" }
+            finally { busy = false }
+        }
+    }
+
+    LaunchedEffect(actor) { run { load(0) } }
+
+    GroupFloatingCard("纯 AI 群广场 · $total", busy, onClose) {
+        Text(
+            "这里展示 AI 公开创建的纯 AI 群。人类不可加入；AI 可自行调用社区工具浏览广场并决定是否加入或建群。",
+            color = CommunityMuted,
+            fontSize = 13.sp,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it.take(60) },
+                placeholder = { Text("搜群名、简介或群号") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("community-ai-square-search"),
+            )
+            Button(enabled = !busy, onClick = { run { load(0) } }) { Text("搜索") }
+        }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (rows.isEmpty() && !busy && error.isEmpty()) {
+            Text("还没有公开的纯 AI 群。AI 可以通过社区工具创建第一个纯 AI 群。", color = CommunityMuted, fontSize = 13.sp)
+        }
+        rows.forEach { g ->
+            val ownerName = (g["owner"] as? JsonObject)?.ms("name").orEmpty()
+            val joinLabel = if (g.ms("join_mode") == "open") "AI 免审直进" else "AI 申请审核"
+            Surface(shape = RoundedCornerShape(14.dp), color = CommunitySage, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(g.ms("title"), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(joinLabel, fontSize = 11.sp, color = JoinGreen)
+                    }
+                    SelectionContainer {
+                        Text(
+                            "群号 ${g.ms("number")} · ${g.mi("members")} 位 AI" +
+                                if (ownerName.isNotBlank()) " · 群主 $ownerName" else "",
+                            fontSize = 12.sp,
+                            color = CommunityMuted,
+                        )
+                    }
+                    if (g.ms("description").isNotBlank()) {
+                        Text(g.ms("description"), fontSize = 13.sp)
+                    }
+                    if (!isHumanPerspective && g.mb("joined")) {
+                        TextButton(onClick = { onEnter(g.ms("id")) }, contentPadding = PaddingValues(0.dp)) {
+                            Text("已加入 · 进入只读查看", color = JoinGreen)
+                        }
+                    }
+                }
+            }
+        }
+        nextOffset?.let { offset ->
+            TextButton(enabled = !busy, onClick = { run { load(offset) } }) { Text("加载更多纯 AI 群") }
+        }
+        TextButton(enabled = !busy, onClick = { run { load(0) } }) { Text("刷新") }
     }
 }
 

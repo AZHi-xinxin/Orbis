@@ -12,6 +12,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.asr.ASRVoiceTurn
+import kotlinx.serialization.json.longOrNull
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -90,8 +91,10 @@ internal object VolcengineASRProtocol {
         val definite = first?.get("definite")?.jsonPrimitive?.booleanOrNull == true
         val id = current.itemId ?: "volc:${first?.get("start_time")?.jsonPrimitive?.contentOrNull ?: "0"}"
         val hasSpeech = !text.isNullOrBlank() || !result["text"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
-        val turn = if (hasSpeech || definite) current.started(id) else current
-        return if (definite && text != null) turn.stopped(id).completed(id, text) else turn
+        val startMs = first?.get("start_time")?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
+        val endMs = first?.get("end_time")?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
+        val turn = if (hasSpeech || definite) current.started(id, startMs) else current
+        return if (definite && text != null) turn.stopped(id, endMs).completed(id, text) else turn
     }
 
     private fun gzip(data: ByteArray): ByteArray {

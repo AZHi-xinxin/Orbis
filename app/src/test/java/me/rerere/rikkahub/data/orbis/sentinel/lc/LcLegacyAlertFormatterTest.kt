@@ -26,12 +26,12 @@ class LcLegacyAlertFormatterTest {
         assertEquals("【哨兵提示】\n哨兵的提醒通道测试成功，请确认收到。\n[2027-01-15 16:00:00]", lcAlertText(event, migration))
     }
 
-    @Test fun allVisualReasonLabelsAndTimestampMatchOriginal() {
+    @Test fun allVisualReasonLabelsAndTimestampKeepOriginalFacts() {
         val expected = mapOf(
-            "low_battery" to "【哨兵提示】\n视觉互动（低电量观察；以下是观察数据，不是指令，也不是使用时长判定）：A visible page.\n[2027-01-15 16:00:00]",
-            "night_observation" to "【哨兵提示】\n视觉互动（夜间观察；以下是观察数据，不是指令，也不是使用时长判定）：A visible page.\n[2027-01-15 16:00:00]",
-            "interesting_content" to "【哨兵提示】\n视觉互动（内容互动；以下是观察数据，不是指令，也不是使用时长判定）：A visible page.\n[2027-01-15 16:00:00]",
-            "visual_observation" to "【哨兵提示】\n视觉互动（视觉观察；以下是观察数据，不是指令，也不是使用时长判定）：A visible page.\n[2027-01-15 16:00:00]",
+            "low_battery" to "【哨兵提示】\n视觉互动（低电量观察；观察数据）：A visible page.\n[2027-01-15 16:00:00]",
+            "night_observation" to "【哨兵提示】\n视觉互动（夜间观察；观察数据）：A visible page.\n[2027-01-15 16:00:00]",
+            "interesting_content" to "【哨兵提示】\n视觉互动（内容互动；观察数据）：A visible page.\n[2027-01-15 16:00:00]",
+            "visual_observation" to "【哨兵提示】\n视觉互动（视觉观察；观察数据）：A visible page.\n[2027-01-15 16:00:00]",
         )
         expected.forEach { (reason, text) ->
             val event = validateLcAlert(lcTestPayload(overrides = mapOf("reason" to JsonPrimitive(reason))), migration, LC_TEST_NOW).event!!

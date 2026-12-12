@@ -125,7 +125,7 @@ private const val PLUGIN_WEB_ORIGIN="https://plugin.orbis.invalid"
                                             val name=args["name"]!!.jsonPrimitive.content;files.binary(name)
                                             saveRequest=requestId!! to name;saver.launch(name);return@launch
                                         }
-                                        host.execute(entry.id,version.hash,args,entryPoint=p["entry"]?.jsonPrimitive?.contentOrNull,
+                                        host.execute(entry.id,version.hash,args,humanInitiated=true,entryPoint=p["entry"]?.jsonPrimitive?.contentOrNull,
                                             progress={text,_->scope.launch(Dispatchers.Main.immediate) {status=text}})
                                     } catch(e:CancellationException) {throw e}
                                     catch(e:Exception) {buildJsonObject {put("ok",false);put("error",pluginError(e))}}

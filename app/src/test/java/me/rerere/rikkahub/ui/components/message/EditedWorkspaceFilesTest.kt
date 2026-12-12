@@ -5,12 +5,31 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.HostToolApproval
+import me.rerere.ai.core.Tool
+import me.rerere.rikkahub.data.ai.approval.ToolApprovalStore
+import me.rerere.rikkahub.data.ai.approval.bindToolApproval
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.*
 import org.junit.Test
 
 class EditedWorkspaceFilesTest {
+    @Test fun actualAssistantApprovalBindingRetainsOriginalWorkspaceAfterSerialization() {
+        val assistantId = "0950e2dc-9bd5-4801-afa3-aa887aa36b4e"
+        val store = ToolApprovalStore({ null }, {})
+        val original = tool(workspace = "original-workspace")
+        val definition = bindToolApproval(Tool("workspace_write_file", "Synthetic file",
+            hostApproval = original.hostApproval, execute = { emptyList() }), assistantId, store)
+        val completed = original.copy(hostApproval = definition.hostApproval,
+            approvalState = ToolApprovalState.Approved)
+        val json = kotlinx.serialization.json.Json
+        val restored = json.decodeFromString<UIMessagePart.Tool>(json.encodeToString(UIMessagePart.Tool.serializer(), completed))
+        assertEquals(listOf(EditedWorkspaceFile("original-workspace", path)), editedWorkspaceFiles(listOf(restored)))
+        val later = tool(workspace = "later-workspace")
+        assertEquals(listOf("original-workspace", "later-workspace"),
+            editedWorkspaceFiles(listOf(restored, later)).map { it.workspaceId })
+    }
+
     private val path = "/workspace/gift.html"
     private fun receipt(edit: Boolean = false, filePath: String = path): JsonObject = buildJsonObject {
         put("path", filePath)

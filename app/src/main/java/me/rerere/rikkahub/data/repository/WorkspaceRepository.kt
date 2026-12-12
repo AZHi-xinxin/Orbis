@@ -61,10 +61,10 @@ class WorkspaceRepository(
 
     suspend fun getById(id: String): WorkspaceEntity? = dao.getById(id)
 
-    internal suspend fun readiness(id: String?) = withContext(Dispatchers.IO) {
+    internal suspend fun readiness(id: String?, address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress(settingsStore.settingsFlow.value.displaySetting.hostUserAddress)) = withContext(Dispatchers.IO) {
         val workspace = id?.let { dao.getById(it) }
         me.rerere.rikkahub.data.orbis.integration.workspaceReadiness(workspace,
-            workspace?.let { manager.hasRootfs(it.root) } == true)
+            workspace?.let { manager.hasRootfs(it.root) } == true, address)
     }
 
     /** Native configuration workspace. The caller supplies a host-derived UUID, never a model path. */

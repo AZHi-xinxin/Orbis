@@ -73,7 +73,11 @@ class MemoryProviderWireTest(private val protocol: String) {
         assertEquals(JsonArray(wireMessages(a).take(prefixCount)), JsonArray(wireMessages(b).take(prefixCount)))
         val dynamicIndex = if (protocol == "chat") wireMessages(a).lastIndex - 1 else wireMessages(a).lastIndex
         assertNotEquals(wireMessages(a)[dynamicIndex], wireMessages(b)[dynamicIndex])
-        assertTrue(wireMessages(a)[dynamicIndex].toString().contains("不是当年逐字原话"))
+        val dynamic = wireMessages(a)[dynamicIndex].toString()
+        assertTrue(dynamic.contains("压缩摘要片段"))
+        assertTrue(dynamic.contains("compaction_excerpt"))
+        assertTrue(dynamic.contains("event-1"))
+        assertTrue(dynamic.contains("synthetic historical excerpt"))
         if (protocol == "chat") {
             assertEquals(wireMessages(pinnedOnly).last(), wireMessages(a).last())
             assertEquals("system", wireMessages(a)[dynamicIndex].jsonObject["role"]?.jsonPrimitive?.content)

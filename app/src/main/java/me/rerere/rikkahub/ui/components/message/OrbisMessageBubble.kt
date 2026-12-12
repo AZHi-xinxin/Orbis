@@ -30,6 +30,7 @@ import me.rerere.rikkahub.data.model.OrbisAppearance
 import me.rerere.rikkahub.data.model.OrbisBubbleStyle
 import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
+import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisCustomTheme
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 
@@ -50,6 +51,7 @@ internal fun OrbisMessageBubble(
     val dark = LocalDarkMode.current
     val colors = OrbisTheme.colors
     val deepSeek = LocalOrbisDeepSeekStyle.current
+    val hasCustomNativeTheme = LocalOrbisCustomTheme.current != null
     val style = options.bubbleStyle
     val alpha = options.bubbleOpacityForRole(user)
     val shape = when (style) {
@@ -72,6 +74,8 @@ internal fun OrbisMessageBubble(
     }
     val backgroundColors = when {
         deepSeek -> List(2) { if (user) colors.tintedPanel else colors.panel }
+        hasCustomNativeTheme && user -> listOf(colors.tintedPanel, colors.sand)
+        hasCustomNativeTheme -> listOf(colors.raisedPanel, colors.panel)
         dark && user -> listOf(Color(0xFF554153), Color(0xFF3D435F))
         dark -> listOf(Color(0xFF2D2E43), Color(0xFF252738))
         user && style == OrbisBubbleStyle.GLASS -> listOf(Color(0xFFE0CEE8), Color(0xFFE0CEE8))
@@ -79,7 +83,7 @@ internal fun OrbisMessageBubble(
         style == OrbisBubbleStyle.BOOK -> listOf(Color(0xFFFFFCF5), Color(0xFFFAF4E8))
         else -> listOf(Color.White, Color(0xFFFFFDFC))
     }.map { it.copy(alpha = alpha) }
-    val edge = if (deepSeek) colors.border else when (style) {
+    val edge = if (deepSeek || hasCustomNativeTheme) colors.border else when (style) {
         OrbisBubbleStyle.STARS -> if (dark) Color(0xFF897453) else Color(0xFFE3CFAD)
         OrbisBubbleStyle.GLASS -> if (dark) Color(0xFF666278) else Color.White
         else -> colors.border

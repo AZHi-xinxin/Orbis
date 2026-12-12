@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.*
 import org.junit.Test
@@ -119,6 +120,33 @@ class CloudToolsEngineTest {
         f.enable(); f.credential = null
         assertEquals("not_configured", error(tool.execute(args)).getValue("code").jsonPrimitive.content)
         assertTrue(f.posts.isEmpty())
+    }
+
+    @Test fun localFailureUsesFrozenAddressWithoutRewritingCloudMetadataOrResult() = runTest {
+        val remoteText = "云端原话：用户与人类都不是应被改写的来源文字。"
+        val f = Fixture(descriptor().copy(description = "远端用户描述保留人类原词")); f.enable()
+        val engine = f.engine()
+        val canonical = engine.createTools(assistantId).single()
+        val addressed = engine.createTools(assistantId, HostUserAddress("昕昕人类用户")).single()
+        assertEquals(canonical.name, addressed.name)
+        assertEquals(canonical.description, addressed.description)
+        assertEquals(canonical.parameters(), addressed.parameters())
+        assertEquals(canonical.hostApproval, addressed.hostApproval)
+        f.onPost = { request -> result(request, buildJsonArray {
+            add(buildJsonObject { put("type", "text"); put("text", remoteText) })
+        }) }
+        assertEquals(remoteText, (addressed.execute(args).single() as UIMessagePart.Text).text)
+        f.selected = CloudToolSelection()
+        fun response(parts: List<UIMessagePart>) = Json.parseToJsonElement(
+            (parts.single() as UIMessagePart.Text).text).jsonObject
+        val denied = response(addressed.execute(args))
+        assertEquals("本次未发起执行；请由昕昕人类用户检查授权、工具选项或重新发起操作。",
+            denied.getValue("message").jsonPrimitive.content)
+        assertEquals("tool_disabled", denied.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
+        assertEquals("not_started", denied.getValue("error").jsonObject.getValue("outcome").jsonPrimitive.content)
+        assertEquals("本次未发起执行；请由用户检查授权、工具选项或重新发起操作。",
+            response(canonical.execute(args)).getValue("message").jsonPrimitive.content)
+        assertEquals(1, f.posts.size)
     }
 
     @Test fun descriptorAndCredentialChangesCannotReuseRegisteredOrApprovedDefinition() = runTest {

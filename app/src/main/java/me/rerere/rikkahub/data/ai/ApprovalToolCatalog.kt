@@ -21,7 +21,8 @@ internal class ApprovalCatalogScope(
     fun capture(messages: List<UIMessage>, tools: List<Tool>): ApprovalToolCatalog = ApprovalToolCatalog(
         assistantId, conversationId, providerId, modelId, nativeModelId,
         messages.last().id.toString(), lastUserId(messages),
-        tools.map { ApprovalToolDefinition(it.name, it.description, it.parameters(), it.hostApproval) },
+        tools.map { ApprovalToolDefinition(it.name, it.hostTextSource?.description ?: it.description,
+            it.hostTextSource?.let { source -> source.parameters } ?: it.parameters(), it.hostApproval) },
     )
 
     fun restore(messages: List<UIMessage>, current: List<Tool>): List<Tool> {
@@ -39,10 +40,10 @@ internal class ApprovalCatalogScope(
             val name = mcpModelName(old.name)
             val live = byName[name]?.takeIf { it.matchesMcpModelName(old.name) }
             // An old advertised schema must never dispatch a different implementation/target.
-            val sameDefinition = live != null && live.description == old.description &&
-                live.parameters() == old.parameters && live.hostApproval?.stableId == old.hostApproval?.stableId &&
+            val sameDefinition = live != null && (live.hostTextSource?.description ?: live.description) == old.description &&
+                (live.hostTextSource?.let { it.parameters } ?: live.parameters()) == old.parameters && live.hostApproval?.stableId == old.hostApproval?.stableId &&
                 live.hostApproval?.revision == old.hostApproval?.revision
-            if (sameDefinition) checkNotNull(live).copy(parameters = { old.parameters })
+            if (sameDefinition) checkNotNull(live).let { if (it.hostTextSource == null) it.copy(parameters = { old.parameters }) else it }
             else Tool(name = name, description = old.description, parameters = { old.parameters },
                 hostApproval = old.hostApproval, isSelected = { false }, isApprovalCurrent = { false },
                 execute = { error("审批后此工具已移除或发生变化，未执行；请在新消息中重试。") })

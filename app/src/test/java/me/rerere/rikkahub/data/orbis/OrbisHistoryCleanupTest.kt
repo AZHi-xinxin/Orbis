@@ -157,4 +157,39 @@ class OrbisHistoryCleanupTest {
         assertTrue(inbox.state.value.events.isEmpty())
         assertFalse(inbox.accept(OrbisIncomingEvent("new", "lc_sentinel", "new"), binding, now).second)
     }
+
+    @Test fun historyReceiptsOlderThan30DaysAndLegacyUntimestampedReceiptsArePruned() {
+        val day = 86_400_000L
+        val current = 100 * day
+        val oldEvent = event("old-inbox", received = current - 31 * day)
+        val freshEvent = event("fresh-inbox", received = current - 10 * day)
+        val inboxDisk = Disk(json.encodeToString(OrbisInboxState(
+            bindings = mapOf("lc_sentinel" to binding),
+            historyReceipts = listOf(
+                OrbisEventHistoryReceipt(oldEvent.copy(text = ""), "h1"),
+                OrbisEventHistoryReceipt(freshEvent.copy(text = ""), "h2"),
+            ),
+        )))
+        val inbox = inboxDisk.inbox()
+
+        val rulesDisk = Disk(json.encodeToString(OrbisSentinelState(
+            rules = listOf(rule()),
+            historyReceipts = listOf(
+                OrbisSentinelHistoryReceipt("legacy-null", "r", OrbisSentinelExecutionStatus.ACCEPTED, recordedAtMs = null),
+                OrbisSentinelHistoryReceipt("old-exec", "r", OrbisSentinelExecutionStatus.ACCEPTED, recordedAtMs = current - 31 * day),
+                OrbisSentinelHistoryReceipt("fresh-exec", "r", OrbisSentinelExecutionStatus.ACCEPTED, recordedAtMs = current - 5 * day),
+            ),
+        )))
+        val rules = rulesDisk.rules()
+
+        assertTrue(rules.refresh().historyRetention.isReceiptPruneDue(current))
+        val (inboxRemoved, rulesRemoved) = pruneExpiredOrbisHistoryReceipts(inbox, rules, current)
+        assertEquals(1, inboxRemoved)
+        assertEquals(2, rulesRemoved)
+        assertEquals(listOf("fresh-inbox"), inbox.state.value.historyReceipts.map { it.event.eventId })
+        assertEquals(listOf("fresh-exec"), rules.refresh().historyReceipts.map { it.eventId })
+        assertEquals(current, rules.refresh().historyRetention.lastReceiptPruneAt)
+        assertFalse(rules.refresh().historyRetention.isReceiptPruneDue(current + day - 1))
+        assertTrue(rules.refresh().historyRetention.isReceiptPruneDue(current + day))
+    }
 }

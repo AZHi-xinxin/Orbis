@@ -28,13 +28,12 @@ import java.time.ZonedDateTime
 internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool = Tool(
     name = "get_screen_time",
     description = """
-        Get the user's app screen usage (screen time) over a time range.
-        Specify a custom interval with 'begin'/'end', or use the 'range' preset (today/week).
-        Returns the total foreground time and a per-app breakdown sorted by usage time (descending).
-        The device timezone is '${ZoneId.systemDefault()}' (UTC offset ${OffsetDateTime.now().offset});
-        times without an explicit offset are interpreted in this timezone.
-        Requires the 'Usage access' special permission; if it is not granted, the device's usage
-        access settings page is opened automatically and an error is returned.
+        获取指定时间范围内的设备应用使用时长。
+        用 begin/end 指定区间，或用 range 选择 today/week。
+        返回前台总时长与按使用时间降序排列的各应用明细。
+        设备时区为 '${ZoneId.systemDefault()}'（UTC偏移 ${OffsetDateTime.now().offset}）；
+        时间未指定偏移时按此时区解释。
+        需开启使用情况访问权限；尚未开启时会打开相应系统设置页并返回提示。
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -43,16 +42,16 @@ internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool 
                     put("type", "string")
                     put(
                         "description",
-                        "Start time (inclusive). Accepts an ISO-8601 date 'yyyy-MM-dd', a local " +
-                            "date-time 'yyyy-MM-ddTHH:mm:ss', an offset date-time, or epoch milliseconds. " +
-                            "When provided, 'range' is ignored."
+                        "开始时间（含边界）。接受 ISO-8601 日期 'yyyy-MM-dd'、本地 " +
+                            "日期时间 'yyyy-MM-ddTHH:mm:ss'、含偏移的日期时间或毫秒时间戳。 " +
+                            "填写后优先使用此时间区间。"
                     )
                 })
                 put("end", buildJsonObject {
                     put("type", "string")
                     put(
                         "description",
-                        "End time (exclusive), same formats as 'begin'. Defaults to now."
+                        "结束时间（不含边界），格式同 begin，默认当前时间。"
                     )
                 })
                 put("range", buildJsonObject {
@@ -66,12 +65,12 @@ internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool 
                     )
                     put(
                         "description",
-                        "Convenience preset, used only when 'begin' is omitted: today or week. Default today."
+                        "省略 begin 时使用的预设区间：today或week，默认today。"
                     )
                 })
                 put("top", buildJsonObject {
                     put("type", "integer")
-                    put("description", "Maximum number of top apps to return, sorted by usage time. Default 10.")
+                    put("description", "按使用时长排序，最多返回的应用数量，默认10。")
                 })
             }
         )
@@ -83,8 +82,8 @@ internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool 
                 put("error", "NO_PERMISSION")
                 put(
                     "message",
-                    "Usage access permission is not granted. The system settings page has been " +
-                        "opened; please ask the user to enable 'Usage access' for this app and try again."
+                    "已打开系统设置页，" +
+                        "请为 Orbis 开启使用情况访问权限后再查询。"
                 )
             }
             return@Tool listOf(UIMessagePart.Text(payload.toString()))
@@ -112,7 +111,7 @@ internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool 
         } catch (e: Exception) {
             val payload = buildJsonObject {
                 put("error", "INVALID_TIME")
-                put("message", e.message ?: "Invalid time format for begin/end.")
+                put("message", e.message ?: "begin/end 时间格式无效。")
             }
             return@Tool listOf(UIMessagePart.Text(payload.toString()))
         }
@@ -120,7 +119,7 @@ internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool 
         if (!startTime.isBefore(endTime)) {
             val payload = buildJsonObject {
                 put("error", "INVALID_RANGE")
-                put("message", "begin must be earlier than end.")
+                put("message", "begin 须早于 end。")
             }
             return@Tool listOf(UIMessagePart.Text(payload.toString()))
         }

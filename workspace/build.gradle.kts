@@ -6,6 +6,10 @@ plugins {
 android {
     namespace = "me.rerere.workspace"
 
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+
     defaultConfig {
         externalNativeBuild {
             cmake {

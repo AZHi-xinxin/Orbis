@@ -161,6 +161,7 @@ fun ChatList(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String, remember: Boolean) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
+    onToggleReasoningScrubExclusion: ((UIMessage) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((OrbisMessageQuote) -> Unit)? = null,
@@ -216,6 +217,7 @@ fun ChatList(
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onToggleFavorite = onToggleFavorite,
+                onToggleReasoningScrubExclusion = onToggleReasoningScrubExclusion,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
                 onQuote = onQuote,
                 onQuoteJump = onQuoteJump,
@@ -281,6 +283,7 @@ private fun ChatListNormal(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String, remember: Boolean) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
+    onToggleReasoningScrubExclusion: ((UIMessage) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((OrbisMessageQuote) -> Unit)? = null,
@@ -427,6 +430,9 @@ private fun ChatListNormal(
                     },
                     isFavorite = node.isFavorite,
                     onToggleFavorite = { onToggleFavorite?.invoke(node) },
+                    onToggleReasoningScrubExclusion = onToggleReasoningScrubExclusion?.let { action ->
+                        { action(node.currentMessage) }
+                    },
                     onQuote = onQuote,
                     onQuoteJump = onQuoteJump,
                     onTranslate = onTranslate,

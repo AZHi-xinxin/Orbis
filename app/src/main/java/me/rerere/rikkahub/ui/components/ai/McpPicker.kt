@@ -278,6 +278,7 @@ fun McpPicker(
     servers: List<McpServerConfig>,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    headerContent: (@Composable () -> Unit)? = null,
     onUpdateAssistant: (Assistant) -> Unit
 ) {
     val mcpManager = koinInject<McpManager>()
@@ -290,6 +291,11 @@ fun McpPicker(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (headerContent != null) {
+            item(key = "mcp_picker_header") {
+                headerContent()
+            }
+        }
         items(servers.fastFilter { it.commonOptions.enable && !own.hidden("mcp", it.id.toString()) }) { server ->
             val status by mcpManager.getStatus(server).collectAsStateWithLifecycle(McpStatus.Idle)
             Card {

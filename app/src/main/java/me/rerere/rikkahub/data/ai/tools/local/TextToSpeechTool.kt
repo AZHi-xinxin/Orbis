@@ -21,11 +21,10 @@ internal fun buildTextToSpeechTool(
     speakDirectly: (suspend (String) -> Unit)? = null,
 ): Tool = Tool(
     name = "text_to_speech",
-    description = (if (speakDirectly != null) "本次语音唤醒的朗读工具。播放完成后才返回回执，关闭唤醒后不播放旧回复。请提供自然可读的文字。" else """
-        Speak text aloud to the user using the device's text-to-speech engine.
-        Use this when the user asks you to read something aloud, or when audio output is appropriate.
-        The tool returns immediately; audio plays in the background on the device.
-        Provide natural, readable text without markdown formatting.
+    description = (if (speakDirectly != null) "本次语音唤醒的朗读工具，播放完成后返回回执。提供自然可读的文字。" else """
+        使用设备文字转语音引擎朗读文本，适用于朗读或语音回复。
+        工具立即返回，音频在设备后台播放。
+        text 填自然可读的纯文本。
     """.trimIndent().replace("\n", " ")),
     systemPrompt = { _, _ ->
         // 当前选中的 TTS provider 若硬编码了语气标记引导，则注入 system prompt（否则为空）
@@ -38,7 +37,7 @@ internal fun buildTextToSpeechTool(
             properties = buildJsonObject {
                 put("text", buildJsonObject {
                     put("type", "string")
-                    put("description", "The text to speak aloud")
+                    put("description", "要朗读的文本")
                 })
             },
             required = listOf("text")
@@ -46,7 +45,7 @@ internal fun buildTextToSpeechTool(
     },
     execute = {
         val text = it.jsonObject["text"]?.jsonPrimitive?.contentOrNull
-            ?: error("text is required")
+            ?: error("请提供 text。")
         if (speakDirectly != null) speakDirectly(text) else eventBus.emit(AppEvent.Speak(text))
         val payload = buildJsonObject {
             put("success", true)

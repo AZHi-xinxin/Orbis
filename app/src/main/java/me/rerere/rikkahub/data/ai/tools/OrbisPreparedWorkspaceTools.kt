@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.tools
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.validWorkspaceComponent
 
@@ -11,8 +12,9 @@ internal suspend fun createPreparedWorkspaceTools(
     workspaceId: String,
     repository: WorkspaceRepository,
     stillBound: () -> Boolean,
+    address: HostUserAddress = HostUserAddress(),
 ): List<Tool> = narrowPreparedWorkspaceTools(
-    createWorkspaceTools(workspaceId, repository), stillBound,
+    createWorkspaceTools(workspaceId, repository, address = address), stillBound,
     exists = { repository.getById(workspaceId) != null },
 )
 
@@ -22,7 +24,7 @@ internal fun narrowPreparedWorkspaceTools(
     exists: suspend () -> Boolean,
 ): List<Tool> = tools.filter { it.name == "workspace_write_file" }.map { tool ->
     tool.copy(
-        description = "After orbis_configure workspace_prepare succeeds, write a UTF-8 configuration file inside /workspace/ using native IO. Original file approval applies. No shell or Linux installation; receipt contains metadata only. " + tool.description,
+        description = "先调用 orbis_configure(action=workspace_prepare) 绑定工作区，成功后本轮即可写文件。 " + tool.description,
         isApprovalCurrent = { stillBound() && tool.isApprovalCurrent() },
         execute = { args ->
             val path = args.jsonObject["path"]?.jsonPrimitive?.takeIf { it.isString }?.content

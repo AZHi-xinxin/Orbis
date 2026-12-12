@@ -37,7 +37,7 @@ internal fun parseLocalThemeFile(
         return LocalThemeFile.Design(checkNotNull(archive.theme), archive)
     }
     val obj = creationObject(bytes, 32 * 1024)
-    val paletteFields = setOf("id", "name", "primaryColorArgb", "secondaryColorArgb", "tertiaryColorArgb", "contextFrameJson", "contextMeterJson")
+    val paletteFields = setOf("id", "name", "primaryColorArgb", "secondaryColorArgb", "tertiaryColorArgb", "backgroundColorArgb", "contextFrameJson", "contextMeterJson")
     val designFields = setOf("schemaVersion", "basedOn", "colors", "typography", "bubbles", "background", "assets", "chrome", "interface", "expression")
     if (obj.keys.any { it in designFields }) {
         require(obj.keys.none { it in paletteFields - setOf("id", "name") }) { "theme_import_mixed_formats" }
@@ -46,7 +46,7 @@ internal fun parseLocalThemeFile(
     require(obj.keys.all { it in paletteFields } && obj["name"]?.jsonPrimitive?.isString == true) { "theme_import_unknown_format" }
     val palette = themeJson.decodeFromJsonElement<CustomTheme>(obj)
     require(palette.name.isNotBlank() && palette.name.length <= 80 && palette.name.none { it.isISOControl() }) { "theme_name_invalid" }
-    require(listOfNotNull(palette.primaryColorArgb, palette.secondaryColorArgb, palette.tertiaryColorArgb).all { it in 0L..0xffffffffL }) { "theme_color_invalid" }
+    require(listOfNotNull(palette.primaryColorArgb, palette.secondaryColorArgb, palette.tertiaryColorArgb, palette.backgroundColorArgb).all { it in 0L..0xffffffffL }) { "theme_color_invalid" }
     palette.contextFrameJson?.let { value ->
         require(value.toByteArray().size <= 32768) { "theme_package_too_large" }
         themeJson.decodeFromString<ThemeDrawing>(value).validateContextFrame()

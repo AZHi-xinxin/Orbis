@@ -7,6 +7,10 @@ import java.util.concurrent.TimeUnit
 
 interface WorkspaceShellRunner {
     fun execute(context: WorkspaceShellContext): WorkspaceCommandResult
+
+    /** Opt-in persistent process; never fall back to a different shell implementation. */
+    fun startProcess(context: WorkspaceShellContext): Process =
+        throw UnsupportedOperationException("workspace_session_unavailable")
 }
 
 data class WorkspaceShellContext(
@@ -23,6 +27,9 @@ data class WorkspaceShellContext(
 )
 
 class HostShellRunner : WorkspaceShellRunner {
+    // Used by desktop unit tests only. Android production injects ProotShellRunner.
+    override fun startProcess(context: WorkspaceShellContext): Process =
+        ProcessBuilder(defaultShell(), "-c", context.command).directory(context.workingDir).start()
     override fun execute(context: WorkspaceShellContext): WorkspaceCommandResult {
         val process = ProcessBuilder(defaultShell(), "-c", context.command)
             .directory(context.workingDir)

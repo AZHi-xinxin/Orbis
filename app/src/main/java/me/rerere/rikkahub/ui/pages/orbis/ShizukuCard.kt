@@ -21,6 +21,7 @@ internal fun ShizukuCard(enabled: Boolean, editable: Boolean, toggle: (Boolean) 
     var status by remember { mutableStateOf(OrbisShizuku.status(context)) }
     var result by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
+    var testState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     fun refresh() { status = OrbisShizuku.status(context) }
     fun action(block: () -> Unit) {
         try { block(); refresh() }
@@ -53,13 +54,22 @@ internal fun ShizukuCard(enabled: Boolean, editable: Boolean, toggle: (Boolean) 
             status["uid"]?.jsonPrimitive?.intOrNull?.let { uid ->
                 Text("当前身份：${if(uid == 0) "Root" else "ADB Shell"}（UID $uid）")
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { action {
-                    val intent = context.packageManager.getLaunchIntentForPackage(OrbisShizuku.MANAGER)
-                        ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"))
-                    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } }) { Text(if(installed) "打开Shizuku" else "获取Shizuku") }
-                OutlinedButton(onClick = { action { OrbisShizuku.requestPermission() } }, enabled = running && !authorized) { Text("授权Orbis") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { action {
+                        val intent = context.packageManager.getLaunchIntentForPackage(OrbisShizuku.MANAGER)
+                            ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"))
+                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } },
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = true),
+                ) { Text(if(installed) "打开Shizuku" else "获取Shizuku") }
+                OutlinedButton(
+                    onClick = { action { OrbisShizuku.requestPermission() } },
+                    enabled = running && !authorized,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = running && !authorized),
+                ) { Text("授权Orbis") }
                 TextButton(onClick = { action { context.startActivity(Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://shizuku.rikka.app/guide/setup/"))) } }) { Text("启动说明") }
             }
@@ -70,16 +80,26 @@ internal fun ShizukuCard(enabled: Boolean, editable: Boolean, toggle: (Boolean) 
             }
             Text("授予此能力后，可执行Shizuku权限范围内的系统命令，包括更改设置和文件。AI执行沿用工具确认设置；插件在自己的权限页单独授权。", style = MaterialTheme.typography.bodySmall)
             Text("无需Root。ADB模式不能读取其他应用私有数据；手机重启后通常需重新启动Shizuku。", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(enabled = ready && !testing, modifier = Modifier.testTag("shizuku-test"), onClick = {
-                scope.launch {
-                    testing = true
-                    try {
-                        val reply = OrbisShizuku.request(context, buildJsonObject { put("action", "exec"); put("command", "id") })
-                        result = if(reply["ok"]?.jsonPrimitive?.boolean == true) "直连测试成功：${reply["stdout"]?.jsonPrimitive?.content.orEmpty().trim()}"
-                            else "测试未完成：${reply["message"]?.jsonPrimitive?.content ?: reply.toString()}"
-                    } finally { testing = false; refresh() }
-                }
-            }) { Text(if(testing) "测试中…" else "测试连接（只查询身份）") }
+            OrbisActionButton(
+                label = "测试连接（只查询身份）",
+                enabled = ready && !testing,
+                tone = OrbisActionTone.TONAL,
+                state = testState,
+                buttonModifier = Modifier.testTag("shizuku-test"),
+                onClick = {
+                    scope.launch {
+                        testing = true
+                        testState = OrbisActionState.Working("测试中…")
+                        try {
+                            val reply = OrbisShizuku.request(context, buildJsonObject { put("action", "exec"); put("command", "id") })
+                            val ok = reply["ok"]?.jsonPrimitive?.boolean == true
+                            result = if(ok) "直连测试成功：${reply["stdout"]?.jsonPrimitive?.content.orEmpty().trim()}"
+                                else "测试未完成：${reply["message"]?.jsonPrimitive?.content ?: reply.toString()}"
+                            testState = if (ok) OrbisActionState.Success("直连通过") else OrbisActionState.Failure("未通过")
+                        } finally { testing = false; refresh() }
+                    }
+                },
+            )
             if(result.isNotEmpty()) Text(result, modifier = Modifier.testTag("shizuku-result"), style = MaterialTheme.typography.bodySmall)
         }
     }

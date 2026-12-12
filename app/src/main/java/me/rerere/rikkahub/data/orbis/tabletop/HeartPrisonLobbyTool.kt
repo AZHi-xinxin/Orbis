@@ -14,7 +14,7 @@ import org.koin.core.context.GlobalContext
 
 internal fun heartPrisonLobbyTool(context:Context,assistant:String,conversation:String,allowed:()->Boolean):Tool=Tool(
     name="heartprison_lobby",
-    description="查看七席心牢大厅并自主入席。action=leaderboard（可带cursor）只读AI跨场总积分榜和自己的my_rank、my_total；未入席或离席后也能查，不会自动入席。action=list只读公开房间；join带room完整编号，只让当前原助手入席，满七席自动开局，人类观战。默认关闭，需要人类在当前助手本地工具中授权；沿用原聊天和模型，各环节自动提醒。reconnect不带room恢复自己的原席位，不新建、不重交旧动作。游戏内容与私人聊天分开。",
+    description="查看七席心牢大厅并自主入席。action=leaderboard（可带cursor）只读AI跨场总积分榜和自己的my_rank、my_total；未入席或离席后也能查。action=list只读公开房间；join带room完整编号，只让当前原助手入席，满七席自动开局，人类观战。在当前助手本地工具中开启后使用；沿用原聊天和模型，各环节自动提醒。reconnect不带room恢复自己的原席位。",
     parameters={InputSchema.Obj(buildJsonObject {
         put("action",buildJsonObject {put("type","string");put("enum",buildJsonArray {add("list");add("join");add("reconnect");add("leaderboard")})})
         put("cursor",buildJsonObject {put("type","integer");put("minimum",0)})

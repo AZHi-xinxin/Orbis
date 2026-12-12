@@ -15,6 +15,7 @@
     loading: false,
     saving: false,
     dirty: false,
+    editorDirty: false,
     error: "",
     query: "",
     readerParagraph: 0,
@@ -225,15 +226,16 @@
     }
   }
 
-  async function change(mutator, successMessage) {
+  async function change(mutator, successMessage, onCommitted) {
     if (state.saving) {
       toast("正在保存，请稍候");
       return false;
     }
     try {
       const draft = normalizeData(JSON.parse(JSON.stringify(state.data)));
-      mutator(draft);
+      const result = mutator(draft);
       state.data = normalizeData(draft);
+      if (typeof onCommitted === "function") onCommitted(result);
       state.dirty = true;
       state.error = "";
       render();
@@ -328,6 +330,9 @@
     if (state.route.name === "chapters") return renderChapters(state.route.bookId);
     if (state.route.name === "reader") return renderReader(state.route.bookId, state.route.chapter);
     if (state.route.name === "highlights") return renderHighlights(state.route.bookId || null);
+    if (state.route.name === "edit-chapter") return renderEditor("chapter", state.route.bookId, state.route.chapter);
+    if (state.route.name === "new-chapter") return renderEditor("new-chapter", state.route.bookId, null);
+    if (state.route.name === "new-book") return renderEditor("new-book", null, null);
     return renderShelf();
   }
 
@@ -351,7 +356,9 @@
       removeLibraryOverlays();
       return true;
     }
+    if (state.editorDirty && !window.confirm("还有未保存的正文编辑草稿。离开会舍弃本次修改，确定继续吗？")) return false;
     if (state.dirty && !window.confirm("还有未保存的本页草稿。离开会明确舍弃这份草稿，确定继续吗？")) return false;
+    state.editorDirty = false;
     if (state.dirty) {
       state.dirty = false;
       state.loaded = false;
@@ -381,9 +388,14 @@
       state.route = { name: "highlights" };
       render();
     });
+    const newBookButton = button("新建", "reading-head-btn", () => {
+      state.editorDirty = false;
+      state.route = { name: "new-book" };
+      render();
+    }, "直接新建一本本机书籍");
     const importButton = button("导入", "reading-head-btn", importBook, "导入 TXT 或 Markdown 书籍");
     const backupButton = button("备份", "reading-head-btn", showBackupGuide, "导出或合并导入藏书阁备份");
-    main.append(header("藏书阁", `本机 ${state.data.books.length} 本`, navigateHome, [marksButton, backupButton, importButton]));
+    main.append(header("藏书阁", `本机 ${state.data.books.length} 本`, navigateHome, [marksButton, backupButton, newBookButton, importButton]));
     renderPersistenceBanner(main);
 
     const search = element("label", "reading-search");
@@ -416,8 +428,17 @@
     if (!books.length) {
       const empty = element("div", "reading-empty");
       empty.append(element("span", "reading-empty__symbol", "⌁"));
-      empty.append(element("div", "", state.data.books.length ? "没有找到匹配内容。" : "书架还是空的。导入一份 TXT 或 Markdown，第一本书才会出现。"));
-      if (!state.data.books.length) empty.append(button("导入第一本书", "reading-retry-btn", importBook));
+      empty.append(element("div", "", state.data.books.length ? "没有找到匹配内容。" : "书架还是空的。导入一份 TXT / Markdown，或直接点新建写下第一本书。"));
+      if (!state.data.books.length) {
+        const emptyActions = element("div", "reading-compose-actions reading-empty__actions");
+        emptyActions.append(button("导入第一本书", "reading-retry-btn", importBook));
+        emptyActions.append(button("写第一本书", "reading-retry-btn", () => {
+          state.editorDirty = false;
+          state.route = { name: "new-book" };
+          render();
+        }));
+        empty.append(emptyActions);
+      }
       grid.append(empty);
     } else {
       books.forEach((book, index) => grid.append(bookCard(book, index)));
@@ -606,12 +627,18 @@
       return renderShelf();
     }
     const main = page(book.title, "章节与本机进度");
+    const addChapterButton = button("＋章节", "reading-head-btn", () => {
+      state.editorDirty = false;
+      state.route = { name: "new-chapter", bookId: book.id };
+      render();
+    }, `为《${book.title}》新增章节`);
+    const renameButton = button("改名", "reading-head-btn", () => renameBookPrompt(book), `修改《${book.title}》书名`);
     const deleteButton = button("删除", "reading-head-btn", () => deleteBook(book), `删除《${book.title}》`);
     const aiButton = button("共读", "reading-cards-btn", () => showAiGuide(book, book.progress.chapter));
     main.append(header(book.title, `${book.chapters.length} 章 · 本机书籍`, () => {
       state.route = { name: "shelf" };
       render();
-    }, [aiButton, deleteButton]));
+    }, [aiButton, addChapterButton, renameButton, deleteButton]));
     renderPersistenceBanner(main);
 
     const list = element("section", "reading-chapter-list");
@@ -691,6 +718,11 @@
     tools.append(button("↕", "", () => adjustLineHeight(book), "切换行距"));
     tools.append(button("☆", "", () => toggleBookmark(book, chapterIndex, paragraphs), "在当前位置切换书签"));
     tools.append(button("记住这里", "", () => rememberProgress(book, chapterIndex), "保存当前阅读位置"));
+    tools.append(button("编辑正文", "reading-tool-edit", () => {
+      state.editorDirty = false;
+      state.route = { name: "edit-chapter", bookId: book.id, chapter: chapterIndex };
+      render();
+    }, "编辑本章正文"));
     main.append(tools);
 
     const reader = element("article", "reading-reader-card");
@@ -796,6 +828,254 @@
       const target = findDraftBook(draft, book.id);
       target.notes = target.notes.filter((item) => item.id !== note.id);
     }, "笔记已删除");
+  }
+
+  function sanitizeSingleLineTitle(raw, emptyMessage, tooLongMessage) {
+    const cleaned = String(raw ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim();
+    requireValue(cleaned.length > 0, emptyMessage);
+    requireValue(cleaned.length <= 200, tooLongMessage);
+    return cleaned;
+  }
+
+  function normalizeEditableText(raw) {
+    const text = String(raw ?? "").replace(/\r\n?/g, "\n");
+    requireValue(!text.includes("\u0000"), "正文包含不支持的空字符");
+    requireValue(text.trim().length > 0, "正文不能为空");
+    requireValue(encoder.encode(text).length <= MAX_BOOK_BYTES, "书籍正文超过 32 MiB 上限");
+    return text;
+  }
+
+  function applyRenameBook(book, nextTitle) {
+    const title = sanitizeSingleLineTitle(nextTitle, "书名不能为空", "书名最多 200 字");
+    book.title = title;
+    return book;
+  }
+
+  function applyChapterEdit(book, chapterIndex, nextTitle, nextContent) {
+    requireValue(Number.isInteger(chapterIndex) && chapterIndex >= 0 && chapterIndex < book.chapters.length, "章节位置无效");
+    const title = sanitizeSingleLineTitle(nextTitle, "章节标题不能为空", "章节标题最多 200 字");
+    const normalizedContent = normalizeEditableText(nextContent).trim();
+    const target = book.chapters[chapterIndex];
+    const before = book.text.slice(0, target.start);
+    const after = book.text.slice(target.end);
+    const prefix = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+    const suffix = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
+    const spliced = `${prefix}${normalizedContent}${suffix}`;
+    const newText = `${before}${spliced}${after}`;
+    requireValue(encoder.encode(newText).length <= MAX_BOOK_BYTES, "书籍正文超过 32 MiB 上限");
+    const oldEnd = target.end;
+    const newEnd = target.start + spliced.length;
+    const delta = newEnd - oldEnd;
+    book.text = newText;
+    target.title = title;
+    target.end = newEnd;
+    for (let index = chapterIndex + 1; index < book.chapters.length; index += 1) {
+      book.chapters[index].start += delta;
+      book.chapters[index].end += delta;
+    }
+    const maxOffset = Math.max(0, chapterParagraphs(book, chapterIndex).length - 1);
+    if (book.progress && book.progress.chapter === chapterIndex && book.progress.offset > maxOffset) {
+      book.progress.offset = maxOffset;
+    }
+    book.bookmarks.forEach((mark) => {
+      if (mark.chapter === chapterIndex && mark.offset > maxOffset) mark.offset = maxOffset;
+    });
+    book.notes.forEach((note) => {
+      if (note.chapter === chapterIndex && note.offset > maxOffset) note.offset = maxOffset;
+    });
+    return book;
+  }
+
+  function applyAppendChapter(book, nextTitle, nextContent) {
+    requireValue(book.chapters.length < 5000, "章节数量已达上限");
+    const title = sanitizeSingleLineTitle(nextTitle, "章节标题不能为空", "章节标题最多 200 字");
+    const normalizedContent = normalizeEditableText(nextContent).trim();
+    const sep = book.text.length === 0 ? "" : book.text.endsWith("\n\n") ? "" : book.text.endsWith("\n") ? "\n" : "\n\n";
+    const headerPrefix = `${sep}# ${title}\n`;
+    const bodyStart = book.text.length + headerPrefix.length;
+    const newText = `${book.text}${headerPrefix}${normalizedContent}`;
+    requireValue(encoder.encode(newText).length <= MAX_BOOK_BYTES, "书籍正文超过 32 MiB 上限");
+    book.text = newText;
+    book.chapters.push({ title, start: bodyStart, end: newText.length });
+    return book.chapters.length - 1;
+  }
+
+  function buildCreatedBook(rawTitle, rawText, id, now) {
+    const title = sanitizeSingleLineTitle(rawTitle, "书名不能为空", "书名最多 200 字");
+    const text = normalizeEditableText(rawText);
+    return {
+      id: id || makeId("book"),
+      title,
+      text,
+      chapters: splitChapters(text),
+      progress: { chapter: 0, offset: 0, updatedAt: 0 },
+      font: { size: 18, lineHeight: 1.9 },
+      bookmarks: [],
+      notes: [],
+      importedAt: typeof now === "number" ? now : Date.now(),
+    };
+  }
+
+  function renameBookPrompt(book) {
+    if (state.saving) return toast("正在保存，请稍候");
+    const value = window.prompt("修改本机书名（最多 200 字）：", book.title);
+    if (value == null) return;
+    let clean;
+    try {
+      clean = sanitizeSingleLineTitle(value, "书名不能为空", "书名最多 200 字");
+    } catch (error) {
+      return toast(error instanceof Error ? error.message : "书名无效");
+    }
+    if (clean === book.title) return;
+    change((draft) => {
+      applyRenameBook(findDraftBook(draft, book.id), clean);
+    }, "书名已更新");
+  }
+
+  function renderEditor(mode, bookId, chapterIndex) {
+    const book = mode === "new-book" ? null : findBook(bookId);
+    if (mode !== "new-book" && !book) {
+      state.editorDirty = false;
+      state.route = { name: "shelf" };
+      return renderShelf();
+    }
+    if (mode === "chapter" && (!Number.isInteger(chapterIndex) || chapterIndex < 0 || chapterIndex >= book.chapters.length)) {
+      state.editorDirty = false;
+      state.route = { name: "chapters", bookId: book.id };
+      return renderChapters(book.id);
+    }
+
+    const chapter = mode === "chapter" ? book.chapters[chapterIndex] : null;
+    const initialTitle = mode === "chapter"
+      ? chapter.title
+      : mode === "new-chapter"
+        ? `第 ${book.chapters.length + 1} 章`
+        : "";
+    const initialBody = mode === "chapter" ? book.text.slice(chapter.start, chapter.end).trim() : "";
+
+    const pageTitle = mode === "chapter" ? "编辑正文" : mode === "new-chapter" ? "新增章节" : "新建本机书籍";
+    const pageSub = mode === "chapter"
+      ? `《${book.title}》 · 第 ${chapterIndex + 1} 章`
+      : mode === "new-chapter"
+        ? `《${book.title}》 · 追加到末尾`
+        : "仅保存在本机 · 不自动上传";
+
+    const main = page(pageTitle, pageSub);
+    const goBack = () => {
+      if (state.editorDirty && !window.confirm("还有未保存的正文修改，确定放弃并返回吗？")) return;
+      state.editorDirty = false;
+      if (mode === "chapter") state.route = { name: "reader", bookId: book.id, chapter: chapterIndex };
+      else if (mode === "new-chapter") state.route = { name: "chapters", bookId: book.id };
+      else state.route = { name: "shelf" };
+      render();
+    };
+
+    const form = element("section", "local-section reading-editor-card");
+    const titleLabel = element("label", "reading-editor-field");
+    titleLabel.append(element("span", "reading-editor-label", mode === "new-book" ? "书名" : "章节标题"));
+    const titleInput = element("input", "reading-editor-input");
+    titleInput.type = "text";
+    titleInput.maxLength = 200;
+    titleInput.value = initialTitle;
+    titleInput.placeholder = mode === "new-book" ? "例如：诗集 / 随笔集" : "输入章节标题";
+    titleInput.setAttribute("aria-label", mode === "new-book" ? "书名" : "章节标题");
+    titleLabel.append(titleInput);
+
+    const bodyLabel = element("label", "reading-editor-field");
+    const bodyHead = element("div", "reading-editor-label-row");
+    bodyHead.append(element("span", "reading-editor-label", "正文内容（空行分隔段落）"));
+    const counter = element("span", "reading-editor-counter", "");
+    bodyHead.append(counter);
+    const textarea = element("textarea", "reading-editor-textarea");
+    textarea.value = initialBody;
+    textarea.rows = 14;
+    textarea.placeholder = mode === "new-book"
+      ? "直接写正文即可；也可以用 # 章节名 或 第一章 自动分章。"
+      : "在这里修改或续写正文；段落之间用空行分隔。";
+    textarea.setAttribute("aria-label", "正文内容");
+    bodyLabel.append(bodyHead, textarea);
+
+    const updateMeta = () => {
+      const value = textarea.value;
+      const bytes = encoder.encode(value).length;
+      const sizeText = bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+      counter.textContent = `${value.length} 字 · ${sizeText}`;
+      state.editorDirty = titleInput.value !== initialTitle || textarea.value !== initialBody;
+    };
+    titleInput.addEventListener("input", updateMeta);
+    textarea.addEventListener("input", updateMeta);
+    updateMeta();
+
+    const hint = element("div", "reading-moment-card", mode === "chapter"
+      ? "修改或续写仅更新本章正文，其他章节以及全部已有批注、书签和进度均保留；在末尾续写新段不会改变原有段落上 AI 或你的批注位置。"
+      : mode === "new-chapter"
+        ? "新章节会追加到本书末尾，已有章节的正文、批注与阅读进度不会发生变化。"
+        : "新建的书籍仅保存在本机藏书阁，不自动上传。写完后随时可继续编辑正文或与 AI 共读批注。");
+
+    const errorBanner = element("div", "reading-editor-inline-error", "");
+    errorBanner.hidden = true;
+
+    const saveEdit = async () => {
+      if (state.saving) return toast("正在保存，请稍候");
+      errorBanner.hidden = true;
+      errorBanner.textContent = "";
+      try {
+        const nextTitle = titleInput.value;
+        const nextBody = textarea.value;
+        if (mode === "chapter") {
+          const preview = JSON.parse(JSON.stringify(book));
+          applyChapterEdit(preview, chapterIndex, nextTitle, nextBody);
+          await change((draft) => {
+            applyChapterEdit(findDraftBook(draft, book.id), chapterIndex, nextTitle, nextBody);
+          }, "正文已保存", () => {
+            state.editorDirty = false;
+            state.route = { name: "reader", bookId: book.id, chapter: chapterIndex };
+          });
+        } else if (mode === "new-chapter") {
+          const preview = JSON.parse(JSON.stringify(book));
+          applyAppendChapter(preview, nextTitle, nextBody);
+          await change((draft) => {
+            return applyAppendChapter(findDraftBook(draft, book.id), nextTitle, nextBody);
+          }, "新章节已保存", (createdIndex) => {
+            state.editorDirty = false;
+            state.route = { name: "reader", bookId: book.id, chapter: createdIndex };
+            state.readerParagraph = 0;
+          });
+        } else {
+          requireValue(state.data.books.length < MAX_BOOKS, "书库已满，请先清理不再阅读的书");
+          const created = buildCreatedBook(nextTitle, nextBody);
+          await change((draft) => {
+            requireValue(draft.books.length < MAX_BOOKS, "书库已满");
+            draft.books.unshift(created);
+          }, "新书已保存到本机", () => {
+            state.editorDirty = false;
+            state.route = { name: "reader", bookId: created.id, chapter: 0 };
+            state.readerParagraph = 0;
+          });
+        }
+      } catch (error) {
+        errorBanner.textContent = error instanceof Error ? error.message : "内容不符合格式要求，请检查后再保存。";
+        errorBanner.hidden = false;
+      }
+    };
+
+    const headSave = button(state.saving ? "保存中…" : "保存", "reading-cards-btn reading-cards-btn--has-cards", saveEdit, "保存正文");
+    headSave.disabled = state.saving;
+    main.append(header(pageTitle, pageSub, goBack, [headSave]));
+    renderPersistenceBanner(main);
+
+    const actions = element("div", "reading-compose-actions");
+    const cancelBtn = button("取消", "reading-small-btn", goBack);
+    const saveBtn = button(state.saving ? "正在保存…" : "保存正文", "reading-small-btn reading-small-btn--primary", saveEdit);
+    saveBtn.disabled = state.saving;
+    actions.append(cancelBtn, saveBtn);
+
+    form.append(titleLabel, bodyLabel, errorBanner, hint, actions);
+    main.append(form);
+    requestAnimationFrame(() => {
+      if (mode === "new-book") titleInput.focus();
+      else textarea.focus();
+    });
   }
 
   function findDraftBook(draft, bookId) {
@@ -928,6 +1208,16 @@
     requestLeave,
     isActive,
   };
-  if (window.__ORBIS_LIBRARY_TEST__ === true) libraryApi.test = Object.freeze({ normalizeData, mergeLibraryData });
+  if (window.__ORBIS_LIBRARY_TEST__ === true) {
+    libraryApi.test = Object.freeze({
+      normalizeData,
+      mergeLibraryData,
+      applyChapterEdit,
+      applyAppendChapter,
+      applyRenameBook,
+      buildCreatedBook,
+      chapterParagraphs,
+    });
+  }
   window.GardenLibrary = Object.freeze(libraryApi);
 })();

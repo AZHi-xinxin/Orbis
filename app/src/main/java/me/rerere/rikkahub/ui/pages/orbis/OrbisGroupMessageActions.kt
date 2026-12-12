@@ -63,7 +63,11 @@ internal fun GroupTranslationDialog(message: OrbisGroupMessage, settings: Settin
                     val end = groupTranslationBoundary(translation, (shownPage + 1) * 4000)
                     SelectionContainer { Text(translation.substring(start, end)) }
                     Row {
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(translation)) }) { Text("复制译文") }
+                        OrbisCopyButton(
+                            label = "复制译文",
+                            copiedLabel = "译文已复制",
+                            textProvider = { translation },
+                        )
                         if (pages > 1) {
                             TextButton(onClick = { page = shownPage - 1 }, enabled = shownPage > 0) { Text("上一段") }
                             TextButton(onClick = { page = shownPage + 1 }, enabled = shownPage + 1 < pages) { Text("下一段") }

@@ -66,4 +66,36 @@ class TaggedReasoningStreamTest {
             UIMessagePart.Reasoning("native"), UIMessagePart.Text("<thought>literal</thought>")))
         assertNull(StreamChunkHandler().handle(listOf(native), StreamChunk.Finish()).last().taggedReasoningTiming)
     }
+
+    @Test fun `second consecutive thought block reopens timing and settles when final thought closes`() {
+        var now = start
+        val handler = StreamChunkHandler(clock = object : Clock { override fun now() = now })
+        var raw = listOf(UIMessage.user("multi-block gemini"))
+        fun delta(text: String) { raw = handler.handle(raw, StreamChunk.TextDelta("body", text)) }
+
+        delta("<thought>First thought</thought>")
+        assertEquals(start, raw.last().taggedReasoningTiming?.createdAt)
+        assertEquals(start, raw.last().taggedReasoningTiming?.finishedAt)
+
+        now += 3.seconds
+        delta("<thought>Second thought streaming")
+        assertNull(raw.last().taggedReasoningTiming?.finishedAt)
+        val streamingVisible = raw.transformThinkTags(now, false).last()
+        assertNull(streamingVisible.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
+
+        now += 2.seconds
+        delta("</thought>Visible reply")
+        val expectedEnd = start + 5.seconds
+        assertEquals(expectedEnd, raw.last().taggedReasoningTiming?.finishedAt)
+
+        now += 15.seconds
+        delta(" more reply")
+        raw = handler.handle(raw, StreamChunk.Finish("stop"))
+        val persisted = raw.transformThinkTags(now, true).last()
+        val thought = persisted.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("First thought\n\nSecond thought streaming", thought.reasoning)
+        assertEquals(start, thought.createdAt)
+        assertEquals(expectedEnd, thought.finishedAt)
+        assertEquals("Visible reply more reply", persisted.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    }
 }

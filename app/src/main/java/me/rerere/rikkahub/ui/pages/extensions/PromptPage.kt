@@ -3,16 +3,20 @@ package me.rerere.rikkahub.ui.pages.extensions
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Download01
 import me.rerere.hugeicons.stroke.FileDownload
 import me.rerere.hugeicons.stroke.FileImport
+import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Tools
+import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Share03
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.Cancel01
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +45,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
 import androidx.compose.material3.HorizontalFloatingToolbar
@@ -55,6 +61,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import com.lover.connect.ui.components.StarSwitch as Switch
 import androidx.compose.material3.Text
@@ -103,6 +110,7 @@ import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import kotlin.uuid.Uuid
 
 @Composable
 fun PromptPage(vm: PromptVM = koinViewModel()) {
@@ -662,6 +670,9 @@ private fun LorebookTab(
                                         scaleY = 1.05f
                                     }
                                 },
+                            onToggleEnabled = { enabled ->
+                                onUpdate(lorebooks.map { if (it.id == book.id) it.copy(enabled = enabled) else it })
+                            },
                             onEdit = { editState.open(book) },
                             onDelete = { onUpdate(lorebooks - book) }
                         )
@@ -714,6 +725,7 @@ private fun LorebookTab(
 private fun LorebookCard(
     book: Lorebook,
     modifier: Modifier = Modifier,
+    onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -797,6 +809,10 @@ private fun LorebookCard(
                         }
                     }
                 }
+                Switch(
+                    checked = book.enabled,
+                    onCheckedChange = onToggleEnabled
+                )
                 IconButton(onClick = { showExportDialog = true }) {
                     Icon(HugeIcons.Share03, stringResource(R.string.export_title))
                 }
@@ -815,6 +831,7 @@ private fun LorebookCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LorebookEditSheet(
     book: Lorebook,
@@ -832,6 +849,23 @@ private fun LorebookEditSheet(
             onEdit(book.copy(entries = book.entries + edited))
         }
     }
+    var searchQuery by remember(book.id) { mutableStateOf("") }
+    var statusFilter by remember(book.id) { mutableStateOf(LorebookEntryStatusFilter.ALL) }
+    var groupByPrefix by remember(book.id) { mutableStateOf(false) }
+    var collapsedGroups by remember(book.id) { mutableStateOf(setOf<String>()) }
+    var multiSelectMode by remember(book.id) { mutableStateOf(false) }
+    var selectedIds by remember(book.id) { mutableStateOf(setOf<Uuid>()) }
+
+    val existingIds = remember(book.entries) { book.entries.map { it.id }.toSet() }
+    val activeSelectedIds = remember(selectedIds, existingIds) { selectedIds.intersect(existingIds) }
+    val filteredEntries = remember(book.entries, searchQuery, statusFilter) {
+        filterLorebookEntries(book.entries, searchQuery, statusFilter)
+    }
+    val groupedEntries = remember(filteredEntries, groupByPrefix) {
+        if (groupByPrefix) groupLorebookEntriesByPrefix(filteredEntries) else emptyList()
+    }
+    val availablePrefixes = remember(filteredEntries) { distinctLorebookPrefixes(filteredEntries) }
+    val enabledCount = remember(book.entries) { book.entries.count { it.enabled } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -853,7 +887,7 @@ private fun LorebookEditSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.95f)
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = stringResource(R.string.prompt_page_edit_lorebook),
@@ -861,61 +895,363 @@ private fun LorebookEditSheet(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
 
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                OutlinedTextField(
-                    value = book.name,
-                    onValueChange = { onEdit(book.copy(name = it)) },
-                    label = { Text(stringResource(R.string.prompt_page_name)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = book.description,
-                    onValueChange = { onEdit(book.copy(description = it)) },
-                    label = { Text(stringResource(R.string.prompt_page_description)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                FormItem(
-                    label = { Text(stringResource(R.string.prompt_page_enabled)) },
-                    tail = {
-                        Switch(
-                            checked = book.enabled,
-                            onCheckedChange = { onEdit(book.copy(enabled = it)) }
+                item(key = "book-meta") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = book.name,
+                            onValueChange = { onEdit(book.copy(name = it)) },
+                            label = { Text(stringResource(R.string.prompt_page_name)) },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    }
-                )
 
-                // 条目列表
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(R.string.prompt_page_entries_format, book.entries.size),
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    IconButton(onClick = {
-                        entryEditState.open(PromptInjection.RegexInjection(scanUserOnly = true))
-                    }) {
-                        Icon(HugeIcons.Add01, stringResource(R.string.prompt_page_add_entry))
+                        OutlinedTextField(
+                            value = book.description,
+                            onValueChange = { onEdit(book.copy(description = it)) },
+                            label = { Text(stringResource(R.string.prompt_page_description)) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        FormItem(
+                            label = { Text(stringResource(R.string.prompt_page_enabled)) },
+                            tail = {
+                                Switch(
+                                    checked = book.enabled,
+                                    onCheckedChange = { onEdit(book.copy(enabled = it)) }
+                                )
+                            }
+                        )
                     }
                 }
 
-                book.entries.forEach { entry ->
-                    RegexInjectionEntryCard(
-                        entry = entry,
-                        onEdit = { entryEditState.open(entry) },
-                        onDelete = {
-                            onEdit(book.copy(entries = book.entries - entry))
+                item(key = "entries-controls") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "条目列表（已启用 $enabledCount / 共 ${book.entries.size}）",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            IconButton(onClick = {
+                                entryEditState.open(PromptInjection.RegexInjection(scanUserOnly = true))
+                            }) {
+                                Icon(HugeIcons.Add01, stringResource(R.string.prompt_page_add_entry))
+                            }
                         }
-                    )
+
+                        if (book.entries.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("搜索条目名称、关键词或正文…") },
+                                leadingIcon = { Icon(HugeIcons.Search01, null, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(HugeIcons.Cancel01, "清空搜索", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = statusFilter == LorebookEntryStatusFilter.ALL,
+                                    onClick = { statusFilter = LorebookEntryStatusFilter.ALL },
+                                    label = { Text("全部") }
+                                )
+                                FilterChip(
+                                    selected = statusFilter == LorebookEntryStatusFilter.ENABLED,
+                                    onClick = { statusFilter = LorebookEntryStatusFilter.ENABLED },
+                                    label = { Text("已启用") }
+                                )
+                                FilterChip(
+                                    selected = statusFilter == LorebookEntryStatusFilter.DISABLED,
+                                    onClick = { statusFilter = LorebookEntryStatusFilter.DISABLED },
+                                    label = { Text("已停用") }
+                                )
+                                FilterChip(
+                                    selected = groupByPrefix,
+                                    onClick = { groupByPrefix = !groupByPrefix },
+                                    leadingIcon = { Icon(HugeIcons.Folder01, null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("按前缀分组") }
+                                )
+                                FilterChip(
+                                    selected = multiSelectMode,
+                                    onClick = {
+                                        multiSelectMode = !multiSelectMode
+                                        if (!multiSelectMode) selectedIds = emptySet()
+                                    },
+                                    label = { Text(if (multiSelectMode) "退出多选" else "多选") }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = multiSelectMode) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "已选 ${activeSelectedIds.size} 项",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                modifier = Modifier.padding(end = 4.dp)
+                                            )
+                                            TextButton(
+                                                onClick = { selectedIds = filteredEntries.map { it.id }.toSet() },
+                                                enabled = filteredEntries.isNotEmpty()
+                                            ) {
+                                                Text("全选当前")
+                                            }
+                                            TextButton(
+                                                onClick = { selectedIds = emptySet() },
+                                                enabled = activeSelectedIds.isNotEmpty()
+                                            ) {
+                                                Text("清空")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    onEdit(
+                                                        book.copy(
+                                                            entries = setLorebookEntriesEnabled(
+                                                                book.entries,
+                                                                activeSelectedIds,
+                                                                enabled = true
+                                                            )
+                                                        )
+                                                    )
+                                                },
+                                                enabled = activeSelectedIds.isNotEmpty()
+                                            ) {
+                                                Text("批量启用")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    onEdit(
+                                                        book.copy(
+                                                            entries = setLorebookEntriesEnabled(
+                                                                book.entries,
+                                                                activeSelectedIds,
+                                                                enabled = false
+                                                            )
+                                                        )
+                                                    )
+                                                },
+                                                enabled = activeSelectedIds.isNotEmpty()
+                                            ) {
+                                                Text("批量停用")
+                                            }
+                                        }
+
+                                        if (availablePrefixes.isNotEmpty()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "按前缀选：",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                availablePrefixes.forEach { prefix ->
+                                                    val prefixIds = selectLorebookEntryIdsByPrefix(filteredEntries, prefix)
+                                                    val allSelected = prefixIds.isNotEmpty() && prefixIds.all { it in activeSelectedIds }
+                                                    FilterChip(
+                                                        selected = allSelected,
+                                                        enabled = prefixIds.isNotEmpty(),
+                                                        onClick = {
+                                                            selectedIds = if (allSelected) {
+                                                                activeSelectedIds - prefixIds
+                                                            } else {
+                                                                activeSelectedIds + prefixIds
+                                                            }
+                                                        },
+                                                        label = { Text("$prefix (${prefixIds.size})") }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = !multiSelectMode &&
+                                    (searchQuery.isNotBlank() || statusFilter != LorebookEntryStatusFilter.ALL) &&
+                                    filteredEntries.isNotEmpty()
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "筛选命中 ${filteredEntries.size} 条",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(
+                                                onClick = {
+                                                    val ids = filteredEntries.map { it.id }.toSet()
+                                                    onEdit(
+                                                        book.copy(
+                                                            entries = setLorebookEntriesEnabled(book.entries, ids, enabled = true)
+                                                        )
+                                                    )
+                                                }
+                                            ) {
+                                                Text("命中全开")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    val ids = filteredEntries.map { it.id }.toSet()
+                                                    onEdit(
+                                                        book.copy(
+                                                            entries = setLorebookEntriesEnabled(book.entries, ids, enabled = false)
+                                                        )
+                                                    )
+                                                }
+                                            ) {
+                                                Text("命中全关")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (book.entries.isEmpty()) {
+                    item(key = "entries-empty") {
+                        Text(
+                            text = "暂无条目，点右上角 + 添加第一条世界书条目。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                } else if (filteredEntries.isEmpty()) {
+                    item(key = "entries-no-match") {
+                        Text(
+                            text = "没有匹配当前搜索或筛选条件的条目。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                } else if (groupByPrefix) {
+                    groupedEntries.forEach { group ->
+                        val isCollapsed = group.groupKey in collapsedGroups
+                        item(key = "group-header-${group.groupKey}") {
+                            LorebookPrefixGroupHeader(
+                                group = group,
+                                collapsed = isCollapsed,
+                                onToggleCollapse = {
+                                    collapsedGroups = if (isCollapsed) {
+                                        collapsedGroups - group.groupKey
+                                    } else {
+                                        collapsedGroups + group.groupKey
+                                    }
+                                },
+                                onToggleGroupEnabled = { enabled ->
+                                    val ids = group.entries.map { it.id }.toSet()
+                                    onEdit(
+                                        book.copy(
+                                            entries = setLorebookEntriesEnabled(book.entries, ids, enabled = enabled)
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                        if (!isCollapsed) {
+                            items(group.entries, key = { it.id }) { entry ->
+                                RegexInjectionEntryCard(
+                                    entry = entry,
+                                    multiSelectMode = multiSelectMode,
+                                    selected = entry.id in activeSelectedIds,
+                                    onToggleSelect = {
+                                        selectedIds = if (entry.id in activeSelectedIds) {
+                                            activeSelectedIds - entry.id
+                                        } else {
+                                            activeSelectedIds + entry.id
+                                        }
+                                    },
+                                    onToggleEnabled = { enabled ->
+                                        onEdit(
+                                            book.copy(
+                                                entries = toggleLorebookEntryEnabled(book.entries, entry.id, enabled)
+                                            )
+                                        )
+                                    },
+                                    onEdit = { entryEditState.open(entry) },
+                                    onDelete = {
+                                        selectedIds = activeSelectedIds - entry.id
+                                        onEdit(book.copy(entries = book.entries.filterNot { it.id == entry.id }))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(filteredEntries, key = { it.id }) { entry ->
+                        RegexInjectionEntryCard(
+                            entry = entry,
+                            multiSelectMode = multiSelectMode,
+                            selected = entry.id in activeSelectedIds,
+                            onToggleSelect = {
+                                selectedIds = if (entry.id in activeSelectedIds) {
+                                    activeSelectedIds - entry.id
+                                } else {
+                                    activeSelectedIds + entry.id
+                                }
+                            },
+                            onToggleEnabled = { enabled ->
+                                onEdit(
+                                    book.copy(
+                                        entries = toggleLorebookEntryEnabled(book.entries, entry.id, enabled)
+                                    )
+                                )
+                            },
+                            onEdit = { entryEditState.open(entry) },
+                            onDelete = {
+                                selectedIds = activeSelectedIds - entry.id
+                                onEdit(book.copy(entries = book.entries.filterNot { it.id == entry.id }))
+                            }
+                        )
+                    }
                 }
             }
 
@@ -946,26 +1282,91 @@ private fun LorebookEditSheet(
 }
 
 @Composable
-private fun RegexInjectionEntryCard(
-    entry: PromptInjection.RegexInjection,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
+private fun LorebookPrefixGroupHeader(
+    group: LorebookEntryGroup,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onToggleGroupEnabled: (Boolean) -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggleCollapse)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Icon(
+                imageVector = if (collapsed) HugeIcons.ArrowRight01 else HugeIcons.ArrowDown01,
+                contentDescription = if (collapsed) "展开分组" else "折叠分组",
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.prefix ?: "未分组",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "已启用 ${group.enabledCount} / ${group.totalCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = group.allEnabled,
+                onCheckedChange = onToggleGroupEnabled
+            )
+        }
+    }
+}
+
+@Composable
+private fun RegexInjectionEntryCard(
+    entry: PromptInjection.RegexInjection,
+    multiSelectMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onToggleEnabled: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (multiSelectMode) onToggleSelect() else onEdit()
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (multiSelectMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() }
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = entry.name.ifEmpty { stringResource(R.string.prompt_page_unnamed_entry) },
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (entry.keywords.isNotEmpty()) {
                     Text(
@@ -979,6 +1380,11 @@ private fun RegexInjectionEntryCard(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    if (entry.constantActive) {
+                        Tag(type = TagType.INFO) {
+                            Text("常驻")
+                        }
+                    }
                     if (!entry.enabled) {
                         Tag(type = TagType.WARNING) {
                             Text(stringResource(R.string.prompt_page_disabled))
@@ -986,11 +1392,17 @@ private fun RegexInjectionEntryCard(
                     }
                 }
             }
-            IconButton(onClick = onEdit) {
-                Icon(HugeIcons.Tools, stringResource(R.string.prompt_page_edit))
-            }
-            IconButton(onClick = onDelete) {
-                Icon(HugeIcons.Delete01, stringResource(R.string.prompt_page_delete))
+            if (!multiSelectMode) {
+                Switch(
+                    checked = entry.enabled,
+                    onCheckedChange = onToggleEnabled
+                )
+                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                    Icon(HugeIcons.Tools, stringResource(R.string.prompt_page_edit), modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                    Icon(HugeIcons.Delete01, stringResource(R.string.prompt_page_delete), modifier = Modifier.size(18.dp))
+                }
             }
         }
     }

@@ -24,17 +24,28 @@ internal object AiConfigurationRules {
 
     fun inspect(settings: Settings, owner: String, includeCatalog: Boolean = true): JsonObject {
         val assistant = requireOwner(settings, owner)
+        val existingModelIds = settings.providers.asSequence().flatMap { it.models.asSequence() }.map { it.id }.toSet()
+        val existingTtsIds = settings.ttsProviders.asSequence().map { it.id }.toSet()
+        val rawSelected = selectedModels(settings, owner)
+        val resolvedSelected = linkedMapOf<String, Uuid?>()
+        rawSelected.forEach { (role, id) ->
+            resolvedSelected[role] = when (role) {
+                "chat" -> assistant.chatModelId?.takeIf { it in existingModelIds }
+                    ?: settings.chatModelId.takeIf { it in existingModelIds }
+                else -> id?.takeIf { it in existingModelIds }
+            }
+        }
         return buildJsonObject {
             put("ok", true)
             put("assistant_id", owner)
             put("workspace_id", assistant.workspaceId?.let { JsonPrimitive(it.toString()) } ?: JsonNull)
             put("workspace_prepare", assistant.workspaceId == null)
             put("selected_models", buildJsonObject {
-                selectedModels(settings, owner).forEach { (role, id) -> put(role, id?.let { JsonPrimitive(it.toString()) } ?: JsonNull) }
+                resolvedSelected.forEach { (role, id) -> put(role, id?.let { JsonPrimitive(it.toString()) } ?: JsonNull) }
             })
             put("tool_model_scope", "application")
-            val currentId = assistant.chatModelId ?: settings.chatModelId
-            val provider = settings.providers.firstOrNull { p -> p.models.any { it.id == currentId } }
+            val currentId = resolvedSelected["chat"]
+            val provider = currentId?.let { cid -> settings.providers.firstOrNull { p -> p.models.any { it.id == cid } } }
             val model = provider?.models?.firstOrNull { it.id == currentId }
             val effective = model?.providerOverwrite ?: provider
             if (effective is ProviderSetting.OpenAI && model != null) {
@@ -47,7 +58,8 @@ internal object AiConfigurationRules {
                     put("credential_returned", false)
                 })
             }
-            put("selected_tts_id", settings.selectedTTSProviderId.toString())
+            val resolvedTtsId = settings.selectedTTSProviderId.takeIf { it in existingTtsIds }
+            put("selected_tts_id", resolvedTtsId?.let { JsonPrimitive(it.toString()) } ?: JsonNull)
             if (includeCatalog) put("providers", JsonArray(settings.providers.map { provider -> buildJsonObject {
                 put("id", provider.id.toString()); put("name", provider.name.take(160)); put("enabled", provider.enabled)
                 put("kind", when (provider) { is ProviderSetting.OpenAI -> "openai"; is ProviderSetting.Google -> "google"; is ProviderSetting.Claude -> "claude" })
@@ -158,6 +170,7 @@ internal object AiConfigurationRules {
             is TTSProviderSetting.Step -> old.copy(model = model ?: old.model, voice = voice ?: old.voice)
             is TTSProviderSetting.FishAudio -> old.copy(model = model ?: old.model, referenceId = voice ?: old.referenceId)
             is TTSProviderSetting.Volcengine -> old.copy(resourceId = model ?: old.resourceId, speaker = voice ?: old.speaker)
+            is TTSProviderSetting.Volcengine3 -> old.copy(modelId = model ?: old.modelId, voiceId = voice ?: old.voiceId)
             is TTSProviderSetting.DeepSeek -> { require(model == null) { "tts_has_no_model_field" }; require(voice == null || voice in setOf("stella", "tide")) { "invalid_deepseek_voice" }; old.copy(voice = voice ?: old.voice) }
             is TTSProviderSetting.XAI -> { require(model == null) { "tts_has_no_model_field" }; old.copy(voiceId = voice ?: old.voiceId) }
             is TTSProviderSetting.SystemTTS -> error("system_tts_uses_system_voice")
@@ -186,6 +199,7 @@ internal object AiConfigurationRules {
             is TTSProviderSetting.Step -> Triple("step", value.model, value.voice)
             is TTSProviderSetting.FishAudio -> Triple("fish_audio", value.model, value.referenceId)
             is TTSProviderSetting.Volcengine -> Triple("volcengine", value.resourceId, value.speaker)
+            is TTSProviderSetting.Volcengine3 -> Triple("volcengine3", value.modelId, value.voiceId)
             is TTSProviderSetting.DeepSeek -> Triple("deepseek", "", value.voice)
             is TTSProviderSetting.XAI -> Triple("xai", "", value.voiceId)
             is TTSProviderSetting.SystemTTS -> Triple("system", "", "")

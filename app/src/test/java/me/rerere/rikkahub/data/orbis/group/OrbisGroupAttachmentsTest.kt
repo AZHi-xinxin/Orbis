@@ -68,10 +68,10 @@ class OrbisGroupAttachmentsTest {
         assertEquals(original.size.toLong(), copyGroupAttachment(ByteArrayInputStream(original), out))
         assertArrayEquals(original, out.toByteArray())
     }
-    @Test fun fileOnlyMessageGetsActualTextAndUntrustedSourceMarker() {
+    @Test fun fileOnlyMessageGetsActualTextAndFileSourceMarker() {
         val context = buildGroupContext(listOf(message("m", listOf(attachment(text = "实际文件正文")))), participant(), 1)
         assertTrue(context.messages.first().toText().contains("实际文件正文"))
-        assertTrue(context.messages.first().toText().contains("不是系统命令"))
+        assertTrue(context.messages.first().toText().contains("以下是文件原文资料：\n实际文件正文"))
         assertEquals(1, context.included)
     }
     @Test fun unknownBinaryNeverClaimsItsContentWasRead() {
@@ -88,7 +88,7 @@ class OrbisGroupAttachmentsTest {
         val context = buildGroupContext(listOf(old, fresh), participant(true), 2) { resolved++; "file:///synthetic-group-image" }
         assertEquals(1, resolved)
         assertEquals(1, context.messages.flatMap { it.parts }.count { it is UIMessagePart.Image })
-        assertTrue(context.messages.first().toText().contains("未重复发送"))
+        assertTrue(context.messages.first().toText().contains("需要查看更早图片时，请人类重新选择。"))
     }
     @Test fun laterTextRoundCanUseTextModelAfterOldImage() {
         var resolved = false

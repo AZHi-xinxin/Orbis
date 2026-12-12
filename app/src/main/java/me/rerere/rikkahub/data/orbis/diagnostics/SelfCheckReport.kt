@@ -98,7 +98,7 @@ internal val diagnosticCodes = localCapacityCodes.associateWith {
     "sticker_image_size" to "图片大小须在8MiB以内；选较小原图或重新截图。",
     "sticker_image_dimensions" to "图片边长须在4096像素以内；缩小图片后重新选择。",
     "sticker_image_format" to "选择PNG、JPEG、GIF或WebP图片；可用系统截图另存后再选。",
-    "sticker_image_invalid" to "图片编码未通过检查；重新保存原图后再选。",
+    "sticker_image_invalid" to "图片编码或文件结构未通过校验（可能文件已损坏或编码不受支持）；可尝试用截图或图片编辑另存为 PNG 后再选。",
     "sticker_storage_reload_required" to "上次保存结果尚未核实。重开表情库核对是否已经存在，再决定是否重试。",
     "sticker_import_unavailable" to "无法重新读取所选图片。点＋重新从系统图片选择器选图后再保存。",
     "sticker_import_invalid" to "图片来源不可用。请从系统图片选择器重新选择本机图片。",

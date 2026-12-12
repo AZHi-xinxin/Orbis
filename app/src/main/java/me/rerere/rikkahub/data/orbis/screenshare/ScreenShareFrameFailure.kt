@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.screenshare
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -51,7 +52,7 @@ internal fun requireScreenCaptureInterval(now: Long, previous: Long) {
 }
 
 /** Only enumerated local facts are exposed; exception messages may contain private screen data. */
-internal fun screenShareFrameFailureReply(error: Exception): List<UIMessagePart> {
+internal fun screenShareFrameFailureReply(error: Exception, address: HostUserAddress = HostUserAddress()): List<UIMessagePart> {
     val failure = error as? ScreenShareFrameFailure ?: ScreenShareFrameFailure(when (error) {
         is TimeoutCancellationException -> ScreenShareFrameReason.TIMEOUT
         is CancellationException -> ScreenShareFrameReason.CANCELLED
@@ -61,17 +62,17 @@ internal fun screenShareFrameFailureReply(error: Exception): List<UIMessagePart>
         put("status", "unavailable")
         put("frame_available", false)
         put("reason_code", failure.reason.code)
-        put("message", failure.reason.description)
+        put("message", address.template(failure.reason.description))
         failure.retryAfterMs?.let { put("retry_after_ms", it) }
     }.toString()))
 }
 
-internal suspend fun screenShareFrameResult(read: suspend () -> List<UIMessagePart>): List<UIMessagePart> = try {
+internal suspend fun screenShareFrameResult(address: HostUserAddress = HostUserAddress(), read: suspend () -> List<UIMessagePart>): List<UIMessagePart> = try {
     read()
 } catch (cancelled: CancellationException) {
     // Timeout/cancelled capture deferred is local. A cancelled chat must still end immediately.
     currentCoroutineContext().ensureActive()
-    screenShareFrameFailureReply(cancelled)
+    screenShareFrameFailureReply(cancelled, address)
 } catch (failure: Exception) {
-    screenShareFrameFailureReply(failure)
+    screenShareFrameFailureReply(failure, address)
 }

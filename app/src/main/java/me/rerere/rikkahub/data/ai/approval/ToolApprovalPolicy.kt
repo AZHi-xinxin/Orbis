@@ -24,7 +24,7 @@ fun bindToolApproval(tool: Tool, assistantId: String, store: ToolApprovalStore):
     if (tool.name == "ask_user" || tool.name == "toy_bluetooth_stop") return tool
     val base = tool.hostApproval ?: HostToolApproval(
         stableId = "local:${tool.name}",
-        revision = approvalFingerprint("local-v1\n${tool.description}\n${tool.parameters()}"),
+        revision = approvalFingerprint("local-v1\n${tool.hostTextSource?.description ?: tool.description}\n${tool.hostTextSource?.let { it.parameters } ?: tool.parameters()}"),
         label = tool.name,
     )
     val bound = base.copy(

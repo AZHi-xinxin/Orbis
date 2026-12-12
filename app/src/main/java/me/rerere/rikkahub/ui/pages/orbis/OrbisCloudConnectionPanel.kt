@@ -19,7 +19,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -53,7 +52,7 @@ fun OrbisCloudSettingsEntry() {
     val state by store.state.collectAsStateWithLifecycle()
     var open by rememberSaveable { mutableStateOf(false) }
     val colors = OrbisTheme.colors
-    Surface(color = colors.panel, contentColor = colors.ink,
+    OrbisInterfaceSurface(role = "card", color = colors.panel, contentColor = colors.ink,
         shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, colors.border.copy(alpha = .65f))) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 5.dp)) {
             OrbisSettingsLink("后花园 · 存储与称呼",

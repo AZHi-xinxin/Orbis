@@ -18,13 +18,23 @@ internal fun RootCard(enabled: Boolean, editable: Boolean, toggle: (Boolean) -> 
     var status by remember { mutableStateOf(OrbisRoot.status()) }
     var result by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
+    var authState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
+    var testState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
+    var disconnectState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
     LaunchedEffect(Unit) { while(isActive) { delay(1500); status = OrbisRoot.status() } }
     fun request(action: String) { scope.launch {
         working = true
+        if (action == "authorize") authState = OrbisActionState.Working("申请中…")
+        else testState = OrbisActionState.Working("测试中…")
         try {
             val reply = OrbisRoot.request(context, buildJsonObject { put("action",action); if(action == "exec") put("command","id") })
-            result = if(reply["ok"]?.jsonPrimitive?.boolean == true) reply["stdout"]?.jsonPrimitive?.content ?: "已获得Root授权，实际UID 0"
+            val ok = reply["ok"]?.jsonPrimitive?.boolean == true
+            result = if(ok) reply["stdout"]?.jsonPrimitive?.content ?: "已获得Root授权，实际UID 0"
                 else reply["message"]?.jsonPrimitive?.content ?: reply.toString()
+            val next = if (ok) OrbisActionState.Success(if (action == "authorize") "已授权" else "身份正常")
+                else OrbisActionState.Failure("未通过")
+            if (action == "authorize") authState = next else testState = next
+            disconnectState = OrbisActionState.Idle
         } finally { working = false; status = OrbisRoot.status() }
     } }
     Card(Modifier.fillMaxWidth().testTag("root-card")) {
@@ -33,10 +43,37 @@ internal fun RootCard(enabled: Boolean, editable: Boolean, toggle: (Boolean) -> 
             Text("手机已有Root时，直接让AI和插件使用系统最高权限。无需Shizuku或Termux。")
             Text(if(status["ready"]?.jsonPrimitive?.boolean == true) "已连接 · 实际UID 0" else "尚未连接Root", Modifier.testTag("root-status"))
             Text("点击申请后，在Magisk、KernelSU等权限管理器里授权Orbis。手机未Root时，此入口不会替你解锁、刷机或获取Root。",style = MaterialTheme.typography.bodySmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {request("authorize")},enabled = !working,modifier = Modifier.testTag("root-authorize")) { Text("申请Root授权") }
-                OutlinedButton(onClick = {request("exec")},enabled = !working,modifier = Modifier.testTag("root-test")) { Text("测试身份（id）") }
-                TextButton(onClick = { scope.launch { OrbisRoot.disconnect();status=OrbisRoot.status();result="已断开Root连接，正在执行的命令已停止。" } },enabled = !working) { Text("断开连接") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OrbisActionButton(
+                    label = "申请Root授权",
+                    enabled = !working,
+                    tone = OrbisActionTone.TONAL,
+                    state = authState,
+                    buttonModifier = Modifier.testTag("root-authorize"),
+                    onClick = { request("authorize") },
+                )
+                OrbisActionButton(
+                    label = "测试身份（id）",
+                    enabled = !working,
+                    tone = OrbisActionTone.TONAL,
+                    state = testState,
+                    buttonModifier = Modifier.testTag("root-test"),
+                    onClick = { request("exec") },
+                )
+                OrbisActionButton(
+                    label = "断开连接",
+                    enabled = !working,
+                    tone = OrbisActionTone.SUBTLE,
+                    state = disconnectState,
+                    onClick = {
+                        scope.launch {
+                            OrbisRoot.disconnect(); status = OrbisRoot.status()
+                            result = "已断开Root连接，正在执行的命令已停止。"
+                            disconnectState = OrbisActionState.Success("已断开")
+                            authState = OrbisActionState.Idle; testState = OrbisActionState.Idle
+                        }
+                    },
+                )
             }
             HorizontalDivider()
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

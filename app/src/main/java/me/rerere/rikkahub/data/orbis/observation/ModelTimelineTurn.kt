@@ -46,7 +46,7 @@ internal class ModelTimelineTurn(
 
     fun tool(): Tool = Tool(
         name = "orbis_model_timeline",
-        description = "分页查询本窗口本轮实际可见上下文的模型使用区间；不含压缩前历史。仅客户端请求配置，不证明服务商底层模型。offset从0开始，limit默认50、最大100。",
+        description = "分页查询本窗口本轮实际可见上下文的模型使用区间。记录客户端请求配置。offset从0开始，limit默认50、最大100。",
         parameters = { InputSchema.Obj(properties = buildJsonObject {
             put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 1_000_000) })
             put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 100) })

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.Forward02
 import me.rerere.hugeicons.stroke.Pin
@@ -8,8 +9,10 @@ import me.rerere.hugeicons.stroke.PinOff
 import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Delete01
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +59,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +100,7 @@ fun ColumnScope.ConversationList(
     onPin: (Conversation) -> Unit = {},
     onMoveToAssistant: (Conversation) -> Unit = {},
     onMoveToFolder: (Conversation) -> Unit = {},
+    onMergeWith: ((Conversation) -> Unit)? = null,
     orbis: Boolean = false,
     assistant: Assistant? = null,
     onRename: ((Conversation) -> Unit)? = null,
@@ -103,6 +108,10 @@ fun ColumnScope.ConversationList(
     footer: (@Composable () -> Unit)? = null,
     searchResults: List<OrbisDrawerSearchResult>? = null,
     onSearchResult: (OrbisDrawerSearchResult) -> Unit = {},
+    selectionMode: Boolean = false,
+    selectedIds: Set<Uuid> = emptySet(),
+    onToggleSelect: (Conversation) -> Unit = {},
+    onEnterSelectionMode: ((Conversation) -> Unit)? = null,
 ) {
     var hasScrolledToCurrent by remember(current.id) { mutableStateOf(false) }
 
@@ -135,7 +144,12 @@ fun ColumnScope.ConversationList(
                     loading = hit.conversation.id in conversationJobs, onClick = { onSearchResult(hit) },
                     onDelete = onDelete, onRegenerateTitle = onRegenerateTitle, onPin = onPin,
                     onMoveToAssistant = onMoveToAssistant, onMoveToFolder = onMoveToFolder,
+                    onMergeWith = onMergeWith,
                     orbis = orbis, assistant = assistant, onRename = onRename, snippet = hit.snippet,
+                    selectionMode = selectionMode,
+                    isChecked = hit.conversation.id in selectedIds,
+                    onToggleSelect = onToggleSelect,
+                    onEnterSelectionMode = onEnterSelectionMode,
                 )
             }
         } else {
@@ -183,7 +197,12 @@ fun ColumnScope.ConversationList(
                         onPin = onPin,
                         onMoveToAssistant = onMoveToAssistant,
                         onMoveToFolder = onMoveToFolder,
+                        onMergeWith = onMergeWith,
                         modifier = Modifier.animateItem(), orbis = orbis, assistant = assistant, onRename = onRename,
+                        selectionMode = selectionMode,
+                        isChecked = item.conversation.id in selectedIds,
+                        onToggleSelect = onToggleSelect,
+                        onEnterSelectionMode = onEnterSelectionMode,
                     )
                 }
 
@@ -288,18 +307,25 @@ private fun ConversationItem(
     onPin: (Conversation) -> Unit = {},
     onMoveToAssistant: (Conversation) -> Unit = {},
     onMoveToFolder: (Conversation) -> Unit = {},
+    onMergeWith: ((Conversation) -> Unit)? = null,
     onClick: (Conversation) -> Unit,
     orbis: Boolean = false,
     assistant: Assistant? = null,
     onRename: ((Conversation) -> Unit)? = null,
     snippet: String? = null,
+    selectionMode: Boolean = false,
+    isChecked: Boolean = false,
+    onToggleSelect: (Conversation) -> Unit = {},
+    onEnterSelectionMode: ((Conversation) -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focusManager = LocalFocusManager.current
-    val backgroundColor = if (selected) {
-        MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
-    } else {
-        Color.Transparent
+    val orbisColors = OrbisTheme.colors
+    val backgroundColor = when {
+        selectionMode && isChecked -> if (orbis) orbisColors.sand.copy(alpha = 0.42f)
+            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        selected -> MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
+        else -> Color.Transparent
     }
     var showDropdownMenu by remember {
         mutableStateOf(false)
@@ -307,17 +333,30 @@ private fun ConversationItem(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(if (orbis) 14.dp else 50.dp))
+            .then(
+                if (selectionMode && isChecked) Modifier.border(
+                    BorderStroke(1.dp, if (orbis) orbisColors.accent.copy(alpha = 0.65f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    RoundedCornerShape(if (orbis) 14.dp else 50.dp),
+                ) else Modifier
+            )
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
-                onClick = { onClick(conversation) },
+                onClick = {
+                    if (selectionMode) onToggleSelect(conversation) else onClick(conversation)
+                },
                 onLongClick = {
                     // Also clear chat input focus when the drawer is permanently visible.
                     focusManager.clearFocus(force = true)
-                    showDropdownMenu = true
+                    if (selectionMode) onToggleSelect(conversation) else showDropdownMenu = true
                 }
             )
-            .background(backgroundColor),
+            .background(backgroundColor)
+            .then(
+                if (selectionMode) Modifier.semantics {
+                    stateDescription = if (isChecked) "已选中" else "未选中"
+                } else Modifier
+            ),
     ) {
         Row(
             modifier = Modifier
@@ -326,15 +365,36 @@ private fun ConversationItem(
                 .padding(horizontal = if (orbis) 9.dp else 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectionMode) {
+                val indicatorColor = if (orbis) orbisColors.accent else MaterialTheme.colorScheme.primary
+                if (isChecked) {
+                    Icon(
+                        imageVector = HugeIcons.CheckmarkCircle02,
+                        contentDescription = "已选中",
+                        modifier = Modifier.size(22.dp),
+                        tint = indicatorColor,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, if (orbis) orbisColors.mutedInk.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                }
+                Spacer(Modifier.size(8.dp))
+            }
             if (orbis) {
-                val colors = OrbisTheme.colors
+                val colors = orbisColors
                 val name = assistant?.name?.ifBlank { "AI" } ?: "AI"
                 UIAvatar(name, assistant?.avatar ?: Avatar.Emoji(name.take(1)), Modifier.size(32.dp))
                 Spacer(Modifier.size(9.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(conversation.title.ifBlank { "新会话" }, fontSize = 12.sp, lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(snippet ?: if (selected) "当前窗口 · 聊天记录保存在本机" else "本地会话 · 长按可置顶与整理",
+                    Text(snippet ?: if (selectionMode) {
+                        if (isChecked) "已选中 · 点击取消" else "点击勾选此会话"
+                    } else if (selected) "当前窗口 · 聊天记录保存在本机" else "本地会话 · 长按可置顶与整理",
                         fontSize = 9.sp, lineHeight = 12.sp, color = colors.mutedInk,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -345,7 +405,7 @@ private fun ConversationItem(
                         fontSize = 8.sp, color = colors.onSand,
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(colors.sand).padding(horizontal = 6.dp, vertical = 2.dp))
                 }
-                if (onRename != null) IconButton(onClick = { onRename(conversation) }, modifier = Modifier.size(48.dp)) {
+                if (!selectionMode && onRename != null) IconButton(onClick = { onRename(conversation) }, modifier = Modifier.size(48.dp)) {
                     Icon(HugeIcons.PencilEdit01, "重命名 ${conversation.title.ifBlank { "此窗口" }}", Modifier.size(17.dp), tint = colors.onSand)
                 }
             } else {
@@ -381,6 +441,11 @@ private fun ConversationItem(
                 expanded = showDropdownMenu,
                 onDismissRequest = { showDropdownMenu = false },
             ) {
+                if (onEnterSelectionMode != null) DropdownMenuItem(
+                    text = { Text("多选整理") },
+                    leadingIcon = { Icon(HugeIcons.CheckmarkCircle02, null) },
+                    onClick = { onEnterSelectionMode(conversation); showDropdownMenu = false },
+                )
                 if (onRename != null) DropdownMenuItem(
                     text = { Text("重命名窗口") }, leadingIcon = { Icon(HugeIcons.PencilEdit01, null) },
                     onClick = { onRename(conversation); showDropdownMenu = false },
@@ -414,6 +479,12 @@ private fun ConversationItem(
                     leadingIcon = {
                         Icon(HugeIcons.Refresh01, null)
                     }
+                )
+
+                if (onMergeWith != null && !conversation.isConsultation) DropdownMenuItem(
+                    text = { Text("合并窗口…") },
+                    leadingIcon = { Icon(HugeIcons.Forward02, null) },
+                    onClick = { onMergeWith(conversation); showDropdownMenu = false },
                 )
 
                 DropdownMenuItem(

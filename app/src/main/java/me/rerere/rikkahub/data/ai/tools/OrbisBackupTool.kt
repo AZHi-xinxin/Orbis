@@ -59,7 +59,7 @@ internal fun createOrbisBackupTool(
                         bind(connection, bool("auto_upload", true), bool("include_connection_secrets", false))
                         buildJsonObject {
                             put("ok", true); put("status", "bound"); put("connection_verified", false)
-                            put("note", "已写入原生备份设置；这不是上传成功回执。可用check检查，save_now交给后台；不要等候或重复绑定，继续回复即可。")
+                            put("note", "已写入原生备份设置。可用check检查，save_now交给后台。")
                         }
                     }
                 } finally { bytes.fill(0) }
@@ -67,12 +67,12 @@ internal fun createOrbisBackupTool(
             else {
                 request(action)
                 buildJsonObject { put("ok", true); put("status", "queued"); put("action", action)
-                    put("note", "后台任务已安排，不占聊天工具队列。恢复会等本轮回复和通话结束；无需轮询，继续正常回复。") }
+                    put("note", "后台任务已安排，不占聊天工具队列。恢复会等本轮回复和通话结束。") }
             }
         } catch (e: CancellationException) { throw e
         } catch (_: Exception) { buildJsonObject {
             put("ok", false); put("status", "not_confirmed")
-            put("help", "请确认当前助手仍绑定此工作区、文件在/workspace/内且完整SHA256匹配、格式为WebDAV/S3连接。check/save/restore仅能操作这位助手已绑定且未在设置中改换的目标。没有回显密钥，没有自动重试，原聊天保留。")
+            put("help", "请确认当前助手仍绑定此工作区、文件在/workspace/内且完整SHA256匹配、格式为WebDAV/S3连接。check/save/restore仅能操作这位助手已绑定且未在设置中改换的目标。")
         } }
         listOf(UIMessagePart.Text(result.toString()))
     },

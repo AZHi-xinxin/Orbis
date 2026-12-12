@@ -23,9 +23,16 @@ data class SentinelIngressReceipt(
 private data class SentinelIngressState(val version: Int = 1, val receipts: List<SentinelIngressReceipt> = emptyList())
 
 /** Event metadata only: no coordinates, screenshot, authored prompt or credentials. */
-class OrbisSentinelIngressStore(private val read: () -> String?, private val write: (String) -> Unit) {
+class OrbisSentinelIngressStore(
+    private val read: () -> String?,
+    private val write: (String) -> Unit,
+    private val fingerprint: (() -> Any?)? = null,
+) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private var existed = false
+    private var cachedFingerprint: Any? = null
+    private var cachedRaw: String? = null
+    private var cachedState: SentinelIngressState? = null
 
     @Synchronized fun receipt(source: String, id: String): SentinelIngressReceipt? =
         load().receipts.firstOrNull { it.source == source && it.eventId == id }
@@ -78,17 +85,40 @@ class OrbisSentinelIngressStore(private val read: () -> String?, private val wri
     }
 
     private fun load(): SentinelIngressState {
-        val raw = read() ?: run { check(!existed) { "sentinel_ingress_disappeared" }; return SentinelIngressState() }
+        val fp = fingerprint?.invoke()
+        val cached = cachedState
+        if (fp != null && fp == cachedFingerprint && cached != null) return cached
+        val raw = read() ?: run {
+            check(!existed) { "sentinel_ingress_disappeared" }
+            cachedFingerprint = null
+            cachedRaw = null
+            cachedState = null
+            return SentinelIngressState()
+        }
+        if (cached != null && raw == cachedRaw) {
+            cachedFingerprint = fp
+            return cached
+        }
         val value = json.decodeFromString<SentinelIngressState>(raw)
-        require(value.version == 1 && value.receipts.map { it.source to it.eventId }.distinct().size == value.receipts.size)
+        val seenKeys = HashSet<Pair<String, String>>(value.receipts.size + 1)
+        require(value.version == 1 && value.receipts.all { seenKeys.add(it.source to it.eventId) })
         existed = true
+        cachedRaw = raw
+        cachedState = value
+        cachedFingerprint = fp
         return value
     }
     private fun save(state: SentinelIngressState) {
         val encoded = json.encodeToString(state)
+        cachedFingerprint = null
+        cachedRaw = null
+        cachedState = null
         write(encoded)
         check(read() == encoded) { "sentinel_ingress_write_unverified" }
         existed = true
+        cachedRaw = encoded
+        cachedState = state
+        cachedFingerprint = fingerprint?.invoke()
     }
 }
 

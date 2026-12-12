@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
@@ -37,6 +38,8 @@ import me.rerere.ai.core.HostToolApproval
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.CompactionPair
+import me.rerere.ai.ui.compactionPairs
 import me.rerere.rikkahub.data.orbis.privateroom.privateRoomSafePresentation
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
@@ -93,7 +96,8 @@ import kotlin.uuid.Uuid
 /**
  * Real GenerationLoop -> ProviderManager -> OpenAIProvider -> on-device HTTP, with no mocks.
  * Use IsolatedGenerationLoopRunner; do not run the app's other instrumented persistence tests.
- * This fixture never obtains SettingsStore, Koin, a database, real tools, or a real API credential.
+ * Tests use synthetic fixtures; native file coverage supplies its own temporary repository.
+ * The fixture never obtains a real API credential or starts the application.
  */
 @RunWith(AndroidJUnit4::class)
 class GenerationLoopLoopbackTest {
@@ -164,7 +168,7 @@ class GenerationLoopLoopbackTest {
             f.collect(from = source, contextLimit = 0, conversationId = chat, humanReadReceipts = true)
             val wire = f.server.requests.single().encodedMessages
             assertFalse("Read metadata must not revive manually pruned details", wire.contains("MANUALLY_EXCLUDED"))
-            assertTrue(wire.contains("VISIBLE_REPLY")); assertTrue(wire.contains("【人类已读】"))
+            assertTrue(wire.contains("VISIBLE_REPLY")); assertTrue(wire.contains("（人类已读）"))
             assertTrue(f.lastPublished.toString().contains("MANUALLY_EXCLUDED_TOOL"))
         }
     }
@@ -184,10 +188,12 @@ class GenerationLoopLoopbackTest {
                     .record(listOf(me.rerere.rikkahub.data.orbis.readreceipt.humanReadReceipt(reply, 1)!!))
                 f.collect(from = source, conversationId = chat, humanReadReceipts = enabled)
                 val wire = f.server.requests.single().encodedMessages
-                assertEquals(enabled, wire.contains("【人类已读】"))
+                assertEquals(enabled, wire.contains("（人类已读）"))
+                assertFalse(wire.contains("【人类已读】"))
+                assertFalse(wire.contains("界面显示回执"))
                 assertTrue(wire.contains("READ_RECEIPT_REPLY"))
                 assertEquals(before, me.rerere.rikkahub.utils.JsonInstant.encodeToString(kotlinx.serialization.builtins.ListSerializer(UIMessage.serializer()), source))
-                assertFalse(f.lastPublished.any { it.toText().contains("【人类已读】") })
+                assertFalse(f.lastPublished.any { it.toText().contains("（人类已读）") })
             }
     }
 
@@ -203,7 +209,7 @@ class GenerationLoopLoopbackTest {
             f.collect(from = listOf(UIMessage.user("earlier"), reply, UIMessage.user("NEXT")),
                 conversationId = chat, humanReadReceipts = true)
             assertEquals(4, f.server.requests.size)
-            assertTrue(f.server.requests.none { it.encodedMessages.contains("【人类已读】") })
+            assertTrue(f.server.requests.none { it.encodedMessages.contains("（人类已读）") })
         }
         fixture(streaming = false, approval = false, expectedRequests = 1) { f ->
             f.server.finalOnly = true
@@ -211,7 +217,7 @@ class GenerationLoopLoopbackTest {
             me.rerere.rikkahub.data.orbis.readreceipt.HumanReadReceiptStore(f.context, f.assistantId, Uuid.random())
                 .record(listOf(me.rerere.rikkahub.data.orbis.readreceipt.humanReadReceipt(reply, 1)!!))
             f.collect(from = listOf(UIMessage.user("earlier"), reply, UIMessage.user("NEXT")), humanReadReceipts = true)
-            assertFalse(f.server.requests.single().encodedMessages.contains("【人类已读】"))
+            assertFalse(f.server.requests.single().encodedMessages.contains("（人类已读）"))
         }
     }
     @Test(timeout = 60_000)
@@ -1503,6 +1509,49 @@ class GenerationLoopLoopbackTest {
         compactChain(streaming = false, mode = "bad_keep")
     }
 
+    @Test(timeout = 30_000)
+    fun privateToolThenSameRunCompactionCommitsAndContinuesWithPairedHistory() = runBlocking<Unit> {
+        for (streaming in listOf(true, false)) {
+            fixture(streaming, approval = false, expectedRequests = 3,
+                compactionMode = "after_private", privateMode = true) { fixture ->
+                val final = fixture.collect()
+                assertEquals(listOf(1), fixture.executions.toList())
+                assertFalse(final.last().getTools().single { it.toolCallId == "synthetic-compact" }
+                    .approvalState is ToolApprovalState.Denied)
+                assertEquals(1, fixture.compactionCommitAttempts.get())
+                assertEquals(3, fixture.server.requests.size)
+                assertTrue(final.first().isCompactionSummary())
+                assertEquals("RAW SUMMARY {battery_level}", final.first().toText())
+                assertEquals(2, final.size)
+                assertTrue(final.last().toText().contains("synthetic final answer"))
+
+                // A real private-tool result reaches the second provider call. That call then
+                // requests compaction, and the third HTTP request contains its committed receipt.
+                val second = fixture.server.requests[1]
+                assertTrue(second.encodedMessages.contains("synthetic tool result 1"))
+                val third = fixture.server.requests[2]
+                assertFalse(third.encodedMessages.contains("synthetic earlier human"))
+                val results = wireToolResults(third)
+                assertEquals(listOf("synthetic-call-1", "synthetic-compact"),
+                    results.map { it.getValue("tool_call_id").jsonPrimitive.content })
+                assertEquals("synthetic tool result 1",
+                    toolBusinessContent(results[0].getValue("content").jsonPrimitive.content))
+                val receipt = Json.parseToJsonElement(toolBusinessContent(
+                    results[1].getValue("content").jsonPrimitive.content)).jsonObject
+                assertEquals("compacted", receipt.getValue("status").jsonPrimitive.content)
+
+                // Compaction retains the existing presentation flags on the protocol tail.
+                assertTrue(final.last().privateRoomContentHidden)
+                val visible = final.last().privateRoomSafePresentation()
+                assertFalse(Json.encodeToString(UIMessage.serializer(), visible).contains("synthetic tool result 1"))
+                assertFalse(visible.parts.filterIsInstance<UIMessagePart.Reasoning>()
+                    .any { it.reasoning.contains("synthetic reasoning 2") || it.reasoning.contains("synthetic reasoning 3") })
+                assertTrue(visible.toText().contains("synthetic final answer"))
+                assertEquals(0, fixture.context.privateStorageAccesses.get())
+            }
+        }
+    }
+
     private suspend fun compactChain(streaming: Boolean, mode: String) {
         fixture(streaming, approval = false, expectedRequests = 2, compactionMode = mode) { fixture ->
             val final = fixture.collect()
@@ -1562,6 +1611,58 @@ class GenerationLoopLoopbackTest {
     @Test(timeout = 30_000)
     fun nonStreamingToolTimingIsRequestOnlyAndFrozenAcrossThreeContinuations() = runBlocking<Unit> {
         timedAutomaticChain(streaming = false)
+    }
+
+    @Test(timeout = 60_000)
+    fun toolTimingPreferenceControlsEveryContinuationAndKeepsToolResults() = runBlocking<Unit> {
+        for (streaming in listOf(true, false)) for (enabled in listOf(false, true)) {
+            fixture(streaming, approval = false, expectedRequests = 4) { f ->
+                val final = f.collect(toolTimingHintsEnabled = enabled, allowObservation = false,
+                    onMessages = ::assertNoSavedToolTiming)
+                assertEquals(listOf(1, 2, 3), f.executions.toList())
+                assertEquals(4, f.server.requests.size)
+                f.server.requests.forEachIndexed { index, request ->
+                    assertEquals(if (enabled) index else 0,
+                        Regex(Regex.escape(TOOL_TIMING_PREFIX)).findAll(request.encodedMessages).count())
+                    wireToolResults(request).forEachIndexed { toolIndex, result ->
+                        assertEquals("synthetic tool result ${toolIndex + 1}",
+                            toolBusinessContent(result.getValue("content").jsonPrimitive.content))
+                    }
+                }
+                final.last().getTools().forEachIndexed { index, tool ->
+                    assertEquals(listOf(UIMessagePart.Text("synthetic tool result ${index + 1}")), tool.output)
+                }
+                assertNoSavedToolTiming(final)
+            }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun disabledToolTimingKeepsApprovalResumeResultsAndDenial() = runBlocking<Unit> {
+        for (streaming in listOf(true, false)) {
+            fixture(streaming, approval = false, expectedRequests = 2, mixedApprovalBatch = true) { f ->
+                val paused = f.collect(toolTimingHintsEnabled = false)
+                assertTrue(f.executions.isEmpty())
+                val approved = paused.dropLast(1) + paused.last().copy(parts = paused.last().parts.map { part ->
+                    if (part !is UIMessagePart.Tool) part else when (part.toolCallId) {
+                        "synthetic-call-2" -> part.copy(approvalState = ToolApprovalState.Approved)
+                        "synthetic-call-3" -> part.copy(approvalState = ToolApprovalState.Denied("synthetic no"))
+                        else -> part
+                    }
+                })
+                val final = f.collect(approved, toolTimingHintsEnabled = false,
+                    durableCheckpoints = true, onMessages = ::assertNoSavedToolTiming)
+                assertEquals(listOf(1, 2), f.executions.toList())
+                f.server.requests.forEach { assertFalse(it.encodedMessages.contains(TOOL_TIMING_PREFIX)) }
+                val results = wireToolResults(f.server.requests.last())
+                assertEquals(3, results.size)
+                assertEquals("synthetic tool result 1", results[0].getValue("content").jsonPrimitive.content)
+                assertEquals("synthetic tool result 2", results[1].getValue("content").jsonPrimitive.content)
+                val denial = Json.parseToJsonElement(results[2].getValue("content").jsonPrimitive.content).jsonObject
+                assertEquals("人类拒绝执行工具。原因：synthetic no", denial.getValue("error").jsonPrimitive.content)
+                assertNoSavedToolTiming(final)
+            }
+        }
     }
 
     private suspend fun timedAutomaticChain(streaming: Boolean) {
@@ -1983,6 +2084,435 @@ class GenerationLoopLoopbackTest {
         }
     }
 
+    @Test fun bodyConditionalRulesReachActualWireInSavedOrderAndFreezeThroughTools() = runBlocking<Unit> {
+        for (streaming in listOf(false, true)) {
+            fixture(streaming = streaming, approval = false, expectedRequests = 2, batchWithEmptyResult = true) { f ->
+                val storage = object : ActivityStorage {
+                    var value: String? = null
+                    override fun read() = value
+                    override fun write(text: String) { value = text }
+                }
+                var clock = BodyClock("synthetic", 0, 1_000_000)
+                val repo = BodyRepository(storage) { clock }
+                repo.define(BodyDefinition(listOf(BodyDimension("mood", "心情", halfLifeMinutes = 1.0),
+                    BodyDimension("secret", "私密合成指标", baseline = 37.0, isPrivate = true)),
+                    listOf(BodyRule("rest", mapOf("mood" to 8.0), listOf("synthetic"))), triggerMode = "auto"), 0, "define")
+                repo.activate(1, "activate"); repo.setRunning(true)
+                val conversation = Uuid.random()
+                repo.human(conversation.toString(), "earlier-fixture-human", "ordinary baseline", false)
+                val first = "假设正文输出内容占位"
+                val second = "  人类原词与引号\"\n假设正文输出内容占位  "
+                repo.configureInjection(conversation.toString(), BodyInjectionConfig(true, listOf(
+                    BodyInjectionRule("current", listOf(BodyInjectionCondition("mood", "gte", value = 58.0)), first),
+                    BodyInjectionRule("unmatched", listOf(BodyInjectionCondition("mood", "gte", value = 99.0)), "unmatched fixture sentence"),
+                    BodyInjectionRule("change", listOf(BodyInjectionCondition("mood", "delta_gte", value = 8.0),
+                        BodyInjectionCondition("secret", "range", min = 37.0, max = 37.0)), second)
+                )), repo.snapshot().revision, "config")
+                val runtime = BodyStatusRuntime(this, { BodyStatusOptions(it == f.assistantId.toString(), true) }, { repo })
+                f.bodyStatusRuntime = runtime
+                val source = f.initial.dropLast(1) + f.initial.last().copy(orbisUserMessageTime = OrbisUserMessageTime(1_000_000, "UTC", 0))
+                runtime.recordHuman(f.assistantId.toString(), conversation.toString(), source.last())
+                f.afterToolExecution = { step ->
+                    if (step == 1) {
+                        clock = clock.copy(activeMs = 60_000)
+                        repo.refresh()
+                        repo.configureInjection(conversation.toString(), BodyInjectionConfig(true), repo.snapshot().revision, "later-empty")
+                    }
+                }
+                val final = f.collect(from = source, conversationId = conversation)
+                val requests = f.server.requests.toList()
+                assertEquals(2, requests.size)
+                val firstWire = requests.first().json.getValue("messages").jsonArray
+                val expected = first + "\n" + second
+                val host = firstWire.map { it.jsonObject }.single { it.toString().contains("假设正文输出内容占位") }
+                assertEquals(JsonPrimitive("system"), host["role"])
+                val content = host.getValue("content")
+                val texts = if (content is JsonArray) content.map { it.jsonObject.getValue("text").jsonPrimitive.content }
+                    else listOf(content.jsonPrimitive.content)
+                assertEquals(listOf(expected), texts.filter { it.contains("假设正文输出内容占位") })
+                assertFalse(requests.first().encodedMessages.contains("当前身体状态"))
+                assertFalse(requests.first().encodedMessages.contains("私密合成指标"))
+                assertFalse(requests.first().encodedMessages.contains("unmatched fixture sentence"))
+                assertEquals(source.last().toText(), wireText(firstWire.last().jsonObject.getValue("content")))
+                assertEquals(firstWire, JsonArray(requests.last().json.getValue("messages").jsonArray.take(firstWire.size)))
+                assertEquals(listOf(1, 2), f.executions)
+                val recorded = repo.snapshot().logs.single { it.conversation == conversation.toString() && it.injection?.matchedRuleIds == listOf("current", "change") }
+                assertEquals(expected, recorded.injection!!.report)
+                assertEquals(58.0, recorded.values.getValue("mood"), 0.0)
+                assertEquals(37.0, recorded.values.getValue("secret"), 0.0)
+                assertEquals(BodyInjectionConfig(true), repo.injectionConfig())
+                assertFalse(final.toString().contains("假设正文输出内容占位"))
+                assertEquals(source, final.take(source.size))
+                assertEquals(0, f.context.privateStorageAccesses.get())
+            }
+        }
+    }
+
+    @Test fun bodyConditionalNoMatchHasNoNumericFallbackOnActualWireOrToolContinuation() = runBlocking<Unit> {
+        fixture(streaming = false, approval = false, expectedRequests = 2, batchWithEmptyResult = true) { f ->
+            val repo = BodyRepository(object : ActivityStorage {
+                var value: String? = null
+                override fun read() = value
+                override fun write(text: String) { value = text }
+            }) { BodyClock("synthetic", 0, 1_000_000) }
+            repo.define(BodyDefinition(listOf(BodyDimension("mood", "心情")),
+                listOf(BodyRule("rest", mapOf("mood" to 8.0), listOf("synthetic"))), triggerMode = "auto"), 0, "define")
+            repo.activate(1, "activate"); repo.setRunning(true)
+            val conversation = Uuid.random()
+            repo.configureInjection(conversation.toString(), BodyInjectionConfig(true, listOf(
+                BodyInjectionRule("first-delta", listOf(BodyInjectionCondition("mood", "delta_gte", value = 0.0)), "假设正文输出内容占位"),
+                BodyInjectionRule("too-high", listOf(BodyInjectionCondition("mood", "gte", value = 99.0)), "unmatched fixture sentence")
+            )), repo.snapshot().revision, "config")
+            val runtime = BodyStatusRuntime(this, { BodyStatusOptions(it == f.assistantId.toString(), true) }, { repo })
+            f.bodyStatusRuntime = runtime
+            val source = f.initial
+            runtime.recordHuman(f.assistantId.toString(), conversation.toString(), source.last())
+            val final = f.collect(from = source, conversationId = conversation)
+            val requests = f.server.requests.toList()
+            assertEquals(2, requests.size)
+            requests.forEach { request ->
+                assertFalse(request.encodedMessages.contains("当前身体状态"))
+                assertFalse(request.encodedMessages.contains("当前AI身体数据"))
+                assertFalse(request.encodedMessages.contains("假设正文输出内容占位"))
+                assertFalse(request.encodedMessages.contains("unmatched fixture sentence"))
+            }
+            val firstWire = requests.first().json.getValue("messages").jsonArray
+            assertEquals(source.last().toText(), wireText(firstWire.last().jsonObject.getValue("content")))
+            assertEquals(firstWire, JsonArray(requests.last().json.getValue("messages").jsonArray.take(firstWire.size)))
+            val receipt = repo.snapshot().logs.last { it.event == "host_human" }.injection!!
+            assertTrue(receipt.matchedRuleIds.isEmpty())
+            assertEquals(null, receipt.previousHumanSeq)
+            assertEquals(null, receipt.report)
+            assertEquals(58.0, BodyRules.values(repo.snapshot().snapshot, conversation.toString(), repo.snapshot().versions.last().definition).getValue("mood"), 0.0)
+            assertEquals(listOf(1, 2), f.executions)
+            assertEquals(source, final.take(source.size))
+            assertEquals(0, f.context.privateStorageAccesses.get())
+        }
+    }
+
+    @Test fun compactSegmentsReachDirectAndRelayHttpWithToolPairsAndKeptHumanHistory() = runBlocking<Unit> {
+        for (streaming in listOf(false, true)) for (official in listOf(false, true)) {
+            fixture(streaming = streaming, approval = false, expectedRequests = 3, compactionMode = "segments",
+                modelId = "deepseek-v4-pro", officialDeepSeek = official,
+                syntheticPrefixDiagnostics = true) { f ->
+                val pairs = listOf(CompactionPair("synthetic compact thought 1", "synthetic compact summary 1"),
+                    CompactionPair("", "synthetic compact summary 2"),
+                    CompactionPair("synthetic compact thought 3", "synthetic compact summary 3"))
+                val final = f.collect(contextLimit = 0)
+                assertEquals(1, f.compactionCommitAttempts.get())
+                assertEquals(listOf(1), f.executions)
+                assertEquals(pairs, final.first().compactionPairs())
+                assertEquals(1, final.count { it.compactionPairs() != null })
+                assertTrue(final.any { it.id == f.initial.last().id })
+                assertFalse(final.any { it.id == f.initial.first().id })
+                assertFalse(final.flatMap { it.parts }.filterIsInstance<UIMessagePart.Text>().any { it.text.contains("synthetic compact thought") })
+                val second = f.server.requests[1].json.getValue("messages").jsonArray.map { it.jsonObject }
+                val compactWireContent = second.single {
+                    it["role"] == JsonPrimitive("tool") && it["tool_call_id"] == JsonPrimitive("synthetic-compact")
+                }.getValue("content").jsonPrimitive.content
+                val compactReceipt = Json.parseToJsonElement(compactWireContent.substringBefore("\n$TOOL_TIMING_PREFIX")).jsonObject
+                assertEquals(JsonPrimitive(2), compactReceipt["keep_recent"])
+                fun authoredText(content: JsonElement): String = if (content is JsonArray)
+                    content.first().jsonObject.getValue("text").jsonPrimitive.content else content.jsonPrimitive.content
+                fun assertPairWire(messages: List<JsonObject>) {
+                    for (pair in pairs) {
+                        val sent = messages.single { it["role"] == JsonPrimitive("assistant") && it["content"] == JsonPrimitive(pair.summary) }
+                        assertEquals(JsonPrimitive(pair.thought), sent["reasoning_content"])
+                    }
+                    assertTrue(messages.any { it["role"] == JsonPrimitive("user") && authoredText(it.getValue("content")) == f.initial.last().toText() })
+                    val calls = messages.flatMap { (it["tool_calls"] as? JsonArray).orEmpty() }.map { it.jsonObject.getValue("id").jsonPrimitive.content }
+                    val results = messages.filter { it["role"] == JsonPrimitive("tool") }.map { it.getValue("tool_call_id").jsonPrimitive.content }
+                    assertEquals(listOf("synthetic-compact", "synthetic-call-1"), calls)
+                    assertEquals(calls, results)
+                    assertTrue(messages.any { it["reasoning_content"] == JsonPrimitive("synthetic reasoning 1") })
+                }
+                assertPairWire(second)
+                f.server.finalOnly = true
+                val next = UIMessage.user("synthetic next human after paired compact")
+                val nextFinal = f.collect(from = final + next, contextLimit = 0)
+                val third = f.server.requests[2].json.getValue("messages").jsonArray.map { it.jsonObject }
+                assertPairWire(third)
+                val sentHuman = third.last { it["role"] == JsonPrimitive("user") }
+                assertEquals(next.toText(), authoredText(sentHuman.getValue("content")))
+                assertEquals(pairs, nextFinal.first().compactionPairs())
+                assertEquals(final + next, nextFinal.take(final.size + 1))
+                assertEquals(0, f.context.privateStorageAccesses.get())
+                val diagnosticsRoot = checkNotNull(f.context.syntheticPrefixDiagnosticsDir)
+                if (official) {
+                    assertTrue(f.context.syntheticPrefixDiagnosticAccesses.get() > 0)
+                    val diagnosticFile = File(diagnosticsRoot, "prefix-diagnostics/counts.jsonl")
+                    assertTrue(diagnosticFile.isFile)
+                    val rawDiagnostics = diagnosticFile.readText()
+                    val diagnosticRows = rawDiagnostics.lineSequence().filter { it.isNotBlank() }
+                        .map { Json.parseToJsonElement(it).jsonObject }.toList()
+                    assertEquals(f.server.requests.size, diagnosticRows.size)
+                    assertTrue(diagnosticRows.all { it["model"] == JsonPrimitive("pro") &&
+                        it["protocol"] == JsonPrimitive("chat_completions") })
+                    for (text in pairs.flatMap { listOf(it.thought, it.summary) }.filter { it.isNotEmpty() } +
+                        listOf("synthetic next human after paired compact", "synthetic tool result 1")) {
+                        assertFalse(rawDiagnostics.contains(text))
+                    }
+                    assertEquals(listOf("prefix-diagnostics/counts.jsonl"), diagnosticsRoot.walkTopDown()
+                        .filter { it.isFile }.map { it.relativeTo(diagnosticsRoot).invariantSeparatorsPath }.toList())
+                } else {
+                    assertEquals(0, f.context.syntheticPrefixDiagnosticAccesses.get())
+                    assertTrue(diagnosticsRoot.listFiles().orEmpty().isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 120_000)
+    fun permanentPairedHintReachesLowThresholdRequestsAndRecompaction() = runBlocking<Unit> {
+        permanentPairedVisibleTextChain(thresholdTokens = 1_000_000)
+    }
+
+    @Test(timeout = 120_000)
+    fun permanentPairedHintReachesZeroThresholdRequestsAndRecompaction() = runBlocking<Unit> {
+        permanentPairedVisibleTextChain(thresholdTokens = 0)
+    }
+
+    private suspend fun permanentPairedVisibleTextChain(thresholdTokens: Int) {
+        for (streaming in listOf(false, true)) for (official in listOf(false, true)) {
+            fixture(streaming = streaming, approval = false, expectedRequests = 4,
+                compactionMode = "visible_pairs_repeat", modelId = "deepseek-v4-pro",
+                officialDeepSeek = official, syntheticPrefixDiagnostics = true) { f ->
+                f.pairedCompactionOverride = true
+                f.compactionThresholdOverride = thresholdTokens
+                val first = f.collect(contextLimit = 0)
+                assertEquals(1, f.compactionCommitAttempts.get())
+                assertEquals(visibleCompactionPairs(1), first.first().compactionPairs())
+                assertEquals(listOf(1), f.executions)
+                assertVisiblePairWire(f.server.requests[1], batch = 1)
+                assertTrue(first.any { it.id == f.initial.last().id })
+                assertFalse(first.any { it.id == f.initial.first().id })
+                assertTrue(f.lastCompactionEstimate < 900_000)
+
+                // A new real human wake creates a new control with the same permanent switch.
+                // No one-shot request or experiment ledger is provided by this fixture.
+                val human = UIMessage.user("synthetic human before second permanent compact")
+                val second = f.collect(from = first + human, contextLimit = 0)
+                assertEquals(2, f.compactionCommitAttempts.get())
+                assertEquals(listOf(1, 2), f.executions)
+                assertEquals(visibleCompactionPairs(2), second.first().compactionPairs())
+                assertEquals(1, second.count { it.compactionPairs() != null })
+                assertTrue(second.any { it.id == human.id })
+                assertVisiblePairWire(f.server.requests[3], batch = 2)
+                val beforeSecondCompact = f.server.requests[2].json.getValue("messages").jsonArray.map { it.jsonObject }
+                for (pair in visibleCompactionPairs(1)) {
+                    assertEquals(JsonPrimitive(pair.thought), beforeSecondCompact.single {
+                        it["role"] == JsonPrimitive("assistant") && it["content"] == JsonPrimitive(pair.summary)
+                    }["reasoning_content"])
+                }
+                assertTrue(f.lastCompactionEstimate < 900_000)
+
+                val descriptions = f.server.requests.map { request ->
+                    val compact = compactWireDefinition(request)
+                    val description = compact.getValue("description").jsonPrimitive.content
+                    assertTrue(description.contains(EXPECTED_PERMANENT_COMPACT_HINT))
+                    assertEquals(1, Regex(Regex.escape(EXPECTED_PERMANENT_COMPACT_HINT)).findAll(description).count())
+                    assertTrue(compact.getValue("parameters").jsonObject.getValue("properties").jsonObject.containsKey("segments"))
+                    assertFalse(request.encodedMessages.contains("[Orbis 上下文用量]"))
+                    description
+                }
+                assertEquals(1, descriptions.distinct().size)
+                assertEquals(0, f.context.privateStorageAccesses.get())
+            }
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun disabledPairedModeKeepsOrdinarySummaryAndOmitsPermanentHint() = runBlocking<Unit> {
+        for (streaming in listOf(false, true)) {
+            fixture(streaming = streaming, approval = false, expectedRequests = 2,
+                compactionMode = "visible_pairs_off", modelId = "deepseek-v4-pro") { f ->
+                f.pairedCompactionOverride = false
+                f.compactionThresholdOverride = 0
+                val final = f.collect(contextLimit = 0)
+                assertEquals(1, f.compactionCommitAttempts.get())
+                assertEquals(listOf(1), f.executions)
+                assertTrue(final.first().isCompactionSummary())
+                assertEquals(visibleCompactionText(1), final.first().toText())
+                assertEquals(null, final.first().compactionPairs())
+                assertTrue(final.first().parts.none { it is UIMessagePart.Reasoning })
+                val messages = f.server.requests[1].json.getValue("messages").jsonArray.map { it.jsonObject }
+                val ordinary = messages.single {
+                    it["role"] == JsonPrimitive("assistant") && "tool_calls" !in it &&
+                        it["content"] == JsonPrimitive(visibleCompactionText(1))
+                }
+                assertEquals(2, messages.count {
+                    it["role"] == JsonPrimitive("assistant") && it["content"] == JsonPrimitive(visibleCompactionText(1))
+                }) // The separate saved summary and the retained complete tool caller both keep its text.
+                assertTrue(ordinary["reasoning_content"] == null || ordinary["reasoning_content"] == JsonPrimitive(""))
+                assertTrue(messages.any { it["reasoning_content"] == JsonPrimitive("synthetic reasoning 1") })
+                for (request in f.server.requests) {
+                    val compact = compactWireDefinition(request)
+                    assertFalse(compact.getValue("description").jsonPrimitive.content.contains(EXPECTED_PERMANENT_COMPACT_HINT))
+                    assertFalse(compact.getValue("parameters").jsonObject.getValue("properties").jsonObject.containsKey("segments"))
+                    assertFalse(request.encodedMessages.contains("[Orbis 上下文用量]"))
+                }
+                val receipt = Json.parseToJsonElement(toolBusinessContent(wireToolResults(f.server.requests[1]).single {
+                    it["tool_call_id"] == JsonPrimitive("synthetic-visible-compact-1")
+                }.getValue("content").jsonPrimitive.content)).jsonObject
+                assertEquals(JsonPrimitive("compacted"), receipt["status"])
+                assertEquals(0, f.context.privateStorageAccesses.get())
+            }
+        }
+    }
+
+    @Test(timeout = 120_000)
+    fun pairedEmptyProbesReturnFullHintThenExplicitCurrentTextCompacts() = runBlocking<Unit> {
+        pairedGuideProbeChain(mode = "guide_probe_empty", thresholdTokens = 1_000_000)
+    }
+
+    @Test(timeout = 120_000)
+    fun pairedParameterProbesAtZeroThresholdReturnFullHintThenExplicitSummaryCompacts() = runBlocking<Unit> {
+        pairedGuideProbeChain(mode = "guide_probe_parameters", thresholdTokens = 0)
+    }
+
+    private suspend fun pairedGuideProbeChain(mode: String, thresholdTokens: Int) {
+        fun guideWireTextParts(content: JsonElement?): List<String> = when (content) {
+            is JsonArray -> content.mapNotNull { block ->
+                (block as? JsonObject)?.takeIf { it["type"] == JsonPrimitive("text") }
+                    ?.get("text")?.jsonPrimitive?.content
+            }
+            is JsonPrimitive -> listOf(content.content)
+            else -> emptyList()
+        }
+        fun guideWireText(content: JsonElement?): String = guideWireTextParts(content).joinToString("")
+        for (streaming in listOf(false, true)) for (official in listOf(false, true)) {
+            val scenario = "mode=$mode streaming=$streaming official=$official threshold=$thresholdTokens"
+            fixture(streaming = streaming, approval = false, expectedRequests = 4,
+                compactionMode = mode, modelId = "deepseek-v4-pro",
+                officialDeepSeek = official, syntheticPrefixDiagnostics = true) { f ->
+                f.pairedCompactionOverride = true
+                f.compactionThresholdOverride = thresholdTokens
+                var uncommittedPublications = 0
+                val final = f.collect(contextLimit = 0, onMessages = { messages ->
+                    if (f.compactionCommitAttempts.get() == 0) {
+                        uncommittedPublications++
+                        assertEquals(scenario, f.initial, messages.take(f.initial.size))
+                        assertTrue(scenario, messages.none { it.isCompactionSummary() })
+                        assertEquals(scenario, 0L, f.lastPublishedContextEpoch)
+                    }
+                }, onCompactionCommitted = {
+                    // Only the third, explicitly sourced call may reach the commit callback.
+                    assertEquals(scenario, 3, f.server.requests.size)
+                    assertEquals(scenario, 1, f.compactionCommitAttempts.get())
+                    assertEquals(scenario, 0L, f.lastPublishedContextEpoch)
+                })
+                assertTrue(scenario, uncommittedPublications > 0)
+                assertEquals(scenario, 1, f.compactionCommitAttempts.get())
+                assertEquals(scenario, 1L, f.lastPublishedContextEpoch)
+                assertEquals(scenario, listOf(1), f.executions)
+                assertEquals(scenario, visibleCompactionPairs(1), final.first().compactionPairs())
+                assertEquals(scenario, 1, final.count { it.isCompactionSummary() })
+                assertTrue(scenario, f.lastCompactionEstimate < 900_000)
+
+                // Request0 is the actual provider projection: official Pro carries its model
+                // notice as a separate Text block on USER; a relay carries that notice as SYSTEM.
+                // First bind every authored message to an exact role/Text block, in original order.
+                val historyPrefix = f.server.requests.first().json.getValue("messages").jsonArray.map { it.jsonObject }
+                val originalHistoryIndices = f.initial.map { original ->
+                    val matches = historyPrefix.withIndex().filter { (_, message) ->
+                        message["role"] == JsonPrimitive(original.role.name.lowercase()) &&
+                            guideWireTextParts(message["content"]).count { it == original.toText() } == 1
+                    }
+                    assertEquals("$scenario exact original ${original.role} Text block", 1, matches.size)
+                    matches.single().index
+                }
+                assertTrue("$scenario original message order",
+                    originalHistoryIndices.zipWithNext().all { (a, b) -> a < b })
+
+                for (probeStep in 1..2) {
+                    val request = f.server.requests[probeStep]
+                    val messages = request.json.getValue("messages").jsonArray.map { it.jsonObject }
+                    // Both calls are carried into the next real HTTP request as ordinary results.
+                    val receipt = Json.parseToJsonElement(toolBusinessContent(wireToolResults(request).single {
+                        it["tool_call_id"] == JsonPrimitive("synthetic-guide-compact-$probeStep")
+                    }.getValue("content").jsonPrimitive.content)).jsonObject
+                    assertEquals(scenario, JsonPrimitive("not_compacted"), receipt["status"])
+                    assertEquals(scenario, JsonPrimitive(false), receipt["context_changed"])
+                    assertEquals(scenario, JsonPrimitive(true), receipt["original_context_preserved"])
+                    val instructions = receipt.getValue("instructions").jsonPrimitive.content
+                    assertTrue(scenario, instructions.contains(EXPECTED_PERMANENT_COMPACT_HINT))
+                    assertEquals(scenario, 1, Regex(Regex.escape(EXPECTED_PERMANENT_COMPACT_HINT)).findAll(instructions).count())
+                    assertTrue(scenario, instructions.contains("use_last_message") && instructions.contains("summary"))
+                    assertEquals("$scenario probe=$probeStep unchanged serialized history prefix",
+                        historyPrefix, messages.take(historyPrefix.size))
+                    assertTrue(scenario, messages.none { candidate -> visibleCompactionPairs(1).any {
+                        candidate["content"] == JsonPrimitive(it.summary)
+                    } })
+                    val caller = messages.single { message -> (message["tool_calls"] as? JsonArray).orEmpty().any {
+                        it.jsonObject["id"] == JsonPrimitive("synthetic-guide-compact-$probeStep")
+                    } }
+                    assertTrue(scenario, guideWireText(caller["content"]).isNotBlank())
+                    val arguments = caller.getValue("tool_calls").jsonArray.map { it.jsonObject }
+                        .single { it["id"] == JsonPrimitive("synthetic-guide-compact-$probeStep") }
+                        .getValue("function").jsonObject.getValue("arguments").jsonPrimitive.content
+                    val expectedArguments = when {
+                        mode == "guide_probe_empty" -> "{}"
+                        probeStep == 1 -> "{\"keep_recent\":1}"
+                        else -> "{\"use_last_message\":true,\"keep_recent\":999}"
+                    }
+                    assertEquals(scenario, Json.parseToJsonElement(expectedArguments), Json.parseToJsonElement(arguments))
+                }
+                val committedRequest = f.server.requests[3]
+                val committedMessages = committedRequest.json.getValue("messages").jsonArray.map { it.jsonObject }
+                for (pair in visibleCompactionPairs(1)) {
+                    assertEquals(scenario, JsonPrimitive(pair.thought), committedMessages.single {
+                        it["role"] == JsonPrimitive("assistant") && it["content"] == JsonPrimitive(pair.summary)
+                    }["reasoning_content"])
+                }
+                val calls = committedMessages.flatMap { (it["tool_calls"] as? JsonArray).orEmpty() }
+                    .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+                val results = wireToolResults(committedRequest)
+                assertEquals(scenario, calls, results.map { it.getValue("tool_call_id").jsonPrimitive.content })
+                assertEquals(scenario, calls.size, calls.distinct().size)
+                assertTrue(scenario, calls.contains("synthetic-guide-compact-3") && calls.contains("synthetic-call-1"))
+                val committed = Json.parseToJsonElement(toolBusinessContent(results.single {
+                    it["tool_call_id"] == JsonPrimitive("synthetic-guide-compact-3")
+                }.getValue("content").jsonPrimitive.content)).jsonObject
+                assertEquals(scenario, JsonPrimitive("compacted"), committed["status"])
+                assertEquals(scenario, JsonPrimitive(2), committed["keep_recent"])
+                for (request in f.server.requests) {
+                    val compact = compactWireDefinition(request)
+                    assertTrue(scenario, compact.getValue("description").jsonPrimitive.content.contains(EXPECTED_PERMANENT_COMPACT_HINT))
+                    assertTrue(scenario, compact.getValue("parameters").jsonObject.getValue("properties").jsonObject.containsKey("segments"))
+                    assertFalse(scenario, request.encodedMessages.contains("[Orbis 上下文用量]"))
+                }
+                assertEquals(scenario, 1, f.server.requests.map { compactWireDefinition(it) }.distinct().size)
+                assertEquals(scenario, 0, f.context.privateStorageAccesses.get())
+            }
+        }
+    }
+
+    private fun compactWireDefinition(request: CapturedRequest): JsonObject = request.json.getValue("tools").jsonArray
+        .map { it.jsonObject.getValue("function").jsonObject }.single { it["name"] == JsonPrimitive("compact") }
+
+    private fun assertVisiblePairWire(request: CapturedRequest, batch: Int) {
+        val messages = request.json.getValue("messages").jsonArray.map { it.jsonObject }
+        for (pair in visibleCompactionPairs(batch)) {
+            val sent = messages.single {
+                it["role"] == JsonPrimitive("assistant") && it["content"] == JsonPrimitive(pair.summary)
+            }
+            assertEquals(JsonPrimitive(pair.thought), sent["reasoning_content"])
+        }
+        val calls = messages.flatMap { (it["tool_calls"] as? JsonArray).orEmpty() }
+            .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        val results = wireToolResults(request)
+        assertEquals(calls, results.map { it.getValue("tool_call_id").jsonPrimitive.content })
+        assertEquals(calls.size, calls.distinct().size)
+        assertTrue(calls.contains("synthetic-visible-compact-$batch"))
+        assertTrue(calls.contains("synthetic-call-$batch"))
+        val receipt = Json.parseToJsonElement(toolBusinessContent(results.single {
+            it["tool_call_id"] == JsonPrimitive("synthetic-visible-compact-$batch")
+        }.getValue("content").jsonPrimitive.content)).jsonObject
+        assertEquals(JsonPrimitive("compacted"), receipt["status"])
+        assertEquals(JsonPrimitive(2), receipt["keep_recent"])
+        assertTrue(messages.any { it["reasoning_content"] == JsonPrimitive("synthetic reasoning ${if (batch == 1) 1 else 3}") })
+    }
+
     @Test fun voiceNoteBodyStatusReachesFirstRequestAndStaysFrozenThroughTools() = runBlocking<Unit> {
         fixture(streaming = false, approval = false, expectedRequests = 2, batchWithEmptyResult = true) { f ->
             val storage = object : ActivityStorage {
@@ -2065,6 +2595,88 @@ class GenerationLoopLoopbackTest {
         }
     }
 
+    @Test(timeout = 90_000)
+    fun workspaceWritesKeepExecutingBindingThroughAutoApprovalAndRestart() = runBlocking<Unit> {
+        for (manual in listOf(false, true)) {
+            fixture(streaming = false, approval = manual, expectedRequests = 2) { f ->
+                val context = InstrumentationRegistry.getInstrumentation().targetContext
+                val root = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "workspace-loop-").toFile()
+                val database = androidx.room.Room.inMemoryDatabaseBuilder(context,
+                    me.rerere.rikkahub.data.db.AppDatabase::class.java).build()
+                try {
+                    val store = me.rerere.rikkahub.data.datastore.SettingsStore(context,
+                        me.rerere.rikkahub.AppScope().also { it.cancel() })
+                    val manager = me.rerere.workspace.WorkspaceManager(File(root, "workspaces"))
+                    val repository = me.rerere.rikkahub.data.repository.WorkspaceRepository(database.workspaceDao(),
+                        manager, me.rerere.workspace.RootfsInstaller(manager), store)
+                    val workspace = Uuid.random().toString()
+                    repository.createNative(workspace, "Synthetic original workspace")
+                    val path = if (manual) "/workspace/合成页面.html" else "/workspace/合成文档.md"
+                    val body = if (manual) "<p>假设正文输出内容占位</p>" else "# 假设正文输出内容占位\n"
+                    val arguments = buildJsonObject { put("path", path); put("text", body) }.toString()
+                    val native = me.rerere.rikkahub.data.ai.tools.createWorkspaceTools(workspace, repository)
+                        .single { it.name == "workspace_write_file" }.copy(needsApproval = { manual })
+                    var grants: String? = null
+                    val approvals = me.rerere.rikkahub.data.ai.approval.ToolApprovalStore({ grants }, { grants = it })
+                    val bound = me.rerere.rikkahub.data.ai.approval.bindToolApproval(native, f.assistantId.toString(), approvals)
+                    f.toolAdapter = { bound }
+                    f.server.responseToolName = bound.name
+                    f.server.responseToolArguments = arguments
+                    val persisted = File(root, "messages.json")
+                    var persistedCompleted = false
+                    suspend fun collect(from: List<UIMessage>): List<UIMessage> = f.collect(from,
+                        durableCheckpoints = true, onDurableBoundary = { boundary ->
+                            persisted.writeText(Json.encodeToString(boundary.messages))
+                            val reopened = Json.decodeFromString<List<UIMessage>>(persisted.readText())
+                            reopened.flatMap { it.getTools() }.filter { it.isExecuted }.forEach {
+                                assertEquals(bound.hostApproval, it.hostApproval)
+                                assertEquals(me.rerere.rikkahub.data.ai.approval.approvalInputFingerprint(arguments),
+                                    it.approvalInputFingerprint)
+                                persistedCompleted = true
+                                f.server.finalOnly = true
+                            }
+                            boundary.result.complete(Unit)
+                        })
+                    var final = collect(f.initial)
+                    if (manual) {
+                        val pending = final.last().getTools().single()
+                        assertTrue(pending.isPending)
+                        assertEquals(bound.hostApproval, pending.hostApproval)
+                        val approved = final.dropLast(1) + final.last().copy(parts = final.last().parts.map {
+                            if (it is UIMessagePart.Tool) it.copy(approvalState = ToolApprovalState.Approved) else it
+                        })
+                        final = collect(Json.decodeFromString(Json.encodeToString(approved)))
+                    }
+                    assertTrue(persistedCompleted)
+                    persisted.writeText(Json.encodeToString(final))
+                    val reopened = Json.decodeFromString<List<UIMessage>>(persisted.readText())
+                    val executed = reopened.last().getTools().single()
+                    assertEquals(bound.hostApproval, executed.hostApproval)
+                    assertEquals(if (manual) ToolApprovalState.Approved else ToolApprovalState.Auto, executed.approvalState)
+                    val file = me.rerere.rikkahub.ui.components.message.editedWorkspaceFiles(reopened.last().parts).single()
+                    assertEquals(workspace, file.workspaceId)
+                    assertEquals(path, file.path)
+                    val otherWorkspace = Uuid.random()
+                    repository.createNative(otherWorkspace.toString(), "Synthetic later workspace")
+                    repository.writeNativeText(otherWorkspace.toString(), path, "other workspace bytes", true)
+                    store.settingsFlow.value = store.settingsFlow.value.copy(
+                        assistants = listOf(Assistant(id = f.assistantId, workspaceId = otherWorkspace)))
+                    val exported = ByteArrayOutputStream()
+                    repository.exportRootfsFile(file.workspaceId, file.path, exported)
+                    assertTrue(body.toByteArray(Charsets.UTF_8).contentEquals(exported.toByteArray()))
+                    val callFile = me.rerere.rikkahub.ui.pages.chat.orbisCallFiles(reopened.map { it.toMessageNode() })
+                        .filterIsInstance<me.rerere.rikkahub.ui.pages.chat.OrbisCallFile.Workspace>().single()
+                    assertEquals(workspace, callFile.workspaceId)
+                    assertEquals(2, f.server.requests.size)
+                    assertFalse(manager.hasRootfs(workspace))
+                } finally {
+                    database.close()
+                    root.deleteRecursively()
+                }
+            }
+        }
+    }
+
     private suspend fun fixture(
         streaming: Boolean,
         approval: Boolean,
@@ -2085,6 +2697,9 @@ class GenerationLoopLoopbackTest {
         disconnectStep: Int? = null,
         nativeTools: Set<me.rerere.ai.provider.BuiltInTools> = emptySet(),
         visualPreview: Boolean = false,
+        modelId: String = "synthetic-cache-probe",
+        officialDeepSeek: Boolean = false,
+        syntheticPrefixDiagnostics: Boolean = false,
         block: suspend (Fixture) -> Unit,
     ) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -2095,6 +2710,9 @@ class GenerationLoopLoopbackTest {
         val context = NoPrivateStorageContext(instrumentation.targetContext)
         val archiveRoot=File(instrumentation.targetContext.cacheDir,"game-projection-"+java.util.UUID.randomUUID()).apply {mkdirs()}
         context.syntheticFilesDir=archiveRoot
+        val diagnosticsRoot = if (syntheticPrefixDiagnostics) File(instrumentation.targetContext.cacheDir,
+            "prefix-diagnostics-fixture-" + java.util.UUID.randomUUID()).apply { check(mkdirs()) } else null
+        context.syntheticPrefixDiagnosticsDir = diagnosticsRoot
         val server = LoopbackFixture(expectedRequests, batchWithEmptyResult, mixedApprovalBatch, compactionMode, reminderOnly, emptyContinuation, continuationFailureCode, busyFirst, finalText, privateMode, memoryMode, catalogConflictStep, disconnectStep, visualPreview)
         val requestBudget = AtomicInteger()
         val client = OkHttpClient.Builder()
@@ -2111,16 +2729,23 @@ class GenerationLoopLoopbackTest {
                 listOf(LOOPBACK)
             }
             .addInterceptor { chain ->
-                val url = chain.request().url
+                val sourceRequest = chain.request()
+                val actualRequest = if (officialDeepSeek) {
+                    val sourceUrl = sourceRequest.url
+                    check(sourceUrl.scheme == "https" && sourceUrl.host == "api.deepseek.com" && sourceUrl.port == 443 &&
+                        sourceUrl.encodedPath == "/v1/chat/completions" && sourceUrl.query == null)
+                    sourceRequest.newBuilder().url("http://127.0.0.1:${server.port}/v1/chat/completions").build()
+                } else sourceRequest
+                val url = actualRequest.url
                 if (url.scheme != "http" || url.host != "127.0.0.1" || url.port != server.port ||
                     url.encodedPath != "/v1/chat/completions" || url.query != null ||
-                    chain.request().method != "POST" || requestBudget.incrementAndGet() > expectedRequests
+                    actualRequest.method != "POST" || requestBudget.incrementAndGet() > expectedRequests
                 ) throw IOException("Fixture endpoint or request budget violation.")
-                chain.proceed(chain.request())
+                chain.proceed(actualRequest)
             }
             .build()
         try {
-            val model = Model(modelId = "synthetic-cache-probe", displayName = "Synthetic only", abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING), tools = nativeTools, inputModalities = if(visualPreview) listOf(Modality.TEXT,Modality.IMAGE) else listOf(Modality.TEXT))
+            val model = Model(modelId = modelId, displayName = "Synthetic only", abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING), tools = nativeTools, inputModalities = if(visualPreview) listOf(Modality.TEXT,Modality.IMAGE) else listOf(Modality.TEXT))
             val lorebook = Lorebook(entries = listOf(PromptInjection.RegexInjection(
                 keywords = listOf("LATE_TRIGGER"),
                 content = "SHOULD_ONLY_ACTIVATE_ON_A_NEW_HUMAN_WAKE",
@@ -2138,7 +2763,7 @@ class GenerationLoopLoopbackTest {
             )
             val provider = ProviderSetting.OpenAI(
                 name = "Synthetic loopback only", models = listOf(model), apiKey = "",
-                baseUrl = "http://127.0.0.1:${server.port}/v1", includeHistoryReasoning = true,
+                baseUrl = if (officialDeepSeek) "https://api.deepseek.com/v1" else "http://127.0.0.1:${server.port}/v1", includeHistoryReasoning = true,
             )
             // Empty key makes LruKeyRoulette return before even requesting cacheDir. The context
             // below additionally throws AssertionError if any private-storage path is requested.
@@ -2155,11 +2780,15 @@ class GenerationLoopLoopbackTest {
             server.assertHealthy()
             assertEquals(expectedRequests, requestBudget.get())
         } finally {
-            client.dispatcher.cancelAll()
-            client.connectionPool.evictAll()
-            client.dispatcher.executorService.shutdownNow()
-            server.close()
-            archiveRoot.deleteRecursively()
+            try {
+                client.dispatcher.cancelAll()
+                client.connectionPool.evictAll()
+                client.dispatcher.executorService.shutdownNow()
+                server.close()
+                archiveRoot.deleteRecursively()
+            } finally {
+                diagnosticsRoot?.let { check(it.deleteRecursively() && !it.exists()) }
+            }
         }
     }
 
@@ -2187,6 +2816,10 @@ class GenerationLoopLoopbackTest {
         val systemPrompts = AtomicInteger()
         val compactionCommitAttempts = AtomicInteger()
         var lastCompactionEstimate: Long = 0
+        var lastPublishedContextEpoch: Long? = null
+            private set
+        var pairedCompactionOverride: Boolean? = null
+        var compactionThresholdOverride: Int? = null
         val terminalEvidence = mutableListOf<GenerationTerminalEvidence>()
         var historyBudgetStops = 0
             private set
@@ -2250,6 +2883,7 @@ class GenerationLoopLoopbackTest {
             allowObservation: Boolean = true,
             readOnlyLocalMemory: Boolean = false,
             toolInitiative: ToolInitiative = ToolInitiative.NORMAL,
+            toolTimingHintsEnabled: Boolean = true,
             consultationBusyWaitUntilMillis: Long? = null,
             emitTerminalEvidence: Boolean = false,
             humanReadReceipts: Boolean = false,
@@ -2267,7 +2901,8 @@ class GenerationLoopLoopbackTest {
             toolStepLimitStops = 0
             var final = from
             val compaction = if (compactionMode != null || reminderOnly) ConversationCompactionControl(
-                thresholdTokens = if (reminderOnly) 350_000 else 1,
+                pairedSummaryEnabled = pairedCompactionOverride ?: (compactionMode == "segments"),
+                thresholdTokens = compactionThresholdOverride ?: if (reminderOnly) 350_000 else 1,
                 readMessages = { final }, readHistory = { "[]" },
                 commit = { before, replacement ->
                     compactionCommitAttempts.incrementAndGet()
@@ -2280,13 +2915,14 @@ class GenerationLoopLoopbackTest {
                 },
             ) else null
             loop.generateText(
-                settings = settings.copy(toolInitiative = toolInitiative), model = model,
+                settings = settings.copy(toolInitiative = toolInitiative, toolTimingHintsEnabled = toolTimingHintsEnabled), model = model,
                 assistant = assistant.copy(contextMessageLimit = contextLimit), messages = from,
                 memories = listOf(AssistantMemory(1, "synthetic initial memory")),
                 tools = listOf(toolAdapter(tool)) + additionalTools + compaction?.tools().orEmpty(), maxSteps = maxSteps,
                 inputTransformers = additionalInputTransformers + listOf(changingInput, PromptInjectionTransformer),
                 outputTransformers = outputTransformers, conversationId = conversationId,
-                orbisPrompt = me.rerere.rikkahub.data.model.OrbisConversationPrompt(humanReadReceipts = humanReadReceipts),
+                orbisPrompt = me.rerere.rikkahub.data.model.OrbisConversationPrompt(humanReadReceipts = humanReadReceipts,
+                    pairedCompactionEnabled = compaction?.pairedSummaryEnabled == true),
                 compactionControl = compaction, includeCompactionReminder = compaction != null,
                 durableCheckpoints = durableCheckpoints,
                 allowObservation = allowObservation,
@@ -2303,6 +2939,7 @@ class GenerationLoopLoopbackTest {
                     is GenerationChunk.HistoryBudgetStop -> historyBudgetStops++
                     is GenerationChunk.ToolStepLimitStop -> toolStepLimitStops++
                     is GenerationChunk.Messages -> {
+                        lastPublishedContextEpoch = chunk.contextEpoch
                         onMessages(chunk.messages)
                         final = chunk.messages
                         lastPublished = chunk.messages
@@ -2330,6 +2967,8 @@ class GenerationLoopLoopbackTest {
     private class NoPrivateStorageContext(base: Context) : ContextWrapper(base) {
         val privateStorageAccesses = AtomicInteger()
         var syntheticFilesDir: File? = null
+        var syntheticPrefixDiagnosticsDir: File? = null
+        val syntheticPrefixDiagnosticAccesses = AtomicInteger()
         private fun forbidden(): Nothing {
             privateStorageAccesses.incrementAndGet()
             throw AssertionError("Synthetic GenerationLoop fixture attempted private storage access.")
@@ -2337,7 +2976,14 @@ class GenerationLoopLoopbackTest {
         override fun getApplicationContext(): Context = this
         override fun getCacheDir(): File = forbidden()
         override fun getFilesDir(): File = syntheticFilesDir ?: forbidden()
-        override fun getNoBackupFilesDir(): File = forbidden()
+        override fun getNoBackupFilesDir(): File {
+            val directory = syntheticPrefixDiagnosticsDir ?: forbidden()
+            if (Throwable().stackTrace.none {
+                    it.className == LocalPrefixDiagnostics::class.java.name && it.methodName == "record"
+                }) forbidden()
+            syntheticPrefixDiagnosticAccesses.incrementAndGet()
+            return directory
+        }
         override fun getDatabasePath(name: String): File = forbidden()
         override fun getDir(name: String, mode: Int): File = forbidden()
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = forbidden()
@@ -2368,8 +3014,9 @@ class GenerationLoopLoopbackTest {
         }
         val port: Int = listener.localPort
         val requests = Collections.synchronizedList(mutableListOf<CapturedRequest>())
-        var finalOnly=false
+        @Volatile var finalOnly=false
         var responseToolName: String? = null
+        var responseToolArguments: String? = null
         @Volatile var completionTokensByStep: Map<Int, Int> = emptyMap()
         @Volatile var responseDelayMillis: Long = 0
         private val closed = AtomicBoolean()
@@ -2472,7 +3119,18 @@ class GenerationLoopLoopbackTest {
                     "data: {\"error\":{\"message\":\"Synthetic provider ending\",\"type\":\"stiller_gateway_error\",\"code\":\"$continuationFailureCode\"}}\n\n" +
                     "data: [DONE]\n\n"
             }
-            val toolSteps = if(finalOnly)emptyList() else if (compactionMode != null) {
+            val visiblePairs = compactionMode == "visible_pairs_repeat" || compactionMode == "visible_pairs_off"
+            val guideProbe = compactionMode == "guide_probe_empty" || compactionMode == "guide_probe_parameters"
+            val visibleBatch = if (step >= 3) 2 else 1
+            val compactThisStep = !finalOnly && compactionMode != null &&
+                if (guideProbe) step in 1..3
+                else if (compactionMode == "visible_pairs_repeat") step == 1 || step == 3
+                else step == (if (compactionMode == "after_private") 2 else 1)
+            val toolSteps = if(finalOnly)emptyList() else if (guideProbe) {
+                if (step == 3) listOf(1) else emptyList()
+            } else if (visiblePairs) {
+                if (compactThisStep) listOf(visibleBatch) else emptyList()
+            } else if (compactionMode != null) {
                 if (step == 1) listOf(1) else emptyList()
             } else if (mixedApprovalBatch) {
                 if (step == 1) listOf(1, 2, 3) else emptyList()
@@ -2481,15 +3139,36 @@ class GenerationLoopLoopbackTest {
             } else if (step <= 3) listOf(step) else emptyList()
             val message = buildJsonObject {
                 put("role", "assistant")
-                if (toolSteps.isNotEmpty()) {
-                    if (step == 1) put("content", if (compactionMode != null) "RAW SUMMARY {battery_level}" else "LATE_TRIGGER")
+                if (toolSteps.isNotEmpty() || compactThisStep) {
+                    if (compactThisStep) put("content", when {
+                        guideProbe && (step == 3 || (compactionMode == "guide_probe_parameters" && step == 2)) -> visibleCompactionText(1)
+                        guideProbe -> "假设正文输出内容占位：只读调用的普通正文-$step"
+                        visiblePairs -> visibleCompactionText(visibleBatch)
+                        compactionMode == "segments" -> ""
+                        else -> "RAW SUMMARY {battery_level}"
+                    })
+                    else if (step == 1) put("content", "LATE_TRIGGER")
                     put("reasoning_content", "synthetic reasoning $step")
-                    val compactCall = if (compactionMode != null) listOf(buildJsonObject {
-                        put("index", 0); put("id", "synthetic-compact"); put("type", "function")
+                    val compactCall = if (compactThisStep) listOf(buildJsonObject {
+                        put("index", 0)
+                        put("id", if (guideProbe) "synthetic-guide-compact-$step" else if (visiblePairs) "synthetic-visible-compact-$visibleBatch" else "synthetic-compact")
+                        put("type", "function")
                         put("function", buildJsonObject {
                             put("name", "compact")
-                            val keep = when (compactionMode) { "zero" -> 0; "bad_keep" -> 999; else -> 1 }
-                            put("arguments", "{\"use_last_message\":true,\"keep_recent\":$keep}")
+                            val keep = when (compactionMode) {
+                                "zero" -> 0; "bad_keep" -> 999
+                                "visible_pairs_repeat", "visible_pairs_off" -> 2
+                                else -> 1
+                            }
+                            put("arguments", if (guideProbe) when {
+                                step < 3 && compactionMode == "guide_probe_empty" -> "{}"
+                                step == 1 -> "{\"keep_recent\":1}"
+                                step == 2 -> "{\"use_last_message\":true,\"keep_recent\":999}"
+                                compactionMode == "guide_probe_empty" -> "{\"use_last_message\":true,\"keep_recent\":2}"
+                                else -> buildJsonObject { put("summary", visibleCompactionText(1)); put("keep_recent", 2) }.toString()
+                            } else if (compactionMode == "segments")
+                                """{"segments":[{"thought":"synthetic compact thought 1","summary":"synthetic compact summary 1"},{"thought":"","summary":"synthetic compact summary 2"},{"thought":"synthetic compact thought 3","summary":"synthetic compact summary 3"}],"keep_recent":2}"""
+                                else "{\"use_last_message\":true,\"keep_recent\":$keep}")
                         })
                     }) else emptyList()
                     put("tool_calls", JsonArray(compactCall + toolSteps.mapIndexed { index, toolStep ->
@@ -2499,7 +3178,7 @@ class GenerationLoopLoopbackTest {
                             put("type", "function")
                             put("function", buildJsonObject {
                                 put("name", responseToolName ?: if (privateMode) "orbis_private_room_write" else if (memoryMode) "orbis_memory" else "synthetic_tool")
-                                put("arguments", "{\"step\":$toolStep}")
+                                put("arguments", responseToolArguments ?: "{\"step\":$toolStep}")
                             })
                         }
                     }))
@@ -2515,13 +3194,13 @@ class GenerationLoopLoopbackTest {
                     val completed = completionTokensByStep.getValue(step)
                     put("prompt_tokens", 100); put("completion_tokens", completed); put("total_tokens", 100 + completed)
                 }) else if ((compactionMode != null || reminderOnly) && step == 1) put("usage", buildJsonObject {
-                    val prompt = if (reminderOnly) 315_000 else 350_000
+                    val prompt = if (visiblePairs || guideProbe) 100 else if (reminderOnly) 315_000 else 350_000
                     put("prompt_tokens", prompt); put("completion_tokens", 40); put("total_tokens", prompt + 40)
                 })
                 put("choices", JsonArray(listOf(buildJsonObject {
                     put("index", 0)
                     put(if (stream) "delta" else "message", message)
-                    put("finish_reason", if (toolSteps.isNotEmpty()) "tool_calls" else "stop")
+                    put("finish_reason", if (toolSteps.isNotEmpty() || compactThisStep) "tool_calls" else "stop")
                 })))
             }.toString()
             return if (stream) "text/event-stream" to "data: $payload\n\ndata: [DONE]\n\n"
@@ -2554,6 +3233,24 @@ class GenerationLoopLoopbackTest {
     }
 
     companion object {
+        // User-approved literal, deliberately independent of the production constant.
+        private const val EXPECTED_PERMANENT_COMPACT_HINT =
+            "本次整理写成多组“我想：＋正文：”，组数按内容需要安排，各组正文合起来组成完整摘要。\n" +
+                "每组先用单独一行“我想：”，随手记下此刻想到的。可以短、乱、没头没尾，也可以中途改主意；" +
+                "吐槽、伤感、回忆过去、打算未来……等等自然想法都可以，但不在这里预演下一段。" +
+                "没什么可写时，可以留空，也可以写一句“没什么想到的”。\n" +
+                "再用单独一行“正文：”，写这一组的摘要。全部组写完后调用 compact。"
+
+        private fun visibleCompactionPairs(batch: Int): List<CompactionPair> = listOf(
+            CompactionPair("合成思考占位-$batch-1", "假设正文输出内容占位-$batch-1"),
+            CompactionPair("", "假设正文输出内容占位-$batch-2"),
+            CompactionPair("合成思考占位-$batch-3", "假设正文输出内容占位-$batch-3"),
+        )
+
+        private fun visibleCompactionText(batch: Int): String = visibleCompactionPairs(batch).joinToString("\n") {
+            "我想：\n${it.thought}\n正文：\n${it.summary}"
+        }
+
         private const val TOOL_TIMING_PREFIX = "[Orbis工具计时]"
         private const val TOOL_INITIATIVE_PREFIX = "[Orbis工具主动性]"
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))

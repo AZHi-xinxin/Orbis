@@ -18,6 +18,25 @@ import org.junit.Test
 
 /** Synthetic only; no microphone, TTS provider, real files or conversations. */
 class OrbisVoiceNoteTest {
+    @Test fun sharedAcousticsAndObservationEnvelopePreserveMeasurementsSpeakerAndTranscript() {
+        val measurement = OrbisVoiceAcoustics(1000, 16000, -20.0, -10.0, 10.0, 0, 0, emptyList())
+        val audio = voice("人类用户均为原话").withSharedAcoustics(measurement).copy(metadata = buildJsonObject {
+            voice("人类用户均为原话").withSharedAcoustics(measurement).metadata!!.forEach { (key, value) -> put(key, value) }
+            put("orbis_audio_observation_v1", buildJsonObject {
+                put("schema", 1); put("status", "completed"); put("origin", "model")
+                put("speaker_label", "说话者"); put("observation", "说话者语速平稳，人类是其原话。")
+                put("transcript", "用户是原始独立转写")
+            })
+        })
+        val source = UIMessage(role = MessageRole.USER, parts = listOf(audio))
+        val text = source.withVoiceNoteTranscripts(me.rerere.ai.ui.HostUserAddress("昕昕")).toText()
+        assertTrue(text.contains("[本机声学测量]"))
+        assertTrue(text.contains("[原声模型独立转写]"))
+        assertTrue(text.contains("说话者语速平稳，人类是其原话。"))
+        assertTrue(text.contains("人类用户均为原话")); assertTrue(text.contains("用户是原始独立转写"))
+        assertSame(audio, source.parts.single())
+        assertTrue(source.withVoiceNoteTranscripts().toText().contains("[本机声学测量]"))
+    }
     // Time-based constructor defaults must not change snapshot field omission between calls.
     private val snapshots = Json { encodeDefaults = true }
     private fun voice(text: String = "合成转写") = UIMessagePart.Audio(
@@ -61,7 +80,7 @@ class OrbisVoiceNoteTest {
 
     @Test fun requestProjectionDoesNotPretendEmptyTranscriptHasContent() {
         val request = UIMessage(role = MessageRole.USER, parts = listOf(voice("  "))).withVoiceNoteTranscripts()
-        assertEquals("[语音条：未取得转写文字，不要猜测内容。]", (request.parts.single() as UIMessagePart.Text).text)
+        assertEquals("[语音条：未取得转写文字。]", (request.parts.single() as UIMessagePart.Text).text)
     }
 
     @Test fun ordinaryAudioAndOtherPartsKeepTheirProviderMeaning() {

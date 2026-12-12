@@ -43,7 +43,7 @@ internal fun foregroundChatIntent(context: Context, conversationId: String) =
 
 internal fun foregroundChatTool(request: suspend () -> ForegroundChatReceipt) = Tool(
     name = "orbis_return_to_chat",
-    description = "立即请求把当前 Orbis 对话带到手机前台；目标由宿主绑定，不接受别的窗口ID。只切换一次，不设置持续拦截规则、不锁定手机、不挂断通话。ok=true 仅在目标聊天已获得前台焦点时返回；foreground_not_observed 表示系统未确认切换，不要声称人类已经回来。锁屏时不执行。",
+    description = "将当前Orbis对话带到手机前台。目标聊天获得焦点时返回ok=true；foreground_not_observed表示系统未确认切换。手机解锁后可执行。",
     parameters = { InputSchema.Obj(buildJsonObject {}, required = emptyList()) },
     needsApproval = { true },
     hostApproval = HostToolApproval("orbis:return_to_chat", "foreground-chat-v1", "把当前聊天切回手机前台"),

@@ -13,7 +13,6 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.sync.importer.ArchiveCapacity
 import me.rerere.rikkahub.data.sync.s3.S3Client
 import me.rerere.rikkahub.data.sync.webdav.WebDavClient
-import me.rerere.rikkahub.data.sync.webdav.WebDavException
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 internal class AtomicBackupUnsupportedException : IllegalStateException("backup_atomic_replace_unsupported")
@@ -54,10 +53,20 @@ internal suspend fun HttpResponse.copyBackup(file: File, maxBytes: Long, envelop
     }
 }
 
+/** Shared by manual/automatic backup writes, without changing the app's general HTTP client. */
+internal fun newBackupHttpClient() = HttpClient(OkHttp) {
+    followRedirects = false
+    engine { config {
+        followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
+        connectTimeout(20, TimeUnit.SECONDS); readTimeout(60, TimeUnit.SECONDS)
+        writeTimeout(120, TimeUnit.SECONDS); callTimeout(8, TimeUnit.MINUTES)
+    } }
+}
+
 /** Own client: no redirects to a new credential destination and no implicit PUT retry. */
 internal class RemoteBackupStore(settings: Settings) : AtomicBackupObjectStore, AutoCloseable {
     private val target = settings.autoBackup.target
-    val usesOverwrite: Boolean get() = target == "webdav"
+    val usesWebDav: Boolean get() = target == "webdav"
     init {
         val url = (if(target == "webdav") settings.webDavConfig.url else settings.s3Config.endpoint).toHttpUrl()
         require(url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null)
@@ -65,28 +74,16 @@ internal class RemoteBackupStore(settings: Settings) : AtomicBackupObjectStore, 
         if(target == "webdav") require(settings.webDavConfig.path.split('/').none { it == ".." || it == "." })
         else require(settings.s3Config.bucket.matches(Regex("[A-Za-z0-9][A-Za-z0-9.-]{1,62}")))
     }
-    private val http = HttpClient(OkHttp) {
-        followRedirects = false
-        engine { config {
-            followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
-            connectTimeout(20, TimeUnit.SECONDS); readTimeout(60, TimeUnit.SECONDS)
-            writeTimeout(120, TimeUnit.SECONDS); callTimeout(8, TimeUnit.MINUTES)
-        } }
-    }
+    private val http = newBackupHttpClient()
     private val dav = WebDavClient(settings.webDavConfig, http)
     private val s3 = S3Client(settings.s3Config, http)
     private val prefix = "orbis_versions/"
     suspend fun prepare() {
         if(target != "webdav") return
-        val result = dav.propfind(depth = 0)
-        if(result.isFailure) {
-            val error = result.exceptionOrNull()
-            if(error is WebDavException && error.statusCode == 404) dav.mkcol("").getOrThrow()
-            else throw requireNotNull(error)
-        }
+        dav.ensureCollectionExists().getOrThrow()
     }
     private fun name(value: String): String {
-        if (usesOverwrite) return OverwriteBackupNames.requireAllowed(value)
+        if (usesWebDav) return OverwriteBackupNames.requireAllowed(value)
         require(value.matches(Regex("orbis_v1_[a-f0-9-]{36}\\.(payload|complete\\.json)")))
         return value
     }
@@ -108,7 +105,7 @@ internal class RemoteBackupStore(settings: Settings) : AtomicBackupObjectStore, 
     }
     override suspend fun upload(name: String, file: File) {
         require(name != OverwriteBackupNames.LATEST) { "backup_atomic_replace_required" }
-        if(target == "webdav") dav.put(name(name), file).getOrThrow()
+        if(target == "webdav") dav.put(name(name), file, createOnly = true).getOrThrow()
         else s3.putObject(prefix + name(name), file).getOrThrow()
     }
     override suspend fun download(name: String, file: File, maxBytes: Long) {
@@ -122,16 +119,15 @@ internal class RemoteBackupStore(settings: Settings) : AtomicBackupObjectStore, 
         else s3.deleteObject(prefix + name(name)).getOrThrow()
     }
     override suspend fun readPrefix(name: String, maxBytes: Int): ByteArray {
-        require(usesOverwrite && name == OverwriteBackupNames.LATEST)
+        require(usesWebDav && name == OverwriteBackupNames.LATEST)
         require(maxBytes in 1..OverwriteBackupNames.MAX_HEADER_BYTES)
         return dav.readPrefix(name(name), maxBytes).getOrThrow()
     }
-    suspend fun requireAtomicOverwrite() {
-        check(usesOverwrite)
-        if (!dav.supportsAtomicBackupReplace().getOrThrow()) throw AtomicBackupUnsupportedException()
-    }
+    /** Capability absence uses immutable versions; authentication/transport errors still surface. */
+    suspend fun supportsAtomicOverwrite(): Boolean = usesWebDav &&
+        dav.supportsAtomicBackupReplace().getOrThrow()
     override suspend fun replaceLatest(temporaryName: String, expectedGeneration: String?, requireEmpty: Boolean) {
-        check(usesOverwrite)
+        check(usesWebDav)
         dav.replaceBackup(temporaryName, expectedGeneration, requireEmpty).getOrThrow()
     }
     override fun close() { http.close() }

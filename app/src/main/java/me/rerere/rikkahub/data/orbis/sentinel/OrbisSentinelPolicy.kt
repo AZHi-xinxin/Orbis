@@ -112,7 +112,8 @@ fun sentinelNextDueAtMs(rule: OrbisSentinelRule, resumedAtMs: Long? = null): Lon
 /** Human-authored system facts and AI-authored prompt are never rewritten into one another. */
 fun sentinelWakeText(rule: OrbisSentinelRule, systemFacts: String? = null,
     emittedAtMs: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault(),
-    addressSettings: SentinelAddressSettings = SentinelAddressSettings()): String {
+    addressSettings: SentinelAddressSettings = SentinelAddressSettings(),
+    hostAddress: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): String {
     val ordinal = rule.policy.pendingOrdinal ?: (rule.policy.consecutiveCount.toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     val label = when (rule.type) {
         OrbisSentinelType.RITUAL -> rule.name.ifBlank { "仪式" }.removeSuffix("唤醒")
@@ -128,12 +129,14 @@ fun sentinelWakeText(rule: OrbisSentinelRule, systemFacts: String? = null,
     }
     val body = if (rule.type in SENTINEL_SYSTEM_TYPES) {
         require(!systemFacts.isNullOrBlank()) { "sentinel_system_facts_required" }; systemFacts
+    } else if (rule.topicReminder && rule.prompt == TOPIC_REMINDER_PROMPT) {
+        sentinelHostAddress(rule, addressSettings, hostAddress).template(TOPIC_REMINDER_PROMPT)
     } else renderSentinelAddressTemplate(rule.prompt + if (rule.type == OrbisSentinelType.AGREEMENT && rule.escalationAfter != null && ordinal > rule.escalationAfter)
         "\n" + checkNotNull(rule.escalationPrompt) else "", sentinelAddress(rule, addressSettings))
     val timestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX '['VV']'")
         .format(Instant.ofEpochMilli(emittedAtMs).atZone(zone))
     val planned = rule.policy.pendingScheduledAtMs ?: rule.dueAtMs.takeIf { rule.type == OrbisSentinelType.ONCE }
     return "【${label}唤醒】$body\n" + (planned?.let { "[计划时间：${sentinelTimestamp(it, zone)}]\n" } ?: "") +
-        "[事件准备时间：$timestamp；这是历史时刻，不代表实际送达或当前时间]" +
+        "[事件准备时间：$timestamp]" +
         if(rule.topicReminder) "\n${topicReminderMarker(rule)}" else ""
 }

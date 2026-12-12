@@ -65,7 +65,7 @@ class AiConfigurationRulesTest {
         val providers = listOf<TTSProviderSetting>(TTSProviderSetting.OpenAI(), TTSProviderSetting.Gemini(),
             TTSProviderSetting.MiniMax(), TTSProviderSetting.Qwen(), TTSProviderSetting.Groq(), TTSProviderSetting.MiMo(),
             TTSProviderSetting.ElevenLabs(), TTSProviderSetting.Step(), TTSProviderSetting.FishAudio(),
-            TTSProviderSetting.XAI(), TTSProviderSetting.Volcengine())
+            TTSProviderSetting.XAI(), TTSProviderSetting.Volcengine(), TTSProviderSetting.Volcengine3())
         providers.forEach { native ->
             val result = AiConfigurationRules.updateTts(initial.copy(ttsProviders = listOf(native)), id, native.id.toString(), null, "new-voice")
             assertEquals("new-voice", AiConfigurationRules.ttsSummary(result.ttsProviders.single())["voice"]!!.jsonPrimitive.content)
@@ -111,5 +111,40 @@ class AiConfigurationRulesTest {
         assertEquals(401, failure["http_status"]!!.jsonPrimitive.int)
         assertFalse(failure.toString().contains("secret-reply"))
         assertFalse(AiConfigurationChecks.failure(IllegalStateException("token=secret")).toString().contains("secret"))
+    }
+
+    @Test fun inspectFiltersDanglingModelAndTtsUuidsAndFallsBackChatToGlobalValidModel() {
+        val deletedModelId = kotlin.uuid.Uuid.random()
+        val deletedTtsId = kotlin.uuid.Uuid.random()
+        val settingsWithDeletedRefs = initial.copy(
+            chatModelId = helperModel.id,
+            fastModelId = deletedModelId,
+            translateModeId = deletedModelId,
+            ocrModelId = deletedModelId,
+            compressModelId = deletedModelId,
+            imageGenerationModelId = imageModel.id,
+            orbisVoiceArchiveModelId = deletedModelId,
+            orbisVoiceArchiveFallbackModelId = null,
+            selectedTTSProviderId = deletedTtsId,
+            assistants = listOf(owner.copy(chatModelId = deletedModelId), other),
+        )
+        val current = AiConfigurationRules.inspect(settingsWithDeletedRefs, id, includeCatalog = false)
+        val selected = current["selected_models"]!!.jsonObject
+        // Assistant's deleted chatModelId cleanly falls back to valid global chatModelId.
+        assertEquals(helperModel.id.toString(), selected["chat"]!!.jsonPrimitive.content)
+        // Valid slot remains reported.
+        assertEquals(imageModel.id.toString(), selected["image"]!!.jsonPrimitive.content)
+        // Deleted or unset placeholder UUIDs are returned as JsonNull rather than dangling UUIDs.
+        listOf("fast", "translation", "ocr", "compression", "voice_archive", "voice_archive_fallback").forEach { role ->
+            assertEquals("role $role should resolve to JsonNull", JsonNull, selected[role])
+        }
+        assertEquals(JsonNull, current["selected_tts_id"])
+        assertEquals("helper", current["current_model_connection"]!!.jsonObject["model"]!!.jsonPrimitive.content)
+
+        // When both assistant and global chat models are deleted, chat also resolves to JsonNull and no connection is emitted.
+        val allChatDeleted = settingsWithDeletedRefs.copy(chatModelId = deletedModelId)
+        val currentNoChat = AiConfigurationRules.inspect(allChatDeleted, id, includeCatalog = false)
+        assertEquals(JsonNull, currentNoChat["selected_models"]!!.jsonObject["chat"])
+        assertFalse(currentNoChat.containsKey("current_model_connection"))
     }
 }

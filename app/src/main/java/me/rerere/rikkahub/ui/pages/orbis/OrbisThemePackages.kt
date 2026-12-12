@@ -136,12 +136,23 @@ internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRep
     if (market) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(
         owner = owner, conversation = null, close = { market = false }, initialCategory = "design")
     ThemePackageManagerContent(store, browseMarket = { market = true }, importTheme = {
-        OutlinedButton(onClick = { localImport = true }, modifier = Modifier.fillMaxWidth().testTag("theme-local-import-entry")) { Text("导入主题（JSON / ZIP）") }
+        OutlinedButton(
+            onClick = { localImport = true },
+            colors = orbisTonalButtonColors(),
+            border = orbisTonalButtonBorder(enabled = true),
+            modifier = Modifier.fillMaxWidth().testTag("theme-local-import-entry"),
+        ) { Text("导入主题（JSON / ZIP）") }
     }, importImage = { onBytes ->
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) onBytes { context.contentResolver.openInputStream(uri)?.use { it.bounded(10 * 1024 * 1024) } ?: error("theme_asset_invalid") }
         }
-        OutlinedButton(onClick = { picker.launch("image/*") }, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) { Text("导入主题素材") }
+        OutlinedButton(
+            onClick = { picker.launch("image/*") },
+            shape = RoundedCornerShape(15.dp),
+            colors = orbisTonalButtonColors(),
+            border = orbisTonalButtonBorder(enabled = true),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+        ) { Text("导入主题素材") }
     })
 }
 
@@ -367,12 +378,18 @@ internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRep
                 if(entry.authorRole=="ai") TextButton(enabled=!busy,onClick={task {store.delete(entry.id,entry.revision)}}) { Text("删除所选") }
             }
         }
-        Button(onClick = {
-            val prompt = "请先用 orbis_theme list/read 查看当前主题。微调请 patch 原主题 ID，不要新建；可用 drawing 自己绘制轮廓、渐变和动画关键帧，分别设计两边气泡与字体。明确需要另一套才新建。按现有授权 publish→apply。"
-            (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                .setPrimaryClip(android.content.ClipData.newPlainText("主题设计请求", prompt))
-            copied = true
-        }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if(copied) "设计请求已复制，回聊天粘贴" else "✦  让 AI 设计") }
+        OrbisCopyButton(
+            label = "✦  让 AI 设计",
+            copiedLabel = "设计请求已复制，回聊天粘贴",
+            clipLabel = "主题设计请求",
+            textProvider = {
+                "先用orbis_theme list/read查看当前主题。微调用patch修改原主题ID；另一套主题用新ID创建。drawing可绘制轮廓、渐变和动画关键帧，分别设计两边气泡与字体。发布并应用：publish→apply。"
+            },
+            tone = OrbisActionTone.PRIMARY,
+            persistSuccess = true,
+            onCopied = { copied = true },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        )
         importImage { read -> task { importThemeImage(store, read()) } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("自由绘制", "动态气泡", "独立字体", "原主题微调").forEach { label ->

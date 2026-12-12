@@ -22,26 +22,55 @@ import me.rerere.rikkahub.data.ai.contextpruning.ContextPruningRepository
 import me.rerere.rikkahub.data.ai.contextpruning.ContextPruningRejected
 import me.rerere.rikkahub.data.ai.contextpruning.ContextPruningRefusal
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.OrbisContextPruningScope
 import kotlin.uuid.Uuid
+
+private fun OrbisContextPruningScope.allowedModeStrings(): List<String> = when (this) {
+    OrbisContextPruningScope.BOTH -> listOf("reasoning", "tools", "both")
+    OrbisContextPruningScope.TOOLS_ONLY -> listOf("tools")
+    OrbisContextPruningScope.REASONING_ONLY -> listOf("reasoning")
+}
+
+private fun OrbisContextPruningScope.defaultModeString(): String = when (this) {
+    OrbisContextPruningScope.BOTH -> "both"
+    OrbisContextPruningScope.TOOLS_ONLY -> "tools"
+    OrbisContextPruningScope.REASONING_ONLY -> "reasoning"
+}
+
+private fun OrbisContextPruningScope.allows(mode: ContextPruningMode): Boolean = when (this) {
+    OrbisContextPruningScope.BOTH -> true
+    OrbisContextPruningScope.TOOLS_ONLY -> mode == ContextPruningMode.TOOLS
+    OrbisContextPruningScope.REASONING_ONLY -> mode == ContextPruningMode.REASONING
+}
 
 /** Opt-in and binding are supplied by ChatToolFactory, not by model arguments. */
 fun createOrbisContextPruningTool(
     repository: ContextPruningRepository,
     readConversation: suspend () -> Conversation?,
     isEnabled: () -> Boolean,
-): Tool = Tool(
+    allowedScope: () -> OrbisContextPruningScope = { OrbisContextPruningScope.BOTH },
+): Tool {
+    val initialScope = allowedScope()
+    val scopeDescription = when (initialScope) {
+        OrbisContextPruningScope.BOTH -> "支持单独清思考(mode=reasoning)、单独清工具(mode=tools)或两者同清(mode=both，默认both)。"
+        OrbisContextPruningScope.TOOLS_ONLY -> "当前人类仅开放单独清理工具记录(mode=tools，默认tools)，不清理思考记录。"
+        OrbisContextPruningScope.REASONING_ONLY -> "当前人类仅开放单独清理思考记录(mode=reasoning，默认reasoning)，不清理工具记录。"
+    }
+    return Tool(
     name = CONTEXT_PRUNING_TOOL_NAME,
-    description = "在手机本地可恢复地排除本对话旧轮的思考和完整工具调用/结果对，不依赖网关。" +
-        "先preview查看数量和plan_id，再apply同一plan_id；mode=reasoning/tools/both，max_messages默认100、最多200。" +
-        "保留最近两个用户轮、当前工具链、签名或加密思考、服务端或旧式工具协议；不删原始历史、正文、通话或附件。" +
-        "本次冻结的工具链不变，下一次独立生成才生效。成功清理动作自身以后自动折叠，不要调用本工具清理本工具。" +
-        "restore加batch_id恢复该批上下文可见性，不会重新执行历史工具。未成功或没有合格旧记录不能声称已删除。" +
-        "status只读查询本窗口已保存的批次，可用plan_id或batch_id对账，不读出正文、不执行历史工具。" +
-        "回执未确认时先status，不自动重试；已恢复的旧plan不能再apply，须重新preview。",
+    description = "在手机本地可恢复地排除本对话旧轮的思考和/或工具调用回执。" +
+        "先preview查看数量和plan_id，再apply同一plan_id；$scopeDescription max_messages默认100、最多200。" +
+        "清理工具记录后，人类界面隐藏卡片，AI侧仍保留简短调用简记（仅工具名与成功/失败状态，不含具体参数与回传内容），防止误以为未调用。" +
+        "保留最近两个用户轮、当前工具链和原始历史；签名、加密及服务端协议按其兼容方式处理。" +
+        "下一次独立生成生效，成功清理动作自身随后自动折叠。" +
+        "restore加batch_id恢复该批上下文可见性。" +
+        "status只读查询本窗口已保存的批次，可用plan_id或batch_id对账。" +
+        "用status核对回执；恢复后如需重新清理，请再次preview。",
     parameters = {
+        val currentModes = allowedScope().allowedModeStrings()
         InputSchema.Obj(buildJsonObject {
             put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("status", "preview", "apply", "restore").map(::JsonPrimitive))) })
-            put("mode", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("reasoning", "tools", "both").map(::JsonPrimitive))) })
+            put("mode", buildJsonObject { put("type", "string"); put("enum", JsonArray(currentModes.map(::JsonPrimitive))) })
             put("max_messages", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 200) })
             put("plan_id", buildJsonObject { put("type", "string"); put("maxLength", 64) })
             put("batch_id", buildJsonObject { put("type", "string"); put("maxLength", 36) })
@@ -57,6 +86,7 @@ fun createOrbisContextPruningTool(
         val conversation = readConversation() ?: error("context_pruning_conversation_missing")
         check(conversation.id.toString() == repository.conversationId &&
             conversation.assistantId.toString() == repository.assistantId) { "context_pruning_owner_changed" }
+        val liveScope = allowedScope()
         val action = args.string("action") ?: error("context_pruning_invalid_arguments")
         val result = try { when (action) {
             "status" -> {
@@ -79,6 +109,7 @@ fun createOrbisContextPruningTool(
                     put("status", "ok"); put("read_only", true); put("state_verified", true)
                     put("source_preserved", true); put("historical_tools_executed", false)
                     put("effective_from", "next_independent_generation")
+                    put("allowed_modes", JsonArray(liveScope.allowedModeStrings().map(::JsonPrimitive)))
                     put("active_batches", state.batches.count { !it.restored })
                     put("restored_batches", state.batches.count { it.restored })
                     put("total_batches", state.batches.size)
@@ -91,19 +122,32 @@ fun createOrbisContextPruningTool(
                         put("state", if (batch.restored) "restored" else "applied")
                         put("stored_reasoning_parts", batch.reasoningCount); put("stored_tool_pairs", batch.toolCount)
                     }) } })
-                    put("note", "计数表示已保存的排除策略，不保证原记录被编辑后仍匹配；未找到不授权自动重试。恢复后须重新preview。")
+                    put("note", "计数表示已保存的排除策略，不保证原记录被编辑后仍匹配。恢复后须重新preview。")
                 }
             }
             "preview", "apply" -> {
                 val allowed = if (action == "apply") setOf("action", "mode", "max_messages", "plan_id")
                     else setOf("action", "mode", "max_messages")
                 require(args.keys.all { it in allowed }) { "context_pruning_invalid_arguments" }
-                val mode = when (args.string("mode") ?: if ("mode" !in args) "both" else "invalid") {
+                val modeString = args.string("mode") ?: if ("mode" !in args) liveScope.defaultModeString() else "invalid"
+                val mode = when (modeString) {
                     "reasoning" -> ContextPruningMode.REASONING
                     "tools" -> ContextPruningMode.TOOLS
                     "both" -> ContextPruningMode.BOTH
                     else -> error("context_pruning_invalid_arguments")
                 }
+                if (!liveScope.allows(mode)) {
+                    buildJsonObject {
+                        put("status", "rejected")
+                        put("reason", "context_pruning_scope_disallowed")
+                        put("requested_mode", modeString)
+                        put("allowed_modes", JsonArray(liveScope.allowedModeStrings().map(::JsonPrimitive)))
+                        put("state_changed", false)
+                        put("source_preserved", true)
+                        put("historical_tools_executed", false)
+                        put("next_action", "preview")
+                    }
+                } else {
                 val limit = if ("max_messages" !in args) 100 else
                     (args["max_messages"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
                         ?: error("context_pruning_invalid_arguments")
@@ -113,6 +157,7 @@ fun createOrbisContextPruningTool(
                     buildJsonObject {
                         put("status", "preview"); put("plan_id", plan.planId)
                         put("mode", mode.name.lowercase()); put("max_messages", limit)
+                        put("allowed_modes", JsonArray(liveScope.allowedModeStrings().map(::JsonPrimitive)))
                         put("candidate_messages", plan.marks.size); put("eligible_messages", plan.eligibleMessages)
                         put("reasoning_parts", plan.reasoningCount); put("tool_pairs", plan.toolCount)
                         put("approximate_characters", plan.excludedCharacters)
@@ -130,6 +175,7 @@ fun createOrbisContextPruningTool(
                     val planId = args.string("plan_id") ?: error("context_pruning_preview_required")
                     val applied = repository.applyDetailed(conversation.currentMessages, mode, limit, planId)
                     contextPruningAppliedReceipt(applied.batch, applied.reused)
+                }
                 }
             }
             "restore" -> {
@@ -155,7 +201,8 @@ fun createOrbisContextPruningTool(
         }
         listOf(UIMessagePart.Text(result.toString()))
     } },
-)
+    )
+}
 
 /** Fixed short host receipt; the UI additionally requires a matching locally committed batch. */
 fun contextPruningAppliedReceipt(batch: ContextPruningBatch, reused: Boolean = false): JsonObject = buildJsonObject {

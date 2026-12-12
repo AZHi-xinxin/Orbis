@@ -13,6 +13,14 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig
+import me.rerere.ai.provider.providers.openai.ManualReasoningExclusionCounts
+import me.rerere.rikkahub.data.ai.DeepSeekFilterEligibilityStatus
+import me.rerere.rikkahub.data.ai.DeepSeekReasoningPreviewResult
+import me.rerere.rikkahub.data.ai.checkAssistantDeepSeekFilterEligibility
+import me.rerere.rikkahub.data.ai.previewDeepSeekHistoryReasoning
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.ai.tools.mergeAssistantEditPreservingToolGroups
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -24,11 +32,20 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
+import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.service.ChatService
 import kotlin.uuid.Uuid
 
 private const val TAG = "AssistantDetailVM"
+
+internal data class DeepSeekReasoningFilterPreviewUiState(
+    val conversationTitle: String,
+    val hasConversation: Boolean,
+    val eligibility: DeepSeekFilterEligibilityStatus,
+    val result: DeepSeekReasoningPreviewResult?,
+)
 
 class AssistantDetailVM(
     private val id: String,
@@ -37,16 +54,85 @@ class AssistantDetailVM(
     private val filesManager: FilesManager,
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
+    private val conversationRepository: ConversationRepository? = null,
+    private val chatService: ChatService? = null,
 ) : ViewModel() {
     private val assistantId = Uuid.parse(id)
 
     private val _skills = MutableStateFlow<List<SkillMetadata>>(emptyList())
     val skills = _skills.asStateFlow()
 
+    private val _manualReasoningExclusionCounts = MutableStateFlow(ManualReasoningExclusionCounts())
+    val manualReasoningExclusionCounts: StateFlow<ManualReasoningExclusionCounts> =
+        _manualReasoningExclusionCounts.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             _skills.value = skillManager.listSkills()
         }
+        refreshManualReasoningExclusionCount()
+    }
+
+    fun refreshManualReasoningExclusionCount() {
+        val repo = conversationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repo.countManualReasoningScrubExclusionsForAssistant(assistantId) }
+                .onSuccess { _manualReasoningExclusionCounts.value = it }
+        }
+    }
+
+    suspend fun clearAllManualReasoningScrubExclusions(): Result<Int> = runCatching {
+        val service = chatService ?: error("当前无法访问聊天服务。")
+        val cleared = withContext(Dispatchers.IO) {
+            service.clearAllManualReasoningScrubExclusions(assistantId)
+        }
+        _manualReasoningExclusionCounts.value = ManualReasoningExclusionCounts()
+        cleared
+    }
+
+    internal suspend fun previewDeepSeekReasoningFilter(
+        draftConfig: DeepSeekReasoningFilterConfig,
+    ): DeepSeekReasoningFilterPreviewUiState = withContext(Dispatchers.IO) {
+        val currentAssistant = assistant.value
+        val currentSettings = settings.value
+        val eligibility = checkAssistantDeepSeekFilterEligibility(currentAssistant, currentSettings)
+        val repo = conversationRepository
+            ?: return@withContext DeepSeekReasoningFilterPreviewUiState(
+                conversationTitle = "",
+                hasConversation = false,
+                eligibility = eligibility,
+                result = null,
+            )
+        val recent = repo.getRecentConversations(assistantId, limit = 5)
+        val target = recent.firstOrNull { it.messageNodes.isNotEmpty() } ?: recent.firstOrNull()
+            ?: return@withContext DeepSeekReasoningFilterPreviewUiState(
+                conversationTitle = "",
+                hasConversation = false,
+                eligibility = eligibility,
+                result = null,
+            )
+        val targetModelId = currentAssistant.chatModelId ?: currentSettings.chatModelId
+        val boundProvider = currentSettings.providers.firstOrNull { p -> p.models.any { it.id == targetModelId } }
+        val reasoningExperimentProjection = boundProvider is ProviderSetting.OpenAI &&
+            !boundProvider.useResponseApi &&
+            boundProvider.chatGptAccountId == null &&
+            boundProvider.includeHistoryReasoning
+        val result = previewDeepSeekHistoryReasoning(
+            fullBranch = target.currentMessages,
+            contextMessageLimit = currentAssistant.contextMessageLimit,
+            config = draftConfig,
+            reasoningExperimentProjection = reasoningExperimentProjection,
+            nativeCompaction = eligibility.nativeCompactionEnabled,
+            conditionalSimulationOnly = !eligibility.eligible,
+            simulateNextUserTurnIfEndedWithAssistant = true,
+            displayLimit = 30,
+        )
+        DeepSeekReasoningFilterPreviewUiState(
+            conversationTitle = target.title.ifBlank { "未命名对话" },
+            hasConversation = true,
+            eligibility = eligibility,
+            result = result,
+        )
     }
 
     val settings: StateFlow<Settings> =

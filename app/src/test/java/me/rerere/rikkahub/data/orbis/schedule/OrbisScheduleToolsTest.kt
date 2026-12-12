@@ -41,14 +41,18 @@ class OrbisScheduleToolsTest {
         }
     }
 
-    @Test fun `catalog specifies bounded page size and complete replacement fields`() {
+    @Test fun `catalog specifies bounded page size and partial update fields`() {
         val tools = createOrbisScheduleTools { error("not executed") }.associateBy { it.name }
         val list = tools.getValue("orbis_schedule_list").parameters() as InputSchema.Obj
         assertEquals(20, list.properties.getValue("limit").jsonObject.getValue("maximum").jsonPrimitive.int)
+        val create = tools.getValue("orbis_schedule_create").parameters() as InputSchema.Obj
+        val createEntry = create.properties.getValue("entry").jsonObject
+        assertEquals(listOf("kind", "title"), createEntry.getValue("required").jsonArray.map { it.jsonPrimitive.content })
         val update = tools.getValue("orbis_schedule_update").parameters() as InputSchema.Obj
         assertEquals(listOf("id", "expected_revision", "entry"), update.required)
         val entry = update.properties.getValue("entry").jsonObject
         assertFalse(entry.getValue("additionalProperties").jsonPrimitive.boolean)
+        assertFalse("required" in entry)
         assertTrue(entry.getValue("properties").jsonObject.keys.containsAll(listOf("valid_from", "valid_until", "weekdays", "all_day", "important", "notes")))
     }
 
@@ -83,11 +87,19 @@ class OrbisScheduleToolsTest {
         val state = human.load()
         assertEquals(OrbisScheduleKind.DATE, state.entries.single().details.kind)
         assertEquals("合成地点", state.entries.single().details.location)
-        assertEquals("", state.entries.single().details.notes)
-        assertFalse(state.entries.single().details.important)
-        assertTrue(call(tools.getValue("delete"), """{"id":"synthetic-entry","expected_revision":2}""").getValue("ok").jsonPrimitive.boolean)
+        // Partial update preserves untouched notes & important while clearing incompatible weekly/time fields.
+        assertEquals("合成备注", state.entries.single().details.notes)
+        assertTrue(state.entries.single().details.important)
+        assertTrue(state.entries.single().details.weekdays.isEmpty())
+        assertNull(state.entries.single().details.startTime)
+        val cleared = call(tools.getValue("update"), """{"id":"synthetic-entry","expected_revision":2,"entry":{"notes":"","important":false}}""")
+        assertTrue(cleared.getValue("ok").jsonPrimitive.boolean)
+        val clearedState = human.load()
+        assertEquals("", clearedState.entries.single().details.notes)
+        assertFalse(clearedState.entries.single().details.important)
+        assertTrue(call(tools.getValue("delete"), """{"id":"synthetic-entry","expected_revision":3}""").getValue("ok").jsonPrimitive.boolean)
         assertTrue(human.load().entries.isEmpty())
-        assertEquals(3, disk.writes)
+        assertEquals(4, disk.writes)
     }
 
     @Test fun `pagination is bounded and binds revision across pages`() = runBlocking {
@@ -161,5 +173,102 @@ class OrbisScheduleToolsTest {
         val tool = createOrbisScheduleTools { calls++; throw CancellationException("synthetic cancellation") }.first()
         assertTrue(runCatching { call(tool) }.exceptionOrNull() is CancellationException)
         assertEquals(1, calls)
+    }
+
+    @Test fun `partial update preserves untouched fields and clears nullable fields via null or empty string`() = runBlocking {
+        val disk = Memory()
+        val store = OrbisScheduleStore(disk, { 100L }, { "weekly-1" })
+        val tools = catalog(store)
+        assertTrue(call(tools.getValue("create"), createJson()).getValue("ok").jsonPrimitive.boolean)
+
+        // Update only valid_until without resending title/weekdays/times/notes/important.
+        val setUntil = call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":1,"entry":{"valid_until":"2026-12-05"}}""")
+        assertTrue(setUntil.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("2026-12-05", setUntil.getValue("entry").jsonObject.getValue("valid_until").jsonPrimitive.content)
+        assertFalse(setUntil.getValue("entry").jsonObject.getValue("no_end_date").jsonPrimitive.boolean)
+        val afterSet = store.load().entries.single().details
+        assertEquals("合成课表", afterSet.title)
+        assertEquals("合成备注", afterSet.notes)
+        assertTrue(afterSet.important)
+        assertEquals(listOf(1, 3), afterSet.weekdays)
+        assertEquals("08:00", afterSet.startTime)
+        assertEquals("09:00", afterSet.endTime)
+
+        // Clear valid_until via explicit null.
+        val clearNull = call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":2,"entry":{"valid_until":null}}""")
+        assertTrue(clearNull.getValue("ok").jsonPrimitive.boolean)
+        assertTrue(clearNull.getValue("entry").jsonObject.getValue("no_end_date").jsonPrimitive.boolean)
+        assertNull(store.load().entries.single().details.validUntil)
+
+        // Set and then clear valid_from via empty string.
+        assertTrue(call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":3,"entry":{"valid_from":"2026-10-01"}}""").getValue("ok").jsonPrimitive.boolean)
+        assertEquals("2026-10-01", store.load().entries.single().details.validFrom)
+        assertTrue(call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":4,"entry":{"valid_from":""}}""").getValue("ok").jsonPrimitive.boolean)
+        assertNull(store.load().entries.single().details.validFrom)
+    }
+
+    @Test fun `update ignores read-only metadata keys from read output while rejecting unknown keys and id mismatch`() = runBlocking {
+        val disk = Memory()
+        val store = OrbisScheduleStore(disk, { 100L }, { "weekly-1" })
+        val tools = catalog(store)
+        call(tools.getValue("create"), createJson())
+        val readEntry = call(tools.getValue("read"), """{"id":"weekly-1"}""").getValue("entry").jsonObject
+
+        // Echo full read() object back (including id, no_end_date=true, created_at_millis, updated_at_millis) while setting valid_until.
+        val echoedPayload = buildJsonObject {
+            put("id", "weekly-1")
+            put("expected_revision", 1)
+            put("entry", buildJsonObject {
+                readEntry.forEach { (k, v) -> put(k, v) }
+                put("valid_until", "2026-12-05")
+            })
+        }
+        val echoed = call(tools.getValue("update"), echoedPayload.toString())
+        assertTrue(echoed.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("2026-12-05", echoed.getValue("entry").jsonObject.getValue("valid_until").jsonPrimitive.content)
+        assertFalse(echoed.getValue("entry").jsonObject.getValue("no_end_date").jsonPrimitive.boolean)
+
+        // Mismatched entry.id must fail safely with schedule_invalid_id.
+        val mismatch = call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":2,"entry":{"id":"other-id","title":"改名"}}""")
+        assertFalse(mismatch.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("schedule_invalid_id", mismatch.getValue("error").jsonPrimitive.content)
+        assertEquals("entry.id", mismatch.getValue("field").jsonPrimitive.content)
+
+        // Only read-only keys with no writable changes must fail clearly.
+        val readOnlyOnly = call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":2,"entry":{"no_end_date":false}}""")
+        assertFalse(readOnlyOnly.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("schedule_invalid_parameters", readOnlyOnly.getValue("error").jsonPrimitive.content)
+        assertEquals("entry", readOnlyOnly.getValue("field").jsonPrimitive.content)
+
+        // Arbitrary unknown key must fail and report exact field name.
+        val bogus = call(tools.getValue("update"), """{"id":"weekly-1","expected_revision":2,"entry":{"title":"改名","unknown_flag":true}}""")
+        assertFalse(bogus.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("schedule_invalid_parameters", bogus.getValue("error").jsonPrimitive.content)
+        assertEquals("entry.unknown_flag", bogus.getValue("field").jsonPrimitive.content)
+        assertTrue(bogus.getValue("reason").jsonPrimitive.content.contains("unknown_flag"))
+    }
+
+    @Test fun `parameter revision and id errors return distinct guidance and exact offending field`() {
+        val paramNote = orbisScheduleErrorText("schedule_invalid_parameters")
+        val revNote = orbisScheduleErrorText("schedule_invalid_revision")
+        val idNote = orbisScheduleErrorText("schedule_invalid_id")
+        assertEquals(3, setOf(paramNote, revNote, idNote).size)
+
+        val tools = catalog(OrbisScheduleStore(Memory()))
+        val missingRev = call(tools.getValue("create"), """{"entry":{"kind":"date","title":"测试","date":"2026-12-08","all_day":true}}""")
+        assertEquals("schedule_invalid_revision", missingRev.getValue("error").jsonPrimitive.content)
+        assertEquals("expected_revision", missingRev.getValue("field").jsonPrimitive.content)
+        assertEquals(revNote, missingRev.getValue("note").jsonPrimitive.content)
+
+        val badId = call(tools.getValue("read"), """{"id":"../bad"}""")
+        assertEquals("schedule_invalid_id", badId.getValue("error").jsonPrimitive.content)
+        assertEquals("id", badId.getValue("field").jsonPrimitive.content)
+        assertEquals(idNote, badId.getValue("note").jsonPrimitive.content)
+
+        val badWeekday = call(tools.getValue("create"), createJson().replace("[1,3]", "[\"1\",3]"))
+        assertEquals("schedule_invalid_parameters", badWeekday.getValue("error").jsonPrimitive.content)
+        assertEquals("entry.weekdays[0]", badWeekday.getValue("field").jsonPrimitive.content)
+        assertEquals(paramNote, badWeekday.getValue("note").jsonPrimitive.content)
+        assertTrue(badWeekday.getValue("reason").jsonPrimitive.content.isNotBlank())
     }
 }

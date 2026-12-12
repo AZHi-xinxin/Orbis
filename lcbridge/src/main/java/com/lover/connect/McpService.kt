@@ -571,7 +571,7 @@ class McpService : Service(), SensorEventListener {
         try { validateCompanionArguments(descriptor, args) } catch (_: Exception) { return "Invalid arguments" }
         return when (toolName) {
             "get_battery" -> toolGetBattery()
-            "get_anniversary" -> toolGetAnniversary()
+            "get_anniversary" -> toolGetAnniversary(args)
             "get_weather" -> toolGetWeather()
             "get_steps" -> toolGetSteps()
             "send_notification" -> toolSendNotification(args)
@@ -620,62 +620,11 @@ class McpService : Service(), SensorEventListener {
         }
     }
 
-    private fun toolGetAnniversary(): String {
-        val prefs = getSharedPreferences("lc_config", Context.MODE_PRIVATE)
-        val anniversaryJson = prefs.getString("anniversaries", null)
-        val now = Calendar.getInstance()
+    private fun toolGetAnniversary(args: JSONObject): String =
+        if (args.optString("action", "list") == "help") ANNIVERSARY_HELP else
+            companionAnniversaries(getSharedPreferences("lc_config", Context.MODE_PRIVATE))
+                .query(java.time.LocalDate.now())
 
-        fun daysUntil(month: Int, day: Int): Int {
-            val target = Calendar.getInstance().apply {
-                set(Calendar.MONTH, month - 1)
-                set(Calendar.DAY_OF_MONTH, day)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-            }
-            if (target.before(now)) target.add(Calendar.YEAR, 1)
-            return ((target.timeInMillis - now.timeInMillis) / (1000 * 60 * 60 * 24)).toInt()
-        }
-
-        fun daysSince(dateStr: String): Int {
-            return try {
-                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                val date = sdf.parse(dateStr) ?: return -1
-                ((now.timeInMillis - date.time) / (1000 * 60 * 60 * 24)).toInt()
-            } catch (_: Exception) { -1 }
-        }
-
-        if (anniversaryJson.isNullOrEmpty()) return "暂无纪念日，请在App中添加"
-
-        return try {
-            val arr = JSONArray(anniversaryJson)
-            if (arr.length() == 0) return "暂无纪念日，请在App中添加"
-
-            val sb = StringBuilder()
-            sb.appendLine("纪念日")
-            sb.appendLine("---")
-
-            for (i in 0 until arr.length()) {
-                val item = arr.getJSONObject(i)
-                val name = item.getString("name")
-                val date = item.getString("date")
-                val type = item.optString("type", "countdown")
-
-                if (type == "countup") {
-                    val days = daysSince(date)
-                    sb.appendLine("$name：第${days}天")
-                } else {
-                    val parts = date.split("-")
-                    val month = parts[1].toInt()
-                    val day = parts[2].toInt()
-                    val days = daysUntil(month, day)
-                    sb.appendLine("$name：还有${days}天")
-                }
-            }
-            sb.toString()
-        } catch (e: Exception) {
-            "纪念日解析失败：${e.message}"
-        }
-    }
     private fun toolGetWeather(): String = CompanionWeather().lookup(
         getSharedPreferences("lc_config", Context.MODE_PRIVATE).getString("city", "").orEmpty()
     ).toJson()

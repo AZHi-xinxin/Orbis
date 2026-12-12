@@ -8,6 +8,7 @@ import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -27,6 +29,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -59,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,6 +160,7 @@ fun ChatPage(
     draftId: String? = null,
     onDrawerVisibilityChange: (Boolean) -> Unit = {},
     onStartupReady: (() -> Unit)? = null,
+    embeddedInFloatingWindow: Boolean = false,
 ) {
     val vm: ChatVM = koinViewModel(
         parameters = {
@@ -178,9 +183,11 @@ fun ChatPage(
         return
     }
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
-    ReportForegroundChat(conversation.id.toString(), BuildConfig.ORBIS_ENABLED && !setting.init)
-    ObserveChatPresence(BuildConfig.ORBIS_ENABLED && !setting.init && setting.aiGlobalObservation,
-        conversation.id.toString())
+    if (!embeddedInFloatingWindow) {
+        ReportForegroundChat(conversation.id.toString(), BuildConfig.ORBIS_ENABLED && !setting.init)
+        ObserveChatPresence(BuildConfig.ORBIS_ENABLED && !setting.init && setting.aiGlobalObservation,
+            conversation.id.toString())
+    }
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
     val composerScope = conversationComposerScope(setting, conversation.assistantId)
     val currentChatModel = composerScope?.model
@@ -191,6 +198,10 @@ fun ChatPage(
     var manualSummaryOpen by remember(id) { mutableStateOf(false) }
     LaunchedEffect(conversation.messageNodes, conversation.compactionEpoch) {
         vm.invalidateManualContextPreview()
+    }
+    // Refresh the persisted per-conversation switch after owner, setting or generation changes.
+    LaunchedEffect(conversation.assistantId, conversation.orbisPrompt.pairedCompactionEnabled, loadingJob == null, vm.initialLoadSettled) {
+        if (BuildConfig.ORBIS_ENABLED && vm.initialLoadSettled && !vm.initialLoadFailed) vm.refreshPairedCompactionState()
     }
     if (manualContextOpen && BuildConfig.ORBIS_ENABLED) {
         me.rerere.rikkahub.ui.pages.orbis.OrbisManualContextSheet(
@@ -214,14 +225,16 @@ fun ChatPage(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    HandleForegroundChatReturn(conversation.id.toString(), drawerState) {
-        manualContextOpen = false
-        focusManager.clearFocus(force = true)
-        softwareKeyboardController?.hide()
+    if (!embeddedInFloatingWindow) {
+        HandleForegroundChatReturn(conversation.id.toString(), drawerState) {
+            manualContextOpen = false
+            focusManager.clearFocus(force = true)
+            softwareKeyboardController?.hide()
+        }
     }
 
     // Handle back press when drawer is open
-    BackHandler(enabled = drawerState.isOpen) {
+    BackHandler(enabled = !embeddedInFloatingWindow && drawerState.isOpen) {
         scope.launch {
             drawerState.close()
         }
@@ -259,12 +272,14 @@ fun ChatPage(
 
     val startVoiceMode = rememberVoiceModeStarter(vm, setting)
     val startVideoMode = rememberVoiceModeStarter(vm, setting, video = true)
-    me.rerere.rikkahub.ui.pages.orbis.OrbisVoiceCallOverlay(vm.voiceRuntime,
-        setting.getAssistantById(conversation.assistantId), vm.voiceCalls,
-        currentConversationId = conversation.id,
-        summaryCallIds = conversation.messageNodes.mapNotNull { node ->
-            node.currentMessage.takeIf { it.orbisVoiceCallKind != null }?.orbisVoiceCallId
-        }.toSet())
+    if (!embeddedInFloatingWindow) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisVoiceCallOverlay(vm.voiceRuntime,
+            setting.getAssistantById(conversation.assistantId), vm.voiceCalls,
+            currentConversationId = conversation.id,
+            summaryCallIds = conversation.messageNodes.mapNotNull { node ->
+                node.currentMessage.takeIf { it.orbisVoiceCallKind != null }?.orbisVoiceCallId
+            }.toSet())
+    }
 
     val inputState = vm.inputState
     DisposableEffect(vm) {
@@ -312,6 +327,32 @@ fun ChatPage(
             it.id == conversation.assistantId
         }?.orbisBodyEnabled == true) {
     when {
+        embeddedInFloatingWindow -> {
+            ChatPageContent(
+                onStartVoiceMode = startVoiceMode,
+                onStartVideoMode = startVideoMode,
+                onManualContext = { vm.resetManualContext(); manualContextOpen = true },
+                inputState = inputState,
+                loadingJob = loadingJob,
+                processingStatus = processingStatus,
+                setting = setting,
+                conversation = conversation,
+                drawerState = drawerState,
+                navController = navController,
+                vm = vm,
+                chatListState = chatListState,
+                bottomFollowState = bottomFollowState,
+                enableWebSearch = enableWebSearch,
+                currentChatModel = currentChatModel,
+                bigScreen = false,
+                errors = errors,
+                onDismissError = { vm.dismissError(it) },
+                onClearAllErrors = { vm.clearAllErrors() },
+                onStartupReady = null,
+                embeddedInFloatingWindow = true,
+            )
+        }
+
         isBigScreen -> {
             PermanentNavigationDrawer(
                 drawerContent = {
@@ -435,9 +476,11 @@ private fun ChatPageContent(
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
     onStartupReady: (() -> Unit)? = null,
+    embeddedInFloatingWindow: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val workspace = me.rerere.rikkahub.ui.pages.orbis.LocalOrbisWorkspace.current
     // The same activity-provided ASR controller used by ChatInput, not a second recorder.
     // Read state.value at each send/recheck so image IO cannot capture a stale recording flag.
     val composerAsr = me.rerere.rikkahub.ui.context.LocalASRState.current
@@ -450,9 +493,15 @@ private fun ChatPageContent(
     val eventInbox by vm.eventInbox.collectAsStateWithLifecycle()
     val assistant = setting.getCurrentAssistant()
     val composerAssistant = conversationComposerScope(setting, conversation.assistantId)?.assistant
-    if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.OrbisConnectionSetupPrompt(
-        conversation.assistantId.toString(), conversation.id.toString(), setting,
-        inCall = batchVoiceState.phase != VoicePhase.Off)
+    val mcpManager: me.rerere.rikkahub.data.ai.mcp.McpManager = koinInject()
+    if (!embeddedInFloatingWindow) {
+        me.rerere.rikkahub.ui.components.ai.McpElicitationHost(
+            mcpManager.elicitationBroker, conversation.assistantId.toString(), conversation.id.toString(),
+        )
+        if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.OrbisConnectionSetupPrompt(
+            conversation.assistantId.toString(), conversation.id.toString(), setting,
+            inCall = batchVoiceState.phase != VoicePhase.Off)
+    }
 
     val startupAppearance = setting.displaySetting.appearanceForStyle(LocalOrbisDeepSeekStyle.current)
     val activeTheme = me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
@@ -489,6 +538,11 @@ private fun ChatPageContent(
     var showFilesSheet by remember { mutableStateOf(false) }
     var showOrbisExtensions by remember { mutableStateOf(false) }
     var showOrbisPrompt by rememberSaveable(conversation.id.toString()) { mutableStateOf(false) }
+    var showWindowHistoryCleanupDialog by remember(conversation.id) { mutableStateOf(false) }
+    var windowHistoryCleanupStats by remember(conversation.id) {
+        mutableStateOf<me.rerere.rikkahub.service.ChatService.WindowHistoryCleanupStats?>(null)
+    }
+    var windowHistoryCleanupBusy by remember(conversation.id) { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
         inputState = inputState,
         setting = setting,
@@ -509,7 +563,9 @@ private fun ChatPageContent(
         }.orEmpty()
     }
 
-    TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
+    if (!embeddedInFloatingWindow) {
+        TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
+    }
 
     CompositionLocalProvider(me.rerere.rikkahub.ui.components.message.LocalBubbleBackdrop provides if (needsBubbleMaterial) bubbleBackdrop else null) {
     Surface(
@@ -531,6 +587,7 @@ private fun ChatPageContent(
         } else AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState).then(if (needsBubbleMaterial) Modifier.hazeSource(bubbleBackdrop) else Modifier),
             onImageSettled = imageSettled)
         Scaffold(
+            contentWindowInsets = if (embeddedInFloatingWindow) WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
             topBar = {
                 TopBar(
                     settings = setting,
@@ -540,6 +597,7 @@ private fun ChatPageContent(
                     onSaveCompactionThreshold = vm::saveCompactionThreshold,
                     onDeleteCompactionEvent = vm::deleteCompactionEvent,
                     onRollbackCompaction = vm::rollbackLatestCompaction,
+                    onSetPairedCompactionEnabled = vm::setPairedCompactionEnabled,
                     onManualContext = onManualContext,
                     isGenerating = loadingJob != null,
                     bigScreen = bigScreen,
@@ -553,7 +611,8 @@ private fun ChatPageContent(
                     },
                     onUpdateTitle = {
                         vm.updateTitle(it)
-                    }
+                    },
+                    embeddedInFloatingWindow = embeddedInFloatingWindow,
                 )
             },
             bottomBar = {
@@ -562,10 +621,16 @@ private fun ChatPageContent(
                 val queueRecovery by vm.messageQueueRecovery.collectAsStateWithLifecycle()
                 val persistenceWarning by vm.humanContinuationPersistenceWarning.collectAsStateWithLifecycle(initialValue = null)
                 val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
-                Column(if (BuildConfig.ORBIS_ENABLED) Modifier.navigationBarsPadding().imePadding() else Modifier) {
+                Column(if (BuildConfig.ORBIS_ENABLED && !embeddedInFloatingWindow) Modifier.navigationBarsPadding().imePadding() else Modifier) {
                 TransientContinuationNotice(persistenceWarning)
                 me.rerere.rikkahub.ui.pages.orbis.BoundaryInput(conversation.assistantId.toString(), conversation.id.toString(),
-                    onRequest = vm::requestBoundaryResume) {
+                    onRequest = vm::requestBoundaryResume, pausedActions = {
+                        if (BuildConfig.ORBIS_ENABLED && setting.displaySetting.orbisChatDockHidden) {
+                            Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                me.rerere.rikkahub.ui.components.ai.OrbisNavigationVisibilityPill(true, vm::setOrbisChatDockHidden)
+                            }
+                        }
+                    }) {
                 ChatInput(
                     onStartVoiceMode = onStartVoiceMode,
                     onStartVideoMode = onStartVideoMode,
@@ -584,6 +649,7 @@ private fun ChatPageContent(
                     onDismissQueueRecoveryResult = vm::dismissQueueRecoveryResult,
                     loading = loadingJob != null,
                     settings = setting,
+                    onSetOrbisNavigationHidden = vm::setOrbisChatDockHidden,
                     assistant = composerAssistant,
                     chatModel = currentChatModel,
                     hazeState = hazeState,
@@ -646,13 +712,50 @@ private fun ChatPageContent(
                     onOrbisPromptClick = { showOrbisPrompt = true },
                     orbisPromptActive = conversation.orbisPrompt.isActive(),
                     onOrbisSendSticker = { id ->
-                        vm.sendOrbisSticker(id, isRecording = { composerAsr.state.value.isRecording }).also { accepted ->
-                            if (accepted) bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                        val outcome = vm.sendOrbisStickerOutcome(id, isRecording = { composerAsr.state.value.isRecording })
+                        val accepted = outcome != me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
+                        if (accepted) {
+                            bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                            if (outcome == me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.TEXT_REFERENCE_SENT) {
+                                toaster.show("当前模型不支持图片输入，已自动以表情代号发送", type = ToastType.Normal)
+                            }
                         }
+                        accepted
                     },
                     onOrbisSendTextEmotion = { text ->
                         vm.sendOrbisTextEmotion(text, isRecording = { composerAsr.state.value.isRecording }).also { accepted ->
                             if (accepted) bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                        }
+                    },
+                    onClearWindowToolRecords = {
+                        showWindowHistoryCleanupDialog = true
+                        windowHistoryCleanupStats = null
+                        scope.launch {
+                            try {
+                                windowHistoryCleanupStats = vm.inspectWindowHistoryCleanup()
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                showWindowHistoryCleanupDialog = false
+                                toaster.show(error.message ?: "读取本窗口记录失败，请稍后重试。", type = ToastType.Warning)
+                            }
+                        }
+                    },
+                    onClearStuckQueueAndTools = {
+                        scope.launch {
+                            try {
+                                val res = vm.clearStuckQueueAndTools()
+                                val msg = if (res.hadWork) {
+                                    "已清理 ${res.clearedQueueCount} 条滞留队列与 ${res.clearedToolCount} 个未完成旧工具，窗口已恢复正常（聊天记录未删）"
+                                } else {
+                                    "当前窗口正常，没有卡住的队列或未完成工具"
+                                }
+                                toaster.show(msg, type = ToastType.Success)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                toaster.show(error.message ?: "清理失败，请先停止当前回复后重试。", type = ToastType.Warning)
+                            }
                         }
                     },
                     onOrbisCapability = { action ->
@@ -679,8 +782,11 @@ private fun ChatPageContent(
                     },
                 )
                 }
-                if (BuildConfig.ORBIS_ENABLED && !WindowInsets.isImeVisible) OrbisChatDock(
-                    ownerAssistantId = conversation.assistantId.toString(), conversationId = conversation.id.toString())
+                if (BuildConfig.ORBIS_ENABLED && !setting.displaySetting.orbisChatDockHidden) OrbisChatDock(
+                    ownerAssistantId = conversation.assistantId.toString(),
+                    conversationId = conversation.id.toString(),
+                    dockVisible = !WindowInsets.isImeVisible,
+                )
                 }
             },
             containerColor = Color.Transparent,
@@ -739,7 +845,7 @@ private fun ChatPageContent(
                     scope.launch {
                         try {
                             vm.deleteToolRecord(messageId, toolCallId)
-                            toaster.show("已删除工具记录，可在该回复下撤销")
+                            toaster.show("已清理该条工具记录（AI 仍保留简短调用记录），可在该回复下撤销")
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -790,6 +896,21 @@ private fun ChatPageContent(
                 onToggleFavorite = { node ->
                     vm.toggleMessageFavorite(node)
                 },
+                onToggleReasoningScrubExclusion = { message ->
+                    scope.launch {
+                        try {
+                            val excluded = vm.toggleReasoningScrubExclusion(message.id)
+                            toaster.show(
+                                if (excluded) "已设为回传时置空此思考（本地原文保留）"
+                                else "已恢复回传此思考"
+                            )
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            toaster.show(error.message ?: "切换失败", type = ToastType.Error)
+                        }
+                    }
+                },
                 historyMutationDisabledReason = when {
                     loadingJob != null -> "正在生成，请等待当前回复结束。"
                     batchVoiceState.isActive -> "正在通话，请结束通话后再整理消息。"
@@ -828,6 +949,43 @@ private fun ChatPageContent(
             if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) me.rerere.rikkahub.ui.pages.orbis.music.MusicOverlay(
                 ownerName = setting.assistants.firstOrNull { it.id == conversation.assistantId }?.name ?: "AI",
                 modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 8.dp))
+            if (!conversation.isConsultation) {
+                val activeMergeRollback by vm.activeMergeRollback.collectAsStateWithLifecycle()
+                var undoingMerge by remember(conversation.id) { mutableStateOf(false) }
+                OrbisMergeUndoBanner(
+                    summary = activeMergeRollback,
+                    busy = undoingMerge,
+                    onUndo = {
+                        if (undoingMerge) return@OrbisMergeUndoBanner
+                        undoingMerge = true
+                        scope.launch {
+                            try {
+                                val undone = vm.undoConversationMerge(conversation.id).getOrThrow()
+                                val msg = buildString {
+                                    append("已撤回与「${undone.secondaryTitle}」的合并")
+                                    if (undone.restoredSentinelCount > 0) {
+                                        append("，并恢复 ${undone.restoredSentinelCount} 条原窗哨兵")
+                                    }
+                                }
+                                toaster.show(msg, type = ToastType.Success)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                toaster.show(error.message ?: "撤回合并失败", type = ToastType.Error)
+                            } finally {
+                                undoingMerge = false
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(
+                            top = innerPadding.calculateTopPadding() + 6.dp,
+                            start = 12.dp,
+                            end = 12.dp,
+                        ),
+                )
+            }
             }
         }
 
@@ -848,6 +1006,145 @@ private fun ChatPageContent(
                 audioAnalysisContent = {
                     promptAssistant?.let {
                         me.rerere.rikkahub.ui.components.ai.OrbisAudioAnalysisAssistantSetting(it.id, setting)
+                    }
+                },
+            )
+        }
+        if (BuildConfig.ORBIS_ENABLED && showWindowHistoryCleanupDialog) {
+            val stats = windowHistoryCleanupStats
+            AlertDialog(
+                onDismissRequest = { if (!windowHistoryCleanupBusy) showWindowHistoryCleanupDialog = false },
+                title = { Text("一键清理本窗口工具 / 思考记录") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "清理工具记录会隐藏本窗口所有已完成工具卡片（等同逐条点垃圾桶），不删聊天正文也不删思考记录；AI 侧会留存一份简短调用记录（仅工具名与状态，不含具体参数与回传内容），防止 AI 误以为没调用过。所有清理均可随时撤销。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (stats == null) {
+                            Text("正在统计本窗口记录…", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            Text(
+                                text = "当前可清理工具：${stats.clearableToolCount} 条 · 可单独清理旧思考：${stats.prunableReasoningCount} 条",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Button(
+                                onClick = {
+                                    if (windowHistoryCleanupBusy) return@Button
+                                    windowHistoryCleanupBusy = true
+                                    scope.launch {
+                                        try {
+                                            val res = vm.clearAllToolRecords()
+                                            showWindowHistoryCleanupDialog = false
+                                            if (res.affectedTools > 0) {
+                                                toaster.show(
+                                                    "已清理 ${res.affectedTools} 条工具记录（AI 仍保留简短调用记录，可随时撤销）",
+                                                    type = ToastType.Success,
+                                                )
+                                            } else {
+                                                toaster.show("当前窗口没有可清理的已完成工具记录", type = ToastType.Normal)
+                                            }
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            toaster.show(error.message ?: "清理失败，请先停止当前回复后重试。", type = ToastType.Warning)
+                                        } finally {
+                                            windowHistoryCleanupBusy = false
+                                        }
+                                    }
+                                },
+                                enabled = !windowHistoryCleanupBusy && stats.clearableToolCount > 0,
+                                modifier = Modifier.fillMaxWidth().testTag("orbis-confirm-clear-all-tools"),
+                            ) {
+                                Text("清理全部工具记录（${stats.clearableToolCount} 条，保留思考）")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (windowHistoryCleanupBusy) return@OutlinedButton
+                                    windowHistoryCleanupBusy = true
+                                    scope.launch {
+                                        try {
+                                            val count = vm.pruneWindowReasoningOnly()
+                                            showWindowHistoryCleanupDialog = false
+                                            if (count > 0) {
+                                                toaster.show("已单独清理 $count 条旧思考记录（保留工具，可随时恢复）", type = ToastType.Success)
+                                            } else {
+                                                toaster.show("当前没有可单独清理的旧思考记录（最近两轮及仍带工具的旧轮受保护）", type = ToastType.Normal)
+                                            }
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            toaster.show(error.message ?: "清理失败，请先停止当前回复后重试。", type = ToastType.Warning)
+                                        } finally {
+                                            windowHistoryCleanupBusy = false
+                                        }
+                                    }
+                                },
+                                enabled = !windowHistoryCleanupBusy && stats.prunableReasoningCount > 0,
+                                modifier = Modifier.fillMaxWidth().testTag("orbis-confirm-prune-reasoning-only"),
+                            ) {
+                                Text("仅清理旧思考记录（${stats.prunableReasoningCount} 条，保留工具）")
+                            }
+                            if (stats.restorableToolCount > 0) {
+                                TextButton(
+                                    onClick = {
+                                        if (windowHistoryCleanupBusy) return@TextButton
+                                        windowHistoryCleanupBusy = true
+                                        scope.launch {
+                                            try {
+                                                val res = vm.restoreAllToolRecords()
+                                                showWindowHistoryCleanupDialog = false
+                                                toaster.show("已恢复 ${res.affectedTools} 条工具记录（不会重新执行）", type = ToastType.Success)
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                toaster.show(error.message ?: "恢复失败", type = ToastType.Warning)
+                                            } finally {
+                                                windowHistoryCleanupBusy = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !windowHistoryCleanupBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("恢复本窗口全部已清理工具记录（${stats.restorableToolCount} 条）")
+                                }
+                            }
+                            if (stats.activeReasoningBatches > 0) {
+                                TextButton(
+                                    onClick = {
+                                        if (windowHistoryCleanupBusy) return@TextButton
+                                        windowHistoryCleanupBusy = true
+                                        scope.launch {
+                                            try {
+                                                val count = vm.restoreWindowReasoningBatches()
+                                                showWindowHistoryCleanupDialog = false
+                                                toaster.show("已恢复 $count 批旧思考记录", type = ToastType.Success)
+                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                toaster.show(error.message ?: "恢复失败", type = ToastType.Warning)
+                                            } finally {
+                                                windowHistoryCleanupBusy = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !windowHistoryCleanupBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("恢复已清理的旧思考批次（${stats.activeReasoningBatches} 批）")
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { showWindowHistoryCleanupDialog = false },
+                        enabled = !windowHistoryCleanupBusy,
+                    ) {
+                        Text("关闭")
                     }
                 },
             )
@@ -981,6 +1278,7 @@ private fun TopBar(
     onSaveCompactionThreshold: (Int) -> Unit,
     onDeleteCompactionEvent: (Uuid) -> Unit,
     onRollbackCompaction: () -> Unit,
+    onSetPairedCompactionEnabled: (Boolean) -> Unit,
     onManualContext: () -> Unit,
     isGenerating: Boolean,
     drawerState: DrawerState,
@@ -988,7 +1286,8 @@ private fun TopBar(
     previewMode: Boolean,
     onClickMenu: () -> Unit,
     onNewChat: () -> Unit,
-    onUpdateTitle: suspend (String) -> Boolean
+    onUpdateTitle: suspend (String) -> Boolean,
+    embeddedInFloatingWindow: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
@@ -1049,60 +1348,81 @@ private fun TopBar(
         // Photos affect system status-icon contrast, not the selected day/night control palette.
         OrbisVisualTheme {
         Column {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 52.dp)
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f, fill = false).clickable { openTitleEditor() }) {
-                    OrbisHeaderControlSurface(headerOpacity) {
-                        Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
-                        Text(assistant.name.ifBlank { "AI" },
-                            fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
-                            color = OrbisTheme.colors.ink, overflow = TextOverflow.Ellipsis)
-                        if (conversation.title.isNotBlank() && conversation.title != assistant.name)
-                            Text(conversation.title, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1,
-                                color = OrbisTheme.colors.mutedInk, overflow = TextOverflow.Ellipsis)
+            OrbisChatHeaderLayout(
+                modifier = if (embeddedInFloatingWindow) {
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)
+                } else {
+                    Modifier.fillMaxWidth().statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 10.dp)
+                },
+                title = {
+                    Box(Modifier.heightIn(min = 48.dp).clickable { openTitleEditor() },
+                        contentAlignment = Alignment.CenterStart) {
+                        OrbisHeaderControlSurface(headerOpacity) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                Text(assistant.name.ifBlank { "AI" },
+                                    fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
+                                    color = OrbisTheme.colors.ink, overflow = TextOverflow.Ellipsis)
+                                if (conversation.title.isNotBlank() && conversation.title != assistant.name)
+                                    Text(conversation.title, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1,
+                                        color = OrbisTheme.colors.mutedInk, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
-                    }
-                    if (assistant.orbisBodyEnabled && !conversation.isConsultation) {
-                        me.rerere.rikkahub.ui.pages.orbis.OrbisBodyEntry(assistant.id.toString(), conversation.id.toString())
-                    }
-                    if (!conversation.isConsultation) {
+                },
+                leadingActions = buildList {
+                    if (assistant.orbisBodyEnabled && !conversation.isConsultation) add(OrbisChatHeaderAction("body") {
+                        me.rerere.rikkahub.ui.pages.orbis.OrbisBodyEntry(assistant.id.toString(), conversation.id.toString(), assistantName = assistant.name)
+                    })
+                    if (!conversation.isConsultation) add(OrbisChatHeaderAction("web") {
                         me.rerere.rikkahub.ui.pages.orbis.OrbisWebEntry(assistant.id.toString(), conversation.id.toString())
-                    }
-                }
-                if (!conversation.isConsultation) me.rerere.rikkahub.ui.pages.orbis.community.CommunityEntry(assistant.id.toString())
-                me.rerere.rikkahub.ui.pages.orbis.music.MusicEntry()
-                OrbisHeaderControlSurface(headerOpacity, shape = CircleShape) {
-                    OrbisContextBudgetButton(
-                        budget = budget,
-                        nativeFrame = remember(settings.themeId, settings.customThemes) {
-                            settings.customThemes.firstOrNull { it.id == settings.themeId }?.nativeContextFrame()
-                        },
-                        nativeMeter = remember(settings.themeId, settings.customThemes) {
-                            settings.customThemes.firstOrNull { it.id == settings.themeId }?.nativeContextMeter()
-                        },
-                        modelLabel = model?.let { it.displayName.ifBlank { it.modelId } } ?: "未选择",
-                        compactionState = compactionState.copy(busy = compactionState.busy || isGenerating),
-                        onSaveThreshold = onSaveCompactionThreshold,
-                        onDeleteEvent = onDeleteCompactionEvent,
-                        onRollbackLatest = onRollbackCompaction,
-                        onOpen = onOpenCompaction,
-                        onManualContext = onManualContext.takeIf { conversation.messageNodes.isNotEmpty() },
-                        onOriginalArchives = { originalArchivesOpen = true },
-                    )
-                }
-                OrbisHeaderIconButton(onClick = onClickMenu, backgroundOpacity = headerOpacity) {
-                    Icon(if (previewMode) HugeIcons.Cancel01 else HugeIcons.LeftToRightListBullet,
-                        "切换对话目录")
-                }
-                if (!bigScreen) OrbisHeaderIconButton(onClick = { scope.launch { drawerState.open() } },
-                    backgroundOpacity = headerOpacity) {
-                    Icon(HugeIcons.Menu03, "打开右侧会话栏")
-                }
-            }
-        if (manualVisible) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    })
+                },
+                trailingActions = buildList {
+                    if (!conversation.isConsultation) add(OrbisChatHeaderAction("community") {
+                        me.rerere.rikkahub.ui.pages.orbis.community.CommunityEntry(assistant.id.toString())
+                    })
+                    add(OrbisChatHeaderAction("music") { me.rerere.rikkahub.ui.pages.orbis.music.MusicEntry() })
+                    add(OrbisChatHeaderAction("budget") {
+                        OrbisHeaderControlSurface(headerOpacity, shape = CircleShape) {
+                            OrbisContextBudgetButton(
+                                budget = budget,
+                                nativeFrame = remember(settings.themeId, settings.customThemes) {
+                                    settings.customThemes.firstOrNull { it.id == settings.themeId }?.nativeContextFrame()
+                                },
+                                nativeMeter = remember(settings.themeId, settings.customThemes) {
+                                    settings.customThemes.firstOrNull { it.id == settings.themeId }?.nativeContextMeter()
+                                },
+                                modelLabel = model?.let { it.displayName.ifBlank { it.modelId } } ?: "未选择",
+                                compactionState = compactionState.copy(busy = compactionState.busy || isGenerating),
+                                onSaveThreshold = onSaveCompactionThreshold,
+                                onDeleteEvent = onDeleteCompactionEvent,
+                                onRollbackLatest = onRollbackCompaction,
+                                onSetPairedCompactionEnabled = onSetPairedCompactionEnabled.takeUnless { conversation.isConsultation },
+                                onOpen = onOpenCompaction,
+                                onManualContext = onManualContext.takeIf { conversation.messageNodes.isNotEmpty() },
+                                onOriginalArchives = { originalArchivesOpen = true },
+                            )
+                        }
+                    })
+                },
+                navigationActions = buildList {
+                    add(OrbisChatHeaderAction("menu") {
+                        OrbisHeaderIconButton(onClick = onClickMenu, backgroundOpacity = headerOpacity) {
+                            Icon(if (previewMode) HugeIcons.Cancel01 else HugeIcons.LeftToRightListBullet,
+                                "切换对话目录")
+                        }
+                    })
+                    if (!bigScreen && !embeddedInFloatingWindow) add(OrbisChatHeaderAction("drawer") {
+                        OrbisHeaderIconButton(onClick = { scope.launch { drawerState.open() } },
+                            backgroundOpacity = headerOpacity) {
+                            Icon(HugeIcons.Menu03, "打开右侧会话栏")
+                        }
+                    })
+                },
+            )
+        if (manualVisible && !embeddedInFloatingWindow) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OrbisManualEntry(Modifier.weight(1f))
             IconButton(onClick = { manualVisible = false }, modifier = Modifier.size(48.dp)) {
                 Icon(HugeIcons.Cancel01, "关闭说明书提示", modifier = Modifier.size(16.dp))

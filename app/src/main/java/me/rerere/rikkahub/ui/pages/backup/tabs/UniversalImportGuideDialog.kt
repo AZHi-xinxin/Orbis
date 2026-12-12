@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.data.sync.importer.UniversalChatGuide
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionState
+import me.rerere.rikkahub.ui.pages.orbis.OrbisActionStatusBadge
 
 @Composable
 internal fun UniversalImportGuideDialog(onClose: () -> Unit) {
@@ -40,7 +42,12 @@ internal fun UniversalImportGuideContent(copied: String?, onClose: () -> Unit, o
         Column {
             TextButton(modifier = Modifier.testTag("universal-copy-prompt"), onClick = { onCopy("AI转换提示词", UniversalChatGuide.conversionPrompt) }) { Text("复制AI转换提示词") }
             TextButton(modifier = Modifier.testTag("universal-copy-example"), onClick = { onCopy("JSON示例", UniversalChatGuide.example) }) { Text("复制JSON示例") }
-            copied?.let { Text("已复制：$it", style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("universal-copy-result")) }
+            copied?.let {
+                OrbisActionStatusBadge(
+                    state = OrbisActionState.Success("已复制：$it"),
+                    modifier = Modifier.padding(top = 4.dp).testTag("universal-copy-result"),
+                )
+            }
         }
     }, dismissButton = { TextButton(onClick = onClose) { Text("关闭") } })
 }

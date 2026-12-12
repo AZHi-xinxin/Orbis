@@ -31,12 +31,18 @@ class OrbisBoardgamesDeviceTest {
     @Test fun leaderboardRecordsAndSummarySwitchAreReachable() {
         val choices = mutableListOf<String>()
         val enabled = androidx.compose.runtime.mutableStateOf(true)
+        val fallbackDays = androidx.compose.runtime.mutableStateOf(7)
         compose.setContent { MaterialTheme {
             OrbisBoardgamesCatalog({ choices += it }, {}, autoSummary = enabled.value,
-                onAutoSummary = { enabled.value = it })
+                onAutoSummary = { enabled.value = it },
+                expiredFallbackDays = fallbackDays.value,
+                onExpiredFallbackDays = { fallbackDays.value = it })
         } }
         compose.onNodeWithTag("boardgames-leaderboard").assertIsDisplayed().performClick()
         compose.onNodeWithText("查看当前助手的对局记录").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("boardgames-fallback-days-trigger").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("boardgames-fallback-days-14").performClick()
+        assertEquals(14, fallbackDays.value)
         compose.onNode(isToggleable()).assertIsOn().performClick().assertIsOff()
         assertFalse(enabled.value)
         assertEquals(listOf("leaderboard", "game-records"), choices)
@@ -48,7 +54,7 @@ class OrbisBoardgamesDeviceTest {
         val choices = mutableListOf<String>(); var backs = 0
         compose.setContent { MaterialTheme { OrbisBoardgamesCatalog({ choices += it }, { backs++ }) } }
         screenshot("boardgames-top.png")
-        compose.onNodeWithTag("boardgame-werewolf").performTouchInput { click() }
+        compose.onNodeWithTag("boardgame-werewolf").performScrollTo().performTouchInput { click() }
         compose.onNodeWithTag("boardgame-drawguess").performScrollTo().performTouchInput { click() }
         compose.onNodeWithTag("boardgame-heartprison").performScrollTo().assertIsDisplayed().assertIsEnabled()
             .performTouchInput { click() }

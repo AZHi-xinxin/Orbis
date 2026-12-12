@@ -1,0 +1,146 @@
+{
+  "format": "orbis-plugin",
+  "version": 1,
+  "manifest": {
+    "name": "orbis_kits_voice",
+    "title": "Kits 音色工坊",
+    "summary": "读取 Kits 音色，提取人声并转换声音",
+    "introduction": "可选音乐插件。由人类在页面保存 Kits API Token；歌曲创作中可选择音轨，提交分轨或换声，按任务 ID 查询结果。Token 仅保存在当前助手的本插件加密存储中，导出包不包含 Token。创建声音仍使用 Kits 官方页面。",
+    "code": "return {ok:true,data:{title:\"Kits 音色工坊\",message:\"请打开插件页面配置连接，或从星河音乐的歌曲创作使用。\"}};",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    },
+    "icon": "music",
+    "palette": "mint",
+    "permissions": [
+      "network",
+      "secrets",
+      "filesystem.read"
+    ],
+    "networkHosts": [
+      "arpeggi.io"
+    ],
+    "runtimeSeconds": 300,
+    "modules": {
+      "kits": "'use strict';\n// All service I/O is delegated to the scoped Orbis broker. No HTTP retry or polling.\nconst BASE = 'https://arpeggi.io/api/kits/v1/';\nfunction bad(code) { throw new Error(code); }\nfunction object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }\nfunction identifier(value) {\n  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value;\n  if (typeof text !== 'string' || !/^[1-9][0-9]{0,18}$/.test(text) ||\n      (text.length === 19 && text > '9223372036854775807')) bad('kits_id_invalid');\n  return text;\n}\nfunction route(action) {\n  if (action === 'convert') return 'voice-conversions';\n  if (action === 'separate') return 'vocal-separations';\n  bad('kits_action_invalid');\n}\nfunction key(api) {\n  const value = api.secrets.get('kits-key');\n  if (typeof value !== 'string' || !value.trim()) bad('kits_key_missing');\n  return value.trim();\n}\nfunction decode(response, mutating) {\n  if (!object(response) || !Number.isInteger(response.status)) bad('kits_response_invalid');\n  if (response.status < 200 || response.status >= 300) return {\n    ok: false, error: 'kits_http_error', http_status: response.status,\n    outcome: mutating && response.status >= 500 ? 'unknown' : 'not_completed'\n  };\n  let value;\n  try { value = JSON.parse(response.body); } catch (_) { bad('kits_response_invalid'); }\n  if (!object(value)) bad('kits_response_invalid');\n  return {ok: true, data: value};\n}\nfunction run(name, args, api) {\n  let submitted = false;\n  try {\n    if (!object(args)) bad('kits_arguments_invalid');\n    if (name === 'connection') return {ok: true, data: {has_key: Boolean(api.secrets.get('kits-key'))}};\n    if (name === 'configure') {\n      if (typeof args.token !== 'string' || args.token.length > 4096) bad('kits_token_invalid');\n      const token = args.token.trim();\n      if (/[\\r\\n\\x00]/.test(token)) bad('kits_token_invalid');\n      if (token) api.secrets.set('kits-key', token); else api.secrets.remove('kits-key');\n      return {ok: true, data: {has_key: Boolean(api.secrets.get('kits-key'))}};\n    }\n    const headers = {Authorization: 'Bearer ' + key(api)};\n    if (name === 'voices') {\n      if (args.myModels !== undefined && typeof args.myModels !== 'boolean') bad('kits_arguments_invalid');\n      const voices = [], seen = Object.create(null);\n      const mine = args.myModels === undefined ? true : args.myModels;\n      for (let page = 1; page <= 100; page++) {\n        const result = decode(api.host('network.request', {method: 'GET', headers,\n          url: BASE + 'voice-models?order=asc&page=' + page + '&perPage=10&myModels=' + mine}), false);\n        if (!result.ok) return result;\n        const value = result.data, meta = value.meta;\n        if (!Array.isArray(value.data) || !object(meta) || !Number.isInteger(meta.currentPage) ||\n            !Number.isInteger(meta.lastPage) || meta.currentPage !== page || meta.lastPage < page) bad('kits_pagination_invalid');\n        for (const item of value.data) {\n          if (!object(item) || typeof item.title !== 'string') bad('kits_voice_invalid');\n          const id = identifier(item.id);\n          if (!seen[id]) { seen[id] = true; voices.push({id, title: item.title.slice(0, 200), isUsable: item.isUsable === true}); }\n        }\n        // Refuse an oversized list as a whole; never silently return an incomplete catalog.\n        if (JSON.stringify(voices).length > 90000) bad('kits_voice_list_too_large');\n        if (meta.currentPage === meta.lastPage) return {ok: true, data: {voices}};\n      }\n      bad('kits_voice_list_too_large');\n    }\n    const path = route(args.action);\n    if (name === 'query') return decode(api.host('network.request', {\n      method: 'GET', url: BASE + path + '/' + identifier(args.id), headers\n    }), false);\n    if (name === 'create') {\n      const file = args.name;\n      if (typeof file !== 'string' || !file || file.length > 180 || file === '.' || file === '..' ||\n          /[\\/\\\\\\x00-\\x1f\\x7f]/.test(file)) bad('kits_file_invalid');\n      const ext = file.split('.').pop().toLowerCase();\n      const supported = args.action === 'convert' ? ['wav', 'mp3', 'flac'] : ['wav', 'webm', 'mp3', 'flac'];\n      if (supported.indexOf(ext) < 0) bad('kits_file_type_invalid');\n      const voiceId = args.action === 'convert' ? identifier(args.voiceId) : null;\n      const stat = api.files.stat(file), limit = (args.action === 'convert' ? 100 : 50) * 1024 * 1024;\n      if (!object(stat) || !Number.isSafeInteger(stat.bytes) || stat.bytes < 1 || stat.bytes > limit) bad('kits_file_size_invalid');\n      submitted = true;\n      return decode(api.host('network.upload', {url: BASE + path, method: 'POST', name: file,\n        mime: ext === 'mp3' ? 'audio/mpeg' : 'audio/' + ext, multipart: true,\n        field: args.action === 'convert' ? 'soundFile' : 'inputFile',\n        fields: voiceId === null ? {} : {voiceModelId: voiceId}, headers}), true);\n    }\n    bad('kits_tool_invalid');\n  } catch (error) {\n    // Do not echo request headers, tokens, response bodies, or arbitrary bridge exception text.\n    const code = /^kits_[a-z_]+$/.test(String(error && error.message)) ? error.message : 'kits_operation_failed';\n    return {ok: false, error: code, outcome: submitted ? 'unknown' : 'not_completed'};\n  }\n}\nmodule.exports = {run};\n"
+    },
+    "tools": [
+      {
+        "name": "connection",
+        "description": "检查本插件是否保存 Kits Token，不返回密钥",
+        "code": "return require('kits').run('connection', args, orbis);",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "humanOnly": true
+      },
+      {
+        "name": "configure",
+        "description": "由人类保存 Token；空字符串移除 Token，不向聊天返回密钥",
+        "code": "return require('kits').run('configure', args, orbis);",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "format": "password",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "token"
+          ],
+          "additionalProperties": false
+        },
+        "humanOnly": true
+      },
+      {
+        "name": "voices",
+        "description": "完整分页读取 Kits 音色；默认只读取我的音色",
+        "code": "return require('kits').run('voices', args, orbis);",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "myModels": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "humanOnly": true
+      },
+      {
+        "name": "create",
+        "description": "单次提交人声分离或换声；name 必须是已放入本插件的音频文件名",
+        "code": "return require('kits').run('create', args, orbis);",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "convert",
+                "separate"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "voiceId": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "服务返回的正整数 ID；大整数使用字符串"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "humanOnly": true
+      },
+      {
+        "name": "query",
+        "description": "按已知任务 ID 查询现有任务，不重新提交",
+        "code": "return require('kits').run('query', args, orbis);",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "convert",
+                "separate"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "服务返回的正整数 ID；大整数使用字符串"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "humanOnly": true
+      }
+    ],
+    "pageHtml": "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Kits 音色工坊</title><style>:root{color-scheme:dark;font:16px/1.6 system-ui,sans-serif;background:#111820;color:#edf4f3}*{box-sizing:border-box}body{margin:0;padding:24px 18px 36px;max-width:780px;margin-inline:auto}header{display:flex;align-items:center;gap:14px;margin-bottom:24px}.mark{display:grid;place-items:center;background:#233d38;border:1px solid #46675c;color:#bbf1d7;border-radius:18px;width:58px;height:58px;font-size:29px;flex:none}h1{font-size:25px;line-height:1.25;margin:0 0 5px;letter-spacing:.02em}h2{font-size:18px;margin:0 0 12px}p{margin:8px 0}.hint{color:#a7b9b7;font-size:14px}.card{padding:20px;margin:16px 0;border:1px solid #34443f;background:#1b272b;border-radius:21px;box-shadow:0 10px 28px #0002}.eyebrow{color:#9ed6bd;font-size:12px;letter-spacing:.16em}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.pill{display:inline-block;padding:3px 12px;border-radius:30px;background:#293a35;color:#c4eedc;font-size:13px;margin-top:8px}button,input,select,textarea{font:inherit;border-radius:12px;max-width:100%}button{border:1px solid #52695e;padding:10px 16px;background:#acd9c2;color:#162d23;cursor:pointer;font-weight:600}button.secondary{background:transparent;color:#d0e6dd}button:disabled{opacity:.45;cursor:wait}input,select,textarea{display:block;width:100%;margin:8px 0 14px;border:1px solid #5b7067;background:#101d20;color:#e8f2f0;padding:12px}input[type=checkbox]{display:inline;width:auto;margin-right:8px}label{display:block;font-size:14px}textarea{min-height:140px;resize:vertical;font-family:ui-monospace,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;font-size:13px;max-height:340px;overflow:auto;background:#111c20;padding:12px;border-radius:12px}#result{min-height:50px}ul{padding-left:20px;overflow-wrap:anywhere}a{color:#b5e6cb}summary{cursor:pointer;color:#c2dacc}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #b8e5d0;outline-offset:3px}@media(max-width:360px){body{padding:18px 12px}h1{font-size:22px}.card{padding:16px}.row button{flex:1;padding:10px}}\n</style></head><body>\n<header><div class=\"mark\" aria-hidden=\"true\">♫</div><div><div class=\"eyebrow\">ORBIS · MUSIC STUDIO</div><h1>Kits 音色工坊</h1><div class=\"hint\">让歌曲换上你选定的声音</div></div></header>\n<section class=\"card\"><h2>连接 Kits</h2><p class=\"hint\">在 Kits 官网 API Access 页面取得 Token，填入后保存。这里的连接信息只属于当前助手的这个插件。</p><span id=\"connection\" class=\"pill\">尚未检查</span><label for=\"token\">API Token<input id=\"token\" type=\"password\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"粘贴 Token，保存后输入框会清空\"></label><div class=\"row\"><button id=\"save\">保存连接</button><button id=\"check\" class=\"secondary\">检查配置</button><button id=\"remove\" class=\"secondary\">移除 Token</button></div></section>\n<section class=\"card\"><h2>我的声音</h2><p class=\"hint\">已在 Kits 中建立的音色会显示在这里。选曲、提取人声、换声和混音可回到星河音乐的「歌曲创作」完成。</p><label><input id=\"mine\" type=\"checkbox\" checked>只看我的音色</label><button id=\"voices\">读取音色</button><p id=\"voiceCount\" class=\"hint\">尚未读取</p><ul id=\"voiceList\"></ul></section>\n<section class=\"card\"><h2>操作结果</h2><p id=\"result\" class=\"hint\" role=\"status\" aria-live=\"polite\">保存连接后，可以读取音色。</p></section>\n<script>\n'use strict';\nconst $ = id => document.getElementById(id);\nlet busy = false;\nconst messages = {kits_key_missing:'请先填写并保存 Token。',kits_token_invalid:'Token 格式不正确，请重新粘贴。',kits_pagination_invalid:'音色分页格式发生变化，本次没有显示不完整列表。',kits_voice_list_too_large:'音色列表过大，请勾选「只看我的音色」后再读取。'};\nfunction unwrap(value) { const r=typeof value==='string'?JSON.parse(value):value;if(!r||!r.ok){const e=new Error(r&&r.error||'kits_operation_failed');e.status=r&&r.http_status;throw e;}return r.data; }\nasync function call(name,args) {return unwrap(await orbis.call(name,args));}\nasync function perform(task) {if(busy)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await task();}catch(e){$('result').textContent=messages[e.message]||(e.status?'服务返回 HTTP '+e.status+'，请检查连接或账户状态。':'本次操作未完成，请检查插件权限、网络与连接。');}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}\nfunction connection(data){$('connection').textContent=data.has_key?'Token 已保存':'尚未配置 Token';}\n$('save').onclick=()=>perform(async()=>{const token=$('token').value;$('token').value='';if(!token.trim())throw new Error('kits_token_invalid');connection(await call('configure',{token}));$('result').textContent='连接已保存。可以读取音色。';});\n$('check').onclick=()=>perform(async()=>{connection(await call('connection',{}));$('result').textContent='已检查本机配置；读取音色会连接 Kits 验证账户。';});\n$('remove').onclick=()=>perform(async()=>{connection(await call('configure',{token:''}));$('token').value='';$('voiceList').replaceChildren();$('voiceCount').textContent='尚未读取';$('result').textContent='Token 已移除。';});\n$('voices').onclick=()=>perform(async()=>{$('voiceList').replaceChildren();$('voiceCount').textContent='正在读取完整列表…';const data=await call('voices',{myModels:$('mine').checked});if(!data||!Array.isArray(data.voices))throw new Error('kits_operation_failed');for(const voice of data.voices){const li=document.createElement('li');li.textContent=voice.title+' · '+voice.id+(voice.isUsable===true?' · 可用':' · 尚未就绪');$('voiceList').appendChild(li);}$('voiceCount').textContent='共 '+data.voices.length+' 个音色';$('result').textContent=data.voices.length?'音色已读取，歌曲创作中可选择已就绪音色；训练中的音色可稍后刷新。':'当前范围没有音色；可先在 Kits 建立声音，或取消仅看我的音色。';});\n// Opening the page does not connect, upload, or create a paid task.\n</script></body></html>\n"
+  }
+}

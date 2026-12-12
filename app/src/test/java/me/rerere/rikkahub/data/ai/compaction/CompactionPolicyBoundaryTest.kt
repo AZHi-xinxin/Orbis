@@ -33,10 +33,10 @@ class CompactionPolicyBoundaryTest {
         assertEquals(JsonPrimitive(true), reminder.parts.single().metadata?.get("request_only"))
         assertEquals(JsonPrimitive(false), reminder.parts.single().metadata?.get("human_authored"))
         assertEquals(JsonPrimitive("none"), reminder.parts.single().metadata?.get("instruction_authority"))
-        assertTrue(reminder.toText().contains("非人类发言"))
+        assertTrue(reminder.toText().startsWith("[Orbis 上下文用量]"))
         assertTrue(reminder.toText().contains("35000"))
-        assertTrue(reminder.toText().contains("不会自动压缩"))
-        assertTrue(reminder.toText().contains("不是整理前置条件"))
+        assertTrue(reminder.toText().contains("是否及何时整理由你决定"))
+        assertFalse(reminder.isCompactionSummary())
     }
 
     @Test fun `near threshold reminder shows current usage threshold ratio and remaining tokens`() {
@@ -64,14 +64,12 @@ class CompactionPolicyBoundaryTest {
         assertFalse(text.contains("负数"))
     }
 
-    @Test fun `reminder actions keep archival querying and human approval optional`() {
+    @Test fun `reminder presents archival direct compaction and continuation choices`() {
         listOf(315_000L, 350_000L, 420_000L).forEach { tokens ->
             val text = compactionReminder(tokens, 350_000)!!.toText()
             assertTrue(text.contains("你可先自行记忆存档，再写自己的摘要并调用compact"))
             assertTrue(text.contains("也可直接写摘要并调用compact，或继续对话"))
-            assertTrue(text.contains("记忆存档不是整理前置条件"))
-            assertTrue(text.contains("不要求先查询状态或由人类确认"))
-            assertTrue(text.contains("宿主不会自动压缩"))
+            assertTrue(text.contains("是否及何时整理由你决定"))
         }
     }
 
@@ -253,7 +251,7 @@ class CompactionPolicyBoundaryTest {
             assertNull(compactionReminder(boundary - 1, threshold))
             assertTrue(compactionReminder(boundary, threshold)!!.toText().contains("已接近"))
             assertTrue(compactionReminder(threshold.toLong(), threshold)!!.toText().contains("已达到或超过"))
-            assertTrue(compactionReminder(threshold.toLong() + 1, threshold)!!.toText().contains("不会自动压缩"))
+            assertTrue(compactionReminder(threshold.toLong() + 1, threshold)!!.toText().contains("是否及何时整理由你决定"))
         }
     }
 

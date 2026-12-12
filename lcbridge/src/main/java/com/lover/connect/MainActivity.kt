@@ -32,9 +32,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.lover.connect.ui.theme.LoverConnectTheme
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,7 +64,39 @@ fun MainScreen(
     var newAnnDate by remember { mutableStateOf("") }
     var newAnnType by remember { mutableStateOf("countup") }
     var showDatePicker by remember { mutableStateOf(false) }
-    var anniversaries by remember { mutableStateOf(loadAnniversaries(prefs)) }
+    var newAnnRepeatYearly by remember { mutableStateOf(false) }
+    val anniversaryStore = remember(prefs) { companionAnniversaries(prefs) }
+    var anniversaryState by remember { mutableStateOf(anniversaryStore.snapshot()) }
+    val anniversaries = anniversaryState.items
+    var anniversaryMessage by remember { mutableStateOf("") }
+    var anniversarySaving by remember { mutableStateOf(false) }
+    var anniversaryToday by remember { mutableStateOf(java.time.LocalDate.now()) }
+    val anniversaryScope = rememberCoroutineScope()
+    DisposableEffect(prefs, anniversaryStore) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "anniversaries") anniversaryState = anniversaryStore.snapshot()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            anniversaryToday = java.time.LocalDate.now()
+            delay(60_000)
+        }
+    }
+    fun updateAnniversaries(action: () -> AnniversaryMutation, afterSave: () -> Unit = {}) {
+        if (anniversarySaving) return
+        anniversarySaving = true
+        anniversaryScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { action() }
+                anniversaryState = anniversaryStore.snapshot()
+                anniversaryMessage = if (result.ok) "已保存" else anniversaryErrorMessage(result.error)
+                if (result.ok) afterSave()
+            } finally { anniversarySaving = false }
+        }
+    }
 // 小L配置
     var aiName by remember { mutableStateOf(prefs.getString("ai_name", "") ?: "") }
     var userName by remember { mutableStateOf(prefs.getString("user_name", "") ?: "") }
@@ -558,64 +591,47 @@ fun MainScreen(
         // ===== 纪念日管理 =====
         Text("纪念日", fontSize = 18.sp)
 
-        if (anniversaries.isEmpty()) {
+        if (anniversaryState.error != null) {
+            Text(anniversaryErrorMessage(anniversaryState.error), color = MaterialTheme.colorScheme.error)
+        } else if (anniversaries.isEmpty()) {
             Text("暂无纪念日", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            val sorted = anniversaries.sortedByDescending { it.pinned }
+            val sorted = anniversaries.withIndex().sortedByDescending { it.value.pinned }
             LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
-                itemsIndexed(sorted) { _, ann ->
+                itemsIndexed(sorted) { _, indexed ->
+                    val ann = indexed.value
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text((if (ann.pinned) "📌 " else "") + ann.name, fontSize = 14.sp)
+                            Text(anniversaryDisplay(ann, anniversaryToday), fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (ann.type == "countdown") {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (ann.pinned) {
-                                        Text("📌", fontSize = 14.sp)
-                                    }
-                                    Text(ann.name, fontSize = 14.sp)
+                                    Switch(checked = ann.repeatYearly, enabled = !anniversarySaving,
+                                        onCheckedChange = { yearly -> updateAnniversaries({
+                                            anniversaryStore.edit(indexed.index, ann, repeatYearly = yearly)
+                                        }) })
+                                    Text("每年重复", fontSize = 14.sp)
                                 }
-                                Text(
-                                    "${ann.date} · ${if (ann.type == "countup") "第 ${calcAnniversaryDays(ann.date, ann.type)} 天" else "还剩 ${calcAnniversaryDays(ann.date, ann.type)} 天"}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            } else if (ann.repeatYearly) {
+                                Text("正计时累计天数；已选的年度偏好仅倒计时生效", fontSize = 12.sp)
                             }
-                            TextButton(onClick = {
-                                val pinnedCount = anniversaries.count { it.pinned }
-                                val idx = anniversaries.indexOfFirst { it.name == ann.name && it.date == ann.date }
-                                if (idx >= 0) {
-                                    val target = anniversaries[idx]
-                                    val updated = anniversaries.toMutableList()
-                                    if (target.pinned) {
-                                        updated[idx] = target.copy(pinned = false)
-                                        anniversaries = updated
-                                        saveAnniversaries(prefs, anniversaries)
-                                    } else if (pinnedCount < 3) {
-                                        updated[idx] = target.copy(pinned = true)
-                                        anniversaries = updated
-                                        saveAnniversaries(prefs, anniversaries)
-                                    } else {
-                                        android.widget.Toast.makeText(context, "置顶数已满（最多3个），请先取消一个", android.widget.Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }) {
-                                Text(if (ann.pinned) "取消置顶" else "置顶")
-                            }
-                            TextButton(onClick = {
-                                anniversaries = anniversaries.toMutableList().apply {
-                                    removeAll { it.name == ann.name && it.date == ann.date }
-                                }
-                                saveAnniversaries(prefs, anniversaries)
-                            }) {
-                                Text("删除")
+                            Row {
+                                TextButton(enabled = !anniversarySaving, onClick = { updateAnniversaries({
+                                    anniversaryStore.edit(indexed.index, ann, pinned = !ann.pinned)
+                                }) }) { Text(if (ann.pinned) "取消置顶" else "置顶") }
+                                TextButton(enabled = !anniversarySaving, onClick = { updateAnniversaries({
+                                    anniversaryStore.edit(indexed.index, ann, delete = true)
+                                }) }) { Text("删除") }
                             }
                         }
                     }
                 }
             }
         }
+        Text("每年重复仅用于倒计时：当天为0天；2月29日在非闰年按2月28日。不自动设提醒。",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (anniversaryMessage.isNotEmpty()) Text(anniversaryMessage, fontSize = 12.sp)
 
         Text("添加纪念日：", fontSize = 14.sp)
         OutlinedTextField(
@@ -650,19 +666,25 @@ fun MainScreen(
             )
             Text("倒计时（还有X天）", fontSize = 14.sp)
         }
-        Button(onClick = {
-            val normalized = normalizeDate(newAnnDate)
-            if (newAnnName.isNotBlank() && normalized != null) {
-                anniversaries = anniversaries + AnniversaryItem(newAnnName.trim(), normalized, newAnnType)
-                saveAnniversaries(prefs, anniversaries)
-                newAnnName = ""
-                newAnnDate = ""
-            } else if (newAnnName.isNotBlank() && normalized == null) {
-                android.widget.Toast.makeText(context, "日期格式不对，请填如 2026-7-10", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }) {
-            Text("添加")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = newAnnRepeatYearly, enabled = newAnnType == "countdown" && !anniversarySaving,
+                onCheckedChange = { newAnnRepeatYearly = it })
+            Text("每年重复（仅倒计时生效）", fontSize = 14.sp)
         }
+        if (newAnnType == "countup") Text("正计时从起始日第1天持续累计；年度偏好保留，切到倒计时才生效。", fontSize = 12.sp)
+        Button(enabled = !anniversarySaving && anniversaryState.error == null, onClick = {
+            val name = newAnnName
+            val date = newAnnDate
+            val type = newAnnType
+            val yearly = newAnnRepeatYearly
+            updateAnniversaries({ anniversaryStore.set(name, date, type, yearly) }) {
+                // Do not clear text the human edited while an asynchronous save completed.
+                if (newAnnName == name && newAnnDate == date) {
+                    newAnnName = ""
+                    newAnnDate = ""
+                }
+            }
+        }) { Text("保存（同名同日期更新）") }
         if (showDatePicker) {
             val datePickerState = rememberDatePickerState()
             DatePickerDialog(
@@ -671,7 +693,7 @@ fun MainScreen(
                     TextButton(onClick = {
                         datePickerState.selectedDateMillis?.let { millis ->
                             newAnnDate = java.time.Instant.ofEpochMilli(millis)
-                                .atZone(java.time.ZoneId.systemDefault())
+                                .atZone(java.time.ZoneOffset.UTC)
                                 .toLocalDate()
                                 .toString()
                         }
@@ -712,59 +734,3 @@ fun MainScreen(
         Spacer(modifier = Modifier.height(32.dp))
     }
 }
-// ===== 数据类和工具函数 =====
-
-data class AnniversaryItem(val name: String, val date: String, val type: String, val pinned: Boolean = false)
-
-fun loadAnniversaries(prefs: android.content.SharedPreferences): List<AnniversaryItem> {
-    val json = prefs.getString("anniversaries", null) ?: return emptyList()
-    return try {
-        val arr = JSONArray(json)
-        (0 until arr.length()).map { i ->
-            val obj = arr.getJSONObject(i)
-            AnniversaryItem(
-                obj.getString("name"),
-                obj.getString("date"),
-                obj.optString("type", "countdown"),
-                obj.optBoolean("pinned", false)
-            )
-        }
-    } catch (_: Exception) { emptyList() }
-}
-
-fun saveAnniversaries(prefs: android.content.SharedPreferences, list: List<AnniversaryItem>) {
-    val arr = JSONArray()
-    list.forEach { item ->
-        arr.put(JSONObject().apply {
-            put("name", item.name)
-            put("date", item.date)
-            put("type", item.type)
-            put("pinned", item.pinned)
-        })
-    }
-    prefs.edit().putString("anniversaries", arr.toString()).apply()
-}
-
-fun normalizeDate(input: String): String? {
-    return try {
-        val parts = input.trim().split("-")
-        if (parts.size != 3) return null
-        val year = parts[0].toInt()
-        val month = parts[1].toInt()
-        val day = parts[2].toInt()
-        java.time.LocalDate.of(year, month, day).toString()
-    } catch (_: Exception) { null }
-}
-
-fun calcAnniversaryDays(date: String, type: String): Long {
-    return try {
-        val target = java.time.LocalDate.parse(date)
-        val today = java.time.LocalDate.now()
-        if (type == "countup") {
-            java.time.temporal.ChronoUnit.DAYS.between(target, today) + 1
-        } else {
-            java.time.temporal.ChronoUnit.DAYS.between(today, target)
-        }
-    } catch (_: Exception) { 0L }
-}
-

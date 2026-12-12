@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.memory
 
+import me.rerere.ai.ui.HostUserAddress
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,7 +31,7 @@ class OrbisMemoryRuntime(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    suspend fun begin(assistant: Assistant, conversationId: Uuid?, messages: List<UIMessage>, readOnly: Boolean = false): OrbisMemoryTurn? {
+    suspend fun begin(assistant: Assistant, conversationId: Uuid?, messages: List<UIMessage>, readOnly: Boolean = false, address: HostUserAddress = HostUserAddress()): OrbisMemoryTurn? {
         if (conversationId == null) return null
         val human = latestMemoryHuman(messages) ?: return null
         val owner = assistant.id.toString()
@@ -167,7 +168,7 @@ class OrbisMemoryRuntime(
                 } catch (_: Exception) { emptyList() }
                 // Pausing, soft deletion and static downgrade take effect without replaying this turn.
                 projectOrbisMemory(request, limitFrozenMemory(
-                    selected.copy(entries = ordinary.filter { it.id in ids } + recalled), current.orbisMemoryMode))
+                    selected.copy(entries = ordinary.filter { it.id in ids } + recalled), current.orbisMemoryMode), address)
             }
         }
     }

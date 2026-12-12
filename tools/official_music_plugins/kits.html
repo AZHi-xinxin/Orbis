@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kits 音色工坊</title><style>/*__STYLE__*/</style></head><body>
+<header><div class="mark" aria-hidden="true">♫</div><div><div class="eyebrow">ORBIS · MUSIC STUDIO</div><h1>Kits 音色工坊</h1><div class="hint">让歌曲换上你选定的声音</div></div></header>
+<section class="card"><h2>连接 Kits</h2><p class="hint">在 Kits 官网 API Access 页面取得 Token，填入后保存。这里的连接信息只属于当前助手的这个插件。</p><span id="connection" class="pill">尚未检查</span><label for="token">API Token<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Token，保存后输入框会清空"></label><div class="row"><button id="save">保存连接</button><button id="check" class="secondary">检查配置</button><button id="remove" class="secondary">移除 Token</button></div></section>
+<section class="card"><h2>我的声音</h2><p class="hint">已在 Kits 中建立的音色会显示在这里。选曲、提取人声、换声和混音可回到星河音乐的「歌曲创作」完成。</p><label><input id="mine" type="checkbox" checked>只看我的音色</label><button id="voices">读取音色</button><p id="voiceCount" class="hint">尚未读取</p><ul id="voiceList"></ul></section>
+<section class="card"><h2>操作结果</h2><p id="result" class="hint" role="status" aria-live="polite">保存连接后，可以读取音色。</p></section>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let busy = false;
+const messages = {kits_key_missing:'请先填写并保存 Token。',kits_token_invalid:'Token 格式不正确，请重新粘贴。',kits_pagination_invalid:'音色分页格式发生变化，本次没有显示不完整列表。',kits_voice_list_too_large:'音色列表过大，请勾选「只看我的音色」后再读取。'};
+function unwrap(value) { const r=typeof value==='string'?JSON.parse(value):value;if(!r||!r.ok){const e=new Error(r&&r.error||'kits_operation_failed');e.status=r&&r.http_status;throw e;}return r.data; }
+async function call(name,args) {return unwrap(await orbis.call(name,args));}
+async function perform(task) {if(busy)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await task();}catch(e){$('result').textContent=messages[e.message]||(e.status?'服务返回 HTTP '+e.status+'，请检查连接或账户状态。':'本次操作未完成，请检查插件权限、网络与连接。');}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
+function connection(data){$('connection').textContent=data.has_key?'Token 已保存':'尚未配置 Token';}
+$('save').onclick=()=>perform(async()=>{const token=$('token').value;$('token').value='';if(!token.trim())throw new Error('kits_token_invalid');connection(await call('configure',{token}));$('result').textContent='连接已保存。可以读取音色。';});
+$('check').onclick=()=>perform(async()=>{connection(await call('connection',{}));$('result').textContent='已检查本机配置；读取音色会连接 Kits 验证账户。';});
+$('remove').onclick=()=>perform(async()=>{connection(await call('configure',{token:''}));$('token').value='';$('voiceList').replaceChildren();$('voiceCount').textContent='尚未读取';$('result').textContent='Token 已移除。';});
+$('voices').onclick=()=>perform(async()=>{$('voiceList').replaceChildren();$('voiceCount').textContent='正在读取完整列表…';const data=await call('voices',{myModels:$('mine').checked});if(!data||!Array.isArray(data.voices))throw new Error('kits_operation_failed');for(const voice of data.voices){const li=document.createElement('li');li.textContent=voice.title+' · '+voice.id+(voice.isUsable===true?' · 可用':' · 尚未就绪');$('voiceList').appendChild(li);}$('voiceCount').textContent='共 '+data.voices.length+' 个音色';$('result').textContent=data.voices.length?'音色已读取，歌曲创作中可选择已就绪音色；训练中的音色可稍后刷新。':'当前范围没有音色；可先在 Kits 建立声音，或取消仅看我的音色。';});
+// Opening the page does not connect, upload, or create a paid task.
+</script></body></html>

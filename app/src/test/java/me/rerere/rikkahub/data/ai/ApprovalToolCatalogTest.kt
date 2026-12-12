@@ -15,6 +15,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ApprovalToolCatalogTest {
+    @Test fun `persisted canonical catalog survives address change while semantic edits still invalidate`() = runBlocking {
+        val firstAddress = me.rerere.ai.ui.HostUserAddress("昕昕")
+        val nextAddress = me.rerere.ai.ui.HostUserAddress("昕昕人类")
+        fun local(description: String = "请求人类确认") = tool.copy(description = description, parameters = {
+            InputSchema.Obj(JsonObject(mapOf("value" to JsonObject(mapOf("description" to JsonPrimitive("人类选择的值"))))))
+        })
+        val first = me.rerere.rikkahub.data.ai.tools.markBuiltinToolText(local(), firstAddress)
+        val persisted = Json.decodeFromString<List<UIMessage>>(Json.encodeToString(saved(listOf(first))))
+        val live = me.rerere.rikkahub.data.ai.tools.markBuiltinToolText(local(), nextAddress)
+        val restored = scope.restore(persisted, listOf(live)).single()
+        assertTrue(restored.isSelected())
+        assertEquals("请求昕昕人类确认", restored.description)
+        assertEquals(live.parameters(), restored.parameters())
+        assertEquals("done", (restored.execute(JsonObject(emptyMap())).single() as UIMessagePart.Text).text)
+        val changed = me.rerere.rikkahub.data.ai.tools.markBuiltinToolText(local("请求人类删除文件"), nextAddress)
+        assertFalse(scope.restore(persisted, listOf(changed)).single().isSelected())
+        val canonical = persisted.last().orbisApprovalToolCatalog!!.tools.single()
+        assertEquals("请求人类确认", canonical.description)
+        assertEquals("人类选择的值", (canonical.parameters as InputSchema.Obj).properties["value"]!!.let { it as JsonObject }["description"]!!.let { it as JsonPrimitive }.content)
+    }
     @Test fun `legacy MCP approval catalog resolves legal alias but keeps target and revocation checks`() {
         val raw = tool.copy(name = "mcp__TencentDocs__sheet.get_cell_data")
         val alias = raw.copy(name = me.rerere.rikkahub.data.ai.mcp.mcpModelName(raw.name), originalMcpName = raw.name)

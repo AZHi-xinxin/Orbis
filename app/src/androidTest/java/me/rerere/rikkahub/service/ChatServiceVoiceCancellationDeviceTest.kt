@@ -268,11 +268,15 @@ class ChatServiceVoiceCancellationDeviceTest {
         fixture(maxRequests=2,connectCall=false) { it.assertTabletopCompanion(false,recovered=true) }
     }
 
+    @Test fun ordinaryAndContinuationWindowsBothInjectAllFourPinnedNotes() = runBlocking {
+        fixture(maxRequests = 2, connectCall = false) { it.assertCrossWindowPinnedNotesInOrdinaryAndContinuationLanes() }
+    }
+
     @Test fun tabletopWakeUsesOriginalHistoryMemoryIdentityAndTools() = runBlocking {
         fixture(maxRequests=2,connectCall=false) { it.assertTabletopCompanion(false) }
     }
-    @Test fun tabletopToolsAlsoWorkFromAnotherWindowOfTheSameAssistant() = runBlocking {
-        fixture(maxRequests=2,connectCall=false) { it.assertTabletopCompanion(true) }
+    @Test fun otherWindowChatKeepsTabletopPinnedToOriginalGameWindow() = runBlocking {
+        fixture(maxRequests=1,connectCall=false) { it.assertTabletopCompanion(true) }
     }
 
     @Test fun pausedWindowCanRetryUnansweredEarlierInputWithoutReplacingLaterUser() = runBlocking {
@@ -1709,14 +1713,16 @@ class ChatServiceVoiceCancellationDeviceTest {
             val host=me.rerere.rikkahub.data.orbis.tabletop.TabletopConversationHost.get(context)
             val bound=host.bind(api,conversationId.toString(),"原聊天")
             if(recovered)installStaleLocalLatch()
-            peer.customMessages.add("""{"role":"assistant","content":null,"tool_calls":[{"id":"read-own-book","type":"function","function":{"name":"script_read","arguments":"{\"kind\":\"chapter\"}"}}]}""")
+            if(!otherWindow) {
+                peer.customMessages.add("""{"role":"assistant","content":null,"tool_calls":[{"id":"read-own-book","type":"function","function":{"name":"script_read","arguments":"{\"kind\":\"chapter\"}"}}]}""")
+            }
             val target=if(otherWindow) Uuid.random() else conversationId
             if(otherWindow) {
                 val another=base.copy(id=target,title="另一已有窗口",messageNodes=listOf(UIMessage.user("SYNTHETIC-SECOND-WINDOW-HISTORY").toMessageNode()))
                 repository.insertConversation(another)
                 withContext(Dispatchers.Main) {
                     service.initializeConversation(target)
-                    assertTrue(service.sendMessage(target,listOf(UIMessagePart.Text("现在一起读本"))))
+                    assertTrue(service.sendMessage(target,listOf(UIMessagePart.Text("主窗普通闲聊"))))
                 }
             } else if(recovered) {
                 // An explicit new human message opens the normal recovery continuation.
@@ -1737,17 +1743,28 @@ class ChatServiceVoiceCancellationDeviceTest {
             }
             withTimeout(15_000) { service.getDisplayedConversationFlow(target).first { c -> c.currentMessages.any { m -> m.parts.any { it is UIMessagePart.Text && it.text.trim() == ANSWER } } } }
             withTimeout(10_000) { service.getGenerationJobStateFlow(target).first { it==null } }
-            assertEquals(listOf("script_read"),calls)
-            assertEquals(2,peer.requests.get())
+            if(otherWindow) {
+                assertTrue(calls.isEmpty())
+                assertEquals(1,peer.requests.get())
+                assertEquals(conversationId.toString(),host.current(assistant.id.toString())?.conversationId)
+                assertEquals(conversationId.toString(),host.saved(assistant.id.toString(),api.room))
+                assertTrue(host.isBoundToConversation(assistant.id.toString(),conversationId.toString()))
+                assertFalse(host.isBoundToConversation(assistant.id.toString(),target.toString()))
+            } else {
+                assertEquals(listOf("script_read"),calls)
+                assertEquals(2,peer.requests.get())
+            }
             peer.requestBodies.forEach { body ->
                 assertTrue(body.contains("SYNTHETIC-COMPANION-IDENTITY"))
                 assertTrue(body.contains("SYNTHETIC-SHARED-MEMORY"))
                 assertTrue(body.contains(if(otherWindow)"SYNTHETIC-SECOND-WINDOW-HISTORY" else "SYNTHETIC-OUR-EARLIER-HUMAN-TEXT"))
-                for(name in listOf("script_status","script_read","script_say","script_note","script_pass"))assertTrue(body.contains(name))
+                for(name in listOf("script_status","script_read","script_say","script_note","script_pass")) {
+                    if(otherWindow) assertFalse(body.contains(name)) else assertTrue(body.contains(name))
+                }
                 assertEquals(model.modelId,Json.parseToJsonElement(body).jsonObject["model"]!!.jsonPrimitive.content)
                 assertFalse(body.contains("auxiliary-no-memory"))
             }
-            assertTrue(peer.requestBodies.last().contains("SYNTHETIC-ROLE-CHAPTER"))
+            if(!otherWindow) assertTrue(peer.requestBodies.last().contains("SYNTHETIC-ROLE-CHAPTER"))
             assertTrue(peer.requestHeaders.all { rows -> rows.any { it.equals("x-companion-test: original-connection",ignoreCase=true) } })
             val stored=repository.getConversationById(target)!!
             assertEquals(target,stored.id);assertEquals(assistant.id,stored.assistantId)
@@ -1756,6 +1773,65 @@ class ChatServiceVoiceCancellationDeviceTest {
             assertTrue(host.tools(Uuid.random().toString(),true).isEmpty())
             host.clear(assistant.id.toString())
             assertTrue(host.tools(assistant.id.toString(),true).isEmpty())
+        }
+
+        suspend fun assertCrossWindowPinnedNotesInOrdinaryAndContinuationLanes() {
+            val configured = assistant.copy(
+                systemPrompt = "SYNTHETIC-CROSS-WINDOW-IDENTITY",
+                orbisMemoryMode = me.rerere.rikkahub.data.orbis.memory.OrbisMemoryMode.STANDARD,
+                orbisMemoryAutoInject = true,
+            )
+            settings.settingsFlow.value = settings.settingsFlow.value.copy(assistants = listOf(configured))
+            val pins = listOf("SYNTHETIC-PIN-ONE", "SYNTHETIC-PIN-TWO", "SYNTHETIC-PIN-THREE", "SYNTHETIC-PIN-FOUR")
+            pins.forEachIndexed { index, text ->
+                val result = localMemory.execute(assistant.id.toString(), buildJsonObject {
+                    put("action", "store"); put("body", text); put("state", "pinned")
+                }, "cross-window-pin-$index")
+                assertEquals(JsonPrimitive(true), result["ok"])
+            }
+            // Window A: ordinary main lane.
+            withContext(Dispatchers.Main) {
+                assertTrue(service.sendMessage(conversationId, listOf(UIMessagePart.Text("WINDOW-A-NEW-TURN"))))
+            }
+            withTimeout(15_000) {
+                service.getDisplayedConversationFlow(conversationId).first { c ->
+                    c.currentMessages.any { m -> m.parts.any { it is UIMessagePart.Text && it.text.trim() == ANSWER } }
+                }
+            }
+            withTimeout(10_000) { service.getGenerationJobStateFlow(conversationId).first { it == null } }
+
+            // Window B: same assistant, carries a buried unexecuted tool card so new messages route via HumanContinuationLane.
+            val windowB = Uuid.random()
+            val buriedTool = UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Tool("buried-call", "synthetic_tool", "{}")),
+            )
+            val baseB = service.getDisplayedConversationSnapshot(conversationId).copy(
+                id = windowB,
+                title = "Window B",
+                messageNodes = listOf(
+                    UIMessage.user("WINDOW-B-EARLIER").toMessageNode(),
+                    buriedTool.toMessageNode(),
+                ),
+            )
+            repository.insertConversation(baseB)
+            withContext(Dispatchers.Main) {
+                service.initializeConversation(windowB)
+                assertTrue(service.sendMessage(windowB, listOf(UIMessagePart.Text("WINDOW-B-NEW-TURN"))))
+            }
+            withTimeout(15_000) {
+                service.getDisplayedConversationFlow(windowB).first { c ->
+                    c.currentMessages.any { m -> m.parts.any { it is UIMessagePart.Text && it.text.trim() == ANSWER } }
+                }
+            }
+            withTimeout(10_000) { service.getGenerationJobStateFlow(windowB).first { it == null } }
+            assertEquals(2, peer.requests.get())
+            val reqA = peer.requestBodies.single { it.contains("WINDOW-A-NEW-TURN") }
+            val reqB = peer.requestBodies.single { it.contains("WINDOW-B-NEW-TURN") }
+            for (pin in pins) {
+                assertTrue("Window A request missing $pin", reqA.contains(pin))
+                assertTrue("Window B continuation-lane request missing $pin", reqB.contains(pin))
+            }
         }
 
         suspend fun assertMarketSaveRoundTrip(continuation: Boolean = false, discoverFirst: Boolean = false,

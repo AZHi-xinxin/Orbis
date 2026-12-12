@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
 import me.rerere.rikkahub.data.ai.mcp.withMcpModelNames
 
@@ -7,6 +8,7 @@ import me.rerere.ai.ui.projectHumanThoughts
 
 import me.rerere.ai.ui.recallModelInput
 
+import me.rerere.rikkahub.data.model.projectDeletedToolBriefReceipts
 import me.rerere.rikkahub.data.model.withVoiceNoteTranscripts
 
 import android.content.Context
@@ -34,6 +36,7 @@ import kotlinx.serialization.json.JsonNull
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.approval.awaitHostApproval
+import me.rerere.rikkahub.data.ai.approval.approvalInputFingerprint
 import me.rerere.rikkahub.data.ai.approval.matchesHostApproval
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.orbis.boundary.selectModelTools
@@ -146,7 +149,7 @@ internal fun generationToolFailurePayload(failure: Throwable): JsonObject {
             put("execution_performed", JsonNull)
             put("automatic_retry", JsonPrimitive(false))
         } else {
-            put("error", JsonPrimitive("工具未完成 [${failure.javaClass.simpleName}]。目标、权限或参数可能已变化；请检查工具设置。若结果不确定，不要自动重试。"))
+            put("error", JsonPrimitive("工具未完成 [${failure.javaClass.simpleName}]。目标、权限或参数可能已变化；请检查工具设置。"))
         }
     }
 }
@@ -231,10 +234,11 @@ class GenerationLoop(
         onGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)? = null,
         requireActiveTurn: () -> Unit = {},
     ): Flow<GenerationChunk> = flow {
+        val hostAddress = HostUserAddress(settings.displaySetting.hostUserAddress)
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
         // Elapsed time is local process evidence, independent of optional personal observation.
-        val toolTiming = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory)
+        val toolTiming = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && settings.toolTimingHintsEnabled && !readOnlyLocalMemory)
             GenerationToolTiming(ToolTiming(android.os.SystemClock::elapsedRealtimeNanos)) else null
 
         // Input transforms are collected anew; the advertised catalog also survives approval
@@ -261,11 +265,11 @@ class GenerationLoop(
             else null
         var bodyStatusTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation &&
             !readOnlyLocalMemory && conversationId != null)
-            bodyStatus?.begin(assistant.id.toString(), conversationId.toString(), messages) else null
+            bodyStatus?.begin(assistant.id.toString(), conversationId.toString(), messages, hostAddress, assistant.name) else null
         if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && assistant.orbisBodyEnabled && conversationId != null) {
             val privateReport = withContext(Dispatchers.IO) {
                 runCatching { me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
-                    .report(assistant.id.toString(), conversationId.toString()) }.getOrNull()
+                    .report(assistant.id.toString(), conversationId.toString(), hostAddress) }.getOrNull()
             }
             if (privateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(privateReport)
                 ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(privateReport) {
@@ -281,32 +285,64 @@ class GenerationLoop(
         val gatewayImageTurn = me.rerere.ai.util.GatewayImageTurn()
         val voiceCallPrompt = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
             me.rerere.rikkahub.data.orbis.voice.captureVoiceCallPromptTurn(messages, assistant.id.toString(),
-                conversationId.toString()) { callId ->
+                conversationId.toString(), hostAddress) { callId ->
                 me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
             } else null
+        val voiceHostAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
+            me.rerere.rikkahub.data.orbis.voice.captureVoiceHostAddressProjection(messages, assistant.id.toString(),
+                conversationId.toString(), hostAddress) { callId ->
+                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
+            } else null
+        val bodyDriveAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null)
+            me.rerere.rikkahub.data.orbis.body.captureBodyDriveAddressProjection(messages, assistant.id.toString(),
+                conversationId.toString(), hostAddress) { eventId, occurredAt ->
+                me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
+                    .readExact(assistant.id.toString(), conversationId.toString(), eventId, occurredAt)
+            } else null
+        val activityResultAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
+            me.rerere.rikkahub.data.orbis.activities.captureActivityResultAddressProjection(messages,
+                assistant.id.toString(), conversationId.toString(), hostAddress) { jobId ->
+                withContext(Dispatchers.IO) {
+                    me.rerere.rikkahub.data.orbis.workshop.ImageWorkshop.open(context).ledger.get(jobId)
+                }
+            } else null
         val inputSnapshot = GenerationInputSnapshot(enableUserMessageTime = assistant.enableUserMessageTime,
-            modelNotice = if (settings.aiGlobalObservation) null else ModelContinuity.notice(modelReceipt, previousModel),
+            modelNotice = if (settings.aiGlobalObservation) null else ModelContinuity.notice(modelReceipt, previousModel, hostAddress),
             observation = observationTurn?.report, bodyStatus = bodyStatusTurn?.report, communityHint = communityTurn?.report, modelTimeline = modelTimelineTurn,
             // A human-selected, request-only preference, independent of personal observation.
             // Freeze for this execution segment; the next generation reads the current setting.
             // It neither grants a tool nor changes any dispatch/approval guard.
             toolInitiative = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory)
                 settings.toolInitiative.prompt else null,
-            initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it }, voiceCallPrompt = voiceCallPrompt)
+            initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it }, voiceCallPrompt = voiceCallPrompt, address = hostAddress,
+            hostAddressProjection = { source ->
+                val voiced = voiceHostAddress?.project(source) ?: source
+                val driven = bodyDriveAddress?.project(voiced) ?: voiced
+                val market = me.rerere.rikkahub.data.orbis.market.projectMarketDeliveryAddress(driven, hostAddress)
+                activityResultAddress?.project(market) ?: market
+            })
         val screenShareTurn = if (allowLocalMemory && !readOnlyLocalMemory) me.rerere.rikkahub.data.ai.transformers.ScreenShareTurn.bind(
             me.rerere.rikkahub.service.OrbisScreenShareRuntime.getIfInitialized()?.state?.value,
-            assistant.id.toString(), conversationId?.toString()) else null
+            assistant.id.toString(), conversationId?.toString(), hostAddress) else null
         val screenRuntime = me.rerere.rikkahub.service.OrbisScreenShareRuntime.getIfInitialized()
         val screenLease = screenShareTurn?.let { screenRuntime?.retainTurn(it.frameId) }
         try {
         val localMemoryTurn = if (allowLocalMemory && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
-            localMemory?.begin(assistant, conversationId, messages, readOnly = readOnlyLocalMemory) else null
+            localMemory?.begin(assistant, conversationId, messages, readOnly = readOnlyLocalMemory, address = hostAddress) else null
         val approvalCatalog = ApprovalCatalogScope(assistant.id.toString(), conversationId?.toString(),
             provider.id.toString(), model.id.toString(), model.modelId)
-        val tools = me.rerere.rikkahub.data.orbis.agentwork.refreshDiscovery(
-            me.rerere.rikkahub.data.ai.tools.refreshOrbisHelpForTools(
-                approvalCatalog.restore(messages, snapshotGenerationTools(
-                    tools + listOfNotNull(modelTimelineTurn?.tool())))))
+        val restoredTools = approvalCatalog.restore(messages, snapshotGenerationTools(
+            tools + listOfNotNull(modelTimelineTurn?.tool())))
+        val allPreparedTools = me.rerere.rikkahub.data.ai.tools.refreshOrbisHelpForTools(
+            restoredTools.map { me.rerere.rikkahub.data.ai.tools.projectBuiltinToolAddress(it, hostAddress) }, hostAddress)
+        val toolPartition = me.rerere.rikkahub.data.orbis.agentwork.partitionDeferredTools(
+            allTools = allPreparedTools,
+            enabled = assistant.orbisDeferredToolsEnabled,
+            pendingToolNames = me.rerere.rikkahub.data.orbis.agentwork.pendingDirectToolNames(messages),
+            forceIncludeProxy = me.rerere.rikkahub.data.orbis.agentwork.hasPendingDeferredProxyCall(messages),
+        )
+        val tools = toolPartition.advertised
+        val fullToolCatalog = toolPartition.fullCatalog
         val pluginChecks = if(me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && allowObservation && conversationId!=null)
             me.rerere.rikkahub.data.orbis.plugins.PluginResponseChecks.open(context,assistant.id.toString(),conversationId.toString()) else null
         val agentTrace = if (tools.any { it.name == me.rerere.rikkahub.data.orbis.agentwork.TASK_TOOL } && conversationId != null)
@@ -317,7 +353,8 @@ class GenerationLoop(
         val requestModel = me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.getIfInitialized()
             ?.state(assistant.id.toString())?.selectModelTools(model) ?: model
         val privatePresentation = PrivateRoomGenerationPresentation(
-            enabled = tools.any { it.name == "orbis_private_room_write" },
+            enabled = fullToolCatalog.any { it.name == "orbis_private_room_write" },
+            allowHostCompaction = compactionControl != null,
         )
         val schemaText = tools.joinToString("\n") { it.name + it.description + it.parameters().toString() }
 
@@ -537,13 +574,22 @@ class GenerationLoop(
                 var hasPendingApproval = false
                 val updatedTools = toolCalls.map { tool ->
                     val protected = privatePresentation.protectTool(tool)
-                    val toolDef = tools.find { it.matchesMcpModelName(tool.toolName) }
+                    val resolved = me.rerere.rikkahub.data.orbis.agentwork.resolveEffectiveToolInvocation(
+                        toolCall = tool,
+                        advertisedTools = tools,
+                        fullCatalog = fullToolCatalog,
+                        json = json,
+                    )
+                    val target = resolved as? me.rerere.rikkahub.data.orbis.agentwork.ResolvedToolInvocation.Target
+                    val toolDef = target?.definition
+                    val toolArgs = target?.arguments ?: tool.inputAsJson()
                     when {
                         protected !== tool -> protected
                         tool.isExecuted -> tool
-                        toolDef != null && (!toolDef.isSelected() || !toolDef.isApprovalCurrent()) -> tool.unavailableApprovalFailure()
+                        toolDef != null && (!toolDef.isSelected() || !toolDef.isApprovalCurrent()) ->
+                            tool.unavailableApprovalFailure(toolDef.name)
                         // Tool needs approval and state is Auto -> set to Pending
-                        toolDef?.needsApproval(tool.inputAsJson()) == true &&
+                        toolDef?.needsApproval(toolArgs) == true &&
                             tool.approvalState is ToolApprovalState.Auto -> {
                             hasPendingApproval = true
                             tool.awaitHostApproval(toolDef)
@@ -569,7 +615,7 @@ class GenerationLoop(
                         }
                     }
                     messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts,
-                        orbisApprovalToolCatalog = if (hasPendingApproval) approvalCatalog.capture(messages, tools)
+                        orbisApprovalToolCatalog = if (hasPendingApproval) approvalCatalog.capture(messages, fullToolCatalog)
                             else lastMessage.orbisApprovalToolCatalog)
                     admit(messages)
                     emit(GenerationChunk.Messages(messages, contextEpoch))
@@ -609,19 +655,18 @@ class GenerationLoop(
                 if (tool.toolName == COMPACT_TOOL_NAME && compactionControl != null &&
                     tool.approvalState !is ToolApprovalState.Denied && !tool.isPending) {
                     val output = runCatching {
-                        check(!privatePresentation.hasPrivateOperation) {
-                            "本轮包含私密操作，不能把私密内容压入普通聊天摘要；请在下一次普通聊天中再整理。"
-                        }
                         check(requestedCompaction == null) { "一批工具只执行一次compact，请先读取这次回执。" }
                         check(inputSnapshot.isPrepared && responseForContinuation != null) {
                             "本轮在恢复旧工具审批，请在接下来的自动续轮重新调用compact；原文未改变。"
                         }
                         timingStart = toolTiming?.clock?.beginTool()
-                        val prepared = prepareCompaction(json.parseToJsonElement(tool.input.ifBlank { "{}" }), messages, responseForContinuation)
+                        val prepared = prepareCompaction(json.parseToJsonElement(tool.input.ifBlank { "{}" }), messages,
+                            responseForContinuation,
+                            pairedSummaryEnabled = compactionControl.pairedSummaryEnabled)
                         compactionPreparationTiming = toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
                         requestedCompaction = tool to prepared
                         "{\"status\":\"pending_batch_completion\",\"context_changed\":false}"
-                    }.getOrElse { compactionError(it.message ?: "参数无效，本次未整理。") }
+                    }.getOrElse { compactionError(it.message ?: "参数无效，本次未整理。", compactionControl.pairedSummaryEnabled) }
                     executedTools += tool.withGenerationToolOutput(listOf(UIMessagePart.Text(output)))
                     // A prepared compaction is not committed yet; its final receipt is added after ack.
                     if (requestedCompaction?.first?.toolCallId != tool.toolCallId) toolTiming?.let {
@@ -641,7 +686,7 @@ class GenerationLoop(
                                         buildJsonObject {
                                             put(
                                                 "error",
-                                                JsonPrimitive("Tool execution denied by user. Reason: ${reason.ifBlank { "No reason provided" }}")
+                                                JsonPrimitive("人类拒绝执行工具。原因：${reason.ifBlank { "未填写" }}")
                                             )
                                         }
                                     )
@@ -665,56 +710,90 @@ class GenerationLoop(
                     }
 
                     else -> {
-                        // Auto or Approved - execute the tool
+                        // Auto or Approved - execute the tool (including deferred proxy calls)
                         runCatching {
-                            executedTools += tool.dispatchProvidedTool(tools) { toolDef ->
-                                if (!toolDef.isSelected() || !toolDef.isApprovalCurrent()) return@dispatchProvidedTool tool.unavailableApprovalFailure()
-                                if (tool.approvalState is ToolApprovalState.Approved) {
-                                    if (!tool.matchesHostApproval(toolDef)) return@dispatchProvidedTool tool.unavailableApprovalFailure()
-                                } else if (toolDef.needsApproval(tool.inputAsJson())) {
-                                    // A remembered grant may have been revoked after model generation.
-                                    return@dispatchProvidedTool tool.awaitHostApproval(toolDef)
+                            executedTools += if (tool.isExecuted) {
+                                tool
+                            } else when (val resolved = me.rerere.rikkahub.data.orbis.agentwork.resolveEffectiveToolInvocation(
+                                toolCall = tool,
+                                advertisedTools = tools,
+                                fullCatalog = fullToolCatalog,
+                                json = json,
+                            )) {
+                                is me.rerere.rikkahub.data.orbis.agentwork.ResolvedToolInvocation.NotProvided ->
+                                    tool.withHostToolFailure(HostToolFailure.NOT_PROVIDED)
+                                is me.rerere.rikkahub.data.orbis.agentwork.ResolvedToolInvocation.ProxyError -> {
+                                    val completed = tool.withGenerationToolOutput(
+                                        output = listOf(UIMessagePart.Text(resolved.errorJson))
+                                    )
+                                    val previous = withCurrentToolResults()
+                                    admit(previous.dropLast(1) + previous.last().copy(parts = previous.last().parts.map {
+                                        if (it is UIMessagePart.Tool && it.toolCallId == completed.toolCallId) completed else it
+                                    }))
+                                    completed
                                 }
-                                val args = runCatching {
-                                    json.parseToJsonElement(tool.input.ifBlank { "{}" })
-                                }.getOrElse {
-                                    error("Invalid tool arguments JSON")
-                                }
-                                Log.i(TAG, "generateText: executing tool ${toolDef.name}; arguments withheld")
-                                durableBoundary(withCurrentToolResults(), tool, completed = false)
-                                requireActiveTurn()
-                                executionStarted = true
-                                suspend fun dispatch(): List<UIMessagePart> {
-                                    // Task claims can reject without invoking dispatch. Do not count those as execution.
-                                    timingStart = toolTiming?.clock?.beginTool()
-                                    try {
-                                        return executeGenerationTool(toolDef, args, tool.toolCallId,
-                                            messages.last().id.toString(), conversationId?.toString())
-                                    } finally {
-                                        // Capture only the duration here; the actual outcome is decided below.
-                                        dispatchTiming = toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
+                                is me.rerere.rikkahub.data.orbis.agentwork.ResolvedToolInvocation.Target -> {
+                                    val toolDef = resolved.definition
+                                    val approvalArgs = if (resolved.isDeferredProxy) resolved.arguments else tool.inputAsJson()
+                                    when {
+                                        !toolDef.isSelected() || !toolDef.isApprovalCurrent() ->
+                                            tool.unavailableApprovalFailure(toolDef.name)
+                                        tool.approvalState is ToolApprovalState.Approved && !tool.matchesHostApproval(toolDef) ->
+                                            tool.unavailableApprovalFailure(toolDef.name)
+                                        tool.approvalState !is ToolApprovalState.Approved && toolDef.needsApproval(approvalArgs) ->
+                                            // A remembered grant may have been revoked after model generation.
+                                            tool.awaitHostApproval(toolDef)
+                                        else -> {
+                                            val args = if (resolved.isDeferredProxy) {
+                                                resolved.arguments
+                                            } else {
+                                                runCatching {
+                                                    json.parseToJsonElement(tool.input.ifBlank { "{}" })
+                                                }.getOrElse {
+                                                    error("Invalid tool arguments JSON")
+                                                }
+                                            }
+                                            Log.i(TAG, "generateText: executing tool ${toolDef.name}; arguments withheld")
+                                            durableBoundary(withCurrentToolResults(), tool, completed = false)
+                                            requireActiveTurn()
+                                            executionStarted = true
+                                            suspend fun dispatch(): List<UIMessagePart> {
+                                                // Task claims can reject without invoking dispatch. Do not count those as execution.
+                                                timingStart = toolTiming?.clock?.beginTool()
+                                                try {
+                                                    return executeGenerationTool(toolDef, args, tool.toolCallId,
+                                                        messages.last().id.toString(), conversationId?.toString())
+                                                } finally {
+                                                    // Capture only the duration here; the actual outcome is decided below.
+                                                    dispatchTiming = toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
+                                                }
+                                            }
+                                            val traceCallId = java.security.MessageDigest.getInstance("SHA-256")
+                                                .digest("${messages.last().id}/${tool.toolCallId}".toByteArray())
+                                                .joinToString("") { "%02x".format(it) }
+                                            val rawResult = agentTrace?.execute(traceCallId, toolDef.name) { dispatch() } ?: dispatch()
+                                            val result = if (rawResult.hasInlineImageParts()) {
+                                                persistToolImages(rawResult)
+                                            } else rawResult
+                                            val hasShellAccess = fullToolCatalog.any { it.name == "workspace_shell" }
+                                            val completed = tool.copy(
+                                                hostApproval = toolDef.hostApproval,
+                                                approvalInputFingerprint = approvalInputFingerprint(tool.input),
+                                            ).withGenerationToolOutput(
+                                                // Private results must not spill; native paged reads must retain
+                                                // their complete JSON cursor even when PRoot is unavailable.
+                                                output = if (keepCompleteToolOutput(toolDef.name)) result
+                                                    else maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess)
+                                            )
+                                            timingOutcome = if (timingStart == null) ToolTimingOutcome.NOT_EXECUTED else ToolTimingOutcome.COMPLETED
+                                            val previous = withCurrentToolResults()
+                                            admit(previous.dropLast(1) + previous.last().copy(parts = previous.last().parts.map {
+                                                if (it is UIMessagePart.Tool && it.toolCallId == completed.toolCallId) completed else it
+                                            }))
+                                            completed
+                                        }
                                     }
                                 }
-                                val traceCallId = java.security.MessageDigest.getInstance("SHA-256")
-                                    .digest("${messages.last().id}/${tool.toolCallId}".toByteArray())
-                                    .joinToString("") { "%02x".format(it) }
-                                val rawResult = agentTrace?.execute(traceCallId, toolDef.name) { dispatch() } ?: dispatch()
-                                val result = if (rawResult.hasInlineImageParts()) {
-                                    persistToolImages(rawResult)
-                                } else rawResult
-                                val hasShellAccess = tools.any { it.name == "workspace_shell" }
-                                val completed = tool.withGenerationToolOutput(
-                                    // Private results must not spill; native paged reads must retain
-                                    // their complete JSON cursor even when PRoot is unavailable.
-                                    output = if (keepCompleteToolOutput(toolDef.name)) result
-                                        else maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess)
-                                )
-                                timingOutcome = if (timingStart == null) ToolTimingOutcome.NOT_EXECUTED else ToolTimingOutcome.COMPLETED
-                                val previous = withCurrentToolResults()
-                                admit(previous.dropLast(1) + previous.last().copy(parts = previous.last().parts.map {
-                                    if (it is UIMessagePart.Tool && it.toolCallId == completed.toolCallId) completed else it
-                                }))
-                                completed
                             }
                         }.onFailure {
                             // 取消必须向上传播，否则停止生成会被误报为工具执行错误
@@ -794,7 +873,7 @@ class GenerationLoop(
                 } else part
             }
             messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts,
-                orbisApprovalToolCatalog = if (executedTools.any { it.isPending }) approvalCatalog.capture(messages, tools)
+                orbisApprovalToolCatalog = if (executedTools.any { it.isPending }) approvalCatalog.capture(messages, fullToolCatalog)
                     else lastMessage.orbisApprovalToolCatalog)
             // Publish actual completed results before continuation validation can refuse another
             // request. In particular, an empty-content invocation must not hide its batch peers.
@@ -824,7 +903,8 @@ class GenerationLoop(
                 }
                 try {
                     val replacement = buildCompactionReplacement(requested.second, messages, requested.first.toolCallId,
-                        captureLocalMemory = allowLocalMemory && localMemory != null && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
+                        captureLocalMemory = allowLocalMemory && compactionControl.captureLocalMemory &&
+                            localMemory != null && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
                     val finalTools = replacement.messages.last().getTools().filter { result ->
                         executedTools.any { it.toolCallId == result.toolCallId }
                     }
@@ -930,12 +1010,13 @@ class GenerationLoop(
         readOnlyPreflight: Boolean = false,
         validateProviderCompletion: ((String?) -> Unit)? = null,
     ): UIMessage {
+        val hostAddress = HostUserAddress(settings.displaySetting.hostUserAddress)
         val recalled = if (conversationId != null) readRecallState?.invoke(assistant.id, conversationId).orEmpty()
             .associateBy { it.id } else emptyMap()
         fun recallProjection(message: UIMessage): UIMessage {
             val saved = recalled[message.id]
             return message.copy(orbisRecalled = message.orbisRecalled || saved?.orbisRecalled == true,
-                orbisQuoteRecalled = message.orbisQuoteRecalled || saved?.orbisQuoteRecalled == true).recallModelInput()
+                orbisQuoteRecalled = message.orbisQuoteRecalled || saved?.orbisQuoteRecalled == true).recallModelInput(hostAddress)
         }
         var initialEstimate: Long? = null
         var initialSelection: GenerationContextSelection? = null
@@ -946,7 +1027,9 @@ class GenerationLoop(
                 val games = me.rerere.rikkahub.data.orbis.tabletop.gameArchiveProjection(context,assistant.id.toString(),conversationId.toString(),messages)
                 me.rerere.rikkahub.data.orbis.voice.voiceArchiveProjection(context,assistant.id.toString(),conversationId.toString(),games)
             } else messages
-            val selection = GenerationContextSelection(archivedProjection.map(::recallProjection), assistant.contextMessageLimit)
+            val selection = GenerationContextSelection(archivedProjection.map(::recallProjection), assistant.contextMessageLimit,
+                reasoningExperimentProjection = provider is ProviderSetting.OpenAI && !provider.useResponseApi &&
+                    provider.chatGptAccountId == null && provider.includeHistoryReasoning)
             initialSelection = selection
             val readReceipts = if (conversationId != null && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
                 me.rerere.rikkahub.data.orbis.readreceipt.humanReadReceiptSnapshot(
@@ -982,7 +1065,7 @@ class GenerationLoop(
                 if (system.isNotBlank()) {
                     add(UIMessage.system(prompt = system).copy(isSynthetic = true))
                 }
-                addAll(selection.requestMessages())
+                addAll(me.rerere.rikkahub.data.model.projectManualContextAddress(selection.requestMessages(), hostAddress))
             }.let { selected ->
                 if (assistant.sendHistoryImages || conversationId == null) selected
                 else me.rerere.rikkahub.data.ai.tools.projectHistoryImages(selected, assistant.id, conversationId)
@@ -996,9 +1079,9 @@ class GenerationLoop(
                 conversationLorebookIds = conversationLorebookIds,
                 processingStatus = processingStatus,
                 workspaceCwd = workspaceCwd,
-            ).projectHumanThoughts().let { projected ->
+            ).projectHumanThoughts(hostAddress).let { projected ->
                 me.rerere.rikkahub.data.orbis.readreceipt.projectHumanReadReceipts(
-                    projected, readReceipts, orbisPrompt.humanReadReceipts, selection.requestMessages())
+                    projected, readReceipts, orbisPrompt.humanReadReceipts, selection.requestMessages(), hostAddress)
             }.let { projected -> localMemoryTurn?.project(projected) ?: projected }.also { projected ->
                 // A reversible local pruning projection must not retain the old, larger usage
                 // anchor. The snapshot will estimate its actual bounded request plus tools.
@@ -1015,12 +1098,25 @@ class GenerationLoop(
         )
         compactionControl?.observeRequestEstimate(prepared.estimatedTokens)
         onPreparedUsage(prepared.estimatedTokens)
-        // Reversible tool deletions are private local bookkeeping, never provider input.
+        // Reversible tool deletions carry only a compact AI brief receipt (name + outcome)
+        // before stripping private undo payloads, never full args/outputs/attachments.
+        val nativeAudioActive = assistant.orbisNativeAudioInputEnabled && model.supportsAudioInput && !readOnlyPreflight
         val internalMessages = prepared.messages.map { message ->
             val current = recalled[message.id]
-            val projected = if (current?.orbisRecalled == true && !message.orbisRecalled ||
+            if (current?.orbisRecalled == true && !message.orbisRecalled ||
                 current?.orbisQuoteRecalled == true && !message.orbisQuoteRecalled) recallProjection(message) else message
-            projected.withoutDeletedToolRecordData().withVoiceNoteTranscripts()
+        }.projectDeletedToolBriefReceipts().let { projected ->
+            me.rerere.rikkahub.data.model.projectOrbisNativeAudioForRequest(
+                messages = projected,
+                nativeAudioEnabled = nativeAudioActive,
+                degradeOrdinaryAudioWhenDisabled = provider !is ProviderSetting.Google,
+                address = hostAddress,
+                prepareWireAudio = { audio ->
+                    me.rerere.rikkahub.data.model.prepareAndroidNativeWireAudio(context, audio)
+                },
+            )
+        }.map { projected ->
+            projected.withoutDeletedToolRecordData().withVoiceNoteTranscripts(hostAddress)
         }
         modelTimelineTurn?.observe(internalMessages)
         // Resolve expiring frame handles anew for each HTTP attempt; never freeze image bytes
@@ -1074,6 +1170,8 @@ class GenerationLoop(
                 (provider as? ProviderSetting.Claude)?.cacheDiagnostics == true) && !readOnlyPreflight) ({ evidence ->
                 LocalPrefixDiagnostics.record(context, evidence)
             }) else null,
+            deepSeekReasoningFilter = assistant.deepSeekReasoningFilter,
+            enableNativeAudioInput = nativeAudioActive,
         )
         try {
             if (stream) {
@@ -1317,10 +1415,10 @@ class GenerationLoop(
         return listOf(
             UIMessagePart.Text(
                 buildString {
-                    appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
-                    appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
-                    appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
+                    appendLine("[工具输出共${totalChars}字符，以下为预览]")
+                    appendLine("完整输出：/tool_outputs/$fileName")
+                    appendLine("读取：`cat /tool_outputs/$fileName`")
+                    appendLine("检索：`grep \"pattern\" /tool_outputs/$fileName`")
                     appendLine()
                     append(preview)
                 }

@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -44,6 +47,8 @@ import kotlinx.coroutines.delay
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.providers.openai.canToggleManualReasoningScrub
+import me.rerere.ai.provider.providers.openai.hasManualReasoningScrubExclusion
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
@@ -85,6 +90,7 @@ fun ColumnScope.ChatMessageActionButtons(
     onOpenActionSheet: () -> Unit,
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
+    trailingContent: @Composable () -> Unit = {},
 ) {
     val privateOperation = message.hasPrivateRoomToolContent()
     val message = message.privateRoomSafePresentation()
@@ -225,6 +231,7 @@ fun ColumnScope.ChatMessageActionButtons(
                 maxLines = 1,
             )
         }
+        trailingContent()
     }
 
     // Translation dialog
@@ -301,6 +308,7 @@ fun ChatMessageActionsSheet(
     onSelectAndCopy: () -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
+    onToggleReasoningScrubExclusion: (() -> Unit)? = null,
     onQuote: (() -> Unit)? = null,
     onWebViewPreview: () -> Unit,
     onDismissRequest: () -> Unit
@@ -314,6 +322,8 @@ fun ChatMessageActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -491,6 +501,38 @@ fun ChatMessageActionsSheet(
                                 else R.string.chat_message_add_favorite
                             ),
                             style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
+            }
+
+            if (onToggleReasoningScrubExclusion != null && !privateOperation && message.canToggleManualReasoningScrub()) {
+                val excluded = message.hasManualReasoningScrubExclusion()
+                Card(
+                    onClick = {
+                        onDismissRequest()
+                        onToggleReasoningScrubExclusion()
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = if (excluded) "恢复回传此思考" else "回传时置空此思考",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (excluded) {
+                                "已标记为回传时置空，本地思考原文保留"
+                            } else {
+                                "仅对 DeepSeek 带工具历史回传生效，不删本地原文"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

@@ -38,6 +38,9 @@ data class Assistant(
     val streamOutput: Boolean = true,
     // Human opt-in. Only newly submitted human audio is analysed; old records are unchanged.
     val orbisAudioAnalysisEnabled: Boolean = false,
+    // Human opt-in. Send raw audio ONLY on the latest user turn to an audio-capable chat model;
+    // older turns automatically degrade back to text/transcript so audio tokens never snowball.
+    val orbisNativeAudioInputEnabled: Boolean = false,
     // Existing enabled users retain call analysis; the master switch remains opt-in.
     val orbisCallAudioAnalysisEnabled: Boolean = true,
     // Optional speaker label only; never voice identification or an ASR correction.
@@ -88,7 +91,18 @@ data class Assistant(
     val enableUserMessageTime: Boolean = false,         // 新人类消息的发送时点；与间隔提醒独立
     val allowConversationSystemPrompt: Boolean = false, // 允许对话单独重写 system prompt
     val allowConversationPromptInjection: Boolean = false, // 允许对话单独绑定提示词注入
+    val deepSeekReasoningFilter: me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig =
+        me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig(),
+    val orbisDeferredToolsEnabled: Boolean = false, // 低频工具按需折叠（仅直发核心工具 + orbis_tool_discover/orbis_tool_call，固定列表保前缀缓存）
+    val contextPruningScope: OrbisContextPruningScope = OrbisContextPruningScope.BOTH, // 允许 AI 清理旧记录的范围：两者/仅工具/仅思考
 )
+
+@Serializable
+enum class OrbisContextPruningScope {
+    BOTH,
+    TOOLS_ONLY,
+    REASONING_ONLY,
+}
 
 @Serializable
 data class QuickMessage(

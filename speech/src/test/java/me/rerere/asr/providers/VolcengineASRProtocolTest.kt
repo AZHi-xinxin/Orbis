@@ -115,4 +115,15 @@ class VolcengineASRProtocolTest {
         output.write(payload)
         return output.toByteArray()
     }
+
+    @Test fun `final sentence timestamps follow the same utterance despite corrected start`() {
+        val preview = Json.parseToJsonElement("""{"text":"hello","utterances":[{"text":"hello","start_time":500,"end_time":800,"definite":false}]}""").jsonObject
+        val final = Json.parseToJsonElement("""{"text":"hello","utterances":[{"text":"hello","start_time":480,"end_time":900,"definite":true}]}""").jsonObject
+        val first = VolcengineASRProtocol.voiceTurn(ASRVoiceTurn(), preview)
+        val complete = VolcengineASRProtocol.voiceTurn(first, final)
+        assertEquals(first.itemId, complete.itemId)
+        assertEquals(480L, complete.audioStartMs)
+        assertEquals(900L, complete.audioEndMs)
+        assertTrue(complete.isComplete)
+    }
 }

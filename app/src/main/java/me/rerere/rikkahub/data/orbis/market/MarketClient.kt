@@ -29,6 +29,30 @@ internal fun JsonObject.mi(key: String) = (get(key) as? JsonPrimitive)?.intOrNul
 internal fun JsonObject.mb(key: String) = (get(key) as? JsonPrimitive)?.booleanOrNull == true
 internal fun JsonObject.ma(key: String) = (get(key) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 internal fun marketObject(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
+internal fun buildMarketAuthBody(
+    mode: String,
+    login: String,
+    password: String,
+    display: String,
+    invite: String,
+    recoveryCode: String,
+    recoverByInvite: Boolean,
+    device: String? = null,
+): JsonObject = buildJsonObject {
+    put("login", login)
+    put("password", password)
+    put("display", display)
+    put("invite", invite)
+    // Plan A: invite recovery does not require recovery_code; login recovery still sends it.
+    put("recovery_code", if (mode == "recover" && recoverByInvite) "" else recoveryCode)
+    put("recover_by", if (recoverByInvite) "invite" else "login")
+    if (device != null) put("device", device)
+}
+internal fun marketLogoutShouldClearSession(before: JsonObject?, current: JsonObject?): Boolean =
+    current == before ||
+        (before != null && current != null &&
+            current.ms("owner") == before.ms("owner") &&
+            current.ms("token").isBlank())
 internal fun marketAtomic(file: File, bytes: ByteArray) {
     file.parentFile!!.mkdirs()
     val target = AtomicFile(file); val stream = target.startWrite()
@@ -39,6 +63,7 @@ internal fun marketAtomic(file: File, bytes: ByteArray) {
 /** Credentials are Keystore-encrypted and excluded from all ordinary app backups. */
 internal class MarketClient(context: Context) {
     private val root = File(context.noBackupFilesDir, "orbis-market").apply { mkdirs() }
+    private val stickerCacheDir = File(context.cacheDir, "orbis-market-stickers").apply { mkdirs() }
     private val session = File(root, "session.enc")
     private val pending = File(root, "pending.json")
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -222,6 +247,7 @@ internal class MarketClient(context: Context) {
         return request(method, path, body, id, tokenOverride = identity.ms("token"), quick = quick)
     }
     fun recoveryCode(): String = credentials()?.ms("recovery_code").orEmpty()
+    fun savedLogin(): String = credentials()?.ms("login").orEmpty()
     fun acknowledgeRecovery() = synchronized(lock) {
         credentials()?.let { seal(JsonObject(it - "recovery_code")) }
     }
@@ -238,8 +264,13 @@ internal class MarketClient(context: Context) {
         if (pending.exists()) Json.parseToJsonElement(AtomicFile(pending).readFully().decodeToString()).jsonObject else null
     }
     private fun storeSession(value: JsonObject) = synchronized(lock) {
-        val saved = buildJsonObject { put("token", value.ms("token")); put("owner", value["user"]!!.jsonObject.ms("id"));
-            value["recovery_code"]?.let { put("recovery_code", it) } }
+        val user = value["user"]!!.jsonObject
+        val saved = buildJsonObject {
+            put("token", value.ms("token"))
+            put("owner", user.ms("id"))
+            user.ms("login").takeIf { it.isNotBlank() }?.let { put("login", it) }
+            value["recovery_code"]?.let { put("recovery_code", it) }
+        }
         seal(saved)
     }
     private fun seal(saved: JsonObject) {
@@ -303,9 +334,124 @@ internal class MarketClient(context: Context) {
         return null
     }
     suspend fun retryPending(): JsonObject = submit(pendingRequest() ?: error("没有待核对操作"))
-    suspend fun logout() {
-        val before = credentials(); post("/auth/logout", buildJsonObject {})
-        synchronized(lock) { if(credentials() == before) AtomicFile(session).delete() }
+    /** Shared Sticker Market endpoints: bounded static images, public likes, zero nginx query issues. */
+    internal suspend fun stickerList(
+        sort: String = "latest",
+        query: String = "",
+        offset: Int = 0,
+        limit: Int = 30,
+    ): JsonObject {
+        val safeSort = if (sort == "popular") "popular" else "latest"
+        val safeOffset = offset.coerceIn(0, 100000)
+        val safeLimit = limit.coerceIn(1, 50)
+        val trimmed = query.trim().take(60)
+        return if (trimmed.isEmpty()) {
+            request("GET", "/stickers?sort=$safeSort&offset=$safeOffset&limit=$safeLimit")
+        } else {
+            request(
+                "POST",
+                "/stickers/search",
+                buildJsonObject {
+                    put("q", trimmed)
+                    put("sort", safeSort)
+                    put("offset", safeOffset)
+                    put("limit", safeLimit)
+                },
+            )
+        }
+    }
+
+    internal suspend fun stickerUpload(
+        imageBase64: String,
+        tags: List<String>,
+        requestId: String = UUID.randomUUID().toString(),
+    ): JsonObject = request(
+        "POST",
+        "/stickers",
+        buildJsonObject {
+            put("image_base64", imageBase64)
+            put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it)) } })
+        },
+        id = requestId,
+    )
+
+    internal suspend fun stickerLike(
+        id: String,
+        liked: Boolean,
+        requestId: String = UUID.randomUUID().toString(),
+    ): JsonObject {
+        require(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))) { "表情编号无效" }
+        return request(
+            "POST",
+            "/stickers/$id/like",
+            buildJsonObject { put("liked", liked) },
+            id = requestId,
+        )
+    }
+
+    internal suspend fun stickerImageFile(id: String, sha256: String, fmt: String): File = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))) { "表情编号无效" }
+        require(sha256.matches(Regex("[0-9a-f]{64}"))) { "表情摘要无效" }
+        val safeFmt = when (fmt) {
+            "png", "jpeg", "webp" -> fmt
+            else -> error("表情格式无效")
+        }
+        stickerCacheDir.mkdirs()
+        val target = File(stickerCacheDir, "$sha256.$safeFmt")
+        if (target.isFile && target.length() in 1..MarketStickerLimits.MAX_UPLOAD_BYTES.toLong()) {
+            val existingHash = MessageDigest.getInstance("SHA-256").digest(target.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            if (existingHash == sha256) return@withContext target
+        }
+        val token = credentials()?.ms("token").orEmpty()
+        check(token.isNotBlank()) { "请先登录市场账号" }
+        val req = Request.Builder()
+            .url("https://consult.azhi-xinxin.cn/v1/market/stickers/$id/image")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        http.newCall(req).execute().use { response ->
+            val body = response.body ?: error("表情图片加载失败")
+            if (!response.isSuccessful) {
+                val raw = body.source().let { s -> s.request(16385); s.readByteArray(minOf(s.buffer.size, 16385)) }
+                val detail = runCatching { Json.parseToJsonElement(raw.decodeToString()).jsonObject }.getOrNull()
+                throw MarketProblem(response.code, detail ?: buildJsonObject { put("message", "表情图片暂不可用") })
+            }
+            val source = body.source()
+            val maxRead = MarketStickerLimits.MAX_UPLOAD_BYTES.toLong() + 1L
+            source.request(maxRead)
+            val bytes = source.readByteArray(minOf(source.buffer.size, maxRead))
+            check(bytes.isNotEmpty() && bytes.size <= MarketStickerLimits.MAX_UPLOAD_BYTES) { "表情图片超出大小限制" }
+            val actualHash = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            check(actualHash == sha256) { "表情图片完整性校验失败" }
+            marketAtomic(target, bytes)
+            pruneStickerCache()
+            target
+        }
+    }
+
+    private fun pruneStickerCache() {
+        val files = stickerCacheDir.listFiles()?.filter { it.isFile } ?: return
+        if (files.size <= 160) return
+        files.sortedBy { it.lastModified() }.take(files.size - 120).forEach { runCatching { it.delete() } }
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        val before = credentials()
+        val token = before?.ms("token").orEmpty()
+        if (token.isNotBlank()) {
+            try {
+                request("POST", "/auth/logout", buildJsonObject {}, UUID.randomUUID().toString(), tokenOverride = token)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort server revoke: never trap the user signed in if offline or server returns 5xx/401.
+            }
+        }
+        synchronized(lock) {
+            if (marketLogoutShouldClearSession(before, credentials())) AtomicFile(session).delete()
+        }
     }
     private suspend fun request(method: String, path: String, body: JsonObject? = null, id: String? = null, authenticated: Boolean = true, tokenOverride: String? = null, quick: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
         require(path.startsWith("/") && !path.contains("..") && path.none { it == '\r' || it == '\n' })

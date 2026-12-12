@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools.local
 
+import me.rerere.ai.ui.HostUserAddress
 import android.content.Context
 import com.lover.connect.CompanionNativeTools
 import me.rerere.ai.core.Tool
@@ -34,7 +35,7 @@ class LocalTools(
 
     val calendarCreateTool get() = buildCalendarCreateTool(context)
 
-    fun getTools(options: List<LocalToolOption>, speechScope: OrbisNotificationSpeechScope? = null): List<Tool> {
+    fun getTools(options: List<LocalToolOption>, speechScope: OrbisNotificationSpeechScope? = null, address: HostUserAddress = HostUserAddress()): List<Tool> {
         val tools = mutableListOf<Tool>()
         if (options.contains(LocalToolOption.JavascriptEngine)) {
             tools.add(javascriptTool)
@@ -65,17 +66,17 @@ class LocalTools(
         if (LocalToolOption.CompanionDevice in options && speechScope != null) {
             tools.add(me.rerere.rikkahub.data.ai.tools.createOrbisForegroundTool(context, speechScope.conversationId))
         }
-        speechScope?.let { tools.addAll(me.rerere.rikkahub.data.orbis.toy.lab.buildToyLabTools(context, it.assistantId)) }
+        speechScope?.let { tools.addAll(me.rerere.rikkahub.data.orbis.toy.lab.buildToyLabTools(context, it.assistantId, address = address)) }
         if (LocalToolOption.BluetoothToy in options) {
             tools.addAll(buildOrbisToyTools(context))
         }
         if (LocalToolOption.LocalGarden in options) {
-            tools.addAll(me.rerere.rikkahub.data.ai.tools.buildOrbisGardenTools(context))
+            tools.addAll(me.rerere.rikkahub.data.ai.tools.buildOrbisGardenTools(context, address))
         }
         // The user-imported local library and public game state are available without cloud setup.
         // Merely registering tools performs no reads or model calls. Writes still need opt-in + approval.
         tools.addAll(selectLocalReadingTools(options, me.rerere.rikkahub.data.ai.tools.buildOrbisGardenReadingTools(context)))
-        tools.addAll(selectLocalSoupTools(options, me.rerere.rikkahub.data.orbis.soup.createOrbisSoupTools(context)))
+        tools.addAll(selectLocalSoupTools(options, me.rerere.rikkahub.data.orbis.soup.createOrbisSoupTools(context, address)))
         return tools
     }
 }

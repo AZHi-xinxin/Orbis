@@ -5,6 +5,7 @@ import android.content.*
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -29,7 +30,7 @@ class OrbisSentinelService : Service() {
         val state = try { owner.rules.refresh() } catch (error: Exception) {
             owner.setRuntime(false, "sentinel_store_unavailable", sentinelFailureDiagnostic(error, SentinelFailureStage.SERVICE)); stopSelf(); return START_NOT_STICKY
         }
-        if (!owner.hasScheduledWork()) { stopSelf(); return START_NOT_STICKY }
+        if (!owner.hasScheduledWork(state)) { stopSelf(); return START_NOT_STICKY }
         try {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "本地哨兵", NotificationManager.IMPORTANCE_LOW))
@@ -45,10 +46,11 @@ class OrbisSentinelService : Service() {
             owner.setRuntime(true, null)
         } catch (error: Exception) { owner.setRuntime(false, "foreground_service_unavailable", sentinelFailureDiagnostic(error, SentinelFailureStage.SERVICE)); stopSelf(); return START_NOT_STICKY }
         if (loop?.isActive != true) loop = scope.launch {
+            val powerManager = getSystemService(PowerManager::class.java)
             while (isActive) {
                 try {
                     val current = owner.rules.refresh()
-                    if (!owner.hasScheduledWork()) { stopSelf(); break }
+                    if (!owner.hasScheduledWork(current)) { stopSelf(); break }
                     owner.tick()
                     if (System.currentTimeMillis() >= nextAlarmAt) {
                         nextAlarmAt = System.currentTimeMillis() + 60_000
@@ -59,7 +61,8 @@ class OrbisSentinelService : Service() {
                     owner.setRuntime(false, "scheduler_check_failed", sentinelFailureDiagnostic(error, SentinelFailureStage.SERVICE))
                     stopSelf(); break
                 }
-                delay(5_000)
+                val interactive = runCatching { powerManager?.isInteractive != false }.getOrDefault(true)
+                delay(if (interactive) 5_000L else 15_000L)
             }
         }
         return START_STICKY

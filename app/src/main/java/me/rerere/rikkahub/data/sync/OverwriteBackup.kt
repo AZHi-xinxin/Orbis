@@ -184,7 +184,10 @@ class OverwriteBackup(private val remote: AtomicBackupObjectStore, private val t
     private val legacy = VersionedBackup(remote, temporaryDirectory)
 
     suspend fun list(): List<BackupRestorePoint> {
-        return if (OverwriteBackupNames.LATEST in remote.listNames()) listOf(readCurrent()) else legacy.list()
+        val latest = if (OverwriteBackupNames.LATEST in remote.listNames()) listOf(readCurrent()) else emptyList()
+        // A server can lose/gain the optional extension. Keep both formats visible and time ordered.
+        return (latest + legacy.list()).sortedWith(
+            compareByDescending<BackupRestorePoint> { it.createdAt }.thenBy { it.id })
     }
 
     suspend fun publish(archive: File, connectionSecrets: Boolean, now: Long = System.currentTimeMillis(),

@@ -26,21 +26,44 @@ fun BridgeDashboard(
     legacyAutomationReadOnly: Boolean = false,
     headerContent: @Composable () -> Unit = {},
     sentinelContent: (@Composable () -> Unit)? = null,
+    initialSection: String? = null,
 ) {
-    var selectedName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedName by rememberSaveable(initialSection) {
+        mutableStateOf(initialSection?.takeIf { name -> BridgeSection.entries.any { it.name == name } })
+    }
     val selected = BridgeSection.entries.firstOrNull { it.name == selectedName }
     BackHandler(selected != null) { selectedName = null }
     if (selected != null) {
         Column(modifier.fillMaxSize()) {
-            TextButton(onClick = { selectedName = null }, modifier = Modifier.padding(horizontal = 12.dp)) {
-                Text("‹ 返回手机与陪伴")
+            Surface(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                TextButton(
+                    onClick = { selectedName = null },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text("‹ 返回手机与陪伴")
+                }
             }
-            key(selected) {
-                if (selected == BridgeSection.SENTINEL && sentinelContent != null) {
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        sentinelContent()
-                    }
-                } else MainScreen(Modifier.weight(1f), selected, legacyAutomationReadOnly = legacyAutomationReadOnly)
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                key(selected) {
+                    if (selected == BridgeSection.SENTINEL && sentinelContent != null) {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                            sentinelContent()
+                        }
+                    } else MainScreen(Modifier.fillMaxSize(), selected, legacyAutomationReadOnly = legacyAutomationReadOnly)
+                }
             }
         }
     } else {
@@ -50,11 +73,20 @@ fun BridgeDashboard(
             contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                     headerContent()
-                    Text("手机与陪伴", fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-                    Text("内嵌陪伴功能已分组收纳。按需配置、逐项授权；进入页面不会开始观察。请先停止旧独立应用的相应功能，避免重复运行。",
-                        fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("手机与陪伴", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+                            Text("内嵌陪伴功能已分组收纳。按需配置、逐项授权；进入页面不会开始观察。请先停止旧独立应用的相应功能，避免重复运行。",
+                                fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
             items(BridgeSection.entries, key = { it.name }) { section ->
@@ -77,11 +109,18 @@ fun BridgeDashboard(
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(if (legacyAutomationReadOnly)
-                    "设备操作仍需陪伴服务及系统授权。旧哨兵链路迁移中；这里的旧行为配置仅供查看，不可修改。请在 Orbis 的本地哨兵面板查看 AI 管理的规则与人类总开关；系统权限、隐私选择与停止采集仍由你控制。"
-                    else "本地引擎与设置已内嵌；可为当前 AI 启用原生陪伴工具，不需要再连接本机 MCP。设备操作仍需运行陪伴服务及系统权限；离线记忆不依赖服务。哨兵和自我唤醒仍是外部服务，不因安装 Orbis 自动改目标。",
-                    Modifier.padding(top = 8.dp), fontSize = 12.sp, lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(if (legacyAutomationReadOnly)
+                        "设备操作仍需陪伴服务及系统授权。旧哨兵链路迁移中；这里的旧行为配置仅供查看，不可修改。请在 Orbis 的本地哨兵面板查看 AI 管理的规则与人类总开关；系统权限、隐私选择与停止采集仍由你控制。"
+                        else "本地引擎与设置已内嵌；可为当前 AI 启用原生陪伴工具，不需要再连接本机 MCP。设备操作仍需运行陪伴服务及系统权限；离线记忆不依赖服务。哨兵和自我唤醒仍是外部服务，不因安装 Orbis 自动改目标。",
+                        Modifier.padding(14.dp), fontSize = 12.sp, lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         }

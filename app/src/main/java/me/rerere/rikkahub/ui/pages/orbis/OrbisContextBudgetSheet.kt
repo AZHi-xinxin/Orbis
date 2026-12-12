@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -81,6 +83,7 @@ internal fun OrbisContextBudgetButton(
     onOpen: (() -> Unit)? = null,
     onManualContext: (() -> Unit)? = null,
     onOriginalArchives: (() -> Unit)? = null,
+    onSetPairedCompactionEnabled: ((Boolean) -> Unit)? = null,
     nativeFrame: ThemeDrawing? = null,
     nativeMeter: me.rerere.rikkahub.data.orbis.theme.ThemeContextMeter? = null,
 ) {
@@ -113,6 +116,7 @@ internal fun OrbisContextBudgetButton(
         onRollbackLatest = onRollbackLatest, onDismiss = { open = false },
         onManualContext = onManualContext?.let { action -> { open = false; action() } },
         onOriginalArchives = onOriginalArchives?.let { action -> { open = false; action() } },
+        onSetPairedCompactionEnabled = onSetPairedCompactionEnabled,
     )
 }
 
@@ -126,6 +130,7 @@ internal fun OrbisContextBudgetSheet(
     onRollbackLatest: (() -> Unit)? = null,
     onManualContext: (() -> Unit)? = null,
     onOriginalArchives: (() -> Unit)? = null,
+    onSetPairedCompactionEnabled: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
@@ -168,6 +173,9 @@ internal fun OrbisContextBudgetSheet(
                 }
                 OrbisScrollablePanel(modifier = Modifier.weight(1f), windowInsets = WindowInsets(0, 0, 0, 0),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
+                    if (onSetPairedCompactionEnabled != null) {
+                        OrbisPairedCompactionCard(compactionState, onSetPairedCompactionEnabled)
+                    }
                     if (onOriginalArchives != null) BudgetCard {
                         Text("压缩前原文保留", fontWeight = FontWeight.Bold)
                         Text("AI 压缩前默认另存完整原文窗口，可关闭；只读档案独立可选。原文不会自动加入当前上下文。", fontSize = 12.sp)
@@ -254,7 +262,7 @@ internal fun OrbisContextBudgetSheet(
                                 fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
                         }
                         Text(budgetReason(budget.reason), fontSize = 12.sp, lineHeight = 18.sp)
-                        Text("游戏归档保留聊天原文，后续请求排除已确认的详细轮次。可到星夜桌游→对局记录查看是否已归档及未排除原因；AI可用context_compaction_status查看排除数量。",
+                        Text("游戏归档保留聊天原文，后续请求排除已确认的详细轮次。可到星夜桌游→对局记录查看是否已归档、未排除原因或手动恢复卡住的待归档对局；AI可用context_compaction_status查看排除数量。",
                             fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
                         Text("圆环与 AI 提醒共用整次请求估算，包含系统提示、工具定义、注入内容及供应商用量安全参考。每个请求步骤完成后更新；新回复尚未计入下一次请求。正在生成，或整理、修改历史及切换配置后，旧值不继续冒充当前用量。正文另列，两者不可直接相减当作精确开销。阈值不是模型硬上限或计费数。",
                             fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
@@ -290,6 +298,24 @@ internal fun OrbisContextBudgetSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun OrbisPairedCompactionCard(state: OrbisCompactionUiState, onChange: (Boolean) -> Unit) {
+    BudgetCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("分段压缩范本", Modifier.weight(1f).semantics { heading() },
+                fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Switch(checked = state.pairedCompactionEnabled == true, onCheckedChange = onChange,
+                enabled = state.pairedCompactionEnabled != null && !state.pairedCompactionLoading && !state.loading && !state.busy,
+                modifier = Modifier.testTag("orbis-paired-compaction-switch").semantics { contentDescription = "分段压缩范本" })
+        }
+        Text("开启后，本会话每次 AI 压缩（含提前压缩）都分段保存思考与摘要，按组显示。", fontSize = 12.sp, lineHeight = 19.sp)
+        if (state.pairedCompactionLoading) Text("正在读取设置…", fontSize = 12.sp)
+        state.pairedCompactionError?.let { Text(it, Modifier.testTag("orbis-paired-compaction-error"), fontSize = 12.sp) }
+        state.pairedCompactionActionError?.let { Text(it, Modifier.testTag("orbis-paired-compaction-action-error"), fontSize = 12.sp) }
     }
 }
 

@@ -3,11 +3,19 @@ package me.rerere.ai.provider.providers.openai
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** Request provider-generated summaries without changing Argon's selected thinking level. */
+private val GOOGLE_THOUGHT_SUMMARY_MODELS = setOf(
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+)
+
+/** Request provider-generated summaries without changing official Gemini thinking levels. */
 internal fun googleChatThoughtSummary(payload: JsonObject, baseUrl: String): JsonObject {
     val url = baseUrl.toHttpUrlOrNull() ?: return payload
+    val modelId = (payload["model"] as? JsonPrimitive)?.contentOrNull
     if (url.scheme != "https" || url.host != "generativelanguage.googleapis.com" || url.port != 443 ||
-        (payload["model"] as? JsonPrimitive)?.contentOrNull != "gemini-4-argon") return payload
+        modelId !in GOOGLE_THOUGHT_SUMMARY_MODELS) return payload
     val effort = payload["reasoning_effort"]
     val level = if (effort == null) null else when (effort) {
         JsonPrimitive("minimal"), JsonPrimitive("low") -> "low"

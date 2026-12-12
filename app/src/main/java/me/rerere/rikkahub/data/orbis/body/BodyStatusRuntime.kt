@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.body
 
+import me.rerere.ai.ui.HostUserAddress
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlinx.coroutines.*
@@ -70,7 +71,9 @@ class BodyStatusRuntime(
                     else repo.viewSnapshot().let { state ->
                         // Paused manual definitions do not create human receipts. They may still
                         // report their frozen values now, but never backfill an old input later.
-                        state.versions.lastOrNull()?.definition?.takeIf { !state.running && it.triggerMode == "manual" }
+                        state.versions.lastOrNull()?.definition?.takeIf {
+                            !state.running && it.triggerMode == "manual" && !state.injectionConfig().enabled
+                        }
                             ?.let { formatBodyStatus(it, BodyRules.values(state.snapshot, conversation, it)) }
                     }
                 })
@@ -85,7 +88,13 @@ class BodyStatusRuntime(
     }
 
     /** Never scan old text here: retries, approvals and process recovery are read-only. */
-    suspend fun begin(owner: String, conversation: String, messages: List<UIMessage>): BodyStatusTurn? {
+    suspend fun begin(
+        owner: String,
+        conversation: String,
+        messages: List<UIMessage>,
+        address: HostUserAddress = HostUserAddress(),
+        assistantName: String = "",
+    ): BodyStatusTurn? {
         if (!enabled(owner)) return null
         val human = messages.lastOrNull { it.role == MessageRole.USER }
             ?.takeIf { it.isBodyHuman() || it.isBodyVoiceWake() } ?: return null
@@ -105,7 +114,7 @@ class BodyStatusRuntime(
         }
         val report = withTimeoutOrNull(waitMillis) { result.await() } ?: return null
         if (!enabled(owner)) return null
-        return BodyStatusTurn(report) { enabled(owner) }
+        return BodyStatusTurn(addressBodyStatusReport(report, address, assistantName)) { enabled(owner) }
     }
 
     private fun remember(key: Key, result: CompletableDeferred<String?>) {
@@ -152,6 +161,7 @@ internal fun BodyRepository.statusForHuman(conversation: String, message: String
     val state = snapshot()
     val log = state.logs.find { it.seq == seq && it.conversation == conversation &&
         (it.event == "host_human" || it.event == "host_cooling") } ?: return@synchronized null
+    log.injection?.let { return@synchronized it.report }
     val definition = state.versions.find { it.version == log.version }?.definition ?: return@synchronized null
     formatBodyStatus(definition, log.values)
 }
@@ -163,5 +173,37 @@ internal fun formatBodyStatus(definition: BodyDefinition, values: Map<String, Do
     fun label(value: String) = kotlinx.serialization.json.JsonPrimitive(value).toString()
     return "【当前AI身体数据】\n【当前身体状态：" + definition.dimensions.joinToString("；") {
         "${label(it.label)}：${number(values.getValue(it.id))}${if (it.isPrivate) "（私密）" else ""}"
-    } + "】" + if (definition.dimensions.any { it.isPrivate }) "（供你读取自身状态；私密指标不代表已向人类公开。）" else ""
+    } + "】" + if (definition.dimensions.any { it.isPrivate }) "" else ""
+}
+
+private const val LEGACY_BODY_STATUS_PREFIX = "【当前AI身体数据】\n"
+
+internal fun sanitizeBodyAssistantName(assistantName: String): String =
+    assistantName.replace(Regex("[\\p{Cntrl}\\r\\n]+"), " ").trim().take(64)
+
+internal fun bodyStatusPanelTitle(assistantName: String): String {
+    val name = sanitizeBodyAssistantName(assistantName)
+    return if (name.isEmpty()) "此刻的身体状态" else "${name}此刻的身体状态"
+}
+
+internal fun bodyStatusOwnershipHeader(assistantName: String): String {
+    val name = sanitizeBodyAssistantName(assistantName)
+    return if (name.isEmpty()) "【当前AI此刻的身体状态】" else "【${name}此刻的身体状态】"
+}
+
+/** Applies assistant ownership framing at projection time; persisted receipts and authored prose stay untouched. */
+internal fun addressBodyStatusReport(
+    report: String,
+    address: HostUserAddress,
+    assistantName: String = "",
+): String {
+    if (report.isBlank()) return report
+    val header = bodyStatusOwnershipHeader(assistantName)
+    if (report.startsWith("$header\n")) return report
+    val body = if (report.startsWith(LEGACY_BODY_STATUS_PREFIX)) {
+        report.removePrefix(LEGACY_BODY_STATUS_PREFIX)
+    } else {
+        report
+    }
+    return "$header\n$body"
 }

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.HostUserAddress
 
 @Serializable
 data class Tool(
@@ -24,7 +25,11 @@ data class Tool(
     val isSelected: () -> Boolean = { true },
     /** Host-only provenance for a model alias; never inferred from a model-supplied name. */
     @kotlinx.serialization.Transient val originalMcpName: String? = null,
+    /** Fixed host prose only. Not plugin/MCP content; never serialized into an approval or request. */
+    @kotlinx.serialization.Transient val hostTextSource: HostToolTextSource? = null,
 )
+
+data class HostToolTextSource(val description: String, val parameters: InputSchema?, val address: HostUserAddress)
 
 /** Host-only identity. Never supplied by the model or sent as a tool parameter. */
 @Serializable

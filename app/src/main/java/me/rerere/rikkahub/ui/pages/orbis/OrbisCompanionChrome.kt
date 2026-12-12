@@ -80,8 +80,11 @@ internal fun CompanionWindow(onClose: () -> Unit, content: @Composable ColumnSco
             }
         }
         MaterialTheme(colorScheme=colors,typography=type) {
-            Surface(Modifier.fillMaxSize().testTag("companion-window"),color=colors.background) {
-                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),content=content)
+            Box(Modifier.fillMaxSize()) {
+                Surface(Modifier.fillMaxSize().testTag("companion-window"),color=colors.background) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),content=content)
+                }
+                OrbisGlobalDialogFloatingChatOverlay()
             }
         }
     }

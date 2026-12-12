@@ -146,7 +146,13 @@ internal fun OrbisConnectionProposals(owner: String, onClose: () -> Unit, store:
                         "没有待处理的连接建议。已关闭的建议可以从上方找回，连接配置仍保留。" else
                         "还没有连接建议。回到聊天，让 AI 帮你填好模型、语音或 MCP 的配置。", Modifier.padding(16.dp))
                     if (selected != null) TextButton(onClick = onGuide) { Text("密钥在哪里？查看保存指引") }
-                    notice?.let { Text(it, color = colors.accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("connection-notice")) }
+                    notice?.let { msg ->
+                        val isError = msg.contains("没有保存") || msg.contains("未保存") || msg.contains("失败")
+                        OrbisActionDetailCallout(
+                            state = if (isError) OrbisActionState.Failure(detail = msg) else OrbisActionState.Success(detail = msg),
+                            modifier = Modifier.testTag("connection-notice"),
+                        )
+                    }
                     selected?.let { p ->
                         val mcp = p.draft.kind.startsWith("mcp_")
                         val editable = p.status != "changed_in_settings"
@@ -178,8 +184,13 @@ internal fun OrbisConnectionProposals(owner: String, onClose: () -> Unit, store:
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(15.dp)) {
                                     Text(if(busy) "正在保存…" else if(mcp && enableChoice) "保存并开启连接" else "保存设置")
                                 }
-                                if (p.setupPromptPending) OutlinedButton(onClick = { onDismissEntry(p) }, enabled = !busy,
-                                    modifier = Modifier.fillMaxWidth().testTag("connection-dismiss-entry")) { Text("关闭这条建议") }
+                                if (p.setupPromptPending) OutlinedButton(
+                                    onClick = { onDismissEntry(p) },
+                                    enabled = !busy,
+                                    colors = orbisTonalButtonColors(),
+                                    border = orbisTonalButtonBorder(enabled = !busy),
+                                    modifier = Modifier.fillMaxWidth().testTag("connection-dismiss-entry"),
+                                ) { Text("关闭这条建议") }
                             }
                         }
                         Surface(shape = RoundedCornerShape(20.dp), color = colors.panel, border = BorderStroke(1.dp, colors.border.copy(alpha = .5f))) {
@@ -211,7 +222,12 @@ internal fun OrbisConnectionProposals(owner: String, onClose: () -> Unit, store:
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("关闭后可从工具娱乐 → AI 连接建议 → 查看已关闭找回。不会停用连接。", Modifier.weight(1f), color = colors.mutedInk, style = MaterialTheme.typography.labelMedium)
-                    OutlinedButton(onClick = onClose, shape = RoundedCornerShape(12.dp)) { Text("回到聊天") }
+                    OutlinedButton(
+                        onClick = onClose,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = true),
+                    ) { Text("回到聊天") }
                 }
             }
         }

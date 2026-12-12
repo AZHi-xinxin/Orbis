@@ -61,7 +61,7 @@ internal fun OrbisSentinelHistoryPanel(state: OrbisSentinelState, inbox: OrbisIn
             }
             if (state.historyRetention.automatic && days != state.historyRetention.keepDays) TextButton(enabled = !busy, onClick = { enableConfirm = true }) { Text("将自动保留改为 $days 天") }
             Button(enabled = !busy, onClick = { run { preview = chat.previewOrbisHistory(days) } }) { Text(if (busy) "正在核对…" else "预览可清理记录") }
-            Text("已保留去重凭据：送达 ${inbox.historyReceipts.size} 条 · 执行 ${state.historyReceipts.size} 条。凭据不含提醒正文，会缓慢增加；不会为了省空间丢失防重复保护。", style = MaterialTheme.typography.bodySmall)
+            Text("已保留近 30 天去重凭据：送达 ${inbox.historyReceipts.size} 条 · 执行 ${state.historyReceipts.size} 条。超过 30 天的历史回执会自动清理，不再长期占用体积。", style = MaterialTheme.typography.bodySmall)
             notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             val delivery = inbox.lastCleanup
             val execution = state.lastCleanup

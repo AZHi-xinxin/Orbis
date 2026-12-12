@@ -9,6 +9,7 @@ import kotlinx.serialization.json.longOrNull
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.hostToolFailure
+import me.rerere.rikkahub.data.ai.tools.workspaceIdFromToolBinding
 import me.rerere.rikkahub.data.orbis.privateroom.isPrivateRoomToolName
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.orbis.privateroom.privateRoomSafePresentation
@@ -117,11 +118,7 @@ private fun successfulWorkspaceFile(tool: UIMessagePart.Tool, messageId: String)
                 receipt.number("replacements")?.takeIf { it > 0 } == null) return null
         }
     }
-    val prefix = "workspace:"
-    val suffix = ":${tool.toolName}"
-    val binding = tool.hostApproval?.stableId?.takeIf { it.startsWith(prefix) && it.endsWith(suffix) }
-        ?.removePrefix(prefix)?.removeSuffix(suffix)
-        ?.takeIf { it.isNotBlank() && it.length <= 128 && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
+    val binding = workspaceIdFromToolBinding(tool)
     return OrbisCallFile.Workspace(path, size, updated, messageId, tool.toolCallId, binding,
         writeInput = tool.input.takeIf { tool.toolName == "workspace_write_file" })
 }

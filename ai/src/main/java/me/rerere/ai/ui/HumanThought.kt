@@ -16,12 +16,12 @@ fun humanThoughtPart(text: String) = UIMessagePart.Text(
 )
 
 /** Stable wire projection: one USER message, one send; never mutates stored parts. */
-fun UIMessage.projectHumanThought(): UIMessage {
+fun UIMessage.projectHumanThought(address: HostUserAddress = HostUserAddress()): UIMessage {
     if (role != MessageRole.USER || parts.none { it.isHumanThought() }) return this
     val thoughts = parts.filter { it.isHumanThought() }.filterIsInstance<UIMessagePart.Text>()
         .joinToString("\n") { it.text }.ifBlank { "（为空）" }
     val body = parts.filterNot { it.isHumanThought() }
-    return copy(parts = listOf(UIMessagePart.Text("【人类思考链】\n$thoughts\n\n【正文回复】")) + body)
+    return copy(parts = listOf(UIMessagePart.Text("【${address.human}思考链】\n$thoughts\n\n【正文回复】")) + body)
 }
 
-fun List<UIMessage>.projectHumanThoughts(): List<UIMessage> = map { it.projectHumanThought() }
+fun List<UIMessage>.projectHumanThoughts(address: HostUserAddress = HostUserAddress()): List<UIMessage> = map { it.projectHumanThought(address) }

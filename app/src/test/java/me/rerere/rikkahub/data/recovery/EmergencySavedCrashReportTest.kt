@@ -5,6 +5,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.AccessDeniedException
@@ -111,6 +112,69 @@ class EmergencySavedCrashReportTest {
         val alias = File(temporary.root, "alias")
         Files.createSymbolicLink(alias.toPath(), prefs().toPath())
         assertEquals(EmergencySavedCrashState.UNAVAILABLE, readEmergencySavedCrashReport(alias).state)
+    }
+
+    @Test fun maximumReportWithFourXmlTailSpacesIsPreservedAndExportedWithoutTrimming() {
+        val first = "SYNTHETIC_FIRST\n"
+        val last = "\nSYNTHETIC_FINAL_CAUSE\n"
+        val original = first + "x".repeat(MAX_CRASH_REPORT_LENGTH - first.length - last.length) + last
+        val savedValue = original + "    "
+        val source = write("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n" +
+            "<map>\n    <string name=\"stacktrace\">" + original.replace("\n", "&#10;") +
+            "    </string>\n    <boolean name=\"crashed\" value=\"true\" />\n</map>\n")
+        val before = source.readBytes()
+
+        val saved = readEmergencySavedCrashReport(prefs())
+
+        assertEquals(EmergencySavedCrashState.CAPTURED, saved.state)
+        assertEquals(savedValue, saved.text)
+        assertEquals(MAX_CRASH_REPORT_LENGTH + 4, saved.text?.length)
+        val full = formatEmergencyCrashDiagnostics(saved, "SYNTHETIC_SYSTEM_SUMMARY")
+        val preview = formatEmergencyCrashDiagnostics(saved, "SYNTHETIC_SYSTEM_SUMMARY", includeRawFiles = false)
+        assertTrue(full.contains(savedValue))
+        assertTrue(preview.contains(savedValue))
+        assertFalse(full.contains(EMERGENCY_RAW_CRASH_SECTION))
+        val export = EmergencyCrashReportExport.fromDiagnostics(full, preview)
+        val output = ByteArrayOutputStream()
+        val receipt = export.saveVerified({ output }, { output.toByteArray().inputStream() })
+        assertArrayEquals(full.toByteArray(Charsets.UTF_8), output.toByteArray())
+        assertEquals(output.size().toLong(), receipt.sizeBytes)
+        assertArrayEquals(before, source.readBytes())
+        // Ordinary saved-report export and the crash writer keep their original limit.
+        assertThrows(IllegalArgumentException::class.java) { EmergencyCrashReportExport.fromSaved(savedValue) }
+    }
+
+    @Test fun tailAllowanceAcceptsOnlyBoundedAsciiXmlWhitespaceAndPreservesAllCharacters() {
+        val original = "x".repeat(MAX_CRASH_REPORT_LENGTH)
+        for (tail in listOf("", " ", "    ", " ".repeat(15), " ".repeat(16), " \t\r\n".repeat(4))) {
+            val encodedTail = tail.replace("\t", "&#9;").replace("\r", "&#13;").replace("\n", "&#10;")
+            val source = write(xml(original + encodedTail))
+            val before = source.readBytes()
+            val saved = readEmergencySavedCrashReport(prefs())
+            assertEquals(EmergencySavedCrashState.CAPTURED, saved.state)
+            assertEquals(original + tail, saved.text)
+            assertTrue(formatEmergencyCrashDiagnostics(saved, "synthetic").contains(original + tail))
+            assertArrayEquals(before, source.readBytes())
+        }
+    }
+
+    @Test fun tailAllowanceRejectsNonWhitespaceAndOverflowWithoutChangingSource() {
+        val original = "x".repeat(MAX_CRASH_REPORT_LENGTH)
+        for (tail in listOf("x", "    x", " ".repeat(15) + "x", "\u00a0", "\u2003", " ".repeat(17))) {
+            val source = write(xml(original + tail))
+            val before = source.readBytes()
+            val saved = readEmergencySavedCrashReport(prefs())
+            assertEquals(EmergencySavedCrashState.UNAVAILABLE, saved.state)
+            assertNull(saved.text)
+            val diagnostic = saved.diagnostics.single { it.source == "saved_primary" }
+            assertEquals("parse_xml", diagnostic.stage)
+            assertArrayEquals(before, Base64.getDecoder().decode(checkNotNull(diagnostic.rawBase64)))
+            assertArrayEquals(before, source.readBytes())
+            assertThrows(IllegalArgumentException::class.java) {
+                formatEmergencyCrashDiagnostics(EmergencySavedCrashReport(EmergencySavedCrashState.CAPTURED,
+                    "saved_primary", original + tail), "synthetic")
+            }
+        }
     }
 
     @Test fun invalidBackupDoesNotPromotePrimaryButKeepsItsIndependentStack() {

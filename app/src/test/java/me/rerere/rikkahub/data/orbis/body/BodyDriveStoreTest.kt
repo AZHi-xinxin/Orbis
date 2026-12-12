@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.orbis.body
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
@@ -118,5 +120,114 @@ class BodyDriveStoreTest {
         assertEquals("unknown", s.get(first.id)!!.outcome)
         assertEquals("unknown", s.get(second.id)!!.outcome)
         assertTrue(s.get(other.id)!!.armed)
+    }
+
+    @Test fun mutuallyExclusiveRangesStopLowerTiersFiringDuringGradualRise() {
+        var disk: String? = null
+        val s = BodyDriveStore({ disk }, { disk = it })
+        val low = s.put(rule().copy(threshold = 50.0, upperThreshold = 66.0, rearm = "after_cooldown", cooldownMinutes = 5, prompt = "低档"), 0, definition)
+        val mid = s.put(rule().copy(threshold = 66.0, upperThreshold = 81.0, rearm = "after_cooldown", cooldownMinutes = 5, prompt = "中档"), 1, definition)
+        val high = s.put(rule().copy(threshold = 81.0, upperThreshold = 100.0, upperInclusive = true, rearm = "after_cooldown", cooldownMinutes = 5, prompt = "高档"), 2, definition)
+        val all = listOf(low, mid, high)
+
+        // Gradual rise: 56 -> only low fires
+        val at56 = s.reserveBatch(all, mapOf("test" to 56.0), 1_000_000L)
+        assertEquals(listOf(low.id), at56.map { it.id })
+        assertTrue(s.finishBatch(at56, "quiet"))
+
+        // Boundary 66.0 belongs strictly to mid [66, 81), NOT low [50, 66)
+        assertFalse(s.get(low.id)!!.matches(66.0))
+        assertTrue(s.get(mid.id)!!.matches(66.0))
+
+        // After cooldown (10 min later), value rises to 78 -> ONLY mid fires; low stays silent
+        val at78 = s.reserveBatch(s.snapshot().rules, mapOf("test" to 78.0), 1_600_000L)
+        assertEquals(listOf(mid.id), at78.map { it.id })
+        assertTrue(s.finishBatch(at78, "quiet"))
+
+        // After another cooldown (10 min later), value rises to 95 -> ONLY high fires; neither low nor mid fires
+        val at95 = s.reserveBatch(s.snapshot().rules, mapOf("test" to 95.0), 2_200_000L)
+        assertEquals(listOf(high.id), at95.map { it.id })
+        assertTrue(s.finishBatch(at95, "quiet"))
+
+        // Closed upper bound [81, 100] matches 100.0 after cooldown
+        val at100 = s.reserveBatch(s.snapshot().rules, mapOf("test" to 100.0), 2_800_000L)
+        assertEquals(listOf(high.id), at100.map { it.id })
+        assertTrue(s.finishBatch(at100, "quiet"))
+
+        // Value cools back into low range [50, 66) -> low fires again cleanly
+        val backTo60 = s.reserveBatch(s.snapshot().rules, mapOf("test" to 60.0), 3_400_000L)
+        assertEquals(listOf(low.id), backTo60.map { it.id })
+    }
+
+    @Test fun rangeRuleRearmsWhenLeavingUpperBoundUnderAfterReset() {
+        var disk: String? = null
+        val s = BodyDriveStore({ disk }, { disk = it })
+        val low = s.put(rule().copy(threshold = 50.0, upperThreshold = 66.0, rearm = "after_reset"), 0, definition)
+        val first = s.reserve(low.id, 56.0, 1000L)!!
+        assertTrue(s.finish(first, "quiet"))
+        // Still inside [50, 66) -> stays disarmed
+        assertNull(s.reserve(low.id, 62.0, 2000L))
+        // Leaves upper bound at 70.0 -> rearms
+        assertNull(s.reserve(low.id, 70.0, 3000L))
+        assertTrue(s.get(low.id)!!.armed)
+        // Returns into [50, 66) -> fires again
+        assertNotNull(s.reserve(low.id, 60.0, 4000L))
+    }
+
+    @Test fun invalidUpperThresholdConfigurationsAreRejectedAndLegacyJsonDeserializes() {
+        var disk: String? = null
+        val s = BodyDriveStore({ disk }, { disk = it })
+        for (invalid in listOf(
+            rule().copy(threshold = 60.0, upperThreshold = 60.0),
+            rule().copy(threshold = 60.0, upperThreshold = 50.0),
+            rule().copy(threshold = 60.0, upperThreshold = 101.0),
+            rule().copy(threshold = 60.0, upperThreshold = Double.NaN),
+            rule().copy(threshold = 60.0, upperThreshold = Double.POSITIVE_INFINITY),
+            rule().copy(direction = "below", threshold = 60.0, upperThreshold = 80.0),
+            rule().copy(threshold = 60.0, upperThreshold = null, upperInclusive = true),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { s.put(invalid, 0, definition) }
+        }
+        assertTrue(s.snapshot().rules.isEmpty())
+
+        // Legacy persisted JSON lacking upperThreshold and upperInclusive remains 100% readable
+        val id = UUID.randomUUID().toString()
+        val legacyJson = """{"schema":1,"revision":1,"rules":[{"id":"$id","assistantId":"$owner","conversationId":"$window","dimension":"test","threshold":60.0,"prompt":"legacy","direction":"above","cooldownMinutes":0,"rearm":"after_reset","enabled":true,"revision":1,"armed":true,"lastFiredAt":null,"eventId":null,"outcome":null}]}"""
+        val reopened = BodyDriveStore({ legacyJson }, { disk = it })
+        val loaded = reopened.get(id)!!
+        assertNull(loaded.upperThreshold)
+        assertFalse(loaded.upperInclusive)
+        assertTrue(loaded.matches(60.0))
+        assertTrue(loaded.matches(100.0))
+        assertFalse(loaded.matches(59.9))
+    }
+
+    @Test fun driveSetJsonSpecParsesOptionalUpperThresholdAndRejectsBadTypes() {
+        val defaultId = UUID.randomUUID().toString()
+        val withRange = parseBodyDriveRule(
+            Json.parseToJsonElement("""{"dimension":"test","threshold":50,"upperThreshold":66,"upperInclusive":true,"prompt":"低档"}""").jsonObject,
+            owner, window, defaultId,
+        )
+        assertEquals(50.0, withRange.threshold, 0.0)
+        assertEquals(66.0, withRange.upperThreshold!!, 0.0)
+        assertTrue(withRange.upperInclusive)
+
+        val cleared = parseBodyDriveRule(
+            Json.parseToJsonElement("""{"dimension":"test","threshold":81,"upperThreshold":null,"prompt":"高档"}""").jsonObject,
+            owner, window, defaultId,
+        )
+        assertNull(cleared.upperThreshold)
+        assertFalse(cleared.upperInclusive)
+
+        for (bad in listOf(
+            """{"dimension":"test","threshold":50,"upperThreshold":"66","prompt":"x"}""",
+            """{"dimension":"test","threshold":50,"upperThreshold":[66],"prompt":"x"}""",
+            """{"dimension":"test","threshold":50,"upperThreshold":66,"upperInclusive":"true","prompt":"x"}""",
+            """{"dimension":"test","threshold":50,"unknownField":1,"prompt":"x"}""",
+        )) {
+            assertThrows(RuntimeException::class.java) {
+                parseBodyDriveRule(Json.parseToJsonElement(bad).jsonObject, owner, window, defaultId)
+            }
+        }
     }
 }

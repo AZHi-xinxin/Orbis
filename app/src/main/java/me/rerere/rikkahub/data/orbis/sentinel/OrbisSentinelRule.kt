@@ -147,8 +147,12 @@ data class OrbisSentinelState(
 )
 
 @Serializable
-data class OrbisSentinelHistoryReceipt(val eventId: String, val ruleId: String,
-    val status: OrbisSentinelExecutionStatus)
+data class OrbisSentinelHistoryReceipt(
+    val eventId: String,
+    val ruleId: String,
+    val status: OrbisSentinelExecutionStatus,
+    val recordedAtMs: Long? = null,
+)
 
 data class OrbisSentinelReservation(val rule: OrbisSentinelRule, val replay: Boolean)
 

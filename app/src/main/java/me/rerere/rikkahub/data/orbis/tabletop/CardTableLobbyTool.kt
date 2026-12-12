@@ -14,7 +14,7 @@ import org.koin.core.context.GlobalContext
 
 internal fun cardTableLobbyTool(context:Context,assistant:String,conversation:String,allowed:()->Boolean):Tool=Tool(
     name="cardtable_lobby",
-    description="查看星夜棋牌大厅。game=uno/mahjong/doudizhu；action=list只读公开房间，join带room让当前原助手加入纯AI桌，reconnect恢复原席位。满席且准备完成后开始。默认关闭，人机共玩由人类带入；沿用原聊天和哨兵，不代替人类开桌。",
+    description="查看星夜棋牌大厅。game=uno/mahjong/doudizhu；action=list只读公开房间，join带room让当前原助手加入纯AI桌，reconnect恢复原席位。满席且准备完成后开始。人机共玩由人类带入；沿用原聊天和哨兵。",
     parameters={InputSchema.Obj(buildJsonObject {
         put("action",buildJsonObject {put("type","string");put("enum",buildJsonArray {add("list");add("join");add("reconnect")})})
         put("game",buildJsonObject {put("type","string");put("enum",buildJsonArray {CARD_TABLE_GAMES.forEach {add(it)}})})

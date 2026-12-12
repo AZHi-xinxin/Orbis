@@ -37,6 +37,7 @@ private data class GardenWebExport(val requestId: String, val bytes: ByteArray)
 @Composable
 internal fun OrbisGardenWeb(config: OrbisCloudHomeConfig, onOpenChat: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
+    val workspace = LocalOrbisWorkspace.current
     val scope = rememberCoroutineScope()
     val currentConfig by rememberUpdatedState(config)
     val currentOpenChat by rememberUpdatedState(onOpenChat)
@@ -203,7 +204,14 @@ internal fun OrbisGardenWeb(config: OrbisCloudHomeConfig, onOpenChat: () -> Unit
                                 "importLibrary" -> { check(importingLibrary == null); importingLibrary = id; libraryPicker.launch(arrayOf("application/json", "text/plain")) }
                                 "settings" -> { reply(id); currentSettings() }
                                 "management" -> { reply(id); management = true }
-                                "soup" -> { reply(id); soup = true }
+                                "soup" -> {
+                                    reply(id)
+                                    if (workspace != null) {
+                                        workspace.openFullscreenGame(OrbisActiveGameSession.LocalSoup())
+                                    } else {
+                                        soup = true
+                                    }
+                                }
                                 "chat" -> { reply(id); currentOpenChat() }
                                 else -> reply(id, error = "未提供此项本地操作。")
                             }

@@ -52,11 +52,11 @@ object ExaSearchService : SearchService<SearchServiceOptions.ExaOptions> {
             properties = buildJsonObject {
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "search keyword")
+                    put("description", "搜索关键词")
                 })
                 put("type", buildJsonObject {
                     put("type", "string")
-                    put("description", "Search type: fast (quick results), auto (default, balanced), deep (synthesized answer with citations)")
+                    put("description", "搜索类型：fast（快速结果）、auto（默认，平衡模式）、deep（带引用的综合回答）。")
                     put("enum", buildJsonArray {
                         add("fast")
                         add("auto")
@@ -65,17 +65,17 @@ object ExaSearchService : SearchService<SearchServiceOptions.ExaOptions> {
                 })
                 put("startPublishedDate", buildJsonObject {
                     put("type", "string")
-                    put("description", "Optional ISO-8601 publication date lower bound; results are published after this date")
+                    put("description", "可选发布日期下限，ISO-8601 格式，返回该日期之后发布的结果。")
                 })
                 put("endPublishedDate", buildJsonObject {
                     put("type", "string")
-                    put("description", "Optional ISO-8601 publication date upper bound; results are published before this date")
+                    put("description", "可选发布日期上限，ISO-8601 格式，返回该日期之前发布的结果。")
                 })
-                put("includeDomains", domainArraySchema("Optional domains to include"))
-                put("excludeDomains", domainArraySchema("Optional domains to exclude"))
+                put("includeDomains", domainArraySchema("可选：限定的域名列表。"))
+                put("excludeDomains", domainArraySchema("可选：排除的域名列表。"))
                 put("maxAgeHours", buildJsonObject {
                     put("type", "integer")
-                    put("description", "Optional maximum age in hours for fetched page content; use only when content freshness matters")
+                    put("description", "可选：获取网页内容的最大缓存时长，单位小时。")
                     put("minimum", MIN_MAX_AGE_HOURS)
                     put("maximum", MAX_MAX_AGE_HOURS)
                 })
@@ -88,11 +88,11 @@ object ExaSearchService : SearchService<SearchServiceOptions.ExaOptions> {
             properties = buildJsonObject {
                 put("url", buildJsonObject {
                     put("type", "string")
-                    put("description", "url to scrape")
+                    put("description", "要读取的网页 URL")
                 })
                 put("maxAgeHours", buildJsonObject {
                     put("type", "integer")
-                    put("description", "Optional maximum age in hours for fetched page content")
+                    put("description", "可选：获取网页内容的最大缓存时长，单位小时。")
                     put("minimum", MIN_MAX_AGE_HOURS)
                     put("maximum", MAX_MAX_AGE_HOURS)
                 })

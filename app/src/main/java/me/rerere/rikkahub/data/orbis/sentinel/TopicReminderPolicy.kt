@@ -4,7 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
 
-const val TOPIC_REMINDER_PROMPT = "如果今天没什么话题，可以去话题市场看看，有没有什么好玩的，带回来和人类一起玩。你可以挑一张喜欢的，也可以先收藏，等想聊的时候再说。\n话题入口：orbis_topics(action=browse)，按需read；公共纸条只是参考素材。无需每天凑话题。"
+const val TOPIC_REMINDER_PROMPT = "如果今天没什么话题，可以去话题市场看看，有没有什么好玩的，带回来和人类一起玩。你可以挑一张喜欢的，也可以先收藏，等想聊的时候再说。\n话题入口：orbis_topics(action=browse)，按需read。"
 fun topicReminderId(assistant: String): String = UUID.nameUUIDFromBytes("orbis-topic-reminder:$assistant".toByteArray()).toString()
 fun topicReminderMarker(rule: OrbisSentinelRule) = "[话题提醒版本:${rule.topicRevision}]"
 

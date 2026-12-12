@@ -16,8 +16,7 @@ internal class GenerationToolTiming(val clock: ToolTiming) {
             append("[Orbis工具计时]")
             append(facts.format())
             if (!explained) {
-                append("。计时供判断进度，不是截止期限；按任务需要决定是否继续工具，不必凭估计耗时提前结束。")
-                append("本次处理从当前执行段开始；审批恢复后重新计时。")
+                append("。本次处理从当前执行段开始；审批恢复后重新计时。")
             }
         }
         notices.getOrPut(message) { mutableMapOf() }[call] = UIMessagePart.Text(text, buildJsonObject {

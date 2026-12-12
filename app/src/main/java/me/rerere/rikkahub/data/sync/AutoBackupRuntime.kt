@@ -58,7 +58,7 @@ object AutoBackupRuntime {
         val selected = source ?: ready()
         if(portable) VersionedBackup(DocumentBackupStore(context, requireNotNull(selected.autoBackup.archiveDirectoryUri)), context.cacheDir).list()
         else if(remote) RemoteBackupStore(selected).use {
-            if (it.usesOverwrite) OverwriteBackup(it, context.cacheDir).list()
+            if (it.usesWebDav) OverwriteBackup(it, context.cacheDir).list()
             else VersionedBackup(it, context.cacheDir).list()
         }
         else VersionedBackup(local(context), context.cacheDir).list()
@@ -72,7 +72,7 @@ object AutoBackupRuntime {
         try {
             if(portable) VersionedBackup(DocumentBackupStore(context, requireNotNull(selected.autoBackup.archiveDirectoryUri)), context.cacheDir).download(point, file)
             else if(remote) RemoteBackupStore(selected).use {
-                if (it.usesOverwrite) OverwriteBackup(it, context.cacheDir).download(point, file)
+                if (it.usesWebDav) OverwriteBackup(it, context.cacheDir).download(point, file)
                 else VersionedBackup(it, context.cacheDir).download(point, file)
             }
             else VersionedBackup(local(context), context.cacheDir).download(point, file)
@@ -128,17 +128,21 @@ object AutoBackupRuntime {
                 try {
                 // Inspect a newly bound destination before uploading/pruning. An empty
                 // reinstallation must never rotate away the old complete restore points.
-                suspend fun publish(kind: String, store: BackupObjectStore, archive: File, secrets: Boolean, keep: Int) {
+                suspend fun publish(kind: String, store: BackupObjectStore, archive: File, secrets: Boolean, keep: Int,
+                    atomicOverwrite: Boolean = false) {
                     val key = selected.getValue(kind)
                     val progress = ContinuousBackup.progress.value
                     if(!progress.pending(key) || progress.targets[key]?.needsReview == true) return
                     val versions = VersionedBackup(store, context.cacheDir)
-                    val overwrite = if (kind == "webdav" && store is AtomicBackupObjectStore)
+                    // Reading existing v2 bundles does not require the optional write extension.
+                    val bundles = if (kind == "webdav" && store is AtomicBackupObjectStore)
                         OverwriteBackup(store, context.cacheDir) else null
+                    check(!atomicOverwrite || bundles != null)
+                    val overwrite = bundles.takeIf { atomicOverwrite }
                     val firstUnreviewed = kind != "local" && progress.targets[key]?.completedAt.let { it == null || it == 0L } &&
                         !ContinuousBackup.reviewed(context, key)
                     if(firstUnreviewed &&
-                        (overwrite?.list() ?: versions.list()).isNotEmpty()) {
+                        (bundles?.list() ?: versions.list()).isNotEmpty()) {
                         ContinuousBackup.failed(context, key, "发现这个位置已有存档；请先查看恢复，原件未改动", true)
                         return
                     }
@@ -189,18 +193,13 @@ object AutoBackupRuntime {
                     try { RemoteBackupStore(settings).use { remote ->
                         attempt("remote_prepare")
                         remote.prepare()
-                        if (remote.usesOverwrite) remote.requireAtomicOverwrite()
+                        val atomicOverwrite = remote.supportsAtomicOverwrite()
                         attempt("remote_publish_and_verify")
-                        publish(config.target, remote, portableArchive(), config.includeConnectionSecrets, config.keepVersions)
+                        publish(config.target, remote, portableArchive(), config.includeConnectionSecrets,
+                            config.keepVersions, atomicOverwrite = atomicOverwrite)
                         attempt(if (ContinuousBackup.progress.value.targets[selected.getValue(config.target)]?.needsReview == true)
                             "existing_backup_review_required" else "remote_attempt_finished")
                     } } catch(c: CancellationException) { throw c }
-                    catch(e: AtomicBackupUnsupportedException) {
-                        specificFailure = true; attempt("failed_at_$phase", e)
-                        ContinuousBackup.failed(context, selected.getValue(config.target),
-                            "此WebDAV尚未支持安全覆盖协议；未改动旧存档，请为服务器启用Orbis备份扩展")
-                        saveStatus(context, mutable.value.copy(message = "服务器尚未支持安全覆盖协议；旧存档保留"))
-                    }
                     catch(e: Exception) {
                         val failedPhase = phase
                         specificFailure = true; attempt("failed_at_$phase", e)

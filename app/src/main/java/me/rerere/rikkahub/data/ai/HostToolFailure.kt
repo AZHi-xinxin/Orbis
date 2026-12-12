@@ -11,6 +11,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishPendingTools
+import me.rerere.rikkahub.data.model.Conversation
 
 private const val HOST_TOOL_FAILURE_METADATA_KEY = "orbis_host_tool_failure"
 
@@ -95,8 +96,38 @@ fun UIMessage.finishInterruptedHostTools(
         HostToolFailure.APPROVAL_CANCELLED else reason)
 }
 
-internal fun UIMessagePart.Tool.unavailableApprovalFailure(): UIMessagePart.Tool =
-    withHostToolFailure(if (toolName == "toy_bluetooth_set") HostToolFailure.DEVICE_UNAVAILABLE
+/**
+ * Safely closes stale unexecuted tool parts across the entire conversation history
+ * without deleting any messages or re-executing any tools.
+ */
+internal fun Conversation.clearStaleUnexecutedTools(
+    reason: HostToolFailure = HostToolFailure.INTERRUPTED,
+): Pair<Conversation, Int> {
+    var clearedCount = 0
+    val updatedNodes = messageNodes.map { node ->
+        var nodeChanged = false
+        val updatedMessages = node.messages.map { message ->
+            val unexecuted = message.getTools().count { !it.isExecuted }
+            if (unexecuted == 0) {
+                message
+            } else {
+                val fixed = message.finishInterruptedHostTools(reason)
+                if (fixed != message) {
+                    nodeChanged = true
+                    clearedCount += unexecuted
+                }
+                fixed
+            }
+        }
+        if (nodeChanged) node.copy(messages = updatedMessages) else node
+    }
+    return if (clearedCount == 0) this to 0 else copy(messageNodes = updatedNodes) to clearedCount
+}
+
+internal fun UIMessagePart.Tool.unavailableApprovalFailure(
+    resolvedToolName: String = toolName,
+): UIMessagePart.Tool =
+    withHostToolFailure(if (resolvedToolName == "toy_bluetooth_set") HostToolFailure.DEVICE_UNAVAILABLE
         else HostToolFailure.APPROVAL_CHANGED)
 
 /**

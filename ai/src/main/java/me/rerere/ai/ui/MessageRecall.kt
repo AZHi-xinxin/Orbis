@@ -18,13 +18,13 @@ fun UIMessage.recallPresentation(): UIMessage = if (orbisRecalled) copy(
 ) else if (orbisQuoteRecalled) copy(orbisQuote = null) else this
 
 /** Provider projection. Never save this over the original history. */
-fun UIMessage.recallModelInput(): UIMessage = when {
+fun UIMessage.recallModelInput(address: HostUserAddress = HostUserAddress()): UIMessage = when {
     orbisRecalled && role == MessageRole.USER -> recallPresentation().copy(parts = listOf(UIMessagePart.Text(HUMAN_RECALL_NOTICE)))
     orbisRecalled && role == MessageRole.ASSISTANT -> copy(
         parts = parts.filterNot {
             orbisQuoteRecalled && it is UIMessagePart.Text &&
                 it.metadata?.get("orbis_quoted_context_v1") == JsonPrimitive(true)
-        } + UIMessagePart.Text(AI_RECALL_CONTEXT_NOTE),
+        } + UIMessagePart.Text(address.template(AI_RECALL_CONTEXT_NOTE)),
         orbisQuote = if (orbisQuoteRecalled) null else orbisQuote,
     )
     orbisQuoteRecalled -> copy(orbisQuote = null, parts = parts.filterNot {

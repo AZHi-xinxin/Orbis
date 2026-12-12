@@ -14,11 +14,13 @@ class VersionedBackupTest {
         val objects = linkedMapOf<String, ByteArray>()
         var failUpload = false
         var corruptDownload = false
+        var loseUploadReply = false
         val writes = mutableListOf<String>()
         override suspend fun listNames() = objects.keys.toList()
         override suspend fun upload(name: String, file: File) {
             if (failUpload) error("offline")
             writes += name; objects[name] = file.readBytes()
+            if (loseUploadReply) throw java.io.IOException("synthetic response lost")
         }
         override suspend fun download(name: String, file: File, maxBytes: Long) {
             val bytes = objects.getValue(name)
@@ -35,6 +37,19 @@ class VersionedBackupTest {
         assertEquals(listOf(point), store.list())
         val restored = temporary.newFile(); store.download(point, restored)
         assertArrayEquals(input.readBytes(), restored.readBytes())
+    }
+    @Test fun lostPutRepliesAreReadBackWithoutRepeatingEitherWrite() = runBlocking {
+        val remote = Remote().apply { loseUploadReply = true }
+        val store = VersionedBackup(remote, temporary.root)
+        val point = store.publish(archive(), false, 42)
+        assertEquals(listOf(point.payloadName, point.markerName), remote.writes)
+        assertEquals(listOf(point), store.list())
+    }
+    @Test fun lostPutReplyWithWrongRemoteBytesDoesNotPublishMarker() = runBlocking {
+        val remote = Remote().apply { loseUploadReply = true; corruptDownload = true }
+        assertTrue(runCatching { VersionedBackup(remote, temporary.root).publish(archive(), false) }.isFailure)
+        assertEquals(1, remote.writes.size)
+        assertTrue(remote.objects.keys.none(BackupRestorePoint::isMarker))
     }
     @Test fun interruptedOrCorruptPayloadNeverPublishesMarker() = runBlocking {
         val remote = Remote(); val store = VersionedBackup(remote, temporary.root)

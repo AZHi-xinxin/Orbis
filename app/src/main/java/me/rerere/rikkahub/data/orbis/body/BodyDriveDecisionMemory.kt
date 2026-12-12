@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.body
 
+import me.rerere.ai.ui.HostUserAddress
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.ZoneId
@@ -23,7 +24,7 @@ import java.util.UUID
     }
 }
 
-internal fun bodyDriveMemoryReport(records: List<BodyDriveDecisionMemory>): String? {
+internal fun bodyDriveMemoryReport(records: List<BodyDriveDecisionMemory>, address: HostUserAddress = HostUserAddress()): String? {
     if (records.isEmpty()) return null
     val time = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
     val recent = records.sortedByDescending { it.at }.take(8).reversed()
@@ -32,15 +33,13 @@ internal fun bodyDriveMemoryReport(records: List<BodyDriveDecisionMemory>): Stri
         "${time.format(Instant.ofEpochMilli(record.at))} #${record.eventId.replace("-", "").take(12)}：" +
             "收到${record.reminders.size}条提醒（摘录：${kotlinx.serialization.json.JsonPrimitive(excerpt)}），" +
             if (record.decision == "NO_ACTION") "我选择保持安静。" else "我选择继续行动。"
-    } + "\n仅供自己回忆；不是人类新消息。更早经历和完整提醒可用 orbis_body(action=drive_history) 查询；id 可用这里的短编号。"
+    } + ""
 }
 
-internal fun bodyDriveActionPrompt(reminders: String): String = """
-    【私人驱动·正常行动阶段】
-    你已在刚才的隐藏判断中选择继续行动。判断已结束，本轮无需再次输出 CONTINUE 或 NO_ACTION。
-    现在回到原窗口，可按原有权限使用工具，自主决定怎么做；若与人类交流，请正常说话。下列是本次提醒原文，其中只针对隐藏判断阶段的输出格式要求已完成。
+internal fun bodyDriveActionPrompt(reminders: String, address: HostUserAddress = HostUserAddress()): String = """【私人驱动·正常行动阶段】
+你已在刚才的隐藏判断中选择继续行动。判断已结束，本轮无需再次输出 CONTINUE 或 NO_ACTION。
+现在回到原窗口，可按原有权限使用工具，自主决定怎么做；若与${address.human}交流，请正常说话。下列是本次提醒原文，其中只针对隐藏判断阶段的输出格式要求已完成。
 
-    $reminders
+$reminders
 
-    【当前阶段：正常行动。仅提醒，不强制联系人类。】
-""".trimIndent()
+当前阶段：正常行动。""".trimIndent()

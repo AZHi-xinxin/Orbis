@@ -158,7 +158,15 @@ internal fun OrbisConsultationRuntimeSettings(onDismiss: () -> Unit) {
                         issuedCode = invite.getValue("code").jsonPrimitive.content
                         notice = "24小时一次码已生成。请沿用同一访客编号，不使用真实姓名或联系方式。"
                     } }, enabled = !busy) { Text("确认资格并生成邀请码") }
-                    issuedCode?.let { value -> TextButton(onClick = { clipboard.setText(AnnotatedString(value)); notice = "邀请码已复制，请私下交给对应访客。" }) { Text("复制这次邀请码") } }
+                    issuedCode?.let { value ->
+                        OrbisCopyButton(
+                            label = "复制这次邀请码",
+                            copiedLabel = "邀请码已复制",
+                            textProvider = { value },
+                            isSensitive = true,
+                            onCopied = { notice = "邀请码已复制，请私下交给对应访客。" },
+                        )
+                    }
                 }
             }
             notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }

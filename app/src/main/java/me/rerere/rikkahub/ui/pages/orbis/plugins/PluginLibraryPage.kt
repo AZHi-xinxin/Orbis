@@ -330,8 +330,10 @@ internal fun pluginDate(time: Long)=SimpleDateFormat("MM月dd日 HH:mm",Locale.g
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var jobs by remember(entry.id) {mutableStateOf(emptyList<PluginJob>())}
+    var diagnostics by remember(entry.id) {mutableStateOf<Map<String,PluginLocalFailureDiagnostic>>(emptyMap())}
     var jobError by remember(entry.id) {mutableStateOf(false)}
     LaunchedEffect(entry.id,entry.runs) {
+        diagnostics=runCatching { withContext(Dispatchers.IO) { PluginLocalDiagnostics.open(context,owner,entry.id).readAll().associateBy { it.runId } } }.getOrDefault(emptyMap())
         try { jobs=withContext(Dispatchers.IO) {pluginJobs(context,owner).list().filter {it.pluginId==entry.id}} }
         catch(cancelled: CancellationException) {throw cancelled}
         catch(_: Exception) {jobError=true}
@@ -357,7 +359,16 @@ internal fun pluginDate(time: Long)=SimpleDateFormat("MM月dd日 HH:mm",Locale.g
                 val label=when(run.status) {"succeeded"->"已完成";"running"->"运行中";"timed_out"->"已超时停止";"interrupted","cancelled"->"已中断";else->"未完成"}
                 Text("$label · v${run.version}",fontWeight=FontWeight.SemiBold)
                 Text("${pluginDate(run.startedAt)} · ${run.elapsedMs} 毫秒",fontSize=12.sp)
-                run.error?.let {Text(pluginErrorText(it),fontSize=12.sp)}
+                run.error?.let { code ->
+                    val diag=diagnostics[run.id]
+                    Text(diag?.message?.takeIf { it.isNotBlank() } ?: pluginErrorText(code),fontSize=12.sp)
+                    if(diag!=null && diag.detail.isNotBlank() && diag.detail!="Error: $code") {
+                        Text("本机错误详情（不进入聊天）：\n${diag.detail.trim()}",fontSize=11.sp,color=OrbisTheme.colors.mutedInk)
+                    }
+                    if(diag!=null && diag.logs.isNotBlank()) {
+                        Text("本机排查日志（不进入聊天）：\n${diag.logs.trim()}${if(diag.logsTruncated) "\n…（已截断）" else ""}",fontSize=11.sp,color=OrbisTheme.colors.mutedInk)
+                    }
+                }
                 run.calls.forEach { call ->
                     val result=when(call.outcome) {"returned"->"已返回结果";"not_started"->"未执行";"not_completed"->"未完成";else->"结果未知，请核对，勿自动重试"}
                     Text("${pluginDate(call.startedAt)} · ${pluginCallLabel(call.method)}：$result",fontSize=12.sp)

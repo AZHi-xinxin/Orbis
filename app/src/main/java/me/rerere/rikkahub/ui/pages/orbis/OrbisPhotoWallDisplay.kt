@@ -56,12 +56,14 @@ private val PhotoMuted = Color(0xFF8A7C75)
 internal fun OrbisPhotoWallDisplay(
     photos: List<SpacePhoto>, style: String, store: OrbisCompanionSpacesStore,
     enabled: Boolean, onAdd: () -> Unit, onImage: (String) -> Unit,
+    onPhoto: ((SpacePhoto) -> Unit)? = null,
 ) {
+    val openPhoto: (SpacePhoto) -> Unit = { photo -> onPhoto?.invoke(photo) ?: onImage(photo.mediaId) }
     when (style) {
-        "album" -> PhotoAlbum(photos, store, enabled, onAdd, onImage)
-        "hanging" -> HangingPhotos(photos, store, enabled, onAdd, onImage)
-        "collage" -> FeltPhotoWall(photos, store, enabled, onAdd, onImage)
-        else -> PolaroidPhotos(photos, store, enabled, onAdd, onImage)
+        "album" -> PhotoAlbum(photos, store, enabled, onAdd, openPhoto)
+        "hanging" -> HangingPhotos(photos, store, enabled, onAdd, openPhoto)
+        "collage" -> FeltPhotoWall(photos, store, enabled, onAdd, openPhoto)
+        else -> PolaroidPhotos(photos, store, enabled, onAdd, openPhoto)
     }
 }
 
@@ -91,13 +93,13 @@ internal fun PhotoWallImage(
 
 @Composable
 private fun GalleryPhoto(
-    photo: SpacePhoto, store: OrbisCompanionSpacesStore, onImage: (String) -> Unit,
+    photo: SpacePhoto, store: OrbisCompanionSpacesStore, onPhoto: (SpacePhoto) -> Unit,
     modifier: Modifier = Modifier, frameRatio: Float? = null, number: Int? = null,
 ) {
     Surface(modifier, color = PhotoPaper, contentColor = PhotoInk, shape = RoundedCornerShape(2.dp), shadowElevation = 5.dp) {
         Column(Modifier.padding(9.dp)) {
-            PhotoWallImage(photo, store, Modifier.fillMaxWidth().clickable { onImage(photo.mediaId) }, frameRatio = frameRatio)
-            Text(photo.note.ifBlank { "留住这一刻" }, Modifier.padding(top = 10.dp, bottom = 7.dp),
+            PhotoWallImage(photo, store, Modifier.fillMaxWidth().clickable { onPhoto(photo) }, frameRatio = frameRatio)
+            Text(photo.note.ifBlank { "留住这一刻" }, Modifier.fillMaxWidth().clickable { onPhoto(photo) }.padding(top = 10.dp, bottom = 7.dp),
                 style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
             number?.let { Text(it.toString().padStart(2, '0'), color = PhotoMuted,
                 style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.End)) }
@@ -137,7 +139,7 @@ private fun PagingControls(state: PagerState, photoCount: Int, album: Boolean) {
 
 @Composable
 private fun PolaroidPhotos(photos: List<SpacePhoto>, store: OrbisCompanionSpacesStore,
-    enabled: Boolean, onAdd: () -> Unit, onImage: (String) -> Unit) {
+    enabled: Boolean, onAdd: () -> Unit, onPhoto: (SpacePhoto) -> Unit) {
     val pager = rememberPagerState { photos.size + 1 }
     Column(Modifier.fillMaxSize().testTag("space-photo-display-polaroid")
         .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -158,7 +160,7 @@ private fun PolaroidPhotos(photos: List<SpacePhoto>, store: OrbisCompanionSpaces
                 val photo = photos.getOrNull(index)
                 if (photo == null) Surface(color = PhotoPaper, shape = RoundedCornerShape(2.dp), shadowElevation = 6.dp) {
                     AddPhotoPlace(enabled, onAdd, Modifier.fillMaxWidth().height(310.dp).padding(18.dp))
-                } else GalleryPhoto(photo, store, onImage, Modifier.fillMaxWidth(), number = index + 1)
+                } else GalleryPhoto(photo, store, onPhoto, Modifier.fillMaxWidth(), number = index + 1)
             }
         }
         PagingControls(pager, photos.size, false)
@@ -184,7 +186,7 @@ private fun PaperCamera(modifier: Modifier) {
 
 @Composable
 private fun PhotoAlbum(photos: List<SpacePhoto>, store: OrbisCompanionSpacesStore,
-    enabled: Boolean, onAdd: () -> Unit, onImage: (String) -> Unit) {
+    enabled: Boolean, onAdd: () -> Unit, onPhoto: (SpacePhoto) -> Unit) {
     val spreads = remember(photos.map { it.id }) { photoWallAlbumSpreads(photos.map { it.id }) }
     val byId = remember(photos) { photos.associateBy { it.id } }
     val pager = rememberPagerState { spreads.size }
@@ -206,9 +208,9 @@ private fun PhotoAlbum(photos: List<SpacePhoto>, store: OrbisCompanionSpacesStor
                                 .padding(horizontal = 10.dp, vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 val photo = id?.let(byId::get)
                                 if (photo != null) {
-                                    PhotoWallImage(photo, store, Modifier.fillMaxWidth().clickable { onImage(photo.mediaId) }, frameRatio = .7f)
+                                    PhotoWallImage(photo, store, Modifier.fillMaxWidth().clickable { onPhoto(photo) }, frameRatio = .7f)
                                     Text(photo.note.ifBlank { "在这一页，留住你我" },
-                                        Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(top = 14.dp),
+                                        Modifier.fillMaxWidth().clickable { onPhoto(photo) }.heightIn(min = 72.dp).padding(top = 14.dp),
                                         color = PhotoInk, style = MaterialTheme.typography.bodySmall,
                                         maxLines = 4, overflow = TextOverflow.Ellipsis)
                                 } else {
@@ -231,7 +233,7 @@ private fun PhotoAlbum(photos: List<SpacePhoto>, store: OrbisCompanionSpacesStor
 
 @Composable
 private fun HangingPhotos(photos: List<SpacePhoto>, store: OrbisCompanionSpacesStore,
-    enabled: Boolean, onAdd: () -> Unit, onImage: (String) -> Unit) {
+    enabled: Boolean, onAdd: () -> Unit, onPhoto: (SpacePhoto) -> Unit) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < .2f
     BoxWithConstraints(Modifier.fillMaxSize().testTag("space-photo-display-hanging")
         .background(if (dark) Color(0xFF343B37) else Color(0xFFF1F0E8))) {
@@ -259,7 +261,7 @@ private fun HangingPhotos(photos: List<SpacePhoto>, store: OrbisCompanionSpacesS
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEachIndexed { index, photo ->
                             Box(Modifier.weight(1f).padding(top = (photoWallRopeY(index, columns) + 18).dp)) {
-                                GalleryPhoto(photo, store, onImage, Modifier.fillMaxWidth(), frameRatio = .75f)
+                                GalleryPhoto(photo, store, onPhoto, Modifier.fillMaxWidth(), frameRatio = .75f)
                                 Clothespin(Modifier.align(Alignment.TopCenter).offset(y = (-11).dp).size(9.dp, 24.dp))
                             }
                         }
@@ -287,7 +289,7 @@ private fun Clothespin(modifier: Modifier) {
 
 @Composable
 private fun FeltPhotoWall(photos: List<SpacePhoto>, store: OrbisCompanionSpacesStore,
-    enabled: Boolean, onAdd: () -> Unit, onImage: (String) -> Unit) {
+    enabled: Boolean, onAdd: () -> Unit, onPhoto: (SpacePhoto) -> Unit) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < .2f
     val felt = if (dark) Color(0xFF414A46) else Color(0xFFD8D4C5)
     Box(Modifier.fillMaxSize().testTag("space-photo-display-collage").background(felt).drawWithCache {
@@ -307,7 +309,7 @@ private fun FeltPhotoWall(photos: List<SpacePhoto>, store: OrbisCompanionSpacesS
             horizontalArrangement = Arrangement.spacedBy(22.dp), verticalItemSpacing = 28.dp) {
             itemsIndexed(photos, key = { _, photo -> photo.id }) { index, photo ->
                 Box(Modifier.padding(top = if (index == 1) 34.dp else 10.dp).rotate(photoWallCollageTilt(index))) {
-                    GalleryPhoto(photo, store, onImage, Modifier.fillMaxWidth(), number = index + 1)
+                    GalleryPhoto(photo, store, onPhoto, Modifier.fillMaxWidth(), number = index + 1)
                     Box(Modifier.align(Alignment.TopCenter).offset(y = (-6).dp).rotate(-4f).size(38.dp, 15.dp)
                         .background(Color(0xFFC6B6A0).copy(alpha = .82f)))
                 }

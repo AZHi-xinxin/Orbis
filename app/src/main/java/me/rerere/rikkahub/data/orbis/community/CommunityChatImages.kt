@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.orbis.community
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.ai.tools.ChatImageReadScope
 import me.rerere.rikkahub.data.ai.tools.chatImageCode
 import me.rerere.rikkahub.data.model.Conversation
@@ -13,6 +14,7 @@ internal class CommunityChatImages private constructor(
     private val entries: List<JsonObject>,
     private val read: suspend () -> Conversation?,
     private val active: () -> Unit,
+    private val address: HostUserAddress,
 ) {
     private val codes=entries.map { it["image_code"]!!.jsonPrimitive.content }.toSet()
 
@@ -24,13 +26,13 @@ internal class CommunityChatImages private constructor(
             "当前聊天已变化，请在新一轮重新选择图片"
         }
         return selected.map { code ->
-            require(code in codes) { "图片码不属于本轮当前窗口的人类图片，请先chat_images选图" }
+            require(code in codes) { address.template("图片码不属于本轮当前窗口的人类图片，请先chat_images选图") }
             require(current.currentMessages.any { message ->
                 message.role==MessageRole.USER && !message.isSynthetic && message.orbisEvent==null &&
                     message.parts.filterIsInstance<UIMessagePart.Image>().any {
                         chatImageCode(current.assistantId,current.id,message.id,it.url)==code
                     }
-            }) { "原人类图片已变化，请重新选图" }
+            }) { address.template("原人类图片已变化，请重新选图") }
             val image=scope.resolve(code,current)
             require(image.url.startsWith("file:") || image.url.startsWith("content:")) { "这张图片还不是可上传的本地附件" }
             image
@@ -49,7 +51,7 @@ internal class CommunityChatImages private constructor(
             put("items",JsonArray(rows));put("total",entries.size)
             put("next_offset",if(entries.size-offset>rows.size) JsonPrimitive(offset+rows.size) else JsonNull)
             put("scope","current_chat_human_images");put("images_loaded",false)
-            put("help","按最新消息在前列出当前聊天的人类图片；image_index是该消息内图片次序。publish传image_codes最多9张，send_message最多4张；不填则纯文字。images=true可预览本页前两张。")
+            put("help",address.template("按最新消息在前列出当前聊天的人类图片；image_index是该消息内图片次序。publish传image_codes最多9张，send_message最多4张；不填则纯文字。images=true可预览本页前两张。"))
         }
     }
 
@@ -65,7 +67,11 @@ internal class CommunityChatImages private constructor(
     }
 
     companion object {
-        fun capture(current: Conversation, read: suspend () -> Conversation?, active: () -> Unit): CommunityChatImages {
+        fun capture(current: Conversation, read: suspend () -> Conversation?, active: () -> Unit): CommunityChatImages =
+            capture(current, read, HostUserAddress(), active)
+
+        fun capture(current: Conversation, read: suspend () -> Conversation?,
+            address: HostUserAddress, active: () -> Unit): CommunityChatImages {
             val human=current.currentMessages.filter {
                 it.role==MessageRole.USER && !it.isSynthetic && it.orbisEvent==null && it.parts.any { p -> p is UIMessagePart.Image }
             }
@@ -76,7 +82,7 @@ internal class CommunityChatImages private constructor(
                     put("message_id",message.id.toString());put("created_at",message.createdAt.toString());put("image_index",index+1)
                 } }
             }.distinctBy { it["image_code"] }
-            return CommunityChatImages(scope,entries,read,active)
+            return CommunityChatImages(scope,entries,read,active,address)
         }
     }
 }

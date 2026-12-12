@@ -39,14 +39,22 @@ internal class McpOAuthCoordinator(
     private val callbackServer: OAuthLoopbackCallbackServer,
     private val authorizationLauncher: OAuthAuthorizationLauncher,
     private val updateStatus: (Uuid, McpStatus) -> Unit,
+    private val checkAccess: (McpServerConfig) -> Unit = {},
+    private val scopedOAuthClient: (McpServerConfig) -> OAuthHttpClient? = { null },
+    private val scopedDiscoveryClient: (McpServerConfig) -> McpOAuthDiscoveryClient? = { null },
+    private val checkAuthorizationUrl: (McpServerConfig, String) -> Unit = { _, _ -> },
 ) {
     private val authorizationJobs = ConcurrentHashMap<Uuid, Job>()
     private val refreshLocks = ConcurrentHashMap<Uuid, Mutex>()
+    private val authorizationInputs = ConcurrentHashMap<Uuid, McpServerConfig>()
 
     fun startAuthorization(config: McpServerConfig, context: Context) {
+        checkAccess(config)
         authorizationJobs.remove(config.id)?.cancel()
+        authorizationInputs[config.id] = config
+        // The caller reads status immediately; publish before the queued OAuth work starts.
+        updateStatus(config.id, McpStatus.Authorizing)
         val job = appScope.launch {
-            updateStatus(config.id, McpStatus.Authorizing)
             try {
                 authorize(config, context.applicationContext)
             } catch (e: CancellationException) {
@@ -57,17 +65,25 @@ internal class McpOAuthCoordinator(
             }
         }
         authorizationJobs[config.id] = job
-        job.invokeOnCompletion { authorizationJobs.remove(config.id, job) }
+        job.invokeOnCompletion { if (authorizationJobs.remove(config.id, job)) authorizationInputs.remove(config.id) }
     }
 
     fun cancelAuthorization(configId: Uuid) {
         authorizationJobs.remove(configId)?.cancel()
+        authorizationInputs.remove(configId)
         updateStatus(configId, McpStatus.NeedsAuthorization)
     }
 
     fun forget(configId: Uuid) {
         authorizationJobs.remove(configId)?.cancel()
+        authorizationInputs.remove(configId)
         refreshLocks.remove(configId)
+    }
+
+    fun recheckAuthorizationAccess() {
+        authorizationInputs.forEach { (id, config) ->
+            if (runCatching { checkAccess(config) }.isFailure) forget(id)
+        }
     }
 
     suspend fun clearAuthorization(config: McpServerConfig): McpServerConfig {
@@ -80,6 +96,7 @@ internal class McpOAuthCoordinator(
      * 按 serverId 串行刷新。获得锁后重新读取配置，避免并发工具调用重复使用同一个 refresh token。
      */
     suspend fun ensureFreshToken(configInput: McpServerConfig): McpServerConfig {
+        checkAccess(configInput)
         val latest = settingsStore.settingsFlow.value.mcpServers.find { it.id == configInput.id } ?: configInput
         // Do not wait behind an already running OAuth refresh after a human switches to manual auth.
         if (latest.hasManualAuthorization()) return latest
@@ -87,6 +104,8 @@ internal class McpOAuthCoordinator(
         return lock.withLock {
             val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == configInput.id }
                 ?: configInput
+            checkAccess(config)
+            val oauthClient = scopedOAuthClient(config) ?: oauthClient
             // Use the same precedence as the transport. Old OAuth state must not cause
             // a network refresh (or an unrelated wait) for an explicitly supplied header.
             if (!config.shouldRefreshOAuth(System.currentTimeMillis())) return@withLock config
@@ -111,7 +130,8 @@ internal class McpOAuthCoordinator(
                     expiresAt = computeExpiry(token.expiresIn),
                     scope = token.scope ?: oauth.scope,
                 )
-                persistOAuthState(config.id, updated)
+                checkAccess(config)
+                persistOAuthState(config.id, updated, config)
                 // A human may have saved a manual header while the refresh was in flight.
                 settingsStore.settingsFlow.value.mcpServers.find { it.id == config.id }
                     ?: config.clone(commonOptions = config.commonOptions.copy(oauth = updated))
@@ -124,6 +144,8 @@ internal class McpOAuthCoordinator(
     }
 
     suspend fun needsAuthorization(config: McpServerConfig, error: Throwable): Boolean {
+        checkAccess(config)
+        val discoveryClient = scopedDiscoveryClient(config) ?: discoveryClient
         // An old connection can fail after a manual header was saved. Do not let its late
         // OAuth error initiate discovery or relabel the newly configured manual connection.
         val latest = settingsStore.settingsFlow.value.mcpServers.find { it.id == config.id }
@@ -134,6 +156,9 @@ internal class McpOAuthCoordinator(
     }
 
     private suspend fun authorize(config: McpServerConfig, context: Context) = withContext(Dispatchers.IO) {
+        checkAccess(config)
+        val oauthClient = scopedOAuthClient(config) ?: oauthClient
+        val discoveryClient = scopedDiscoveryClient(config) ?: discoveryClient
         val serverUrl = config.serverUrl
         require(serverUrl.isNotBlank()) { "Server URL 为空，无法授权" }
 
@@ -145,6 +170,9 @@ internal class McpOAuthCoordinator(
             ?: error("授权服务器缺少 authorization_endpoint")
         val tokenEndpoint = metadata.tokenEndpoint
             ?: error("授权服务器缺少 token_endpoint")
+        checkAuthorizationUrl(config, authorizationEndpoint)
+        checkAuthorizationUrl(config, tokenEndpoint)
+        metadata.registrationEndpoint?.let { checkAuthorizationUrl(config, it) }
         val scope = config.commonOptions.oauth?.scope
             ?: protectedResource.scopesSupported?.joinToString(" ")
             ?: metadata.scopesSupported?.joinToString(" ")
@@ -188,7 +216,8 @@ internal class McpOAuthCoordinator(
                     registrationEndpoint = metadata.registrationEndpoint,
                     redirectUri = redirectUri,
                     scope = scope,
-                )
+                ),
+                config,
             )
 
             val authorizationUrl = oauthClient.buildAuthorizationUrl(
@@ -203,6 +232,8 @@ internal class McpOAuthCoordinator(
                 )
             )
             withContext(Dispatchers.Main) {
+                checkAccess(config)
+                checkAuthorizationUrl(config, authorizationUrl)
                 authorizationLauncher.launch(context, authorizationUrl)
             }
 
@@ -211,6 +242,7 @@ internal class McpOAuthCoordinator(
             callback.error?.let { error(buildAuthorizationError(it, callback.errorDescription)) }
             val code = callback.code ?: error("授权失败: 未返回授权码")
 
+            checkAccess(config)
             val token = oauthClient.exchangeAuthorizationCode(
                 OAuthHttpClient.AuthorizationCodeTokenRequest(
                     tokenEndpoint = tokenEndpoint,
@@ -236,7 +268,8 @@ internal class McpOAuthCoordinator(
                     accessToken = token.accessToken,
                     refreshToken = token.refreshToken,
                     expiresAt = computeExpiry(token.expiresIn),
-                )
+                ),
+                config,
             )
         } finally {
             withContext(NonCancellable) {
@@ -248,12 +281,16 @@ internal class McpOAuthCoordinator(
     private fun buildAuthorizationError(error: String, description: String?): String =
         if (description.isNullOrBlank()) "授权失败: $error" else "授权失败: $error ($description)"
 
-    private suspend fun persistOAuthState(configId: Uuid, oauth: McpOAuthState?) {
+    private suspend fun persistOAuthState(configId: Uuid, oauth: McpOAuthState?, guard: McpServerConfig? = null) {
+        guard?.let(checkAccess)
         settingsStore.update { old ->
             old.copy(
                 mcpServers = old.mcpServers.map { server ->
                     if (server.id != configId) server
-                    else server.clone(commonOptions = server.commonOptions.copy(oauth = oauth))
+                    else {
+                        guard?.let(checkAccess)
+                        server.clone(commonOptions = server.commonOptions.copy(oauth = oauth))
+                    }
                 }
             )
         }

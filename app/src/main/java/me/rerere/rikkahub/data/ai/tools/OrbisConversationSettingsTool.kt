@@ -39,7 +39,7 @@ internal fun createOrbisConversationSettingsTool(
         val action = string("action")
         val result = when (action) {
             "inspect" -> {
-                require(args.keys == setOf("action")) { "inspect不修改设置，请使用update" }
+                require(args.keys == setOf("action")) { "修改设置请使用update。" }
                 read()
             }
             "update" -> {

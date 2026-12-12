@@ -14,7 +14,7 @@ import kotlin.uuid.Uuid
 
 /** Uses the host's live catalogue. New host tools need no additional plugin-specific allowlist. */
 internal suspend fun pluginToolBridge(context: Context, owner: String, conversationId: String?, operationId: String,
-    method: String, args: JsonObject, check: ()->Unit): JsonObject {
+    method: String, args: JsonObject, onDispatch: () -> Unit = {}, check: ()->Unit): JsonObject {
     check()
     val koin=GlobalContext.get()
     val settings=koin.get<SettingsStore>().settingsFlow.value
@@ -49,6 +49,7 @@ internal suspend fun pluginToolBridge(context: Context, owner: String, conversat
     check()
     // tools.call is an explicit human delegation, independent of model-generated tool approval.
     // The real tool still enforces ownership, module selection and Android permissions.
+    onDispatch()
     val parts=executeGenerationTool(tool,arguments,operationId,operationId,conversationId)
     return buildJsonObject {put("parts",pluginJson.encodeToJsonElement(parts))}
 }

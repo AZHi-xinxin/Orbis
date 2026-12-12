@@ -59,4 +59,16 @@ class OrbisStickerSendTest {
         assertTrue(reason!!.contains("不会自动补发"))
         assertNull(orbisStickerSendUnavailableReason())
     }
+
+    @Test fun `plan A resolves image mode for vision models and text reference for text-only models`() {
+        assertEquals(OrbisStickerSendMode.IMAGE, resolveOrbisStickerSendMode(supportsImageInput = true))
+        assertEquals(OrbisStickerSendMode.TEXT_REFERENCE, resolveOrbisStickerSendMode(supportsImageInput = false))
+    }
+
+    @Test fun `text reference parts accept only validated six-digit sticker ids`() {
+        assertEquals(listOf(UIMessagePart.Text("(表情包:st000030)")), orbisStickerReferenceParts("st000030"))
+        listOf("", "st123", "../st000001", "st000001\nextra", "(表情包:st000001)").forEach { bad ->
+            assertThrows(IllegalArgumentException::class.java) { orbisStickerReferenceParts(bad) }
+        }
+    }
 }

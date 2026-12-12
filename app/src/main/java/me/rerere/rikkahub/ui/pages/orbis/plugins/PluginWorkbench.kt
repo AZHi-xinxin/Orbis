@@ -117,14 +117,19 @@ import me.rerere.rikkahub.data.orbis.plugins.*
                                 status="正在运行"; result=""; percent=null;artifacts=emptyList()
                                 try {
                                     val args=pluginPageArguments(body.parameters,values,action)
-                                    val response=host.execute(entry.id,version.hash,args,progress={text,value ->
+                                    val response=host.execute(entry.id,version.hash,args,humanInitiated=true,progress={text,value ->
                                         scope.launch {status=text;percent=value}
                                     })
                                     result=if(response["ok"]?.jsonPrimitive?.booleanOrNull==true) {
                                         val value=response["result"] ?: JsonNull
                                         artifacts=pluginResultFiles(value).filter {runCatching {files.binary(it)}.isSuccess}
                                         if(value is JsonPrimitive && value.isString) value.content else Json {prettyPrint=true}.encodeToString(JsonElement.serializer(),value)
-                                    } else pluginErrorText(response["error"]?.jsonPrimitive?.content ?: "plugin_execution_failed")
+                                    } else {
+                                        val msg=response["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                            ?: pluginErrorText(response["error"]?.jsonPrimitive?.content ?: "plugin_execution_failed")
+                                        val step=response["failed_step_label"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                        if(step!=null) "$step：$msg" else msg
+                                    }
                                     status=if(response["ok"]?.jsonPrimitive?.booleanOrNull==true) "已完成" else "未完成"
                                 } catch(e: CancellationException) {status="已停止";throw e}
                                 catch(e: Exception) {result=pluginErrorText(pluginError(e));status="未完成"}

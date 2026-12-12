@@ -28,7 +28,20 @@ internal data class EmergencyCrashFileDiagnostic(
 )
 private const val MAX_SAVED_CRASH_XML_BYTES = 1_048_576
 private const val MAX_RAW_CRASH_BYTES = 196_608
+// Some saved XML strings contain a few trailing indentation characters after the writer's
+// 32,000-character report. Their origin cannot be proved from the saved value, so preserve
+// them exactly instead of trimming. This read-only allowance does not raise the writer limit.
+private const val MAX_SAVED_CRASH_TAIL_WHITESPACE = 16
+private const val MAX_SAVED_CRASH_REPORT_LENGTH = MAX_CRASH_REPORT_LENGTH + MAX_SAVED_CRASH_TAIL_WHITESPACE
 internal const val EMERGENCY_RAW_CRASH_SECTION = "[原始异常文件（Base64，仅供开发者核查）]"
+
+private fun savedCrashReportLengthIsSupported(text: CharSequence): Boolean {
+    if (text.length > MAX_SAVED_CRASH_REPORT_LENGTH) return false
+    for (index in MAX_CRASH_REPORT_LENGTH until text.length) {
+        if (text[index] !in " \t\r\n") return false
+    }
+    return true
+}
 
 private fun crashFileAttributes(file: File): BasicFileAttributes? = try {
     Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -163,7 +176,7 @@ private fun parseSavedCrashXml(xml: String): String? {
             XmlPullParser.TEXT, XmlPullParser.CDSECT, XmlPullParser.ENTITY_REF -> {
                 if (inReport) {
                     val text = checkNotNull(parser.text)
-                    check(text.length <= MAX_CRASH_REPORT_LENGTH - report.length)
+                    check(text.length <= MAX_SAVED_CRASH_REPORT_LENGTH - report.length)
                     report.append(text)
                 } else if (parser.depth == 0) check(parser.text.isNullOrBlank())
             }
@@ -171,12 +184,13 @@ private fun parseSavedCrashXml(xml: String): String? {
         token = parser.nextToken()
     }
     check(rootSeen && rootClosed)
+    check(savedCrashReportLengthIsSupported(report))
     return if (reportSeen) report.toString() else null
 }
 
 internal fun formatEmergencyCrashDiagnostics(saved: EmergencySavedCrashReport, systemExitMetadata: String, includeRawFiles: Boolean = true): String {
     require(systemExitMetadata.length <= 20_000)
-    require(saved.text == null || saved.text.length <= MAX_CRASH_REPORT_LENGTH)
+    require(saved.text == null || savedCrashReportLengthIsSupported(saved.text))
     return buildString {
         appendLine("Orbis 闪退诊断 v2")
         appendLine("只读取已保存异常和本应用系统退出摘要；未打开聊天、未修改数据或暂停业务。")

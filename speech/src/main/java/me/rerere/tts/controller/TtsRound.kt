@@ -42,6 +42,7 @@ internal fun planTtsRound(
     val limit = when (provider) {
         is TTSProviderSetting.SystemTTS -> systemInputLimit.also { require(it >= 2) }
         is TTSProviderSetting.ElevenLabs -> if (provider.model == "eleven_v4") 2_000 else null
+        is TTSProviderSetting.Volcengine3 -> 10_000
         else -> null
     }
     val pieces = if (limit == null) listOf(text) else splitAtInputLimit(text, limit)

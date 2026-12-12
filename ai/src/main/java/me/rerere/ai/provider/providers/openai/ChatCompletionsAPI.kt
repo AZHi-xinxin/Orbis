@@ -5,11 +5,19 @@ import me.rerere.ai.util.deepSeekFileBlock
 import me.rerere.ai.util.orbisSourceHeaders
 import me.rerere.ai.util.chatCompletionsHostMemoryLayout
 import me.rerere.ai.util.isRequestHostDataMessage
+import me.rerere.ai.ui.hasCompactionPairMarker
+import me.rerere.ai.util.projectCompactionPairsForProvider
 import me.rerere.ai.util.proHostNoticeDataLayout
 import me.rerere.ai.util.observeOrbisGatewayRequest
 import me.rerere.ai.util.observeOrbisGatewayResponse
+import me.rerere.ai.util.StGatewayPeers
+import me.rerere.ai.util.orbisGatewayControlHttpClient
+import me.rerere.ai.util.rejectDuplicateControlKeys
+import okhttp3.HttpUrl
+import java.util.UUID
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -61,6 +69,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.encodeWireAudio
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
@@ -83,37 +92,79 @@ class ChatCompletionsAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette
 ) : OpenAIImpl {
+    private data class PreparedOutboundRequest(
+        val endpoint: HttpUrl,
+        val authorization: String,
+        val body: JsonObject,
+    )
+
+    private suspend fun prepareOutboundRequest(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+    ): PreparedOutboundRequest {
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
+        val selectedKey = params.gatewayImageTurn?.key(endpoint, providerSetting.id.toString()) {
+            keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+        } ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+        val authorization = "Bearer $selectedKey"
+
+        var requestBody = buildChatCompletionRequest(
+            messages = messages,
+            params = params,
+            providerSetting = providerSetting,
+            stream = stream,
+            isStGatewayOverride = true, // Apply tool-image layout below after credential-bound ST resolution.
+        )
+        val callerOwnedMessages = params.customBody.any { it.key == "messages" }
+        var resolvedStClassification: StGatewayClassification? = null
+        suspend fun classifyStGateway(): StGatewayClassification =
+            resolvedStClassification ?: resolveStGatewayClassification(endpoint, authorization, params, requestBody)
+                .also { resolvedStClassification = it }
+        if (!callerOwnedMessages && hasToolImageInMessages(requestBody)) {
+            // Only rewrite tool images to a trailing user carrier when non-ST is confirmed.
+            // Both CONFIRMED_ST and UNCONFIRMED (e.g. 401/403/503/timeout/transient) keep role=tool intact.
+            val useNonStLayout = classifyStGateway() == StGatewayClassification.CONFIRMED_NON_ST
+            requestBody = chatCompletionsToolImageLayout(requestBody, isStGateway = !useNonStLayout)
+        }
+        if (!callerOwnedMessages) {
+            val finalModel = (requestBody["model"] as? JsonPrimitive)?.contentOrNull ?: params.model.modelId
+            val needsNameCheck = isXaiHost(endpoint.host) ||
+                (isGrokModelId(finalModel) && hasNonUserMessageName(requestBody))
+            if (needsNameCheck) {
+                val stripNonUserNames = isXaiHost(endpoint.host) || endpoint.host == "openrouter.ai" ||
+                    classifyStGateway() == StGatewayClassification.CONFIRMED_NON_ST
+                if (stripNonUserNames) {
+                    requestBody = stripNonUserMessageNames(requestBody)
+                }
+            }
+        }
+        params.gatewayImageTurn?.let { turn ->
+            if (turn.supported == null && !me.rerere.ai.util.GatewayImagePeers.known(endpoint)) turn.supported = false
+            if (turn.supported != false || turn.referencesUsed) requestBody = me.rerere.ai.util.GatewayImageFiles(client).project(
+                requestBody, endpoint, authorization, turn)
+        }
+        return PreparedOutboundRequest(endpoint, authorization, requestBody)
+    }
+
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
         me.rerere.ai.provider.requireModelAccess(params.model)
-        var requestBody =
-            buildChatCompletionRequest(
-                messages = messages,
-                params = params,
-                providerSetting = providerSetting
-            )
-
-        val imageEndpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
-        val selectedKey = params.gatewayImageTurn?.key(imageEndpoint, providerSetting.id.toString()) {
-            keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
-        } ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
-        params.gatewayImageTurn?.let { turn ->
-            if (turn.supported == null && !me.rerere.ai.util.GatewayImagePeers.known(imageEndpoint)) turn.supported = false
-            if (turn.supported != false || turn.referencesUsed) requestBody = me.rerere.ai.util.GatewayImageFiles(client).project(
-                requestBody, imageEndpoint, "Bearer $selectedKey", turn)
-        }
+        val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = false)
+        val requestBody = prepared.body
         val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
+            .url(prepared.endpoint)
             .headers(params.orbisSourceHeaders())
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("Authorization", "Bearer $selectedKey")
+            .addHeader("Authorization", prepared.authorization)
             .configureReferHeaders(providerSetting.baseUrl)
             .apply {
-                if (providerSetting.baseUrl.toHttpUrl().host == "opencode.ai") {
+                if (prepared.endpoint.host == "opencode.ai") {
                     params.sessionId?.let { header("x-opencode-session", it) }
                 }
             }
@@ -158,32 +209,18 @@ class ChatCompletionsAPI(
         params: TextGenerationParams,
     ): Flow<StreamChunk> = callbackFlow {
         me.rerere.ai.provider.requireModelAccess(params.model)
-        var requestBody = buildChatCompletionRequest(
-            messages = messages,
-            params = params,
-            providerSetting = providerSetting,
-            stream = true,
-        )
-
-        val imageEndpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
-        val selectedKey = params.gatewayImageTurn?.key(imageEndpoint, providerSetting.id.toString()) {
-            keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
-        } ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
-        params.gatewayImageTurn?.let { turn ->
-            if (turn.supported == null && !me.rerere.ai.util.GatewayImagePeers.known(imageEndpoint)) turn.supported = false
-            if (turn.supported != false || turn.referencesUsed) requestBody = me.rerere.ai.util.GatewayImageFiles(client).project(
-                requestBody, imageEndpoint, "Bearer $selectedKey", turn)
-        }
+        val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = true)
+        val requestBody = prepared.body
         val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
+            .url(prepared.endpoint)
             .headers(params.orbisSourceHeaders())
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("Authorization", "Bearer $selectedKey")
+            .addHeader("Authorization", prepared.authorization)
             .addHeader("Content-Type", "application/json")
             .configureReferHeaders(providerSetting.baseUrl)
             .apply {
-                if (providerSetting.baseUrl.toHttpUrl().host == "opencode.ai") {
+                if (prepared.endpoint.host == "opencode.ai") {
                     params.sessionId?.let { header("x-opencode-session", it) }
                 }
             }
@@ -245,10 +282,25 @@ class ChatCompletionsAPI(
         params: TextGenerationParams,
         providerSetting: ProviderSetting.OpenAI,
         stream: Boolean = false,
+    ): JsonObject = buildChatCompletionRequest(
+        messages = messages,
+        params = params,
+        providerSetting = providerSetting,
+        stream = stream,
+        isStGatewayOverride = null,
+    )
+
+    private fun buildChatCompletionRequest(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        providerSetting: ProviderSetting.OpenAI,
+        stream: Boolean = false,
+        isStGatewayOverride: Boolean? = null,
     ): JsonObject {
         me.rerere.ai.util.checkDeepSeekFilesTarget(messages, providerSetting.baseUrl,
             params.customBody.lastOrNull { it.key == "model" }?.value?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId)
-        val host = providerSetting.baseUrl.toHttpUrl().host
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
+        val host = endpoint.host
         val isOpenRouter = host == "openrouter.ai"
         // Live V4 Pro probes lose the prefix cache with changing tail SYSTEM blocks.
         // Keep request-only host data on its human carrier for the official endpoint only.
@@ -257,20 +309,29 @@ class ChatCompletionsAPI(
             ?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId
         val wireMessages = if (host == "api.deepseek.com" && effectiveModel == "deepseek-v4-pro")
             proHostNoticeDataLayout(messages) else chatCompletionsHostMemoryLayout(messages)
+        val hasCompactionPairs = wireMessages.any { it.hasCompactionPairMarker() }
+        val callerOwnedMessages = params.customBody.any { it.key == "messages" }
+        val mightFilterHistoryReasoning = params.deepSeekReasoningFilter != null && (
+            params.deepSeekReasoningFilter.mode != DeepSeekReasoningFilterMode.OFF ||
+                wireMessages.any { it.hasManualReasoningScrubExclusion() }
+            )
+        val deferMessageBuild = !callerOwnedMessages && (hasCompactionPairs || mightFilterHistoryReasoning)
         val supportsGoogleSignatures = host == "generativelanguage.googleapis.com" ||
             host == "aiplatform.googleapis.com" || host.endsWith(".aiplatform.googleapis.com") ||
             params.model.modelId.contains("gemini", ignoreCase = true)
+        val isGoogleSchemaTarget = isGoogleOpenAICompatibleTarget(host, effectiveModel)
         val request = buildJsonObject {
             put("model", params.model.modelId)
             put(
                 "messages",
-                buildMessages(
+                if (deferMessageBuild) JsonArray(emptyList()) else buildMessages(
                     // Keep saved metadata, but do not send a Gemini-only extension after a model switch.
                     messages = if (supportsGoogleSignatures) wireMessages else
                         wireMessages.map { it.withoutGoogleChatCompletionsToolSignatures() },
                     includeHistoryReasoning = providerSetting.includeHistoryReasoning,
                     includeOpenRouterReasoningDetails = isOpenRouter,
                     supportInputModalities = params.model.inputModalities,
+                    supportAudioInput = params.enableNativeAudioInput && params.model.supportsAudioInput,
                 )
             )
 
@@ -470,6 +531,8 @@ class ChatCompletionsAPI(
                                         tool.parameters()
                                             ?: InputSchema.Obj(properties = JsonObject(emptyMap()))
                                     ).validateToolSchemaReferences(tool.name).let {
+                                        if (isGoogleSchemaTarget) it.forGoogleOpenAICompatibleToolParameters() else it
+                                    }.let {
                                         if (host == "api.deepseek.com") stableSchemaObjects(it) else it
                                     }
                                 )
@@ -479,12 +542,231 @@ class ChatCompletionsAPI(
                 }
             }
         }.mergeCustomBody(params.customBody)
-        return googleChatImageLayout(
+        // Decide from the final explicit request settings, including custom overrides.
+        // A caller-provided messages array remains wholly caller-owned.
+        val pairedRequest = if (deferMessageBuild) {
+            val gate = evaluateDeepSeekRequestGate(
+                host = host,
+                mergedRequest = request,
+                includeHistoryReasoning = providerSetting.includeHistoryReasoning,
+                callerOwnedMessages = callerOwnedMessages,
+            )
+            val afterCompaction = if (hasCompactionPairs) {
+                wireMessages.projectCompactionPairsForProvider(gate.nativeCompactionEnabled)
+            } else {
+                wireMessages
+            }
+            val filterConfig = params.deepSeekReasoningFilter
+            val shouldFilter = filterConfig != null && gate.filterEligible && (
+                filterConfig.mode != DeepSeekReasoningFilterMode.OFF ||
+                    afterCompaction.any { it.hasManualReasoningScrubExclusion() }
+                )
+            val projected = if (shouldFilter) {
+                evaluateAndProjectDeepSeekHistoryReasoning(afterCompaction, filterConfig).projectedMessages
+            } else {
+                afterCompaction
+            }
+            JsonObject(request + ("messages" to buildMessages(
+                messages = if (supportsGoogleSignatures) projected else projected.map { it.withoutGoogleChatCompletionsToolSignatures() },
+                includeHistoryReasoning = providerSetting.includeHistoryReasoning,
+                includeOpenRouterReasoningDetails = isOpenRouter,
+                supportInputModalities = params.model.inputModalities,
+                supportAudioInput = params.enableNativeAudioInput && params.model.supportsAudioInput,
+            )))
+        } else request
+        val googleAdapted = googleChatImageLayout(
             googleChatThoughtSummary(
-                withDeepSeekToolHistoryFields(request, host, providerSetting.includeHistoryReasoning),
+                withDeepSeekToolHistoryFields(pairedRequest, host, providerSetting.includeHistoryReasoning),
                 providerSetting.baseUrl,
             ), host
         )
+        val effectiveIsStGateway = isStGatewayOverride ?: hasParamsStGatewaySignal(endpoint, providerSetting, params)
+        val toolImageAdapted = if (callerOwnedMessages) googleAdapted
+        else chatCompletionsToolImageLayout(
+            googleAdapted,
+            isStGateway = effectiveIsStGateway,
+        )
+        val finalModel = (toolImageAdapted["model"] as? JsonPrimitive)?.contentOrNull ?: effectiveModel
+        return if (!callerOwnedMessages && shouldStripNonUserMessageNames(host, finalModel, effectiveIsStGateway)) {
+            stripNonUserMessageNames(toolImageAdapted)
+        } else {
+            toolImageAdapted
+        }
+    }
+
+    private fun isXaiHost(host: String): Boolean {
+        val normalized = host.lowercase()
+        return normalized == "api.x.ai" || normalized.endsWith(".x.ai")
+    }
+
+    private fun isGrokModelId(modelId: String): Boolean {
+        val normalized = modelId.trim().lowercase()
+        val tail = normalized.substringAfterLast('/')
+        return normalized.startsWith("x-ai/") || normalized.startsWith("xai/") ||
+            tail == "grok" || tail.startsWith("grok-") || tail.startsWith("grok.")
+    }
+
+    private fun shouldStripNonUserMessageNames(host: String, modelId: String, isStGateway: Boolean): Boolean =
+        !isStGateway && (isXaiHost(host) || isGrokModelId(modelId))
+
+    private fun hasNonUserMessageName(body: JsonObject): Boolean {
+        val msgs = body["messages"] as? JsonArray ?: return false
+        return msgs.any { raw ->
+            val msg = raw as? JsonObject ?: return@any false
+            (msg["role"] as? JsonPrimitive)?.contentOrNull != "user" && "name" in msg
+        }
+    }
+
+    /** xAI Grok rejects top-level message `name` on any non-user role (e.g. system `orbis_host_data_v1`
+     * and tool `toolName`). Strip only top-level `name` on non-user messages; preserve `role == "user"`,
+     * `tool_calls[].function.name`, `tools[].function.name`, and all other providers / ST gateways. */
+    private fun stripNonUserMessageNames(body: JsonObject): JsonObject {
+        val msgs = body["messages"] as? JsonArray ?: return body
+        var changed = false
+        val projected = msgs.map { raw ->
+            val msg = raw as? JsonObject ?: return@map raw
+            if ((msg["role"] as? JsonPrimitive)?.contentOrNull != "user" && "name" in msg) {
+                changed = true
+                JsonObject(msg.filterKeys { it != "name" })
+            } else {
+                raw
+            }
+        }
+        return if (changed) JsonObject(body + ("messages" to JsonArray(projected))) else body
+    }
+
+    private fun hasToolImageInMessages(body: JsonObject): Boolean {
+        val msgs = body["messages"] as? JsonArray ?: return false
+        return msgs.any { raw ->
+            val msg = raw as? JsonObject ?: return@any false
+            (msg["role"] as? JsonPrimitive)?.contentOrNull == "tool" &&
+                (msg["content"] as? JsonArray)?.any {
+                    ((it as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "image_url"
+                } == true
+        }
+    }
+
+    private fun hasExplicitStHeaders(params: TextGenerationParams): Boolean =
+        params.customHeaders.any {
+            it.name.equals("X-ST-Source-Kind", ignoreCase = true) ||
+                it.name.equals("X-ST-Execution-Profile", ignoreCase = true)
+        }
+
+    private fun hasParamsStGatewaySignal(
+        endpoint: HttpUrl,
+        providerSetting: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+    ): Boolean {
+        if (hasExplicitStHeaders(params)) return true
+        if (params.gatewayImageTurn?.supported == true || params.gatewayImageTurn?.referencesUsed == true) return true
+        val singleKey = providerSetting.apiKey.split(Regex("[\\s,]+")).singleOrNull { it.isNotBlank() }
+        return singleKey != null && StGatewayPeers.known(endpoint, "Bearer $singleKey")
+    }
+
+    private enum class StGatewayClassification {
+        CONFIRMED_ST,
+        CONFIRMED_NON_ST,
+        UNCONFIRMED,
+    }
+
+    private suspend fun resolveStGatewayClassification(
+        endpoint: HttpUrl,
+        authorization: String,
+        params: TextGenerationParams,
+        requestBody: JsonObject,
+    ): StGatewayClassification {
+        if (hasExplicitStHeaders(params)) return StGatewayClassification.CONFIRMED_ST
+        if (params.gatewayImageTurn?.supported == true || params.gatewayImageTurn?.referencesUsed == true) {
+            return StGatewayClassification.CONFIRMED_ST
+        }
+        if (StGatewayPeers.known(endpoint, authorization)) return StGatewayClassification.CONFIRMED_ST
+        if (StGatewayPeers.knownNonSt(endpoint, authorization)) return StGatewayClassification.CONFIRMED_NON_ST
+        return probeStGateway(endpoint, authorization, params, requestBody)
+    }
+
+    private suspend fun probeStGateway(
+        endpoint: HttpUrl,
+        authorization: String,
+        params: TextGenerationParams,
+        requestBody: JsonObject,
+    ): StGatewayClassification {
+        if (endpoint.host == "api.deepseek.com" || endpoint.host == "generativelanguage.googleapis.com" ||
+            isXaiHost(endpoint.host)) {
+            return StGatewayClassification.CONFIRMED_NON_ST
+        }
+        if (endpoint.query != null || endpoint.fragment != null ||
+            endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty()) {
+            return StGatewayClassification.UNCONFIRMED
+        }
+        val model = (requestBody["model"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+            ?: return StGatewayClassification.UNCONFIRMED
+        val challenge = UUID.randomUUID().toString().replace("-", "")
+        val probeUrl = endpoint.newBuilder()
+            .encodedPath("/v1/turns/thread-status")
+            .query(null)
+            .fragment(null)
+            .build()
+        val probeReq = Request.Builder()
+            .url(probeUrl)
+            .header("Authorization", authorization)
+            .header("X-ST-Thread-ID", "orbis:${params.orbisConversationId ?: "probe"}")
+            .header("X-ST-Client-ID", "orbis-dev")
+            .header("Cache-Control", "no-store")
+            .post(
+                buildJsonObject {
+                    put("model", model)
+                    put("challenge", challenge)
+                }.toString().toRequestBody("application/json".toMediaType())
+            )
+            .build()
+        return try {
+            orbisGatewayControlHttpClient(client).newBuilder()
+                .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+                .newCall(probeReq)
+                .awaitAndUse { response ->
+                    if (response.priorResponse != null || response.request.url != probeUrl ||
+                        response.request.headers.values("Authorization") != listOf(authorization)) {
+                        return@awaitAndUse StGatewayClassification.UNCONFIRMED
+                    }
+                    if (!response.isSuccessful) {
+                        // Only route/method absence (404/405/410/501) classifies non-ST; 401/403 (which ST itself can return) and transient errors (503/429/502/504/408) stay UNCONFIRMED without poisoning negative cache.
+                        return@awaitAndUse if (response.code in setOf(404, 405, 410, 501)) {
+                            StGatewayPeers.recordNonSt(endpoint, authorization)
+                            StGatewayClassification.CONFIRMED_NON_ST
+                        } else {
+                            StGatewayClassification.UNCONFIRMED
+                        }
+                    }
+                    if (!response.cacheControl.noStore) {
+                        StGatewayPeers.recordNonSt(endpoint, authorization)
+                        return@awaitAndUse StGatewayClassification.CONFIRMED_NON_ST
+                    }
+                    val source = response.body.source()
+                    if (response.body.contentLength() > 16_384 || source.request(16_385)) {
+                        StGatewayPeers.recordNonSt(endpoint, authorization)
+                        return@awaitAndUse StGatewayClassification.CONFIRMED_NON_ST
+                    }
+                    val raw = source.buffer.readByteArray().decodeToString(throwOnInvalidSequence = true)
+                    rejectDuplicateControlKeys(raw)
+                    val payload = json.parseToJsonElement(raw).jsonObject
+                    val matched = (payload["protocol"] as? JsonPrimitive)?.contentOrNull == "st-thread-recovery/1" &&
+                        (payload["challenge"] as? JsonPrimitive)?.contentOrNull == challenge
+                    if (matched) {
+                        StGatewayPeers.recordVerified(endpoint, authorization)
+                        StGatewayClassification.CONFIRMED_ST
+                    } else {
+                        StGatewayPeers.recordNonSt(endpoint, authorization)
+                        StGatewayClassification.CONFIRMED_NON_ST
+                    }
+                }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            StGatewayClassification.UNCONFIRMED
+        }
     }
 
     private fun stableSchemaObjects(value: JsonElement): JsonElement = when (value) {
@@ -532,8 +814,26 @@ class ChatCompletionsAPI(
         includeHistoryReasoning: Boolean = true,
         includeOpenRouterReasoningDetails: Boolean = false,
         supportInputModalities: List<Modality> = listOf(Modality.TEXT, Modality.IMAGE),
+    ) = buildMessages(
+        messages = messages,
+        includeHistoryReasoning = includeHistoryReasoning,
+        includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
+        supportInputModalities = supportInputModalities,
+        supportAudioInput = false,
+    )
+
+    private fun buildMessages(
+        messages: List<UIMessage>,
+        includeHistoryReasoning: Boolean = true,
+        includeOpenRouterReasoningDetails: Boolean = false,
+        supportInputModalities: List<Modality> = listOf(Modality.TEXT, Modality.IMAGE),
+        supportAudioInput: Boolean = false,
     ) = buildJsonArray {
-        val filteredMessages = messages.filter { it.isValidToUpload() }
+        val filteredMessages = messages.filter { message ->
+            message.isValidToUpload() || message.parts.any {
+                it is UIMessagePart.Reasoning && it.isScrubbedEmptyReasoningPlaceholder()
+            }
+        }
 
         filteredMessages.forEach { message ->
             if (message.role == MessageRole.ASSISTANT) {
@@ -544,7 +844,7 @@ class ChatCompletionsAPI(
                     supportInputModalities = supportInputModalities,
                 )
             } else {
-                addNonAssistantMessage(message)
+                addNonAssistantMessage(message, supportAudioInput = supportAudioInput)
             }
         }
     }
@@ -631,7 +931,8 @@ class ChatCompletionsAPI(
             null
         }
         val hasReasoning = !reasoningPart?.reasoning.isNullOrBlank() || !reasoningDetails.isNullOrEmpty()
-        if (!hasUsableContent && !hasReasoning && tools.isEmpty()) {
+        val scrubbedEmpty = reasoningPart?.isScrubbedEmptyReasoningPlaceholder() == true
+        if (!hasUsableContent && !hasReasoning && !scrubbedEmpty && tools.isEmpty()) {
             return null
         }
 
@@ -645,6 +946,8 @@ class ChatCompletionsAPI(
                 } else {
                     put("reasoning_content", reasoningPart?.reasoning.orEmpty())
                 }
+            } else if (scrubbedEmpty) {
+                put("reasoning_content", "")
             }
 
             // content
@@ -711,15 +1014,19 @@ class ChatCompletionsAPI(
         }
     }
 
-    private fun JsonArrayBuilder.addNonAssistantMessage(message: UIMessage) {
+    private fun JsonArrayBuilder.addNonAssistantMessage(
+        message: UIMessage,
+        supportAudioInput: Boolean = false,
+    ) {
         add(buildJsonObject {
             if (message.isRequestHostDataMessage()) put("name", "orbis_host_data_v1")
             put("role", JsonPrimitive(message.role.name.lowercase()))
 
-            if (message.parts.isOnlyTextPart()) {
+            val canSendAudio = message.role == MessageRole.USER && supportAudioInput
+            if (message.parts.isOnlyTextPart(includeAudio = canSendAudio)) {
                 put("content", message.parts.filterIsInstance<UIMessagePart.Text>().first().text)
             } else {
-                putJsonArray("content") {
+                val blocks = buildList<JsonObject> {
                     message.parts.forEach { part ->
                         when (part) {
                             is UIMessagePart.Text -> {
@@ -744,9 +1051,34 @@ class ChatCompletionsAPI(
                                 })
                             }
 
+                            is UIMessagePart.Audio -> {
+                                if (message.role == MessageRole.USER && supportAudioInput) {
+                                    part.encodeWireAudio().onSuccess { encodedAudio ->
+                                        if (encodedAudio.format in setOf("mp3", "wav")) {
+                                            add(buildJsonObject {
+                                                put("type", "input_audio")
+                                                put("input_audio", buildJsonObject {
+                                                    put("data", encodedAudio.base64)
+                                                    put("format", encodedAudio.format)
+                                                })
+                                            })
+                                        }
+                                    }.onFailure {
+                                        Log.w(TAG, "audio encoding failed, error=${it.javaClass.simpleName}")
+                                    }
+                                }
+                            }
+
                             is UIMessagePart.Document -> part.deepSeekFileBlock("chat")?.let { add(it) }
                             else -> {}
                         }
+                    }
+                }
+                if (blocks.isEmpty() && message.parts.any { it is UIMessagePart.Audio }) {
+                    put("content", "[音频附件：原始音频未随本轮发送]")
+                } else {
+                    putJsonArray("content") {
+                        blocks.forEach { add(it) }
                     }
                 }
             }
@@ -788,7 +1120,7 @@ class ChatCompletionsAPI(
                                 }.onFailure {
                                     Log.w(TAG, "tool result image encoding failed, error=${it.javaClass.simpleName}")
                                     put("type", "text")
-                                    put("text", "Error: Failed to encode image to base64")
+                                    put("text", "图片编码为base64失败")
                                 }
                             })
                         }
@@ -909,8 +1241,13 @@ class ChatCompletionsAPI(
         )
     }
 
-    private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-        val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it.deepSeekFileId() != null }.size
+    private fun List<UIMessagePart>.isOnlyTextPart(includeAudio: Boolean = false): Boolean {
+        val gonnaSend = filter {
+            it is UIMessagePart.Text ||
+                it is UIMessagePart.Image ||
+                (includeAudio && it is UIMessagePart.Audio) ||
+                it.deepSeekFileId() != null
+        }.size
         val texts = filter { it is UIMessagePart.Text }.size
         return gonnaSend == texts && texts == 1
     }

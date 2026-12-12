@@ -1,10 +1,11 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.serialization.json.*
+import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.orbis.boundary.AssistantBoundary
 
 /** Explicit fields matter here: serialization defaults must not hide a closed request entrance. */
-internal fun boundaryStateOutput(state: AssistantBoundary, conversation: String?, now: Long) = buildJsonObject {
+internal fun boundaryStateOutput(state: AssistantBoundary, conversation: String?, now: Long, address: HostUserAddress = HostUserAddress()) = buildJsonObject {
     put("revision", state.revision)
     put("now_epoch_ms", now)
     put("grants", JsonArray(state.grants.map(::JsonPrimitive)))
@@ -29,8 +30,8 @@ internal fun boundaryStateOutput(state: AssistantBoundary, conversation: String?
         pause == null -> "当前对话未暂停。"
         !pause.allowRequest -> "你未开放继续申请，聊天底部暂停卡不会显示“申请继续”按钮。"
         pause.requestUsed -> "继续申请正在处理；每次暂停最多3次申请，结束后还有剩余次数时可再次申请。"
-        pause.requestsRemaining == 0 -> "本次暂停的3次继续申请已用完，人类等待约定时间自动恢复。"
-        else -> "人类回到当前聊天底部，在“此对话已由对方暂停”卡片点“申请继续”，填写后提交；需要有可用模型。"
+        pause.requestsRemaining == 0 -> address.template("本次暂停的3次继续申请已用完，人类等待约定时间自动恢复。")
+        else -> address.template("人类回到当前聊天底部，在“此对话已由对方暂停”卡片点“申请继续”，填写后提交；需要有可用模型。")
     })
     put("selected_model_override", state.modelOverride?.let(::JsonPrimitive) ?: JsonNull)
 }

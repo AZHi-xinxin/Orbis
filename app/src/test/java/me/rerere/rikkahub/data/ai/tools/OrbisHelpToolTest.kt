@@ -29,7 +29,7 @@ class OrbisHelpToolTest {
         val result=tool.execute(buildJsonObject { put("topic","tool");put("tool_name","orbis_community") })
         val raw=(result.single() as UIMessagePart.Text).text
         assertFalse(raw.contains("orbis_help_unknown_tool"))
-        listOf("contacts","send_message","delete_comment","request_processed","不保证执行").forEach { assertTrue(it,raw.contains(it)) }
+        listOf("contacts","send_message","delete_comment","request_processed","request_state","friend","删除自己发表的评论","deleted=true").forEach { assertTrue(it,raw.contains(it)) }
         assertFalse(content(tool,"tools").getValue("other_native_tool_names").jsonArray.any { it.jsonPrimitive.content=="orbis_community" })
     }
 
@@ -179,7 +179,7 @@ class OrbisHelpToolTest {
         val result = run(createOrbisHelpTool(emptyList(), build))
         assertTrue(result.getValue("ok").jsonPrimitive.boolean)
         assertEquals("overview", result.getValue("topic").jsonPrimitive.content)
-        assertEquals("orbis-help/50", result.getValue("manual_version").jsonPrimitive.content)
+        assertEquals("orbis-help/51", result.getValue("manual_version").jsonPrimitive.content)
         val host = result.getValue("host").jsonObject
         assertEquals(build.applicationId, host.getValue("application_id").jsonPrimitive.content)
         assertEquals("not_observed", host.getValue("presentation").jsonPrimitive.content)

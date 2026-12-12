@@ -31,6 +31,28 @@ class BoundaryUiDeviceTest {
     private fun store(assistant:Assistant, model:Model) = SettingsStore(context, AppScope().also { it.cancel() }).also {
         it.settingsFlow.value = Settings(assistants=listOf(assistant), providers=listOf(ProviderSetting.OpenAI(models=listOf(model))))
     }
+    @Test fun pausedConversationCanRestoreNavigationWithoutEnablingComposer() {
+        val model = Model(modelId = "synthetic"); val assistant = Assistant(chatModelId = model.id)
+        val host = BoundaryHost.get(context); val owner = assistant.id.toString(); val store = store(assistant, model)
+        host.grant(owner, BOUNDARY_CATEGORIES)
+        host.update(owner) { changeBoundary(it, it.revision, "chat", "pause", "conversation", "",
+            allowRequest = false, until = System.currentTimeMillis() + 120_000, now = System.currentTimeMillis()) }
+        compose.setContent { MaterialTheme {
+            var hidden by remember { mutableStateOf(true) }
+            Column {
+                BoundaryInput(owner, "chat", { _, _ -> error("must not request resume") }, store,
+                    pausedActions = {
+                        if (hidden) me.rerere.rikkahub.ui.components.ai.OrbisNavigationVisibilityPill(true) { hidden = it }
+                    }) { Text("普通输入框") }
+                if (!hidden) Text("导航已恢复")
+            }
+        } }
+        compose.onNodeWithText("普通输入框").assertDoesNotExist()
+        compose.onNodeWithText("显示导航栏").assertIsDisplayed().performClick()
+        compose.onNodeWithText("导航已恢复").assertIsDisplayed()
+        compose.onNodeWithText("普通输入框").assertDoesNotExist()
+        assertNotNull(host.pause(owner, "chat"))
+    }
     @Test fun failedRequestExplainsPreflightAndRetainsDraftWithoutSpendingQuota() {
         val model = Model(modelId = "synthetic"); val assistant = Assistant(chatModelId = model.id)
         val host = BoundaryHost.get(context); val owner = assistant.id.toString(); val store = store(assistant, model)

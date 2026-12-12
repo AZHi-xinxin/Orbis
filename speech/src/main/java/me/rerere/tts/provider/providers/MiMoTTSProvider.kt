@@ -125,25 +125,17 @@ class MiMoTTSProvider : TTSProvider<TTSProviderSetting.MiMo> {
 
     // MiMo 支持在朗读文本中嵌入风格/音频标签控制语气与情感
     // 官方文档: https://xiaomimimo.com (音频标签控制)
-    override val promptGuidance: String = """
-        The active text-to-speech engine (MiMo) supports emotion and style control via embedded tags.
-        When you call the text_to_speech tool, you MAY enrich the "text" argument with these tags to make the speech more expressive.
-        Put tags ONLY inside the tool's text argument — never in your visible reply to the user.
+    override val promptGuidance: String = """当前 MiMo 语音引擎支持在 text_to_speech 的 text 参数中使用情绪与风格标签。
 
-        Two kinds of tags:
-        1. Overall style tag — place ONE at the very beginning of the text: (style) . Combine multiple styles with spaces inside the same brackets, e.g. (开心 磁性) . Brackets may be () , （） or [] .
-           Common styles: 开心/悲伤/愤怒/恐惧/惊讶/兴奋/委屈/平静/冷漠/怅然/欣慰/无奈/释然/温柔/高冷/活泼/严肃/慵懒/俏皮/深沉/磁性/醇厚/清亮/空灵/甜美/沙哑/御姐音/正太音/大叔音/台湾腔/东北话/四川话/河南话/粤语 . Custom styles are also allowed.
-           For singing, the text MUST start with (唱歌) followed by lyrics (Chinese lyrics work best).
-        2. Inline audio tags — insert [tag] anywhere to fine-tune delivery, e.g. [吸气] [深呼吸] [叹气] [笑] [轻笑] [大笑] [冷笑] [抽泣] [哽咽] [颤抖] [气声] [撒娇] [疲惫] [震惊] .
+两类标签：
+1. 整体风格：放在文字开头，用一组括号，多个风格以空格分隔，如 (开心 磁性)。括号可用 ()、（）或 []。
+   常用风格：开心/悲伤/愤怒/恐惧/惊讶/兴奋/委屈/平静/冷漠/怅然/欣慰/无奈/释然/温柔/高冷/活泼/严肃/慵懒/俏皮/深沉/磁性/醇厚/清亮/空灵/甜美/沙哑/御姐音/正太音/大叔音/台湾腔/东北话/四川话/河南话/粤语，也支持自定义风格。
+   唱歌时以 (唱歌) 开头，后接歌词；中文歌词效果较好。
+2. 行内声音：在文字中插入独立标签，如 [吸气] [深呼吸] [叹气] [笑] [轻笑] [大笑] [冷笑] [抽泣] [哽咽] [颤抖] [气声] [撒娇] [疲惫] [震惊]。
 
-        IMPORTANT constraints (required by this app's text pipeline):
-        - Do NOT put any punctuation (，。！？、：；…) INSIDE a tag's brackets. Separate multiple styles with spaces only, e.g. write (紧张 深呼吸) NOT (紧张，深呼吸).
-        - Keep inline audio tags standalone like [笑]; do not immediately follow a [tag] with a (…) group.
-        - Do not use markdown emphasis (*, _) — it will be stripped.
-        - Use tags naturally and sparingly; don't over-annotate.
+标签格式：括号内用纯文字，多个风格只用空格分隔，如 (紧张 深呼吸)。行内标签独立使用，如 [笑]，后接正文。文字管线会去掉 Markdown 的 * 和 _ 强调标记。
 
-        Example text argument: (磁性)夜已经深了[叹气]城市还在呼吸。我是今晚陪你的人。
-    """.trimIndent()
+text 参数示例：(磁性)夜已经深了[叹气]城市还在呼吸。我是今晚陪你的人。""".trimIndent()
 
     override fun generateSpeech(
         context: Context,

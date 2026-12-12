@@ -5,6 +5,9 @@ import android.util.Log
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.sync.VersionedBackup
+import me.rerere.rikkahub.data.sync.newBackupHttpClient
+import me.rerere.rikkahub.data.sync.verifyBackupUpload
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.datastore.WebDavConfig
 import me.rerere.rikkahub.utils.fileSizeToString
@@ -31,14 +34,26 @@ class WebDavSync(
 
     suspend fun backup(config: WebDavConfig) = withContext(Dispatchers.IO) {
         val file = prepareBackupFile(config)
-        val client = getClient(config)
+        val verification = File.createTempFile("webdav-check-", ".zip", context.cacheDir)
         try {
-            client.ensureCollectionExists().getOrThrow()
-            client.put(path = file.name, file = file, contentType = "application/zip").getOrThrow()
-            Log.i(TAG, "backup: Uploaded ${file.name} (${file.length().fileSizeToString()})")
+            newBackupHttpClient().use { http ->
+                val client = WebDavClient(config, http)
+                client.ensureCollectionExists().getOrThrow()
+                val size = file.length()
+                val sha256 = VersionedBackup.digest(file)
+                verifyBackupUpload(upload = {
+                    client.put(path = file.name, file = file, contentType = "application/zip", createOnly = true).getOrThrow()
+                }, verify = {
+                    client.downloadToFile(file.name, verification, size).getOrThrow()
+                    require(verification.length() == size && VersionedBackup.digest(verification) == sha256) {
+                        "backup_checksum_mismatch"
+                    }
+                })
+            }
+            Log.i(TAG, "backup: Uploaded and verified snapshot")
         } finally {
-            // This is a private generated snapshot, never the user's source backup.
-            file.delete()
+            // These are private generated files, never the user's source backup.
+            file.delete(); verification.delete()
         }
     }
 

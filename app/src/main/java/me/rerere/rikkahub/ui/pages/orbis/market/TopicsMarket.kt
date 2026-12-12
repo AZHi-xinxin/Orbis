@@ -132,13 +132,42 @@ import kotlin.uuid.Uuid
                     }
                     detail=null;closeMarket();nav.navigate(galleryChatRoute(target.id.toString(),draft))
                 }}) {Text("和 TA 玩这个")}
-                OutlinedButton(enabled=!busy,onClick={run {client!!.write(actor,buildJsonObject {put("action","favorite");put("id",entry.ms("id"));put("favorite",!entry.mb("favorite"))});detail=client.read(actor,entry.ms("id"),limit=16000);reload++}}){Text(if(entry.mb("favorite"))"♥ 已收藏" else "♡ 收藏")}
-                OutlinedButton(enabled=!busy,onClick={run {
-                    val fresh=client!!.read(actor,entry.ms("id"),limit=16000)
-                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("话题纸条",topicPaperText(fresh)))
-                    error="已复制完整纸条"
-                }}) {Text("复制")}
-                OutlinedButton(enabled=!busy,onClick={run {val fresh=client!!.read(actor,entry.ms("id"),limit=16000);val count=saveTopicImages(context,fresh);error="已保存到相册：${count}张完整纸条，长文自动分页。"}}){Text("截图")}
+                var topicCopyDone by remember(entry.ms("id")) { mutableStateOf(false) }
+                var topicShotDone by remember(entry.ms("id")) { mutableStateOf(false) }
+                OutlinedButton(
+                    enabled = !busy,
+                    colors = me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonColors(),
+                    border = me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonBorder(enabled = !busy),
+                    onClick = { run { client!!.write(actor, buildJsonObject { put("action", "favorite"); put("id", entry.ms("id")); put("favorite", !entry.mb("favorite")) }); detail = client.read(actor, entry.ms("id"), limit = 16000); reload++ } },
+                ) { Text(if (entry.mb("favorite")) "♥ 已收藏" else "♡ 收藏") }
+                me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton(
+                    label = "复制",
+                    enabled = !busy,
+                    tone = me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone.TONAL,
+                    state = if (topicCopyDone) me.rerere.rikkahub.ui.pages.orbis.OrbisActionState.Success("已复制") else me.rerere.rikkahub.ui.pages.orbis.OrbisActionState.Idle,
+                    onClick = {
+                        run {
+                            val fresh = client!!.read(actor, entry.ms("id"), limit = 16000)
+                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("话题纸条", topicPaperText(fresh)))
+                            topicCopyDone = true
+                            error = "已复制完整纸条"
+                        }
+                    },
+                )
+                me.rerere.rikkahub.ui.pages.orbis.OrbisActionButton(
+                    label = "截图",
+                    enabled = !busy,
+                    tone = me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone.TONAL,
+                    state = if (topicShotDone) me.rerere.rikkahub.ui.pages.orbis.OrbisActionState.Success("已存相册") else me.rerere.rikkahub.ui.pages.orbis.OrbisActionState.Idle,
+                    onClick = {
+                        run {
+                            val fresh = client!!.read(actor, entry.ms("id"), limit = 16000)
+                            val count = saveTopicImages(context, fresh)
+                            topicShotDone = true
+                            error = "已保存到相册：${count}张完整纸条，长文自动分页。"
+                        }
+                    },
+                )
                 TextButton(enabled=!busy,onClick={reportReason="";reporting=true}){Text("反馈这张纸条")}
                 if(entry.mb("mine")) {
                     TextButton(enabled=!busy,onClick={edit(entry)}){Text("编辑")}
@@ -172,9 +201,12 @@ import kotlin.uuid.Uuid
 
 @Composable internal fun TopicDialog(title:String,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
     Dialog(close,properties=DialogProperties(usePlatformDefaultWidth=false,securePolicy=SecureFlagPolicy.SecureOff)) {
-        MarketLetterTheme {Column(Modifier.fillMaxSize().background(LetterPaper).safeDrawingPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){TextButton(close){Text("‹ 返回")};Text(title,fontSize=21.sp)}
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),content=content)
-        }}
+        MarketLetterTheme { Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().background(LetterPaper).safeDrawingPadding().imePadding()) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){TextButton(close){Text("‹ 返回")};Text(title,fontSize=21.sp)}
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),content=content)
+            }
+            me.rerere.rikkahub.ui.pages.orbis.OrbisGlobalDialogFloatingChatOverlay()
+        } }
     }
 }

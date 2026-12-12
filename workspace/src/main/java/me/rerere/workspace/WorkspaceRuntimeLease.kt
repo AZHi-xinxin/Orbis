@@ -19,7 +19,7 @@ object WorkspaceRuntimeLease {
     }
 
     @Synchronized fun acquire(root: String): Closeable {
-        check(root !in holders && runtimes[root].isNullOrEmpty()) { "请先停止此工作区的记忆服务托管，或等待当前环境操作完成。" }
+        check(root !in holders && runtimes[root].isNullOrEmpty()) { "请先停止此工作区的持续会话及托管服务，或等待当前环境操作完成。" }
         val ticket = Any()
         holders[root] = ticket
         return Closeable { synchronized(this) { if (holders[root] === ticket) holders.remove(root) } }

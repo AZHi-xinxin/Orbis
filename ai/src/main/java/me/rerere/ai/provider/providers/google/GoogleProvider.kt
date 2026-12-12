@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import me.rerere.ai.util.projectCompactionPairsForProvider
 import me.rerere.ai.core.validateToolSchemaReferences
 
 import android.content.Context
@@ -60,6 +61,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.encodeWireAudio
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.stringSafe
@@ -362,7 +364,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
 
                         ReasoningLevel.OFF -> {
-                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
+                            if (ModelRegistry.GEMINI_THINKING_LEVEL_SERIES.match(modelId = params.model.modelId)) {
                                 put("thinkingLevel", "minimal")
                             } else if (!isGeminiPro) {
                                 put("thinkingBudget", 0)
@@ -371,7 +373,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         }
 
                         else -> {
-                            if (ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId)) {
+                            if (ModelRegistry.GEMINI_THINKING_LEVEL_SERIES.match(modelId = params.model.modelId)) {
                                 when (params.reasoningLevel) {
                                     ReasoningLevel.LOW -> put("thinkingLevel", "low")
                                     ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
@@ -642,7 +644,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private fun buildContents(messages: List<UIMessage>): JsonArray {
         return buildJsonArray {
-            messages
+            messages.projectCompactionPairsForProvider(native = false)
                 .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
                 .forEach { message ->
                     if (message.role == MessageRole.ASSISTANT) {
@@ -753,12 +755,22 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         is UIMessagePart.Audio -> {
-            encodeBase64(false).getOrNull()?.let { base64Data ->
+            val wireAudio = encodeWireAudio(maxBytes = null).getOrNull()
+            if (wireAudio != null) {
                 buildJsonObject {
                     put("inlineData", buildJsonObject {
-                        put("mimeType", "audio/mp3")
-                        put("data", base64Data)
+                        put("mimeType", wireAudio.mimeType)
+                        put("data", wireAudio.base64)
                     })
+                }
+            } else {
+                encodeBase64(false).getOrNull()?.let { base64Data ->
+                    buildJsonObject {
+                        put("inlineData", buildJsonObject {
+                            put("mimeType", "audio/mpeg")
+                            put("data", base64Data)
+                        })
+                    }
                 }
             }
         }

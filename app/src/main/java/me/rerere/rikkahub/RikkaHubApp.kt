@@ -130,6 +130,7 @@ class RikkaHubApp : Application() {
 
         // sync upload files to DB
         syncManagedFiles()
+        me.rerere.ai.util.configureStGatewayPeerStorage(File(filesDir, "orbis-st-peers.v1"))
         if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.service.OrbisVideoCallRuntime.get(this)
         if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.data.orbis.health.MiFitnessSync.observeForeground(this)
 

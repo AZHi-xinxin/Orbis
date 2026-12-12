@@ -123,6 +123,7 @@ fun OrbisAppearancePanel(
     assistant: Assistant?,
     onUpdateDisplay: ((DisplaySetting) -> DisplaySetting) -> Unit,
     onUpdateUserNickname: (String) -> Unit,
+    onUpdateHostUserAddress: (String) -> Unit,
     onUpdateAssistantAvatar: (Avatar) -> Unit,
     onNavigate: (Screen) -> Unit,
     onBack: () -> Unit,
@@ -161,7 +162,7 @@ fun OrbisAppearancePanel(
             Text(if (embedded) "外观 DIY · 即时预览" else "外观 DIY", style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
         }
-        Text("外观更改即时保存；昵称需点“保存昵称”。头像与背景不改变聊天、模型或身份。", style = MaterialTheme.typography.bodySmall,
+        Text("外观更改即时保存；昵称与系统注入称呼需分别保存。头像与背景不改变聊天、模型或身份。", style = MaterialTheme.typography.bodySmall,
             color = colors.mutedInk)
 
         if (!embedded) AppearanceCard("即时预览") {
@@ -193,6 +194,7 @@ fun OrbisAppearancePanel(
 
         AppearanceCard("个人设置 · 昵称与头像") {
             OrbisNicknameSetting(displaySetting.userNickname, onUpdateUserNickname)
+            OrbisHostUserAddressSetting(displaySetting.hostUserAddress, onUpdateHostUserAddress)
             if (deepSeek) {
                 AppearanceToggle("DS 主题显示头像", displaySetting.deepSeekShowAvatars) { value ->
                     onUpdateDisplay { it.copy(deepSeekShowAvatars = value) }
@@ -509,8 +511,11 @@ fun OrbisChatBackdrop(
     val dark = LocalDarkMode.current
     val backgroundStyle = if (appearance.backgroundEnabled) appearance.backgroundStyle else OrbisBackgroundStyle.PAPER
     val deepSeek = LocalOrbisDeepSeekStyle.current
+    val hasCustomNativeTheme = LocalOrbisCustomTheme.current != null
     val gradient = if (deepSeek && backgroundStyle == OrbisBackgroundStyle.PAPER) {
         listOf(OrbisTheme.colors.page, OrbisTheme.colors.page)
+    } else if (hasCustomNativeTheme && backgroundStyle == OrbisBackgroundStyle.PAPER) {
+        listOf(OrbisTheme.colors.pageTop, OrbisTheme.colors.page)
     } else when (backgroundStyle) {
         OrbisBackgroundStyle.PAPER -> if (dark) listOf(Color(0xFF252438), Color(0xFF191C30)) else listOf(Color(0xFFFBF8F0), Color(0xFFF5F2F6))
         OrbisBackgroundStyle.BLUSH -> if (dark) listOf(Color(0xFF392936), Color(0xFF232033)) else listOf(Color(0xFFF4DDD9), Color(0xFFFFF4DE))
@@ -534,7 +539,7 @@ fun OrbisChatBackdrop(
         }
         if (appearance.floatingStars) {
             val phase = if (canAnimate) animatedStarPhase() else 0f
-            val starColor = if (deepSeek) OrbisTheme.colors.accent else if (dark || backgroundStyle == OrbisBackgroundStyle.STARS) Color(0xFFFFE5AD) else Color(0xFFA78A60)
+            val starColor = if (deepSeek || hasCustomNativeTheme) OrbisTheme.colors.accent else if (dark || backgroundStyle == OrbisBackgroundStyle.STARS) Color(0xFFFFE5AD) else Color(0xFFA78A60)
             val seasonalFloatColor = if (season == OrbisSeason.NONE) starColor else orbisSeasonColors(season, dark).accent
             Canvas(Modifier.fillMaxSize()) {
                 if (season != OrbisSeason.NONE) {

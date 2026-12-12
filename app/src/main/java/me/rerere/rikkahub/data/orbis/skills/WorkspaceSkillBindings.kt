@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.orbis.skills
 
 import java.io.File
+import me.rerere.ai.ui.HostUserAddress
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -18,7 +19,7 @@ internal class WorkspaceSkillFailure(
 ) : IllegalStateException(hint, cause)
 
 /** References remain in the workspace or host's mounted skill library. Never copies or executes scripts. */
-internal class WorkspaceSkillBindings(root:File,owner:String,private val workspace:String,private val persist:(File,ByteArray)->Unit=::marketAtomic,private val stillAllowed:()->Boolean={true}) {
+internal class WorkspaceSkillBindings(root:File,owner:String,private val workspace:String,private val persist:(File,ByteArray)->Unit=::marketAtomic,private val stillAllowed:()->Boolean={true},private val address:HostUserAddress=HostUserAddress()) {
     private val file=File(root,"${UUID.fromString(owner)}/${UUID.fromString(workspace)}.json")
     companion object { private val lock=Mutex() }
     fun list():List<JsonObject> = try {
@@ -28,7 +29,7 @@ internal class WorkspaceSkillBindings(root:File,owner:String,private val workspa
         throw WorkspaceSkillFailure("skill_registry_unreadable", "暂时无法读取技能绑定清单，未覆盖原清单；请稍后list核对。", cause=e)
     }
     private fun save(rows:List<JsonObject>) {
-        if(!stillAllowed()) throw WorkspaceSkillFailure("skill_permission_changed", "技能绑定权限或工作区已变化，请人类核对当前AI的授权与工作区。")
+        if(!stillAllowed()) throw WorkspaceSkillFailure("skill_permission_changed", address.template("技能绑定权限或工作区已变化，请人类核对当前AI的授权与工作区。"))
         try {
             persist(file,JsonArray(rows).toString().toByteArray())
             check(list()==rows) {"skill_binding_verification_failed"}
@@ -53,7 +54,7 @@ internal class WorkspaceSkillBindings(root:File,owner:String,private val workspa
         catch(e:CancellationException) { throw e }
         catch(e:Exception) {
             val (code,hint)=when {
-                e.message=="Skill library is not mounted" -> "skill_library_not_mounted" to "当前工作区没有挂载宿主技能库 /skills；未扫描空的占位目录。请人类核对技能库挂载后再登记。"
+                e.message=="Skill library is not mounted" -> "skill_library_not_mounted" to address.template("当前工作区没有挂载宿主技能库 /skills；未扫描空的占位目录。请人类核对技能库挂载后再登记。")
                 e.message?.startsWith("Path does not exist:")==true -> "skill_directory_missing" to "指定目录不存在，请先用工作区文件工具确认实际路径；不要重复登记不存在的目录。"
                 e.message?.startsWith("Path is not a directory:")==true -> "skill_path_not_directory" to "指定位置不是技能目录；请给包含SKILL.md的目录，或该SKILL.md文件路径。"
                 e.message?.contains("escapes workspace")==true -> "skill_path_denied" to "路径越出了当前工作区，不能登记或读取该位置。"

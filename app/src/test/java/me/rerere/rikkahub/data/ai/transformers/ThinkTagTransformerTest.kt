@@ -106,6 +106,44 @@ class ThinkTagTransformerTest {
         assertEquals(now, finishedResult.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
     }
 
+    @Test
+    fun `multiple consecutive leading thought blocks all project into reasoning without leaking to body`() {
+        val result = transform(
+            "<thought>First step reasoning.</thought><thought>Second step reasoning.</thought>\n<thought>Third step.</thought>最终回复正文 <thought>字面保留"
+        )
+        assertEquals(
+            "First step reasoning.\n\nSecond step reasoning.\n\nThird step.",
+            result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning,
+        )
+        assertEquals(
+            "最终回复正文 <thought>字面保留",
+            result.parts.filterIsInstance<UIMessagePart.Text>().single().text,
+        )
+        assertEquals(now, result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
+    }
+
+    @Test
+    fun `nested thought tags inside leading thought block balance properly and leave empty body on tool-only step`() {
+        val result = transform(
+            "<thought>Outer start.<thought>Inner nested thought.</thought>Outer tail.</thought><thought>Follow-up thought.</thought>"
+        )
+        assertEquals(
+            "Outer start.\nInner nested thought.\nOuter tail.\n\nFollow-up thought.",
+            result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning,
+        )
+        assertEquals("", result.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    }
+
+    @Test
+    fun `unclosed second consecutive thought block stays streaming until closed`() {
+        val partial = UIMessage.assistant("<thought>Block 1</thought><thought>Block 2 still streaming")
+        val result = listOf(partial).transformThinkTags(now, generationFinished = false).single()
+        val reasoning = result.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Block 1\n\nBlock 2 still streaming", reasoning.reasoning)
+        assertNull(reasoning.finishedAt)
+        assertEquals("", result.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    }
+
     private fun transform(text: String): UIMessage {
         val message = UIMessage.assistant(text)
         return listOf(message).transformThinkTags(now, generationFinished = true).single()

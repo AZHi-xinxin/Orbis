@@ -87,6 +87,7 @@ class WebDavClient(
         path: String,
         file: File,
         contentType: String = "application/octet-stream",
+        createOnly: Boolean = false,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         davResult("上传备份") {
             val url = config.buildUrl(path)
@@ -98,6 +99,7 @@ class WebDavClient(
                 headers {
                     append("Content-Type", contentType)
                     append("Content-Length", file.length().toString())
+                    if (createOnly) append("If-None-Match", "*")
                 }
                 // Stream file content to avoid loading the whole backup zip into heap.
                 setBody(file.readChannel())

@@ -3,12 +3,15 @@ package me.rerere.rikkahub.ui.pages.assistant.detail
 import android.Manifest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
 import com.lover.connect.ui.components.StarSwitch as Switch
@@ -29,6 +32,7 @@ import com.dokar.sonner.ToastType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.OrbisContextPruningScope
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.approval.RememberedToolApprovals
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -205,7 +209,27 @@ private fun AssistantLocalToolContent(
                     { toggleLocalTool(LocalToolOption.MessageRecall, it) }) })
             item(
                 headlineContent = { Text("允许 AI 清理旧思考与工具记录") },
-                supportingContent = { Text("仅本对话已完成旧轮，先预览再经批准清理；原文可恢复，正文、附件和当前工具链不删除。下一轮请求生效，不依赖网关。清理回执只显示简短状态，不反复套娃。") },
+                supportingContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("仅本对话已完成旧轮，先预览再经批准清理；可按下方范围只清工具、只清思考或两者同清。清工具后会给 AI 留存简短调用记录（仅名称与状态，不含具体回传），原文可恢复。")
+                        if (LocalToolOption.ContextPruning in assistant.localTools) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    OrbisContextPruningScope.BOTH to "工具 + 思考",
+                                    OrbisContextPruningScope.TOOLS_ONLY to "仅工具（保留思考）",
+                                    OrbisContextPruningScope.REASONING_ONLY to "仅思考（保留工具）",
+                                ).forEach { (scopeOption, label) ->
+                                    FilterChip(
+                                        selected = assistant.contextPruningScope == scopeOption,
+                                        onClick = { onUpdate(assistant.copy(contextPruningScope = scopeOption)) },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
                 trailingContent = { Switch(checked = LocalToolOption.ContextPruning in assistant.localTools,
                     onCheckedChange = { toggleLocalTool(LocalToolOption.ContextPruning, it) }) },
             )

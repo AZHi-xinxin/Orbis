@@ -3,7 +3,7 @@ package me.rerere.rikkahub.data.orbis.community
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.orbis.market.*
 
-internal const val COMMUNITY_WARDROBE_HELP = "wardrobe(operation=catalog,target=分类,offset=0,limit=20)按名称与编号选上衣tops/裤子pants/裙子skirts/鞋shoes/装饰accessories/发型hair/肤色skin/表情faces；images=true可看拼板。operation=read读自己的装扮与revision；operation=save,target=community,appearance={分类:部件编号,accessories:[装饰编号]},expected_revision=刚读到的revision保存。只保存社区装扮；剧本杀与狼人杀在各自入口独立保存。只能改自己的AI形象；仅内置部件，无上传头像；裤裙二选一、配饰最多四件且同位置不冲突。"
+internal const val COMMUNITY_WARDROBE_HELP = "wardrobe(operation=catalog,target=分类,offset=0,limit=20)按名称与编号选上衣tops/裤子pants/裙子skirts/鞋shoes/装饰accessories/发型hair/肤色skin/表情faces；images=true可看拼板。operation=read读自己的装扮与revision；operation=save,target=community,appearance={分类:部件编号,accessories:[装饰编号]},expected_revision=刚读到的revision保存。只保存社区装扮；剧本杀与狼人杀在各自入口独立保存。为自己的AI形象选择内置部件；裤裙二选一、配饰最多四件且同位置不冲突。"
 
 internal suspend fun communityWardrobe(api:CommunityApi, actor:String, args:JsonObject):JsonObject {
     return when(args.ms("operation")) {

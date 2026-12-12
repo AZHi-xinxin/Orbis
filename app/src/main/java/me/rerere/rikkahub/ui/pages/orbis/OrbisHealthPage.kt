@@ -47,6 +47,7 @@ import java.time.LocalDate
             TextButton(enabled=!busy&&validHealthDate(date),onClick={picker.launch("image/*")}){Text(if(busy)"正在本机识别…"else"导入截图")}
             error?.let{Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
         }) }
+        OrbisGlobalDialogFloatingChatOverlay()
     }
 }
 

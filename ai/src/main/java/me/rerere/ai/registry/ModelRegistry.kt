@@ -163,8 +163,49 @@ object ModelRegistry {
 
     val GEMINI_3_5 = defineModel {
         tokens("gemini", "3", "5")
+        notTokens("tts")
+        notTokens("live")
+        notTokens("transcribe")
         visionInput()
         toolReasoningAbility()
+        contextLength(1.m)
+    }
+
+    val GEMINI_3_6 = defineModel {
+        tokens("gemini", "3", "6")
+        notTokens("tts")
+        notTokens("live")
+        visionInput()
+        toolReasoningAbility()
+        contextLength(1.m)
+    }
+
+    val GEMINI_3_7 = defineModel {
+        tokens("gemini", "3", "7")
+        notTokens("tts")
+        notTokens("live")
+        visionInput()
+        toolReasoningAbility()
+        contextLength(1.m)
+    }
+
+    val GEMINI_3_8 = defineModel {
+        tokens("gemini", "3", "8")
+        notTokens("tts")
+        notTokens("live")
+        visionInput()
+        toolReasoningAbility()
+        contextLength(1.m)
+    }
+
+    val GEMINI_4 = defineModel {
+        tokens("gemini", "4")
+        notTokens("tts")
+        notTokens("live")
+        notTokens("image")
+        visionInput()
+        toolReasoningAbility()
+        contextLength(1.m)
     }
 
     val GEMINI_FLASH_LATEST = defineModel {
@@ -184,11 +225,28 @@ object ModelRegistry {
     }
 
     val GEMINI_3_SERIES = defineGroup {
-        add(GEMINI_3_PRO, GEMINI_3_FLASH, GEMINI_3_1_PRO_PREVIEW, GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS, GEMINI_3_5)
+        add(
+            GEMINI_3_PRO,
+            GEMINI_3_FLASH,
+            GEMINI_3_1_PRO_PREVIEW,
+            GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS,
+            GEMINI_3_5,
+            GEMINI_3_6,
+            GEMINI_3_7,
+            GEMINI_3_8,
+        )
+    }
+
+    val GEMINI_4_SERIES = defineGroup {
+        add(GEMINI_4)
+    }
+
+    val GEMINI_THINKING_LEVEL_SERIES = defineGroup {
+        add(GEMINI_3_SERIES, GEMINI_4_SERIES)
     }
 
     val GEMINI_SERIES = defineGroup {
-        add(GEMINI_20_FLASH, GEMINI_2_5_FLASH, GEMINI_2_5_PRO, GEMINI_3_SERIES, GEMINI_LATEST)
+        add(GEMINI_20_FLASH, GEMINI_2_5_FLASH, GEMINI_2_5_PRO, GEMINI_3_SERIES, GEMINI_4_SERIES, GEMINI_LATEST)
     }
 
     private val CLAUDE_SONNET_3_5 = defineModel {
@@ -617,6 +675,10 @@ object ModelRegistry {
         GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS,
         GEMINI_3_1_FLASH_IMAGE,
         GEMINI_3_5,
+        GEMINI_3_6,
+        GEMINI_3_7,
+        GEMINI_3_8,
+        GEMINI_4,
         GEMINI_FLASH_LATEST,
         GEMINI_PRO_LATEST,
         CLAUDE_SONNET_3_5,

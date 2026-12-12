@@ -60,6 +60,8 @@ import me.rerere.rikkahub.data.orbis.music.*
     var opened by remember { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf<MusicPlaylist?>(null) }
     var creating by remember { mutableStateOf(false) }
+    val songPlugins = rememberSongPlugins()
+    var songCreation by remember { mutableStateOf(false) }
     var creatingVoice by remember { mutableStateOf(false) }
     var categoryDialog by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<List<MusicImportFile>?>(null) }
@@ -169,6 +171,11 @@ import me.rerere.rikkahub.data.orbis.music.*
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 MusicSearch(query, { query = it }, if(playlist == null) "搜索歌曲、歌手、歌单" else "搜索这张歌单")
                             }
+                            if(playlist == null && songPlugins.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                                OutlinedButton(onClick = { songCreation = true }, modifier = Modifier.fillMaxWidth().testTag("music-song-creation")) {
+                                    Text("♫  歌曲创作", Modifier.weight(1f)); Text("写歌 · 换声 · 合成", fontSize = 11.sp)
+                                }
+                            }
                             if(playlist == null) item(span = { GridItemSpan(maxLineSpan) }) {
                                 Column {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -253,6 +260,7 @@ import me.rerere.rikkahub.data.orbis.music.*
                 catch(e: CancellationException) { throw e } catch(e: Exception) { result = friendlyMusicError(e) } }
         }
         if(categoryDialog) CategoryManager(runtime, library) { categoryDialog = false }
+        if(songCreation && songPlugins.isNotEmpty()) SongCreationPage { songCreation = false }
         pending?.let { files -> ImportPreview(files, library, opened, runtime, { pending = null }) { chosen, target ->
             pending = null
             importTask = scope.launch {
@@ -301,6 +309,7 @@ import me.rerere.rikkahub.data.orbis.music.*
         val error by runtime.error.collectAsState()
         error?.let { text -> AlertDialog(onDismissRequest = runtime::dismissError, title = { Text("星河音乐") }, text = { Text(text) }, confirmButton = { TextButton(onClick = runtime::dismissError) { Text("知道了") } }) }
     }
+    me.rerere.rikkahub.ui.pages.orbis.OrbisGlobalDialogFloatingChatOverlay()
     }
 }
 

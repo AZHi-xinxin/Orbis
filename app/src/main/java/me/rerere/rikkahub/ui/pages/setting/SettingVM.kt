@@ -88,6 +88,58 @@ class SettingVM(
         }
     }
 
+    /** Merge only the changed reasoning color into the latest settings, not a page snapshot. */
+    fun setReasoningTextColor(color: Int?, deepSeek: Boolean = false, onFailure: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(reasoningTextColor = color)
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
+    /** Merge only the changed reasoning text opacity/depth into the latest settings. */
+    fun setReasoningTextAlpha(alpha: Float, deepSeek: Boolean = false, onFailure: () -> Unit) {
+        val clamped = if (alpha.isFinite()) alpha.coerceIn(0.35f, 1f) else 0.72f
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(reasoningTextAlpha = clamped)
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
+    /** Atomically reset reasoning text color and opacity back to defaults. */
+    fun resetReasoningTextStyle(deepSeek: Boolean = false, onFailure: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(reasoningTextColor = null, reasoningTextAlpha = 0.72f)
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
     /** Merge only this editor's local presentation values, preserving newer color/background writes. */
     fun setChatFlow(value: OrbisChatFlowSettings, onFailure: () -> Unit) {
         viewModelScope.launch {

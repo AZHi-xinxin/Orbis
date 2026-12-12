@@ -21,24 +21,30 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsTopBar as LargeFlexibleTopAppBar
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsScaffold as Scaffold
 import androidx.compose.material3.Slider
 import com.lover.connect.ui.components.StarSwitch as Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +59,12 @@ import me.rerere.rikkahub.data.datastore.ChatFontFamily
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FileUtils
+import me.rerere.rikkahub.ui.components.message.DEFAULT_REASONING_FONT_SIZE_RATIO
+import me.rerere.rikkahub.ui.components.message.MAX_REASONING_FONT_SIZE_RATIO
+import me.rerere.rikkahub.ui.components.message.MIN_REASONING_FONT_SIZE_RATIO
+import me.rerere.rikkahub.ui.components.message.computeReasoningTypography
+import me.rerere.rikkahub.ui.components.message.normalizeReasoningFontSizeRatio
+import me.rerere.rikkahub.ui.components.message.resolveReasoningInk
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -191,7 +203,109 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                 },
                             )
                         },
-                    ) else item(
+                    )
+                    if (BuildConfig.ORBIS_ENABLED) item(
+                        headlineContent = { Text("思考链文字颜色与深浅") },
+                        supportingContent = {
+                            val currentAppearance = displaySetting.appearanceForStyle(deepSeek).normalized()
+                            val proseColor = currentAppearance.chatTextColor?.let { Color(it) } ?: OrbisTheme.colors.ink
+                            val effectiveReasoningColor = resolveReasoningInk(
+                                customReasoningColor = currentAppearance.reasoningTextColor,
+                                bodyInk = proseColor,
+                                alpha = currentAppearance.reasoningTextAlpha,
+                            )
+                            var colorEditorOpen by rememberSaveable { mutableStateOf(false) }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "深浅（不透明度）",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Slider(
+                                        value = currentAppearance.reasoningTextAlpha,
+                                        onValueChange = { alpha ->
+                                            val clamped = alpha.coerceIn(0.35f, 1f)
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(reasoningTextAlpha = clamped)
+                                            }
+                                            vm.setReasoningTextAlpha(clamped, deepSeek) {
+                                                toaster.show("思考链深浅保存失败，请重新设置。", type = ToastType.Error)
+                                            }
+                                        },
+                                        valueRange = 0.35f..1.0f,
+                                        steps = 12,
+                                        modifier = Modifier.weight(1f).testTag("reasoning-text-alpha-slider"),
+                                    )
+                                    Text(text = "${(currentAppearance.reasoningTextAlpha * 100).roundToInt()}%")
+                                }
+                                Text(
+                                    text = "默认随正文同色并柔和减淡至 72%，可调深浅或下方单独设色以区分正文与思考链。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "正文示例：这是普通回复正文的颜色。",
+                                        color = proseColor,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = chatFontFamily),
+                                    )
+                                    Text(
+                                        text = "思考链示例：这是思考过程文字的颜色与深浅。",
+                                        color = effectiveReasoningColor,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = chatFontFamily),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(onClick = { colorEditorOpen = !colorEditorOpen }) {
+                                        Text(
+                                            if (colorEditorOpen) "收起思考链独立颜色"
+                                            else if (currentAppearance.reasoningTextColor == null) "单独设置思考链颜色"
+                                            else "调整思考链独立颜色"
+                                        )
+                                    }
+                                    if (currentAppearance.reasoningTextColor != null ||
+                                        kotlin.math.abs(currentAppearance.reasoningTextAlpha - 0.72f) > 0.01f
+                                    ) {
+                                        TextButton(onClick = {
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(reasoningTextColor = null, reasoningTextAlpha = 0.72f)
+                                            }
+                                            vm.resetReasoningTextStyle(deepSeek) {
+                                                toaster.show("思考链文字样式重置失败，请重试。", type = ToastType.Error)
+                                            }
+                                        }) { Text("恢复默认") }
+                                    }
+                                }
+                                if (colorEditorOpen) {
+                                    OrbisChatTextColorEditor(
+                                        color = currentAppearance.reasoningTextColor,
+                                        defaultColor = proseColor,
+                                        onColorChange = { color ->
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(reasoningTextColor = color)
+                                            }
+                                            vm.setReasoningTextColor(color, deepSeek) {
+                                                toaster.show("思考链颜色保存失败，请重新设置。", type = ToastType.Error)
+                                            }
+                                        },
+                                        defaultLabel = "随正文同色",
+                                        resetLabel = "恢复随正文",
+                                        tagPrefix = "reasoning-text-color",
+                                        lightnessDescription = "思考链字体亮度",
+                                        previewAlpha = currentAppearance.reasoningTextAlpha,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                    if (!BuildConfig.ORBIS_ENABLED) item(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_bubble_opacity_title)) },
                         supportingContent = {
                             Row(
@@ -408,6 +522,81 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                         fontFamily = chatFontFamily
                                     )
                                 )
+                            }
+                        }
+                    )
+                    if (BuildConfig.ORBIS_ENABLED) item(
+                        headlineContent = { Text("思考链字号比例（相对正文）") },
+                        supportingContent = {
+                            val reasoningRatio = normalizeReasoningFontSizeRatio(displaySetting.reasoningFontSizeRatio)
+                            val bodyPreviewSp = 14f * displaySetting.fontSizeRatio
+                            val reasoningSpec = computeReasoningTypography(bodyPreviewSp, reasoningRatio)
+                            val currentAppearance = displaySetting.appearanceForStyle(deepSeek).normalized()
+                            val proseColor = currentAppearance.chatTextColor?.let { Color(it) } ?: OrbisTheme.colors.ink
+                            val reasoningColor = resolveReasoningInk(
+                                customReasoningColor = currentAppearance.reasoningTextColor,
+                                bodyInk = proseColor,
+                                alpha = currentAppearance.reasoningTextAlpha,
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Slider(
+                                        value = reasoningRatio,
+                                        onValueChange = {
+                                            updateDisplaySetting(
+                                                displaySetting.copy(
+                                                    reasoningFontSizeRatio = normalizeReasoningFontSizeRatio(it)
+                                                )
+                                            )
+                                        },
+                                        valueRange = MIN_REASONING_FONT_SIZE_RATIO..MAX_REASONING_FONT_SIZE_RATIO,
+                                        steps = 11,
+                                        modifier = Modifier.weight(1f).testTag("reasoning-font-size-slider"),
+                                    )
+                                    Text(text = "${(reasoningRatio * 100).roundToInt()}%")
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "按正文字号等比缩放（默认 85%），调小正文时思考链同步缩小，不再反超正文。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (kotlin.math.abs(reasoningRatio - DEFAULT_REASONING_FONT_SIZE_RATIO) > 0.01f) {
+                                        TextButton(onClick = {
+                                            updateDisplaySetting(
+                                                displaySetting.copy(reasoningFontSizeRatio = DEFAULT_REASONING_FONT_SIZE_RATIO)
+                                            )
+                                        }) { Text("恢复85%") }
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "正文预览：今天天气不错，我们继续聊吧。",
+                                        color = proseColor,
+                                        style = LocalTextStyle.current.copy(
+                                            fontSize = bodyPreviewSp.sp,
+                                            lineHeight = (bodyPreviewSp * 1.6f).sp,
+                                            fontFamily = chatFontFamily,
+                                        ),
+                                    )
+                                    Text(
+                                        text = "思考链预览：先整理一下上下文再组织回复……",
+                                        color = reasoningColor,
+                                        style = LocalTextStyle.current.copy(
+                                            fontSize = reasoningSpec.bodySp.sp,
+                                            lineHeight = reasoningSpec.bodyLineHeightSp.sp,
+                                            fontFamily = chatFontFamily,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     )

@@ -1,9 +1,17 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.orbis.OrbisStickerRepository
 
 /** Only fixed, user-facing validation messages use this type; IO diagnostics stay private. */
 internal class OrbisStickerSendNotice(val userMessage: String) : Exception()
+
+internal enum class OrbisStickerSendMode { IMAGE, TEXT_REFERENCE }
+
+internal enum class OrbisStickerSendOutcome { IMAGE_SENT, TEXT_REFERENCE_SENT, IGNORED }
+
+internal fun resolveOrbisStickerSendMode(supportsImageInput: Boolean): OrbisStickerSendMode =
+    if (supportsImageInput) OrbisStickerSendMode.IMAGE else OrbisStickerSendMode.TEXT_REFERENCE
 
 /** A fast second tap must not become a duplicate even if the first job already failed/finished. */
 internal fun isOrbisStickerTapDebounced(nowMillis: Long, acceptedAtMillis: Long?): Boolean =
@@ -13,6 +21,12 @@ internal fun isOrbisStickerTapDebounced(nowMillis: Long, acceptedAtMillis: Long?
 internal fun orbisStickerImageParts(imageUrl: String): List<UIMessagePart> {
     require(imageUrl.startsWith("file:"))
     return listOf(UIMessagePart.Image(imageUrl))
+}
+
+/** Explicit fallback for text-only models (Plan A): sends validated "(表情包:stXXXXXX)" reference. */
+internal fun orbisStickerReferenceParts(id: String): List<UIMessagePart> {
+    require(OrbisStickerRepository.validId(id)) { "invalid sticker id" }
+    return listOf(UIMessagePart.Text("(表情包:$id)"))
 }
 
 internal fun canSendOrbisStickerNow(

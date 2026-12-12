@@ -453,7 +453,7 @@ class OrbisScreenShareRuntime private constructor(private val context: Context) 
         val model = route.model
         val provider = route.provider
         check(provider.enabled && (image == null || Modality.IMAGE in model.inputModalities))
-        val request = screenShareHelperRequest(route, prompt, image)
+        val request = screenShareHelperRequest(route, prompt, image, me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress))
         val boundary = me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(context)
             .requestContext(assistant.id.toString(), current.conversationId).check
         GlobalContext.get().get<ProviderManager>().getProviderByType(provider) { modelId ->

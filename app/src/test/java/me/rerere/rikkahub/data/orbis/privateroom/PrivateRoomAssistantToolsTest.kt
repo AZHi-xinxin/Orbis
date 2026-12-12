@@ -47,12 +47,13 @@ class PrivateRoomAssistantToolsTest {
         assertTrue(prompt.contains("正常给人的Text正文仍会显示"))
         assertTrue(prompt.contains("调用之前的Reasoning仍可见"))
         assertTrue(prompt.contains("新一轮没有调用隐私室时，Reasoning照常显示"))
-        assertTrue(prompt.contains("普通工具记录不因同轮使用隐私室而隐藏"))
-        assertTrue(prompt.contains("真实的工具记录"))
-        assertTrue(prompt.contains("只据实际工具回执报告结果"))
-        assertTrue(prompt.contains("不要因工具隐藏而省略正常回复"))
-        assertTrue(prompt.contains("不要在其中复述私密标题、正文"))
-        assertTrue(prompt.contains("不因前端隐藏而要求每轮重新读取"))
+        assertTrue(prompt.contains("隐私室工具的参数、结果，以及首次隐私室工具调用之后的Reasoning由应用前端隐藏"))
+        assertTrue(prompt.contains("隐私室属于当前助手本人，一位助手一间"))
+        assertTrue(prompt.contains("磁盘原件保持加密"))
+        assertTrue(prompt.contains("保存的工具历史可能含这些内容"))
+        assertTrue(prompt.contains("请正常回复人类"))
+        assertTrue(prompt.contains("分享仅通过真实人类申请与orbis_private_room_decide的明确条目批准"))
+        assertTrue(prompt.contains("保存请调用orbis_private_room_write"))
         assertTrue(openedOwners.isEmpty())
     }
 
@@ -210,5 +211,56 @@ class PrivateRoomAssistantToolsTest {
         val tools = buildPrivateRoomAssistantTools("owner-a", { true }, { attempts++; throw CancellationException() })
         try { invoke(tools, "visit"); fail("must cancel") } catch (_: CancellationException) { }
         assertEquals(1, attempts)
+    }
+
+    @Test fun voluntaryDeleteRemovesOwnRecordRevokesGrantsAndRejectsOtherRooms() = runBlocking {
+        val repoA = ready("owner-a")
+        val repoB = ready("owner-b")
+        val foreign = repoB.openAiSession("synthetic-b").use { it.writeRecord("PRIVATE_B_TITLE", "PRIVATE_B_BODY") }
+        val beforeB = repoB.auditEvents()
+
+        val tools = tools("owner-a")
+        val visitOps = invoke(tools, "visit").getValue("operations").jsonArray.map { it.jsonPrimitive.content }
+        assertTrue("orbis_private_room_delete" in visitOps)
+        assertTrue(isPrivateRoomToolName("orbis_private_room_delete"))
+
+        val first = write(tools, "PRIVATE_DEL_TITLE", "PRIVATE_DEL_BODY")
+        val keep = write(tools, "PRIVATE_KEEP_TITLE", "PRIVATE_KEEP_BODY")
+        val request = repoA.requestAccess("read first", listOf(first))
+        invoke(tools, "decide", buildJsonObject {
+            put("request_id", request.id); put("approved", true)
+            put("record_ids", JsonArray(listOf(JsonPrimitive(first))))
+        })
+        assertTrue(repoA.isAccessGranted(request.id))
+
+        // Reject extra owner_id and foreign record IDs without touching owner-b
+        assertEquals("invalid_arguments", invoke(tools, "delete", buildJsonObject {
+            put("record_id", first); put("owner_id", "owner-b")
+        }).reason())
+        assertEquals("record_missing", invoke(tools, "delete", buildJsonObject { put("record_id", foreign.id) }).reason())
+        assertEquals(beforeB, repoB.auditEvents())
+        assertEquals(1, repoB.status().recordCount)
+
+        // Voluntary deletion succeeds with non-content receipt and revokes grants referencing the deleted record
+        val deleted = invoke(tools, "delete", buildJsonObject { put("record_id", first) })
+        assertEquals(setOf("status", "record_id", "private_content_returned"), deleted.keys)
+        assertEquals("deleted", deleted.getValue("status").jsonPrimitive.content)
+        assertEquals(first, deleted.getValue("record_id").jsonPrimitive.content)
+        assertFalse(deleted.getValue("private_content_returned").jsonPrimitive.boolean)
+        assertFalse(deleted.toString().contains("PRIVATE"))
+
+        assertEquals(1, repoA.status().recordCount)
+        assertEquals("record_missing", invoke(tools, "read", buildJsonObject { put("record_id", first) }).reason())
+        assertFalse(repoA.isAccessGranted(request.id))
+        assertTrue(repoA.auditEvents().any { it.action == "ai_delete" && it.recordId == first })
+
+        // Isolated private room loop also exposes private_delete
+        repoA.openAiSession("isolated-delete-test").use { session ->
+            val isoTools = privateRoomTools(session)
+            val isoDel = isoTools.single { it.name == "private_delete" }
+            val out = isoDel.execute(buildJsonObject { put("record_id", keep) })
+            assertTrue((out.single() as UIMessagePart.Text).text.contains("\"deleted\":true"))
+        }
+        assertEquals(0, repoA.status().recordCount)
     }
 }

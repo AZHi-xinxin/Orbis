@@ -6,5 +6,6 @@ import kotlinx.serialization.Serializable
 data class Sponsor(
     val userName: String,
     val avatar: String,
-    val amount: String,
+    val amount: String = "",
+    val userId: String = "",
 )

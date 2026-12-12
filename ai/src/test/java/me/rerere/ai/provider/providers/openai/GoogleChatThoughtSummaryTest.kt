@@ -53,4 +53,20 @@ class GoogleChatThoughtSummaryTest {
         assertEquals(extra, conflict["extra_body"])
         assertEquals(JsonPrimitive("low"), conflict["reasoning_effort"])
     }
+
+    @Test fun `gemini 3_8 flash and gemini 4 family include thought summaries and preserve thinking levels`() {
+        val api = ChatCompletionsAPI(OkHttpClient(), KeyRoulette.default())
+        val method = ChatCompletionsAPI::class.java.getDeclaredMethod("buildChatCompletionRequest",
+            List::class.java, TextGenerationParams::class.java, ProviderSetting.OpenAI::class.java,
+            Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+        for (modelId in listOf("gemini-3.8-flash", "gemini-4-carbon", "gemini-4-neon")) {
+            val body = method.invoke(api, listOf(UIMessage.user("hi")),
+                TextGenerationParams(model = Model(modelId = modelId, abilities = listOf(ModelAbility.REASONING)),
+                    reasoningLevel = ReasoningLevel.HIGH),
+                ProviderSetting.OpenAI(baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"), true) as JsonObject
+            assertEquals(JsonPrimitive(true), config(body)["include_thoughts"])
+            assertEquals(JsonPrimitive("high"), config(body)["thinking_level"])
+            assertFalse("reasoning_effort" in body)
+        }
+    }
 }

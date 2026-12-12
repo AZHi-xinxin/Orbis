@@ -20,7 +20,7 @@ import org.koin.compose.koinInject
 
 /** The original game UI presents only public state. Hosting and approval stay in native code. */
 @Composable
-internal fun OrbisLocalSoupPanel(onClose: () -> Unit) {
+internal fun OrbisLocalSoupPanel(onClose: () -> Unit, floatingMode: Boolean = false) {
     val context = LocalContext.current.applicationContext
     var repository by remember { mutableStateOf<SoupRepository?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -35,11 +35,11 @@ internal fun OrbisLocalSoupPanel(onClose: () -> Unit) {
             TextButton(onClick = onClose) { Text("返回花园") }
             Text(if (loadFailed) "本机对局暂时无法读取，原文件已保留，没有重置或覆盖。" else "正在读取本机对局…")
         }
-    } else SoupPanelContent(loaded, onClose)
+    } else SoupPanelContent(loaded, onClose, floatingMode)
 }
 
 @Composable
-private fun SoupPanelContent(repository: SoupRepository, onClose: () -> Unit) {
+private fun SoupPanelContent(repository: SoupRepository, onClose: () -> Unit, floatingMode: Boolean) {
     val context = LocalContext.current.applicationContext
     val settingsStore = koinInject<SettingsStore>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
@@ -94,7 +94,7 @@ private fun SoupPanelContent(repository: SoupRepository, onClose: () -> Unit) {
             dm.canEdit && (state.hostModelId != null && state.hostModelId == dm.selectionId ||
                 availableProviders.any { provider -> provider.models.any { it.id.toString() == state.hostModelId } }), archiveId)
     }
-    OrbisSoupWeb(snapshot, onClose = onClose, onCommand = { command ->
+    OrbisSoupWeb(snapshot, onClose = onClose, enableBackHandler = !floatingMode, onCommand = { command ->
         val free = !busy && prepared == null && confirmLocal == null && draft == null && !hostOpen
         when (command.action) {
             "close" -> onClose()

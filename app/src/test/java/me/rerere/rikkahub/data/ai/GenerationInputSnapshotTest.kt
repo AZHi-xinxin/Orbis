@@ -25,6 +25,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenerationInputSnapshotTest {
+    @Test fun `completed response retains executed host binding and input fingerprint`() = runBlocking {
+        val snapshot = GenerationInputSnapshot()
+        snapshot.input { listOf(UIMessage.user("synthetic wake")) }
+        val call = call("workspace_write_file")
+        val approval = me.rerere.ai.core.HostToolApproval(
+            "0950e2dc-9bd5-4801-afa3-aa887aa36b4e:workspace:original:workspace_write_file", "revision", "file")
+        val completed = result(call).copy(hostApproval = approval, approvalInputFingerprint = "executed-input")
+        snapshot.appendCompletedResponse(response(call), listOf(completed))
+        val captured = snapshot.input { error("must use frozen input") }.last().getTools().single()
+        assertEquals(approval, captured.hostApproval)
+        assertEquals(completed.approvalInputFingerprint, captured.approvalInputFingerprint)
+        assertEquals(completed.output, captured.output)
+    }
+
     @Test fun `model compaction retention preserves private history instead of human display placeholder`() = runBlocking {
         val private = UIMessage.assistant("PRIVATE_SENTINEL").copy(privateRoomContentHidden = true)
         val snapshot = GenerationInputSnapshot()
@@ -373,9 +387,10 @@ class GenerationInputSnapshotTest {
         assertEquals(original.approvalState, completed.approvalState)
         assertSame(metadata, completed.metadata)
         val receipt = completed.output.single() as UIMessagePart.Text
-        assertEquals("[Host receipt: tool invocation returned no content.]", receipt.text)
+        assertEquals("[工具已返回，内容为空。]", receipt.text)
         assertEquals(JsonObject(mapOf("host_empty_tool_result" to JsonPrimitive(true))), receipt.metadata)
         assertFalse(receipt.text.contains("success", ignoreCase = true))
+        assertFalse(receipt.text.contains("成功"))
         assertEquals(null, completed.hostToolFailure())
     }
 
