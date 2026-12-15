@@ -10,36 +10,46 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 
-internal const val TOY_LAB_GUIDE = "北斗导航→工具娱乐→蓝牙Toy→自定义设备调试台，与原直连平行。人类点扫描、选择自己的设备，只读检查后可自行试调、选择是否记录。档案页打开‘允许当前助手读取并配置’才给所属AI注册toy_lab工具。AI可以读取已分享通道/方案/本人观察，安装修改声明式方案，重连本人已选设备，按明确动作/版本/时长请求控制，停止。扫描、分享和实测标注由人类完成；控制回执反映发送结果。支持直接install信道台ble-channel-lab导出的完整JSON（profileSchema=story-device-ctrl/1），人类也可在调试页粘贴或档案页导入，不需手填型号和固件。各功能会展开为独立档位，保留写入模式、档位字节和倍率、60毫秒阶梯启动及500毫秒保活；缺失关包不推测停止。原导出未包含的鉴权仍需补齐。Orbis动作支持startup和cycle步骤数组[{packet,delayAfterMs}]、动作独立stopPackets和repeatMs，可表达顺序启停和脉冲。每次只运行选中的动作；需多通道组合时显式编排cycle。方案字段为name/model/firmware/protocol/source/actions[{id,label,packet:{service,characteristic,hex,mode},meaning}]/handshake[packet]/notifications[{service,characteristic}]/stopMethod/stop/repeatMs/maxRunSeconds/notes；mode为response或no_response，hex为完整1–64字节不带占位符。stopMethod为disconnect或packet_then_disconnect（须有stop包）。试调时按方案发送；每次结束请求停止并断开；调试台只在Orbis前台试调，退到后台请求停止。未知/导入方案试调最多10秒，本机人类记录有反应且确认停机后可按方案上限（最多300秒）。原YUTU/FFE0直连参数不变；YUTU0不是停止，专用握手与固件校验请沿用原直连。硬件固件或通道变化需重新选设备。重开App需本人重新选择并授权；保存的档案可在档案页重新打开。"
+internal const val TOY_LAB_GUIDE = "北斗导航→工具娱乐→蓝牙Toy→自定义设备调试台，与原直连平行。人类点扫描、选择自己的设备，只读检查后可自行试调、选择是否记录。档案页打开‘允许当前助手读取并配置’才给所属AI注册toy_lab工具（开启时若空闲会保持蓝牙连接，离开调试台回聊天也会保留待命连接）。AI可以读取已分享通道/方案/本人观察，安装修改声明式方案，重连本人已选设备，按明确动作/版本/时长请求控制，暂停输出或紧急停止。支持直接install或导入信道台JSON（profileSchema=story-device-ctrl/1）以及纯分享方案JSON（自动忽略无害profileSchema元信息字段，严格按当前设备通道校验）。方案字段为name/model/firmware/protocol/source/actions[{id,label,packet:{service,characteristic,hex,mode},meaning,params?:[{name,label,byteIndex,min,max,defaultValue,step}]}]/handshake[packet]/notifications[{service,characteristic}]/stopMethod/stop/stopPackets/repeatMs/maxRunSeconds/notes；mode为response或no_response，hex为完整1–64字节基准包，params仅允许在声明的byteIndex上按min..max整数范围替换（如0–255连续强度或模式/档位，run时通过params对象传参），stopPackets支持多路设备全部停止包。单次安全试调模式：未知/导入方案最多10秒，每次结束自动发停包并断开。正式持续控制模式：人类在本机试调并保存「有反应+确认已停」观察记录后，可在档案页开启「持续控制模式」；开启后支持记住本次连接授权、seconds=0持续运行、连续切换动作不断开蓝牙，可用action=pause发停包并保持连接，toy_lab_stop随时紧急停止并断开。硬件固件或通道变化或重开App后需重新确认。"
 
 internal fun buildToyLabTools(context: Context, owner: String, controller: ToyLabController = ToyLabController.get(context), address: HostUserAddress = HostUserAddress()): List<Tool> {
     val grant = controller.approvalScope(owner) ?: return emptyList()
     val selection = controller.selectionScope()
+    val continuousMode = controller.state.value.continuousEnabled && controller.state.value.latestVerified && controller.canEnableContinuousMode()
     fun current() = controller.approvalScope(owner) == grant
     val props = buildJsonObject {
-        put("action",buildJsonObject { put("type","string"); put("enum",JsonArray(listOf("guide","status","install","connect","run").map(::JsonPrimitive))) })
+        put("action",buildJsonObject { put("type","string"); put("enum",JsonArray(listOf("guide","status","install","connect","run","pause").map(::JsonPrimitive))) })
         put("profile",buildJsonObject { put("type","object"); put("description","install使用完整声明式方案；先查询guide。不会执行代码。") })
         put("expected_revision",buildJsonObject { put("type","integer"); put("description","install/run必填，当前已读取的方案版本；首次安装填0") })
         put("action_id",buildJsonObject { put("type","string"); put("description","run使用方案中的确切动作ID") })
-        put("seconds",buildJsonObject { put("type","integer"); put("minimum",1); put("maximum",300) })
+        put("params",buildJsonObject { put("type","object"); put("description","可选；当所选动作声明了 params（如强度/模式/档位字节范围）时传入对应整数值，超出声明范围会被拒绝") })
+        put("seconds",buildJsonObject { put("type","integer"); put("minimum",0); put("maximum",300); put("description","运行时长（秒）；持续控制模式下传0表示持续运行直到切换动作或停止") })
     }
     return listOf(
-        Tool(name = "toy_lab",description = "自定义蓝牙设备调试台。guide/status读取用法与状态，install安装或修改方案，connect重连已选设备，run按方案版本和动作执行。",
+        Tool(name = "toy_lab",description = "自定义蓝牙设备调试台与持续控制。guide/status读取用法与状态，install安装方案，connect重连已选设备，run按方案动作运行（持续模式下切档不断连，seconds=0持续运行），pause发停包但保持蓝牙连接。",
             parameters = { InputSchema.Obj(props,required = listOf("action")) },
             needsApproval = { (it as? JsonObject)?.get("action")?.jsonPrimitive?.contentOrNull == "run" },
-            hostApproval = HostToolApproval(stableId = "toy_lab",revision = grant,label = "已分享设备的单次试调",rememberable = false),
+            hostApproval = HostToolApproval(
+                stableId = "toy_lab",
+                revision = if (continuousMode) "$grant:continuous" else grant,
+                label = if (continuousMode) "已验证自定义设备的持续控制" else "已分享设备的单次试调",
+                rememberable = continuousMode,
+            ),
             isApprovalCurrent = ::current,
             execute = { rawInput ->
                 val result = try {
                     val input = rawInput.jsonObject
                     check(current()) { "${address.human}已收回授权或更换设备。" }
-                    require(input.keys.all { it in setOf("action","profile","expected_revision","action_id","seconds") })
+                    require(input.keys.all { it in setOf("action","profile","expected_revision","action_id","params","seconds") })
                     val archive = controller.sharedArchive(owner) ?: error("没有已分享档案")
                     fun revision(): Int = input["expected_revision"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull ?: error("expected_revision必须是整数")
                     when(input["action"]?.jsonPrimitive?.content) {
                         "guide" -> address.template(TOY_LAB_GUIDE)
                         "status" -> buildJsonObject {
                             put("connected",controller.state.value.connected); put("busy",controller.runState.value.busy)
+                            put("continuous_mode",controller.state.value.continuousEnabled && controller.state.value.latestVerified)
+                            put("verified_locally",controller.state.value.latestVerified)
+                            put("running_action",controller.runState.value.takeIf { it.busy }?.trial?.actionId?.let(::JsonPrimitive) ?: JsonNull)
                             put("archive",ToyLabJson.encodeToJsonElement(archive))
                             put("last_trial",controller.runState.value.trial?.let { ToyLabJson.encodeToJsonElement(it) } ?: JsonNull)
                             put("physical_state_verified",false)
@@ -55,8 +65,31 @@ internal fun buildToyLabTools(context: Context, owner: String, controller: ToyLa
                         }.toString() }
                         "run" -> {
                             val seconds = input["seconds"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull ?: error("seconds必须是整数")
-                            val trial = controller.start(input["action_id"]?.jsonPrimitive?.content ?: error("缺少action_id"),seconds,owner,grant,revision())
-                            buildJsonObject { put("accepted",true); put("trial_id",trial.id); put("physical_state_verified",false); put("next","等待status回执；请${address.human}观察。") }.toString()
+                            val rawParams = input["params"]?.let { el ->
+                                val obj = el as? JsonObject ?: error("params必须是对象")
+                                obj.entries.associate { (k, v) ->
+                                    val intVal = (v as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                                        ?: error("参数 $k 必须是整数")
+                                    k to intVal
+                                }
+                            }.orEmpty()
+                            val trial = controller.start(
+                                input["action_id"]?.jsonPrimitive?.content ?: error("缺少action_id"),
+                                seconds, owner, grant, revision(), rawParams,
+                            )
+                            val activeContinuous = controller.state.value.continuousEnabled && controller.state.value.latestVerified
+                            buildJsonObject {
+                                put("accepted",true); put("trial_id",trial.id); put("continuous_mode",activeContinuous)
+                                if (trial.params.isNotEmpty()) {
+                                    put("params", JsonObject(trial.params.mapValues { JsonPrimitive(it.value) }))
+                                }
+                                put("physical_state_verified",false)
+                                put("next", if (activeContinuous) "持续控制已发送，切档可直接再次 run 或用 pause 停止输出。" else "等待status回执；请${address.human}观察。")
+                            }.toString()
+                        }
+                        "pause" -> {
+                            controller.pauseOutput(owner, grant)
+                            buildJsonObject { put("ok",true); put("connected",controller.state.value.connected); put("physical_state_verified",false); put("message","已发送停止指令，蓝牙保持连接待命。") }.toString()
                         }
                         else -> error("未知action")
                     }
@@ -66,7 +99,7 @@ internal fun buildToyLabTools(context: Context, owner: String, controller: ToyLa
                 }
                 listOf(UIMessagePart.Text(result))
             }),
-        Tool(name = "toy_lab_stop",description = "停止独立调试台当前试调并断开。",
+        Tool(name = "toy_lab_stop",description = "紧急停止自定义调试台当前运行并断开蓝牙连接。",
             parameters = { InputSchema.Obj(buildJsonObject {}) },needsApproval = { false },
             execute = {
                 // An old assistant cannot stop a replacement assistant's session.

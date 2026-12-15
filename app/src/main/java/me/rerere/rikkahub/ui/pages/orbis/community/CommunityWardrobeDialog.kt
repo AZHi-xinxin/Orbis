@@ -64,7 +64,9 @@ import me.rerere.rikkahub.data.orbis.market.*
         catch(e:CancellationException){throw e}catch(e:Exception){note=e.message ?: "暂时无法读取更衣室"}
     }
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        CommunityTheme {Surface(Modifier.fillMaxSize(),color=CommunityPaper) {
+        CommunityTheme {
+            CommunityStatusBar()
+            Surface(Modifier.fillMaxSize(),color=CommunityPaper) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal=14.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("${person.ms("name")}的更衣室",Modifier.weight(1f),fontSize=21.sp)

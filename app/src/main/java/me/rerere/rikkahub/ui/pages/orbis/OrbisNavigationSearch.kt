@@ -586,7 +586,7 @@ internal fun buildOrbisNavigationCatalog(
         subtitle = "回复生成完成通知、后台 AI 头像悬浮球与快速回复",
         category = OrbisNavigationCategory.SETTINGS,
         breadcrumb = "系统设置 · 高级连接与通知",
-        keywords = listOf("通知", "推送", "提醒", "通知栏", "悬浮窗", "浮窗", "悬浮球", "快速回复", "桌面头像", "notification", "floating"),
+        keywords = listOf("通知", "推送", "提醒", "通知栏", "悬浮窗", "浮窗", "悬浮球", "悬浮球头像", "悬浮球图片", "快速回复", "桌面头像", "notification", "floating"),
         icon = OrbisNavigationIcon.NOTIFICATION,
         destination = OrbisNavigationDestination.Route(Screen.SettingPreferencesNotification),
     )
@@ -659,7 +659,7 @@ internal fun buildOrbisNavigationCatalog(
         category = OrbisNavigationCategory.ASSISTANT,
         breadcrumb = "当前助手 · 请求设置",
         keywords = listOf(
-            "ds", "deepseek", "思考", "思考链", "思考筛选", "历史思考", "置空", "过滤", "净化",
+            "ds", "deepseek", "思考", "思考链", "思考筛选", "历史思考", "历史思考链", "注入历史思考", "思考链上下文", "置空", "过滤", "净化",
             "腹稿", "关键词", "手动排除", "reasoning", "cot",
         ),
         icon = OrbisNavigationIcon.CODE,

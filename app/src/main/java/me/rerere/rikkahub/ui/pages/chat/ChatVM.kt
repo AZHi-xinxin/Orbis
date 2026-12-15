@@ -425,9 +425,11 @@ class ChatVM(
         viewModelScope.launch {
             try { chatService.saveVoiceNotePlayed(_conversationId, edit) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                chatService.addError(IllegalStateException("语音已播放，但已听标记未确认保存。"),
-                    _conversationId, title = "语音条状态")
+            catch (failure: Exception) {
+                // Local SharedPreferences("orbis_voice_note_played") already persists the heard
+                // mark immediately on playback start; Room sync is best-effort for export only and
+                // must never pop an alarming ErrorCard when a turn or continuation holds the lock.
+                android.util.Log.d(TAG, "Deferred voice note played Room sync: ${failure.javaClass.simpleName}")
             }
         }
     }
@@ -890,23 +892,51 @@ class ChatVM(
             )
         }
 
+    internal suspend fun inspectSharedForkPrefixCount(
+        primary: Conversation,
+        secondary: Conversation,
+    ): Int = withContext(Dispatchers.IO) {
+        val fullPrimary = conversationRepo.getConversationById(primary.id) ?: primary
+        val fullSecondary = conversationRepo.getConversationById(secondary.id) ?: secondary
+        me.rerere.rikkahub.data.model.countSharedForkPrefixNodes(fullPrimary, fullSecondary)
+    }
+
     internal suspend fun mergeConversations(
         primaryId: Uuid,
         secondaryId: Uuid,
         assistantId: Uuid,
         stopSecondarySentinels: Boolean,
         backupPrimaryHistoryOnly: Boolean,
+        onlyNewBranchMessages: Boolean = false,
     ): Result<me.rerere.rikkahub.data.model.ConversationMergeResult> = chatService.mergeConversations(
         primaryId = primaryId,
         secondaryId = secondaryId,
         expectedAssistantId = assistantId,
         stopSecondarySentinels = stopSecondarySentinels,
         backupPrimaryHistoryOnly = backupPrimaryHistoryOnly,
+        onlyNewBranchMessages = onlyNewBranchMessages,
     )
 
     internal suspend fun undoConversationMerge(
         primaryId: Uuid,
     ): Result<me.rerere.rikkahub.data.model.ConversationMergeUndoResult> = chatService.undoConversationMerge(primaryId)
+
+    internal suspend fun humanPat(
+        target: String,
+        note: String? = null,
+    ): Result<me.rerere.ai.ui.OrbisPatMetadata> = runCatching {
+        val conv = conversation.value
+        chatService.humanPat(conv.id, conv.assistantId, target, note)
+    }
+
+    internal fun updateHumanPatSuffix(suffix: String) {
+        val cleaned = suffix.replace("\n", "").replace("\r", "").trim().take(16)
+        viewModelScope.launch {
+            settingsStore.update { cur ->
+                cur.copy(displaySetting = cur.displaySetting.copy(orbisHumanPatSuffix = cleaned))
+            }
+        }
+    }
 
     fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
         viewModelScope.launch {

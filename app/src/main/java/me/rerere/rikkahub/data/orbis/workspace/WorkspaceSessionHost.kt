@@ -19,6 +19,26 @@ class WorkspaceSessionHost private constructor(private val context: Context) {
     private val policyLock=Any()
     private val revision = MutableStateFlow(0L)
     val changes = revision.asStateFlow()
+    private val sessionLabels = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val presetSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun labelForSession(sessionId: String): String? = sessionLabels[sessionId]
+    fun activeSessionForPreset(root: String, presetId: String): String? {
+        val sid = presetSessions["$root:$presetId"] ?: return null
+        return sid.takeIf { id -> sessions.humanList(root).any { it.id == id && it.active } }
+    }
+    fun startPreset(scope: WorkspaceSessionScope, preset: WorkspaceServicePreset): WorkspaceSessionReceipt {
+        val receipt = start(
+            scope = scope,
+            requestId = "human-preset-${preset.id}-${java.util.UUID.randomUUID()}",
+            command = preset.command,
+            cwd = preset.cwd,
+        )
+        sessionLabels[receipt.sessionId] = preset.name
+        presetSessions["${scope.root}:${preset.id}"] = receipt.sessionId
+        revision.value = revision.value + 1
+        return receipt
+    }
     val sessions: WorkspaceSessions by lazy {
         WorkspaceSessions(File(context.noBackupFilesDir,"workspace-sessions/runs"),
             starter = { scope,command,cwd ->

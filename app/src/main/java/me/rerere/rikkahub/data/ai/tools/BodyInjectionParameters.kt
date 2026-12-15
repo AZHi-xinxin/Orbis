@@ -32,8 +32,9 @@ internal class BodyInjectionParametersError(
 }
 
 internal fun decodeBodyInjectionConfig(value: JsonElement?): BodyInjectionConfig {
-    val obj = injectionObject(value, "injection", listOf("enabled", "rules"))
+    val obj = injectionObject(value, "injection", listOf("enabled", "rules", "visibleToHuman"))
     obj["enabled"]?.let { injectionPrimitive(it, "injection.enabled", "boolean") }
+    obj["visibleToHuman"]?.let { injectionPrimitive(it, "injection.visibleToHuman", "boolean") }
     obj["rules"]?.let { rules ->
         injectionArray(rules, "injection.rules").forEachIndexed { index, rule ->
             validateInjectionRule(rule, "injection.rules[$index]")

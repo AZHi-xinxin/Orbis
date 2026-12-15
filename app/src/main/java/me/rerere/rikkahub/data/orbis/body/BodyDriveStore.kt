@@ -187,7 +187,7 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
 
     @Synchronized fun finishBatch(claims: List<BodyDriveRule>, outcome: String): Boolean {
         ensureReadable()
-        require(outcome in setOf("quiet", "continue", "accepted", "changed", "unknown"))
+        require(outcome in setOf("quiet", "pat", "continue", "accepted", "changed", "unknown"))
         val matching = claims.mapNotNull { claim -> get(claim.id)?.takeIf { r ->
             r.revision == claim.revision && r.eventId == claim.eventId && r.outcome in setOf("checking", "continue")
         } }

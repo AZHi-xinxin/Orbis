@@ -17,7 +17,17 @@ internal fun createOrbisSentinelTools(controller: OrbisSentinels, assistantId: S
     createOrbisSentinelTools(controller.rules, assistantId, conversationId,
         onChanged = controller::reschedule, editRule = controller::withRuleEdit,
         runtimeStatus = { controller.runtimeState.value }, plugin = plugin,
-        targetAvailable = controller::targetAvailable, address = address)
+        targetAvailable = controller::targetAvailable, address = address,
+        humanWakeupMode = {
+            runCatching {
+                org.koin.core.context.GlobalContext.get()
+                    .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+                    .assistants.firstOrNull { it.id.toString() == assistantId }?.wakeupRefusalMode
+            }.getOrNull() ?: OrbisWakeupRefusalMode.MUST_REPLY
+        },
+        globalStaleAlertHours = {
+            runCatching { controller.globalStaleAlertHours(assistantId) }.getOrNull()
+        })
 
 /** Pure test seam; no Android, service, permission or device access unless explicitly supplied by the host. */
 internal fun createOrbisSentinelTools(
@@ -31,6 +41,8 @@ internal fun createOrbisSentinelTools(
     plugin: OrbisSentinelPlugin? = null,
     targetAvailable: suspend (OrbisSentinelBinding) -> Boolean = { true },
     address: HostUserAddress = HostUserAddress(),
+    humanWakeupMode: () -> OrbisWakeupRefusalMode = { OrbisWakeupRefusalMode.MUST_REPLY },
+    globalStaleAlertHours: () -> Double? = { null },
 ): List<Tool> {
     // Fail closed for a missing host identity; do not invent a current/latest conversation.
     listOf(assistantId, conversationId).forEach {
@@ -130,9 +142,34 @@ internal fun createOrbisSentinelTools(
                 val state = store.refresh()
                 val all = state.rules.filter { it.assistantId == assistantId }.sortedByDescending { it.updatedAtMs }
                 val page = all.drop(offset).take(limit)
+                val atNow = now()
+                val defaultStaleHours = globalStaleAlertHours()
+                val staleWarnings = buildJsonArray {
+                    all.forEach { r ->
+                        val limitHours = r.refusalConfig?.staleAlertHours ?: defaultStaleHours ?: return@forEach
+                        val limitMs = (limitHours * 3_600_000.0).toLong()
+                        val disabledElapsed = r.disabledSinceMs?.takeIf { !r.enabled }?.let { atNow - it }
+                        val unarmedElapsed = r.unarmedSinceMs?.takeIf { r.enabled && !r.armed }?.let { atNow - it }
+                        if (disabledElapsed != null && disabledElapsed >= limitMs) {
+                            add(buildJsonObject {
+                                put("rule_id", r.id); put("name", r.name); put("reason", "disabled_too_long")
+                                put("elapsed_hours", (disabledElapsed / 360_000L) / 10.0)
+                            })
+                        } else if (unarmedElapsed != null && unarmedElapsed >= limitMs) {
+                            add(buildJsonObject {
+                                put("rule_id", r.id); put("name", r.name); put("reason", "unarmed_too_long")
+                                put("elapsed_hours", (unarmedElapsed / 360_000L) / 10.0)
+                            })
+                        }
+                    }
+                }
+                val mode = humanWakeupMode()
                 sentinelResult(buildJsonObject {
                     put("current_conversation_id", conversationId)
                     put("human_master_enabled", state.enabled)
+                    put("human_wakeup_refusal_mode", mode.name.lowercase())
+                    put("human_wakeup_refusal_mode_label", wakeupRefusalModeLabel(mode))
+                    if (staleWarnings.isNotEmpty()) put("stale_warnings", staleWarnings)
                     put("runtime", sentinelRuntimeJson(runtimeStatus()))
                     put("rules", buildJsonArray { page.forEach { add(ruleJson(it, includePrompt = false, state = state)) } })
                     put("total", all.size)
@@ -196,7 +233,13 @@ internal fun createOrbisSentinelTools(
                     require(parsed.keys.any { it != "rule_id" }) { "请至少提供一个要修改的规则字段。" }
                     parsed to parsed.sentinelRequiredString("rule_id")
                 }
+                val cancelPending = obj.sentinelBoolean("cancel_pending_relaxation") == true
+                if (cancelPending && obj.keys == setOf("rule_id", "cancel_pending_relaxation")) {
+                    val cancelled = editOwned(id) { store.cancelPendingRelaxation(id, it.binding, now()) }
+                    return@Tool changedResult(checkNotNull(cancelled), reschedule = false)
+                }
                 val addressOnly = obj.keys == setOf("rule_id", "custom_address")
+                var scheduledRelaxationNote: String? = null
                 val updated = try {
                     if (addressOnly) {
                         val old = sentinelOwnedPrewrite { owned(id) }
@@ -210,13 +253,46 @@ internal fun createOrbisSentinelTools(
                             if (candidate.enabled) requireFutureOnceTime(candidate, now())
                         }
                     }) { current ->
-                        store.update(id, current.binding, now()) { it.withSentinelConfiguration(obj) }
+                        val at = now()
+                        val candidate = current.withSentinelConfiguration(obj)
+                        if (isSentinelRelaxationEdit(current, candidate)) {
+                            val delayMin = checkNotNull(current.refusalConfig?.conflictProtectionDelayMinutes)
+                            val effAt = at + delayMin * 60_000L
+                            scheduledRelaxationNote = "已触发你自设的冲突保护延迟（${delayMin} 分钟），该关闭或放宽改动将于 ${sentinelLocalTime(effAt, current.timezone)} 生效；期间可调用 orbis_sentinel_update(rule_id=\"$id\", cancel_pending_relaxation=true) 撤回。"
+                            store.schedulePendingRelaxation(
+                                id = id,
+                                expected = current.binding,
+                                relaxation = PendingSentinelRelaxation(
+                                    requestedAtMs = at,
+                                    effectiveAtMs = effAt,
+                                    action = if (current.enabled && !candidate.enabled && candidate.refusalConfig == current.refusalConfig) "disable" else "relax",
+                                    targetEnabled = candidate.enabled,
+                                    targetRefusalConfig = candidate.refusalConfig,
+                                ),
+                                now = at,
+                            )
+                        } else {
+                            store.update(id, current.binding, at) {
+                                val next = it.withSentinelConfiguration(obj)
+                                if (cancelPending) next.copy(pendingRelaxation = null) else next
+                            }
+                        }
                     }
                 } catch (failure: IllegalArgumentException) {
                     if (failure.message == "sentinel_event_pending") error("该规则仍有待处理事件，未改写。请用 orbis_sentinel_read(rule_id) 查看状态后重试。")
                     throw failure
                 }
-                changedResult(checkNotNull(updated), reschedule = !addressOnly)
+                if (scheduledRelaxationNote != null) {
+                    val state = store.refresh()
+                    sentinelResult(buildJsonObject {
+                        put("saved", true)
+                        put("delayed_by_conflict_protection", true)
+                        put("note", scheduledRelaxationNote)
+                        put("rule", ruleJson(checkNotNull(updated), includePrompt = true, state = state))
+                    })
+                } else {
+                    changedResult(checkNotNull(updated), reschedule = !addressOnly)
+                }
             }),
         Tool(name = "orbis_sentinel_rebind",
             description = "明确把当前 AI 的一条本机哨兵迁移到本次调用所在的聊天窗口，适用于原窗口删除或主动换窗。仅传 rule_id，目标由宿主核验；插件规则不可迁移。保留原文、启停状态与历史，旧事件不补发；已过期的一次性提醒仍需另设未来时间。",
@@ -235,10 +311,27 @@ internal fun createOrbisSentinelTools(
                 }
                 changedResult(checkNotNull(updated))
             }),
-        Tool(name = "orbis_sentinel_pause", description = "暂停当前 AI 的一条本机哨兵，可跨本 AI 窗口。保留原文、固定目标与历史。未投递的旧预约由宿主核对并结束。",
+        Tool(name = "orbis_sentinel_pause", description = "暂停当前 AI 的一条本机哨兵，可跨本 AI 窗口。保留原文、固定目标与历史。若启用了冲突保护，暂停将延迟生效且期间可撤回。",
             parameters = { sentinelRuleIdSchema() }, needsApproval = { false }, execute = { args ->
                 val id = localArgs(args, setOf("rule_id")).sentinelRequiredString("rule_id")
-                changedResult(checkNotNull(editOwned(id) { store.pause(id, it.binding, now()) }))
+                var delayNote: String? = null
+                val updated = editOwned(id) { current ->
+                    val delayMin = current.refusalConfig?.conflictProtectionDelayMinutes
+                    val at = now()
+                    if (current.enabled && delayMin != null && delayMin > 0) {
+                        val effAt = at + delayMin * 60_000L
+                        delayNote = "已触发冲突保护延迟（${delayMin} 分钟），将于 ${sentinelLocalTime(effAt, current.timezone)} 自动暂停；期间可调用 orbis_sentinel_update(rule_id=\"$id\", cancel_pending_relaxation=true) 撤回。"
+                        store.schedulePendingRelaxation(id, current.binding, PendingSentinelRelaxation(at, effAt, "disable", targetEnabled = false), at)
+                    } else {
+                        store.pause(id, current.binding, at)
+                    }
+                }
+                if (delayNote != null) {
+                    sentinelResult(buildJsonObject {
+                        put("saved", true); put("delayed_by_conflict_protection", true); put("note", delayNote)
+                        put("rule", ruleJson(checkNotNull(updated), includePrompt = true, state = store.refresh()))
+                    })
+                } else changedResult(checkNotNull(updated))
             }),
         Tool(name = "orbis_sentinel_resume", description = "恢复当前 AI 的一条本机哨兵，可跨本 AI 窗口。已完成的一次性规则需先更新为新的 due_at_ms。",
             parameters = { sentinelRuleIdSchema() }, needsApproval = { false }, execute = { args ->
@@ -247,11 +340,27 @@ internal fun createOrbisSentinelTools(
                     store.resume(id, it.binding, now())
                 }))
             }),
-        Tool(name = "orbis_sentinel_delete", description = "删除当前 AI 的一条本机哨兵，可跨本 AI 窗口。只删除规则，不删除既有执行/送达记录或聊天。",
+        Tool(name = "orbis_sentinel_delete", description = "删除当前 AI 的一条本机哨兵，可跨本 AI 窗口。只删除规则，不删除既有执行/送达记录或聊天。若启用了冲突保护，删除将延迟生效且期间可撤回。",
             parameters = { sentinelRuleIdSchema() }, needsApproval = { false }, execute = { args ->
                 val id = localArgs(args, setOf("rule_id")).sentinelRequiredString("rule_id")
-                editOwned(id) { store.delete(id, it.binding) }
-                changedResult(null, id)
+                var delayNote: String? = null
+                val res = editOwned(id) { current ->
+                    val delayMin = current.refusalConfig?.conflictProtectionDelayMinutes
+                    val at = now()
+                    if (delayMin != null && delayMin > 0) {
+                        val effAt = at + delayMin * 60_000L
+                        delayNote = "已触发冲突保护延迟（${delayMin} 分钟），将于 ${sentinelLocalTime(effAt, current.timezone)} 自动删除；期间可调用 orbis_sentinel_update(rule_id=\"$id\", cancel_pending_relaxation=true) 撤回。"
+                        store.schedulePendingRelaxation(id, current.binding, PendingSentinelRelaxation(at, effAt, "delete"), at)
+                    } else {
+                        store.delete(id, current.binding)
+                    }
+                }
+                if (delayNote != null) {
+                    sentinelResult(buildJsonObject {
+                        put("saved", true); put("delayed_by_conflict_protection", true); put("note", delayNote)
+                        put("rule", ruleJson(checkNotNull(res), includePrompt = true, state = store.refresh()))
+                    })
+                } else changedResult(null, id)
             }),
     )
 }
@@ -259,7 +368,9 @@ internal fun createOrbisSentinelTools(
 private val SENTINEL_CONFIGURATION_KEYS = setOf("name", "type", "prompt", "enabled", "duration_seconds", "due_at_ms",
     "app_package", "action", "notification_level", "cooldown_seconds", "rearm", "daily_at_local", "daily_window_end_local",
     "timezone", "probability_percent", "quiet_enabled", "quiet_start_local", "quiet_end_local", "window_start_local", "window_end_local",
-    "escalation_after", "escalation_prompt", "custom_address")
+    "escalation_after", "escalation_prompt", "custom_address",
+    "refusable", "deadline_max_silence_hours", "deadline_max_consecutive_quiet", "deadline_daytime_start", "deadline_daytime_end",
+    "conflict_protection_delay_minutes", "stale_alert_hours", "cancel_pending_relaxation")
 
 private inline fun <T> sentinelPrewrite(publicReason: String, block: () -> T): T = try {
     block()
@@ -336,6 +447,14 @@ private fun sentinelConfigurationProperties() = buildJsonObject {
     put("window_end_local", buildJsonObject { put("type", "string"); put("description", "night_usage结束HH:mm或24:00，默认07:30") })
     put("escalation_after", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "agreement连续唤醒超过N次后附加escalation_prompt；0关闭升级提示。") })
     put("escalation_prompt", buildJsonObject { put("type", "string"); put("description", "agreement升级提示原文；与escalation_after一起设置。") })
+    put("refusable", buildJsonObject { put("type", "boolean"); put("description", "仅agreement/screen_unlock；是否允许随人类档位进入隐藏判断，传false则此条始终直接唤醒。") })
+    put("deadline_max_silence_hours", buildJsonObject { put("type", "number"); put("minimum", 0); put("description", "仅agreement/screen_unlock；连续沉默超过X小时跳过隐藏判断强制唤醒（0清除，仅第3档生效，无默认值）。") })
+    put("deadline_max_consecutive_quiet", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "仅agreement/screen_unlock；连续安静达N次跳过隐藏判断强制唤醒（0清除，仅第3档生效）。") })
+    put("deadline_daytime_start", buildJsonObject { put("type", "string"); put("description", "仅agreement/screen_unlock；强制唤醒时段开始 HH:mm，空串清除。") })
+    put("deadline_daytime_end", buildJsonObject { put("type", "string"); put("description", "仅agreement/screen_unlock；强制唤醒时段结束 HH:mm 或 24:00，空串清除。") })
+    put("conflict_protection_delay_minutes", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "仅agreement/screen_unlock；冲突保护延迟分钟数（关停或放宽底线延迟生效，0清除）。") })
+    put("stale_alert_hours", buildJsonObject { put("type", "number"); put("minimum", 0); put("description", "仅agreement/screen_unlock；此规则停用或未武装超过X小时在自检提醒（0清除）。") })
+    put("cancel_pending_relaxation", buildJsonObject { put("type", "boolean"); put("description", "仅update；传true撤回尚未生效的冲突保护延迟改动。") })
 }
 
 private fun sentinelArgs(args: JsonElement, allowed: Set<String>, address: HostUserAddress = HostUserAddress()): JsonObject {
@@ -383,7 +502,7 @@ private fun sentinelType(value: String) = OrbisSentinelType.entries.firstOrNull 
 private val SYSTEM_SENTINEL_TYPES = setOf(OrbisSentinelType.SCREEN_OBSERVATION, OrbisSentinelType.NIGHT_USAGE,
     OrbisSentinelType.SCREEN_ON, OrbisSentinelType.LOW_BATTERY, OrbisSentinelType.GEOFENCE)
 private val THRESHOLD_SENTINEL_TYPES = setOf(OrbisSentinelType.CHAT_IDLE, OrbisSentinelType.CHAT_LEFT,
-    OrbisSentinelType.APP_USAGE, OrbisSentinelType.AGREEMENT, OrbisSentinelType.NIGHT_USAGE, OrbisSentinelType.SCREEN_ON)
+    OrbisSentinelType.APP_USAGE, OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.NIGHT_USAGE, OrbisSentinelType.SCREEN_ON)
 private val INTERVAL_SENTINEL_TYPES = setOf(OrbisSentinelType.INTERVAL, OrbisSentinelType.SCREEN_OBSERVATION)
 
 private fun OrbisSentinelRule.withSentinelConfiguration(obj: JsonObject, newRule: Boolean = false): OrbisSentinelRule {
@@ -393,7 +512,11 @@ private fun OrbisSentinelRule.withSentinelConfiguration(obj: JsonObject, newRule
     require("due_at_ms" !in obj || nextType == OrbisSentinelType.ONCE) { "只有 once 使用 due_at_ms。" }
     require("app_package" !in obj || nextType == OrbisSentinelType.APP_USAGE) { "只有 app_usage 使用 app_package。" }
     require(obj.keys.none { it in setOf("daily_at_local", "daily_window_end_local") } || nextType == OrbisSentinelType.RITUAL) { "每日时间只用于 ritual。" }
-    require(obj.keys.none { it in setOf("quiet_enabled", "quiet_start_local", "quiet_end_local", "escalation_after", "escalation_prompt") } || nextType == OrbisSentinelType.AGREEMENT) { "静默及连续次数升级只用于 agreement。" }
+    require(obj.keys.none { it in setOf("quiet_enabled", "quiet_start_local", "quiet_end_local") } || nextType in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK)) { "静默时段只用于 agreement 或 screen_unlock。" }
+    require(obj.keys.none { it in setOf("escalation_after", "escalation_prompt") } || nextType == OrbisSentinelType.AGREEMENT) { "连续次数升级只用于 agreement。" }
+    val refusalKeys = setOf("refusable", "deadline_max_silence_hours", "deadline_max_consecutive_quiet",
+        "deadline_daytime_start", "deadline_daytime_end", "conflict_protection_delay_minutes", "stale_alert_hours")
+    require(obj.keys.none { it in refusalKeys } || nextType in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK)) { "可拒绝/底线/冲突保护仅用于 agreement 或 screen_unlock。" }
     require(obj.keys.none { it in setOf("window_start_local", "window_end_local") } || nextType == OrbisSentinelType.NIGHT_USAGE) { "使用时段只用于 night_usage。" }
     require("probability_percent" !in obj || nextType in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.LOW_BATTERY)) { "概率只用于 agreement 或 low_battery。" }
     require(nextType !in SYSTEM_SENTINEL_TYPES || "prompt" !in obj) { "此类别由前端播报真实事实，不接受 prompt；请省略该字段。" }
@@ -438,14 +561,41 @@ private fun OrbisSentinelRule.withSentinelConfiguration(obj: JsonObject, newRule
         timezone = optionalText("timezone", timezone),
         probabilityPercent = obj.sentinelLong("probability_percent")?.also { require(it in setOf(10L,30L,50L,70L,90L,100L)) { "probability_percent 只可选 10、30、50、70、90、100。" } }?.toInt()
             ?: if (!initial) probabilityPercent else if (nextType == OrbisSentinelType.AGREEMENT) 50 else 100,
-        quietStartLocal = if (nextType == OrbisSentinelType.AGREEMENT && quietEnabled != false)
-            optionalText("quiet_start_local", quietStartLocal) ?: if (initial || quietEnabled == true) "23:30" else null else null,
-        quietEndLocal = if (nextType == OrbisSentinelType.AGREEMENT && quietEnabled != false)
-            optionalText("quiet_end_local", quietEndLocal) ?: if (initial || quietEnabled == true) "07:30" else null else null,
+        quietStartLocal = if (nextType in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK) && quietEnabled != false)
+            optionalText("quiet_start_local", quietStartLocal) ?: if (nextType == OrbisSentinelType.AGREEMENT && (initial || quietEnabled == true)) "23:30" else if (nextType == OrbisSentinelType.SCREEN_UNLOCK && quietEnabled == true) "23:30" else null else null,
+        quietEndLocal = if (nextType in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK) && quietEnabled != false)
+            optionalText("quiet_end_local", quietEndLocal) ?: if (nextType == OrbisSentinelType.AGREEMENT && (initial || quietEnabled == true)) "07:30" else if (nextType == OrbisSentinelType.SCREEN_UNLOCK && quietEnabled == true) "07:30" else null else null,
         windowStartLocal = if (nextType == OrbisSentinelType.NIGHT_USAGE) optionalText("window_start_local", windowStartLocal) ?: "00:00" else null,
         windowEndLocal = if (nextType == OrbisSentinelType.NIGHT_USAGE) optionalText("window_end_local", windowEndLocal) ?: "07:30" else null,
         escalationAfter = if (nextType == OrbisSentinelType.AGREEMENT) escalation else null,
         escalationPrompt = if (nextType == OrbisSentinelType.AGREEMENT && escalation != null) optionalText("escalation_prompt", escalationPrompt) else null,
+        refusalConfig = if (nextType in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK)) {
+            val baseCfg = if (!initial) refusalConfig ?: SentinelRefusalConfig() else SentinelRefusalConfig()
+            val hasAnyInput = obj.keys.any { it in refusalKeys }
+            if (!hasAnyInput && refusalConfig == null) null
+            else {
+                fun optDoublePos(k: String, prev: Double?): Double? = if (k !in obj) prev else {
+                    val p = obj[k] as? JsonPrimitive
+                    require(p != null && !p.isString && p.doubleOrNull != null) { "$k 必须是数字。" }
+                    p.double.takeIf { it > 0.0 }
+                }
+                fun optIntPos(k: String, prev: Int?): Int? = if (k !in obj) prev else {
+                    val v = obj.sentinelLong(k) ?: error("$k 必须是整数。")
+                    require(v in 0L..Int.MAX_VALUE.toLong()) { "$k 超出范围。" }
+                    v.toInt().takeIf { it > 0 }
+                }
+                val nextCfg = baseCfg.copy(
+                    refusable = if ("refusable" in obj) obj.sentinelBoolean("refusable") else baseCfg.refusable,
+                    deadlineMaxSilenceHours = optDoublePos("deadline_max_silence_hours", baseCfg.deadlineMaxSilenceHours),
+                    deadlineMaxConsecutiveQuiet = optIntPos("deadline_max_consecutive_quiet", baseCfg.deadlineMaxConsecutiveQuiet),
+                    deadlineDaytimeWindowStart = optionalText("deadline_daytime_start", baseCfg.deadlineDaytimeWindowStart),
+                    deadlineDaytimeWindowEnd = optionalText("deadline_daytime_end", baseCfg.deadlineDaytimeWindowEnd),
+                    conflictProtectionDelayMinutes = optIntPos("conflict_protection_delay_minutes", baseCfg.conflictProtectionDelayMinutes),
+                    staleAlertHours = optDoublePos("stale_alert_hours", baseCfg.staleAlertHours),
+                )
+                nextCfg.takeUnless { it == SentinelRefusalConfig() }
+            }
+        } else null,
     ).also { candidate ->
         require(candidate.name.length <= 120) { "name 不能超过 120 个字符。" }
         require(candidate.type in SYSTEM_SENTINEL_TYPES || candidate.prompt.isNotBlank() && candidate.prompt.toByteArray(Charsets.UTF_8).size <= OrbisSentinelRuleStore.MAX_TEXT_BYTES) {
@@ -462,6 +612,7 @@ private fun OrbisSentinelRule.withSentinelConfiguration(obj: JsonObject, newRule
             OrbisSentinelType.CHAT_IDLE, OrbisSentinelType.CHAT_LEFT, OrbisSentinelType.APP_USAGE ->
                 require(candidate.thresholdMs != null && candidate.thresholdMs > 0L) { "此触发类型需要 duration_seconds。" }
             OrbisSentinelType.AGREEMENT -> require(candidate.thresholdMs in 600_000L..86_400_000L) { "约定唤醒间隔为 10 分钟至 24 小时。" }
+            OrbisSentinelType.SCREEN_UNLOCK -> require(candidate.thresholdMs != null && candidate.thresholdMs in 60_000L..86_400_000L) { "刚解锁唤醒需提供 duration_seconds（60–86400 秒，由 AI 自定息屏时长）。" }
             OrbisSentinelType.SCREEN_OBSERVATION -> require(candidate.intervalMs in (1..6).map { it * 1_800_000L }) { "屏幕观察间隔只可选 30、60、90、120、150、180 分钟。" }
             OrbisSentinelType.NIGHT_USAGE, OrbisSentinelType.SCREEN_ON -> require(candidate.thresholdMs != null && candidate.thresholdMs > 0L) { "检测时长必须大于零。" }
             OrbisSentinelType.RITUAL -> require(candidate.dailyAtLocal != null) { "仪式唤醒需要 daily_at_local，例如 07:30。" }
@@ -525,6 +676,25 @@ private fun OrbisSentinelRule.sentinelJson(includePrompt: Boolean, state: OrbisS
     put("armed", armed); put("pending_blocked", pendingBlocked)
     lastFiredAtMs?.let { put("last_received_at_ms", it) }; pendingEventId?.let { put("pending_event_id", it) }
     pendingSinceMs?.let { put("pending_since_ms", it) }; lastError?.let { put("last_error", it) }
+    refusalConfig?.let { rc ->
+        put("refusal_config", buildJsonObject {
+            rc.refusable?.let { put("refusable", it) }
+            rc.deadlineMaxSilenceHours?.let { put("deadline_max_silence_hours", it) }
+            rc.deadlineMaxConsecutiveQuiet?.let { put("deadline_max_consecutive_quiet", it) }
+            rc.deadlineDaytimeWindowStart?.let { put("deadline_daytime_start", it) }
+            rc.deadlineDaytimeWindowEnd?.let { put("deadline_daytime_end", it) }
+            rc.conflictProtectionDelayMinutes?.let { put("conflict_protection_delay_minutes", it) }
+            rc.staleAlertHours?.let { put("stale_alert_hours", it) }
+        })
+    }
+    pendingRelaxation?.let { pr ->
+        put("pending_relaxation", buildJsonObject {
+            put("action", pr.action)
+            put("requested_at_ms", pr.requestedAtMs)
+            put("effective_at_ms", pr.effectiveAtMs)
+            put("effective_at_local", sentinelLocalTime(pr.effectiveAtMs, timezone))
+        })
+    }
     lastDiagnostic?.let { put("last_diagnostic", it.sentinelDiagnosticJson()) }
     if (includePrompt) put("prompt", prompt)
 }

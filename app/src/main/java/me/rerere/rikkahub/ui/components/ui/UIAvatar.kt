@@ -145,52 +145,68 @@ fun UIAvatar(
         }
     }
 
-    Box(modifier = modifier.then(Modifier.size(32.dp))) {
-        Surface(
-            shape = rememberAvatarShape(loading),
-            modifier = Modifier.fillMaxSize(),
-            onClick = {
-                onClick?.invoke()
-                if (onUpdate != null) showPickOption = true
-            },
-            tonalElevation = 4.dp,
-            color = MaterialTheme.colorScheme.secondaryContainer,
+    val avatarBody: @Composable () -> Unit = {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.fillMaxSize()
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                when (value) {
-                    is Avatar.Image -> {
-                        AsyncImage(
-                            model = value.url,
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                        )
-                    }
+            when (value) {
+                is Avatar.Image -> {
+                    AsyncImage(
+                        model = value.url,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
 
-                    is Avatar.Emoji -> {
-                        Text(
-                            text = value.content,
-                            autoSize = TextAutoSize.StepBased(
-                                minFontSize = 15.sp,
-                                maxFontSize = 30.sp,
-                            ),
-                            lineHeight = 0.8.em,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(5.dp)
-                        )
-                    }
+                is Avatar.Emoji -> {
+                    Text(
+                        text = value.content,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 15.sp,
+                            maxFontSize = 30.sp,
+                        ),
+                        lineHeight = 0.8.em,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(5.dp)
+                    )
+                }
 
-                    is Avatar.Dummy -> {
-                        ProceduralAvatar(
-                            name = name,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                is Avatar.Dummy -> {
+                    ProceduralAvatar(
+                        name = name,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
+        }
+    }
+
+    Box(modifier = modifier.then(Modifier.size(32.dp))) {
+        val shape = rememberAvatarShape(loading)
+        if (onClick != null || onUpdate != null) {
+            Surface(
+                shape = shape,
+                modifier = Modifier.fillMaxSize(),
+                onClick = {
+                    onClick?.invoke()
+                    if (onUpdate != null) showPickOption = true
+                },
+                tonalElevation = 4.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                content = avatarBody,
+            )
+        } else {
+            // Non-interactive display avatar must not install a no-op click handler that
+            // steals double-tap / long-press gestures (such as chat avatar pat) from parents.
+            Surface(
+                shape = shape,
+                modifier = Modifier.fillMaxSize(),
+                tonalElevation = 4.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                content = avatarBody,
+            )
         }
 
         // Show edit icon when editable

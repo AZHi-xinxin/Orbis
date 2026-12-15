@@ -1353,10 +1353,11 @@ fun ChatDrawerContent(
             initialPrimary = initialPrimary,
             initialSecondary = initialSecondary,
             inspectWindow = vm::inspectConversationForMerge,
+            inspectSharedPrefixCount = vm::inspectSharedForkPrefixCount,
             merging = mergeBusy,
             errorMessage = mergeError,
             onClearError = { mergeError = null },
-            onConfirmMerge = { primary, secondary, stopSentinels, backupPrimary ->
+            onConfirmMerge = { primary, secondary, stopSentinels, backupPrimary, onlyNewBranch ->
                 if (mergeBusy) return@OrbisConversationMergeDialog
                 mergeBusy = true
                 mergeError = null
@@ -1368,6 +1369,7 @@ fun ChatDrawerContent(
                             assistantId = primary.assistantId,
                             stopSecondarySentinels = stopSentinels,
                             backupPrimaryHistoryOnly = backupPrimary,
+                            onlyNewBranchMessages = onlyNewBranch,
                         ).getOrThrow()
                         mergePair = null
                         batchSelection = batchSelection.exit()
@@ -1379,6 +1381,9 @@ fun ChatDrawerContent(
                         }
                         val toastText = buildString {
                             append("已合并 ${result.addedNodeCount} 条记录到主窗")
+                            if (result.skippedSharedPrefixCount > 0) {
+                                append("（已跳过 ${result.skippedSharedPrefixCount} 条分支共同前文）")
+                            }
                             if (result.insertedBeforePrimarySummaryCount > 0) {
                                 append("（其中 ${result.insertedBeforePrimarySummaryCount} 条早于摘要并入摘要前）")
                             }

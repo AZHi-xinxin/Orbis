@@ -880,6 +880,8 @@ data class DisplaySetting(
     val enableNotificationOnMessageGeneration: Boolean = false,
     val enableLiveUpdateNotification: Boolean = false,
     val enableFloatingChatWindow: Boolean = false,
+    /** Optional custom local image URI for the collapsed background floating chat bubble (null = follow assistant avatar). */
+    val floatingChatBubbleAvatarUri: String? = null,
     val enableInAppGlobalFloatingChat: Boolean = true,
     val codeBlockAutoWrap: Boolean = false,
     val codeBlockAutoCollapse: Boolean = false,
@@ -902,6 +904,10 @@ data class DisplaySetting(
     val deepSeekAppearance: me.rerere.rikkahub.data.model.OrbisAppearance = me.rerere.rikkahub.data.model.deepSeekDefaultAppearance(),
     val deepSeekShowAvatars: Boolean = false,
     val deepSeekCollapseThinking: Boolean = true,
+    /** Human master toggle for fullscreen effects triggered by pats and chat messages (14586/14588). */
+    val orbisPatEffectsEnabled: Boolean = true,
+    /** Human's own patted suffix appended when AI or human pats them (e.g. "的头"). Empty = none. */
+    val orbisHumanPatSuffix: String = "",
 )
 
 @Serializable

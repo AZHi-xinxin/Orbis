@@ -8,28 +8,42 @@ fun toggleOrbisComposerPanel(current: OrbisComposerPanel?, requested: OrbisCompo
     requested.takeUnless { it == current }
 
 enum class OrbisComposerAction(val glyph: String, val title: String) {
-    CAMERA("◉", "拍照"), IMAGE("▧", "图片"), FILE("▫", "文件"),
+    ALBUM("▧", "相册"),
+    SHOOT("◉", "拍摄"),
+    LOCATION("⌖", "位置"),
+    FILE("▫", "文件"),
     SCREEN_SHARE("▣", "屏幕共享"),
-    TOOLS("⌁", "MCP / 工具"), CONTEXT("◔", "整理上下文"), EXTENSIONS("✦", "知识 / 自动化");
+    TOOLS("⌁", "MCP / 工具"),
+    CONTEXT("◔", "整理上下文"),
+    EXTENSIONS("✦", "知识 / 自动");
 }
 
 /** Permission/navigation destinations must not leave a capability panel covering the chat. */
 fun orbisComposerPanelAfterCapability(current: OrbisComposerPanel?, action: OrbisComposerAction) =
-    current.takeUnless { action == OrbisComposerAction.TOOLS || action == OrbisComposerAction.SCREEN_SHARE }
+    current.takeUnless {
+        action == OrbisComposerAction.TOOLS ||
+            action == OrbisComposerAction.SCREEN_SHARE ||
+            action == OrbisComposerAction.LOCATION
+    }
 
 /** Each capability has its own destination; MCP must never fall through to the attachment sheet. */
 fun dispatchOrbisCapability(
     action: OrbisComposerAction,
-    takePicture: () -> Unit,
-    pickImage: () -> Unit,
-    pickFile: () -> Unit,
-    openMcpSettings: () -> Unit,
-    openContext: () -> Unit,
-    openExtensions: () -> Unit,
-    openScreenShare: () -> Unit,
+    takePicture: () -> Unit = {},
+    pickImage: () -> Unit = {},
+    pickFile: () -> Unit = {},
+    openMcpSettings: () -> Unit = {},
+    openContext: () -> Unit = {},
+    openExtensions: () -> Unit = {},
+    openScreenShare: () -> Unit = {},
+    pickVideo: () -> Unit = {},
+    pickAlbum: () -> Unit = pickImage,
+    shoot: () -> Unit = takePicture,
+    pickLocation: () -> Unit = {},
 ) = when (action) {
-    OrbisComposerAction.CAMERA -> takePicture()
-    OrbisComposerAction.IMAGE -> pickImage()
+    OrbisComposerAction.ALBUM -> pickAlbum()
+    OrbisComposerAction.SHOOT -> shoot()
+    OrbisComposerAction.LOCATION -> pickLocation()
     OrbisComposerAction.FILE -> pickFile()
     OrbisComposerAction.TOOLS -> openMcpSettings()
     OrbisComposerAction.CONTEXT -> openContext()

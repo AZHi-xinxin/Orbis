@@ -26,6 +26,7 @@ class GatewayImageTurn(internal val now: () -> Long = { System.nanoTime() / 1_00
     internal val references = mutableMapOf<String, String>()
     internal val checkedAt = mutableMapOf<String, Long>()
     internal val referencesUsed: Boolean get() = references.isNotEmpty()
+    val hasStGatewaySignal: Boolean get() = supported == true || referencesUsed
     private val keys = mutableMapOf<String, String>()
     @Synchronized internal fun key(endpoint: HttpUrl, provider: String, pick: () -> String): String =
         if (GatewayImagePeers.known(endpoint)) keys.getOrPut("$provider:$endpoint", pick) else pick()
@@ -76,11 +77,22 @@ internal object GatewayImagePeers {
 internal object StGatewayPeers {
     private val verifiedDigests = linkedSetOf<String>()
     private val nonStDigests = linkedSetOf<String>()
+    private val verifiedNonSystemHostDataDigests = linkedSetOf<String>()
+    private val unconfirmedNonSystemHostDataDigests = linkedSetOf<String>()
     private var storageFile: File? = null
 
     private fun peerDigest(endpoint: HttpUrl, authorization: String): String {
         val e = endpoint.toString()
         val canonical = "${e.toByteArray(Charsets.UTF_8).size}:$e\u0000${authorization.toByteArray(Charsets.UTF_8).size}:$authorization"
+        return MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun modelCapabilityDigest(endpoint: HttpUrl, authorization: String, model: String): String {
+        val e = endpoint.toString()
+        val m = model.trim()
+        val canonical = "${e.toByteArray(Charsets.UTF_8).size}:$e\u0000${authorization.toByteArray(Charsets.UTF_8).size}:$authorization\u0000${m.toByteArray(Charsets.UTF_8).size}:$m"
         return MessageDigest.getInstance("SHA-256")
             .digest(canonical.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -125,6 +137,40 @@ internal object StGatewayPeers {
     @Synchronized fun knownNonSt(endpoint: HttpUrl, authorization: String): Boolean =
         peerDigest(endpoint, authorization) in nonStDigests
 
+    /**
+     * Explicit per-(endpoint, authorization, model) capability cache for ST non-system host-data
+     * projection. NEVER populated by `X-ST-Source-Kind` or generic `st-thread-recovery/1` alone.
+     */
+    @Synchronized fun knownNonSystemHostDataStatus(
+        endpoint: HttpUrl,
+        authorization: String,
+        model: String,
+    ): Boolean? {
+        val key = modelCapabilityDigest(endpoint, authorization, model)
+        return when {
+            key in verifiedNonSystemHostDataDigests -> true
+            key in unconfirmedNonSystemHostDataDigests -> false
+            else -> null
+        }
+    }
+
+    @Synchronized fun recordNonSystemHostData(
+        endpoint: HttpUrl,
+        authorization: String,
+        model: String,
+        supported: Boolean,
+    ) {
+        if (model.isBlank()) return
+        val key = modelCapabilityDigest(endpoint, authorization, model)
+        if (supported) {
+            unconfirmedNonSystemHostDataDigests.remove(key)
+            verifiedNonSystemHostDataDigests.touchBounded(key)
+        } else {
+            verifiedNonSystemHostDataDigests.remove(key)
+            unconfirmedNonSystemHostDataDigests.touchBounded(key)
+        }
+    }
+
     @Synchronized fun recordVerified(endpoint: HttpUrl, authorization: String) {
         val key = peerDigest(endpoint, authorization)
         nonStDigests.remove(key)
@@ -138,22 +184,40 @@ internal object StGatewayPeers {
         nonStDigests.touchBounded(key)
     }
 
-    @Synchronized fun observe(request: Request, response: Response) {
+    @Synchronized fun observe(request: Request, response: Response, effectiveModel: String? = null) {
         if (!response.isSuccessful || response.priorResponse != null || response.request.url != request.url) return
         val auth = request.headers.values("Authorization").singleOrNull()?.takeIf { it.isNotEmpty() } ?: return
         if (response.request.headers.values("Authorization") != listOf(auth)) return
-        val isSt = response.headers.values("X-ST-Turn-Control") == listOf("st-turn-control/1") ||
+        val hasTurnControl = response.headers.values("X-ST-Turn-Control") == listOf("st-turn-control/1")
+        val isSt = hasTurnControl ||
             response.headers.values("X-ST-Image-Files") == listOf("st-image-files/1")
         // Positive evidence upgrades to verified ST. Absence of optional control headers on a 2xx response
-        // (such as ST auxiliary `--auxiliary-no-memory` / title requests) never downgrades or negative-caches.
+        // (such as ST auxiliary `--auxiliary-no-memory` / title requests) never downgrades peer identity.
         if (isSt) {
             recordVerified(request.url, auth)
+        }
+        val model = effectiveModel?.takeIf { it.isNotBlank() }
+        val projectionHeaders = response.headers.values("X-ST-Attachment-Data-Projection")
+        if (model != null) {
+            when {
+                projectionHeaders.size == 1 && projectionHeaders.single().trim() == "non-system-v1" ->
+                    recordNonSystemHostData(request.url, auth, model, true)
+                projectionHeaders.isNotEmpty() ->
+                    // Explicit downgrade ("system"/"unsupported") or duplicate/ambiguous headers fail closed.
+                    recordNonSystemHostData(request.url, auth, model, false)
+                hasTurnControl ->
+                    // A verified ST main-chat generation response that omits X-ST-Attachment-Data-Projection
+                    // immediately revokes any stale cached capability (handles ST rollback or proxy stripping).
+                    recordNonSystemHostData(request.url, auth, model, false)
+            }
         }
     }
 
     @Synchronized internal fun clear(clearStorage: Boolean = false) {
         verifiedDigests.clear()
         nonStDigests.clear()
+        verifiedNonSystemHostDataDigests.clear()
+        unconfirmedNonSystemHostDataDigests.clear()
         if (clearStorage) {
             storageFile?.let { runCatching { it.delete() } }
         }
@@ -162,6 +226,64 @@ internal object StGatewayPeers {
 
 fun configureStGatewayPeerStorage(file: File) {
     StGatewayPeers.configureStorage(file)
+}
+
+/** Read-only query: whether `(endpoint, authorization)` has positively been verified as an ST gateway. */
+fun isKnownStGatewayEndpoint(endpoint: HttpUrl, authorization: String): Boolean =
+    StGatewayPeers.known(endpoint, authorization)
+
+/**
+ * Verified official direct non-ST provider hosts (shared by attachment-material layout and
+ * voice-note early-finish route gating). Custom/self-hosted/proxy/loopback hosts are NOT in this
+ * set and fail closed so a reverse proxy stripping `X-ST-*` headers can never bypass ST guards.
+ */
+fun isKnownDirectNonStProviderHost(host: String): Boolean {
+    val lower = host.lowercase()
+    if (lower in setOf(
+            "api.openai.com",
+            "api.deepseek.com",
+            "generativelanguage.googleapis.com",
+            "aiplatform.googleapis.com",
+            "api.anthropic.com",
+            "api.x.ai",
+            "openrouter.ai",
+            "ark.cn-beijing.volces.com",
+            "ark.ap-southeast.bytepluses.com",
+            "dashscope.aliyuncs.com",
+            "dashscope-intl.aliyuncs.com",
+            "api.moonshot.cn",
+            "api.moonshot.ai",
+            "api.mistral.ai",
+            "open.bigmodel.cn",
+            "api.siliconflow.cn",
+            "api.siliconflow.com",
+            "api.xiaomimimo.com",
+            "token-plan-cn.xiaomimimo.com",
+            "integrate.api.nvidia.com",
+            "chat.intern-ai.org.cn",
+            "api.groq.com",
+            "api.together.xyz",
+            "api.fireworks.ai",
+            "api.perplexity.ai",
+            "aiping.cn",
+            "api.aiping.cn",
+            "opencode.ai",
+            "api.opencode.ai",
+            "api.minimax.chat",
+            "api.minimaxi.com",
+            "api.lingyiwanwu.com",
+            "api.baichuan-ai.com",
+            "api.stepfun.com",
+            "api.hunyuan.cloud.tencent.com",
+            "qianfan.baidubce.com",
+        )
+    ) {
+        return true
+    }
+    return lower == "x.ai" ||
+        lower.endsWith(".x.ai") ||
+        lower.endsWith(".openai.azure.com") ||
+        lower.endsWith(".aiplatform.googleapis.com")
 }
 
 internal class GatewayImageFiles(private val exchange: suspend (Request) -> Response) {

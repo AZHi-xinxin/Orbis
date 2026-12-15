@@ -212,6 +212,7 @@ internal class ConsultationExecutor(
                 when (chunk) {
                     is GenerationChunk.HistoryBudgetStop -> throw me.rerere.rikkahub.data.db.MessageNodeCapacityException("consultation_history_capacity")
                     is GenerationChunk.ToolStepLimitStop -> throw ConsultationRuntimeFailure("consultation_tool_step_limit")
+                    is GenerationChunk.VoiceNoteTurnStop -> Unit // Consultations require emitTerminalEvidence=true.
                     is GenerationChunk.TerminalResponse -> Unit // Legacy executor never requests this evidence.
                     is GenerationChunk.Messages -> {
                         latest = chunk.messages

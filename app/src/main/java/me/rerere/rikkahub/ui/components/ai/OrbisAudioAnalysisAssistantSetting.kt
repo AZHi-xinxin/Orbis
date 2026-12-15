@@ -133,24 +133,24 @@ internal fun OrbisNativeAudioInputSettingCard(
                 )
             }
             Text(
-                "仅此 AI · 当主模型也开启「原生音频输入（支持当轮听原声）」时，仅最新一条人类消息中的第 1 段语音条或音频附件会附带原始音频（MP3/WAV，≤ 1.2 MiB）直传给主模型直接聆听，并保留转写文字供记忆召回；工具续轮重带同一音频保缓存，下一条人类消息起自动退回纯文字，不滚雪球。",
+                "可与下方「原声分析」同时开启，切换模型时自动二选一。开启本项后，若当前连接支持直传且主模型已开启「原生音频输入」，优先直传。其他情况按「原声分析」设置处理。",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 text = if (modelSupportsAudio) {
-                    "当前主模型：${chatModelName ?: "已选择"}（已开启原生音频输入）"
+                    "当前主模型 ${chatModelName ?: "已选择"}（已开启原生音频输入）"
                 } else {
-                    "当前主模型：${chatModelName ?: "未选择"}（尚未开启原生音频输入，开启前不会发送原声）"
+                    "当前主模型 ${chatModelName ?: "未选择"}（未开启原生音频输入）"
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                "开启本项后，无需重复开启下方独立的“原声分析”。单轮仅直传最新一条人类消息里的 1 段原声，多附件或连续发送时其余音频保留转写/文字占位，超限或失败自动退回文字。",
+                "只直传你最新一条消息里的第一段语音或音频附件（MP3/WAV，最多 1.2 MiB），保留转写供记忆召回。同轮工具调用可复用原声。其余音频和历史语音只带文字，超限或转换失败也按文字发送。",
                 style = MaterialTheme.typography.bodySmall,
             )
             if (!modelSupportsAudio) {
                 TextButton(onClick = onOpenModelSetting) {
-                    Text("前往模型设置开启")
+                    Text("查看模型设置")
                 }
             }
         }
@@ -171,11 +171,11 @@ internal fun OrbisAudioAnalysisSettingContent(enabled: Boolean, available: Boole
                 Switch(checked = enabled, onCheckedChange = onChange, enabled = editable,
                     modifier = Modifier.testTag("audio-analysis-switch").semantics { contentDescription = "原声分析" })
             }
-            Text("仅此 AI · 新发送的语音条和音频附件自动分析一次，通话可在下方单独关闭。原音频交给所选模型，补充声音观察；不带聊天或 ST 人格。失败仍保留原文。",
+            Text("仅此 AI。聊天未使用直传时，所选模型会单独分析新发的语音条和音频附件，把声音线索补充给主模型。分析时不附聊天记录或 ST 人格。",
                 style = MaterialTheme.typography.bodySmall)
             Text(if (available) "分析模型：${modelName ?: "已配置"}"
                 else "未配置可用的原声模型，暂不分析。", style = MaterialTheme.typography.bodyMedium)
-            Text("更换模型或开关不重跑旧音频；不会改变聊天、识别和朗读模型。",
+            Text("每段分析一次。更改设置只对新音频生效。分析失败时保留原文。",
                 style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onChooseModel) { Text("选择原声分析模型") }
             HorizontalDivider()
@@ -185,7 +185,7 @@ internal fun OrbisAudioAnalysisSettingContent(enabled: Boolean, available: Boole
                     enabled = editable && enabled, modifier = Modifier.testTag("call-audio-analysis-switch")
                         .semantics { contentDescription = "通话原声分析" })
             }
-            Text("原声总开关开启时，使用同一模型为通话补充简短声音线索。关闭这一项不影响语音条和音频附件；已有观察不重跑。",
+            Text("通话单独设置。同时开启「原声分析」和「通话原声分析」后，所选分析模型会为通话补充简短的声音线索。",
                 style = MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.rerere.rikkahub.data.model.OrbisComposerAction
@@ -82,32 +83,58 @@ internal fun OrbisComposerTab(label: String, selected: Boolean = false, onClick:
     }
 }
 
+internal data class OrbisCapabilityExtraTile(
+    val testTag: String,
+    val glyph: String,
+    val title: String,
+    val onClick: () -> Unit,
+)
+
 @Composable
 internal fun OrbisCapabilityPanel(
     onClearWindowToolRecords: (() -> Unit)? = null,
     onClearStuckQueueAndTools: (() -> Unit)? = null,
+    extraTiles: List<OrbisCapabilityExtraTile> = emptyList(),
     onAction: (OrbisComposerAction) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
         // Context has one entry in the top-bar ring, rather than a second compression dialog.
-        OrbisComposerAction.entries.filterNot { it == OrbisComposerAction.CONTEXT }.chunked(3).forEach { actions ->
+        val allTiles: List<OrbisCapabilityExtraTile> =
+            OrbisComposerAction.entries
+                .filterNot { it == OrbisComposerAction.CONTEXT }
+                .map { action ->
+                    OrbisCapabilityExtraTile(
+                        testTag = "orbis-capability-${action.name.lowercase()}",
+                        glyph = action.glyph,
+                        title = action.title,
+                        onClick = { onAction(action) },
+                    )
+                } + extraTiles
+        allTiles.chunked(4).forEach { rowTiles ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                actions.forEach { action ->
-                    OrbisInterfaceSurface(role = "card", radius = 12, onClick = { onAction(action) },
-                        modifier = Modifier.weight(1f).testTag("orbis-capability-${action.name.lowercase()}"),
+                rowTiles.forEach { tile ->
+                    OrbisInterfaceSurface(role = "card", radius = 12, onClick = tile.onClick,
+                        modifier = Modifier.weight(1f).testTag(tile.testTag),
                         shape = RoundedCornerShape(12.dp), color = OrbisTheme.colors.raisedPanel,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))) {
-                        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(5.dp),
+                        Column(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 3.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
-                            Text(action.glyph, color = OrbisTheme.colors.onSand, fontSize = 15.sp, lineHeight = 18.sp)
-                            Text(action.title, fontSize = 10.sp, lineHeight = 14.sp)
+                            Text(tile.glyph, color = OrbisTheme.colors.onSand, fontSize = 15.sp, lineHeight = 18.sp)
+                            Text(
+                                text = tile.title,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
-                repeat(3 - actions.size) { Spacer(Modifier.weight(1f)) }
+                repeat(4 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
             }
         }
         if (onClearWindowToolRecords != null) {
@@ -130,7 +157,7 @@ internal fun OrbisCapabilityPanel(
                 Text("一键清理本窗口卡住的队列 / 旧工具（不删聊天）", fontSize = 11.sp)
             }
         }
-        Text("文件先加入草稿；屏幕共享需再点击开始并完成系统授权。工具配置可能对同一 AI 的其他窗口生效。展开面板不执行工具。",
+        Text("相册支持选照片与视频；拍摄可拍照或录视频；位置以卡片加入草稿；屏幕共享需系统授权。展开面板不执行工具。",
             fontSize = 10.sp, lineHeight = 15.sp, color = OrbisTheme.colors.mutedInk)
     }
 }

@@ -40,7 +40,7 @@ import me.rerere.rikkahub.data.orbis.OrbisStickerLimits
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.orbis.OrbisStickers
 import me.rerere.rikkahub.data.orbis.market.MarketClient
-import me.rerere.rikkahub.data.orbis.market.compressStaticStickerForMarket
+import me.rerere.rikkahub.data.orbis.market.compressStickerForMarket
 import me.rerere.rikkahub.data.orbis.market.mi
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceTheme
@@ -124,7 +124,7 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         scope.launch {
             try {
                 val compressed = withContext(Dispatchers.IO) {
-                    compressStaticStickerForMarket(file.readBytes())
+                    compressStickerForMarket(file.readBytes())
                 }
                 val res = marketClient.stickerUpload(compressed.base64, shareTags)
                 val evicted = res.mi("evicted_count")
@@ -295,7 +295,24 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                         else -> selectedId = sticker.id
                     }
                 }) {
-                    StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxWidth().aspectRatio(1f))
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                        StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxSize())
+                        if (sticker.format.equals("gif", ignoreCase = true)) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
+                                shape = RoundedCornerShape(5.dp),
+                                color = OrbisTheme.colors.ink.copy(alpha = 0.72f),
+                            ) {
+                                Text(
+                                    "GIF",
+                                    fontSize = 8.sp,
+                                    lineHeight = 10.sp,
+                                    color = androidx.compose.ui.graphics.Color.White,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                     Text(sticker.id, fontSize = 9.sp, lineHeight = 13.sp, maxLines = 1)
                     Text(sticker.tags.firstOrNull().orEmpty(), fontSize = 10.sp, lineHeight = 14.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)

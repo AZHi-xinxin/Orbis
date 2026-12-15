@@ -393,12 +393,13 @@ internal class MarketClient(context: Context) {
         require(id.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))) { "表情编号无效" }
         require(sha256.matches(Regex("[0-9a-f]{64}"))) { "表情摘要无效" }
         val safeFmt = when (fmt) {
-            "png", "jpeg", "webp" -> fmt
+            "png", "jpeg", "webp", "gif" -> fmt
             else -> error("表情格式无效")
         }
+        val maxAllowedBytes = MarketStickerLimits.maxBytesForFormat(safeFmt)
         stickerCacheDir.mkdirs()
         val target = File(stickerCacheDir, "$sha256.$safeFmt")
-        if (target.isFile && target.length() in 1..MarketStickerLimits.MAX_UPLOAD_BYTES.toLong()) {
+        if (target.isFile && target.length() in 1..maxAllowedBytes.toLong()) {
             val existingHash = MessageDigest.getInstance("SHA-256").digest(target.readBytes())
                 .joinToString("") { "%02x".format(it) }
             if (existingHash == sha256) return@withContext target
@@ -418,10 +419,12 @@ internal class MarketClient(context: Context) {
                 throw MarketProblem(response.code, detail ?: buildJsonObject { put("message", "表情图片暂不可用") })
             }
             val source = body.source()
-            val maxRead = MarketStickerLimits.MAX_UPLOAD_BYTES.toLong() + 1L
+            val maxRead = maxAllowedBytes.toLong() + 1L
             source.request(maxRead)
             val bytes = source.readByteArray(minOf(source.buffer.size, maxRead))
-            check(bytes.isNotEmpty() && bytes.size <= MarketStickerLimits.MAX_UPLOAD_BYTES) { "表情图片超出大小限制" }
+            check(bytes.isNotEmpty() && bytes.size <= maxAllowedBytes) {
+                "表情图片超出大小限制（最大不得超过 ${maxAllowedBytes / 1024} KB）"
+            }
             val actualHash = MessageDigest.getInstance("SHA-256").digest(bytes)
                 .joinToString("") { "%02x".format(it) }
             check(actualHash == sha256) { "表情图片完整性校验失败" }

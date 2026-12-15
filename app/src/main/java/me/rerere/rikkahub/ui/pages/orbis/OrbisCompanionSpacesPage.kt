@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -78,7 +80,7 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
     val assistant = settings.assistants.firstOrNull { it.id.toString() == assistantId }
     val humanName = settings.displaySetting.userNickname.ifBlank { "我" }
-    val humanAvatar = settings.displaySetting.userAvatar
+    val humanAvatar = assistant?.effectiveUserAvatar(settings.displaySetting.userAvatar) ?: settings.displaySetting.userAvatar
     val aiName = assistant?.name?.ifBlank { assistantName } ?: assistantName
     val aiAvatar = assistant?.avatar ?: Avatar.Dummy
     val scope = rememberCoroutineScope()
@@ -95,6 +97,12 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
     var imagePreview by remember { mutableStateOf<String?>(null) }
     var photoPreviewId by remember { mutableStateOf<String?>(null) }
     var manualRefresh by remember { mutableIntStateOf(0) }
+    var selectedAlbumId by rememberSaveable(assistantId) { mutableStateOf<String?>(null) } // null = all/shelf, "default" = default album, uuid = custom album
+    var albumViewMode by rememberSaveable(assistantId) { mutableStateOf<String?>(null) } // null = auto ("albums" if albums exist else "all")
+    var creatingAlbum by remember { mutableStateOf(false) }
+    var editingAlbum by remember { mutableStateOf<SpaceAlbum?>(null) }
+    var movingPhoto by remember { mutableStateOf<SpacePhoto?>(null) }
+    var importingSticker by remember { mutableStateOf(false) }
 
     fun task(work: suspend () -> Unit) {
         if (busy) return
@@ -116,32 +124,134 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) task {
+            val targetAlbum = selectedAlbumId?.takeIf { it != "default" }
             var imported = 0; var failed = 0
             for (uri in uris.take(30)) {
-                try { store.addPhoto(importCompanionSpaceImage(context, store, uri).id); imported++ }
+                try { store.addPhoto(importCompanionSpaceImage(context, store, uri).id, albumId = targetAlbum); imported++ }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { failed++ }
             }
             notice = "已保存 $imported 张照片，原图片未改动。" + (if (failed > 0) "$failed 张未导入，请检查图片格式、大小和剩余空间。" else "") + if (uris.size > 30) "每批最多30张，剩余照片可再导入。" else ""
         }
     }
-    BackHandler(onBack = onClose)
+    val effectiveAlbumMode = albumViewMode ?: if (snapshot?.albums.orEmpty().isNotEmpty()) "albums" else "all"
+    BackHandler {
+        if (section == CompanionSpaceSection.PHOTOS && selectedAlbumId != null) {
+            selectedAlbumId = null
+        } else {
+            onClose()
+        }
+    }
     val colors = MaterialTheme.colorScheme
+    var photoAddMenuOpen by remember { mutableStateOf(false) }
+    val activePhotoAlbum = if (section == CompanionSpaceSection.PHOTOS) {
+        selectedAlbumId?.takeIf { it != "default" }?.let { id -> snapshot?.albums?.firstOrNull { it.id == id } }
+    } else null
+    val visiblePhotoCount = if (section == CompanionSpaceSection.PHOTOS) {
+        snapshot?.photos?.let { all ->
+            when (selectedAlbumId) {
+                null -> all.size
+                "default" -> all.count { it.albumId == null }
+                else -> all.count { it.albumId == selectedAlbumId }
+            }
+        } ?: 0
+    } else 0
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onClose) { Text("返回") }
-                Column(Modifier.weight(1f)) {
-                    Text(section.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("内容归属：$aiName · 只属于你们的空间", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                }
-                TextButton(enabled = !busy && snapshot != null && error == null, onClick = {
-                    when (section) {
-                        CompanionSpaceSection.SECRET -> storyEditor = StoryEditor(null, "prompt")
-                        CompanionSpaceSection.SOCIAL -> composePost = true
-                        CompanionSpaceSection.PHOTOS -> photoPicker.launch(arrayOf("image/*"))
+            if (section == CompanionSpaceSection.PHOTOS) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (selectedAlbumId != null) selectedAlbumId = null else onClose()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(if (selectedAlbumId != null) "‹ 相册集" else "返回", fontSize = 13.sp)
                     }
-                }) { Text(if (section == CompanionSpaceSection.PHOTOS) "＋ 照片" else "＋ 新建") }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = when (selectedAlbumId) {
+                                null -> section.title
+                                "default" -> "日常主相册"
+                                else -> activePhotoAlbum?.name ?: section.title
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "$aiName · $visiblePhotoCount 张",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    Box {
+                        TextButton(
+                            enabled = !busy && snapshot != null && error == null,
+                            onClick = { photoAddMenuOpen = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("＋ 导入", fontSize = 13.sp)
+                        }
+                        DropdownMenu(
+                            expanded = photoAddMenuOpen,
+                            onDismissRequest = { photoAddMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("从手机相册导入") },
+                                onClick = {
+                                    photoAddMenuOpen = false
+                                    photoPicker.launch(arrayOf("image/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("从本机表情包导入") },
+                                onClick = {
+                                    photoAddMenuOpen = false
+                                    importingSticker = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("新建分类相册") },
+                                onClick = {
+                                    photoAddMenuOpen = false
+                                    creatingAlbum = true
+                                },
+                            )
+                            if (activePhotoAlbum != null) {
+                                DropdownMenuItem(
+                                    text = { Text("编辑当前相册") },
+                                    onClick = {
+                                        photoAddMenuOpen = false
+                                        editingAlbum = activePhotoAlbum
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onClose) { Text("返回") }
+                    Column(Modifier.weight(1f)) {
+                        Text(section.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text("内容归属：$aiName · 只属于你们的空间", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                    TextButton(enabled = !busy && snapshot != null && error == null, onClick = {
+                        when (section) {
+                            CompanionSpaceSection.SECRET -> storyEditor = StoryEditor(null, "prompt")
+                            CompanionSpaceSection.SOCIAL -> composePost = true
+                            CompanionSpaceSection.PHOTOS -> photoPicker.launch(arrayOf("image/*"))
+                        }
+                    }) { Text("＋ 新建") }
+                }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             notice?.let { Text(it, Modifier.padding(12.dp), color = colors.primary, style = MaterialTheme.typography.bodySmall) }
@@ -154,11 +264,30 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                     CompanionSpaceSection.SOCIAL -> SharedSpaceContent(state, store, humanName, humanAvatar, aiName, aiAvatar, busy,
                         onCover = { coverPicker.launch(arrayOf("image/*")) }, onLike = { post -> task { store.likePost(post.id, "human", "human" !in post.likes) } },
                         onComment = { post, comment -> reply = SpaceReply(post, comment) }, onDelete = { deletePost = it }, onImage = { imagePreview = it })
-                    CompanionSpaceSection.PHOTOS -> PhotoWallContent(state, store, busy,
-                        onStyle = { task { store.setWallStyle(it) } }, onAdd = { photoPicker.launch(arrayOf("image/*")) },
+                    CompanionSpaceSection.PHOTOS -> PhotoWallContent(
+                        state = state,
+                        store = store,
+                        busy = busy,
+                        onStyle = { style ->
+                            val curAlbum = selectedAlbumId?.takeIf { it != "default" }?.let { id -> state.albums.firstOrNull { it.id == id } }
+                            if (curAlbum != null) task { store.updateAlbum(curAlbum.id, wallStyle = style) }
+                            else task { store.setWallStyle(style) }
+                        },
+                        onAdd = { photoPicker.launch(arrayOf("image/*")) },
                         onNote = { photo, note -> task { store.setPhotoNote(photo.id, note, photo.revision) } },
-                        onMove = { photo, target -> task { store.movePhoto(photo.id, target) } }, onDelete = { deletePhoto = it },
-                        onImage = { imagePreview = it }, onPhotoPreview = { photoPreviewId = it.id })
+                        onMove = { photo, target -> task { store.movePhoto(photo.id, target) } },
+                        onDelete = { deletePhoto = it },
+                        onImage = { imagePreview = it },
+                        onPhotoPreview = { photoPreviewId = it.id },
+                        albumMode = effectiveAlbumMode,
+                        selectedAlbumId = selectedAlbumId,
+                        onSwitchAlbumMode = { mode -> albumViewMode = mode; if (mode == "all") selectedAlbumId = null },
+                        onSelectAlbum = { id -> selectedAlbumId = id },
+                        onCreateAlbum = { creatingAlbum = true },
+                        onEditAlbum = { editingAlbum = it },
+                        onMovePhotoToAlbum = { movingPhoto = it },
+                        onImportFromStickers = { importingSticker = true },
+                    )
                 }
             } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         }
@@ -182,14 +311,101 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
             dismissButton = { TextButton(enabled = !busy, onClick = { reply = null }) { Text("取消") } })
     }
     snapshot?.photos?.firstOrNull { it.id == photoPreviewId }?.let { previewPhoto ->
+        val activeAlbum = selectedAlbumId?.takeIf { it != "default" }?.let { id -> snapshot?.albums?.firstOrNull { it.id == id } }
         PhotoWallPreviewDialog(
             photo = previewPhoto,
             store = store,
             aiName = aiName,
+            busy = busy,
             onDismiss = { photoPreviewId = null },
+            onSaveNote = { newNote -> task { store.setPhotoNote(previewPhoto.id, newNote, previewPhoto.revision) } },
+            onMoveToAlbum = { movingPhoto = previewPhoto },
+            onSetAsAlbumCover = activeAlbum?.let { album ->
+                { task { store.updateAlbum(album.id, coverMediaId = previewPhoto.mediaId); notice = "已设为「${album.name}」封面。" } }
+            },
         )
     }
-    imagePreview?.let { id -> Dialog(onDismissRequest = { imagePreview = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    if (creatingAlbum || editingAlbum != null) {
+        val target = editingAlbum
+        SpaceAlbumEditorDialog(
+            initial = target,
+            busy = busy,
+            onDismiss = { creatingAlbum = false; editingAlbum = null },
+            onSave = { name, desc, tone, style, pinned ->
+                task {
+                    if (target == null) {
+                        val created = store.createAlbum(name, desc, tone, style, pinned)
+                        albumViewMode = "albums"
+                        selectedAlbumId = created.id
+                        notice = "已创建相册「${created.name}」。"
+                    } else {
+                        store.updateAlbum(
+                            id = target.id,
+                            name = name,
+                            description = desc,
+                            tone = tone,
+                            wallStyle = style,
+                            clearWallStyle = style == null,
+                            pinned = pinned,
+                        )
+                        notice = "已更新相册「$name」。"
+                    }
+                    creatingAlbum = false
+                    editingAlbum = null
+                }
+            },
+            onDelete = target?.let { album ->
+                {
+                    task {
+                        store.deleteAlbum(album.id, deletePhotos = false)
+                        if (selectedAlbumId == album.id) selectedAlbumId = null
+                        editingAlbum = null
+                        notice = "已删除相册「${album.name}」，原有照片已安全移回主相册。"
+                    }
+                }
+            },
+        )
+    }
+    movingPhoto?.let { photo ->
+        MovePhotoToAlbumDialog(
+            photo = photo,
+            albums = snapshot?.albums.orEmpty(),
+            busy = busy,
+            onDismiss = { movingPhoto = null },
+            onSelect = { targetAlbumId ->
+                task {
+                    store.setPhotoAlbum(photo.id, targetAlbumId)
+                    movingPhoto = null
+                    notice = "已移动照片到所选相册。"
+                }
+            },
+        )
+    }
+    if (importingSticker) {
+        val curAlbum = selectedAlbumId?.takeIf { it != "default" }?.let { id -> snapshot?.albums?.firstOrNull { it.id == id } }
+        ImportStickerToPhotoWallDialog(
+            targetAlbumName = curAlbum?.name ?: "日常主相册",
+            busy = busy,
+            onDismiss = { importingSticker = false },
+            onSelectSticker = { sticker ->
+                task {
+                    val repo = me.rerere.rikkahub.data.orbis.OrbisStickers.open(context.applicationContext)
+                    val file = repo.fileForId(sticker.id) ?: error("space_sticker_not_found")
+                    val normalized = normalizeCompanionSpaceImage(file.readBytes())
+                    val (_, dup) = store.importStickerPhoto(
+                        bytes = normalized,
+                        stickerId = sticker.id,
+                        note = sticker.tags.joinToString(" "),
+                        albumId = curAlbum?.id,
+                    )
+                    importingSticker = false
+                    notice = if (dup) "这张表情包已经在照片墙里啦，未重复添加。" else "已从表情包库导入到「${curAlbum?.name ?: "日常主相册"}」。"
+                }
+            },
+        )
+    }
+    imagePreview?.let { id -> Dialog(onDismissRequest = { imagePreview = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OrbisFullScreenDialogBars(lightSystemBars = false)
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                 AsyncImage(model = runCatching { store.mediaFile(id) }.getOrNull(), contentDescription = "照片原图", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -204,9 +420,17 @@ internal fun PhotoWallPreviewDialog(
     photo: SpacePhoto,
     store: OrbisCompanionSpacesStore,
     aiName: String,
+    busy: Boolean = false,
     onDismiss: () -> Unit,
+    onSaveNote: ((String) -> Unit)? = null,
+    onMoveToAlbum: (() -> Unit)? = null,
+    onSetAsAlbumCover: (() -> Unit)? = null,
 ) {
     var showBack by remember(photo.id) { mutableStateOf(false) }
+    var editingBackNote by remember(photo.id) { mutableStateOf(false) }
+    var draftNote by remember(photo.id, photo.revision) { mutableStateOf(photo.note) }
+    var zoomScale by remember(photo.id) { mutableFloatStateOf(1f) }
+    var panOffset by remember(photo.id) { mutableStateOf(Offset.Zero) }
     val angle by animateFloatAsState(
         targetValue = if (showBack) 180f else 0f,
         animationSpec = tween(durationMillis = 360),
@@ -214,6 +438,7 @@ internal fun PhotoWallPreviewDialog(
     )
     val isBack = angle >= 90f
     val file = remember(store, photo.mediaId) { runCatching { store.mediaFile(photo.mediaId) }.getOrNull() }
+    val ambient = rememberPhotoAmbientColor(photo.mediaId, store, Color(0xFF1A181B))
     val paperBg = Color(0xFFFFFCF4)
     val paperInk = Color(0xFF3F3637)
     val paperMuted = Color(0xFF8A7C75)
@@ -222,176 +447,290 @@ internal fun PhotoWallPreviewDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        BackHandler(enabled = showBack) { showBack = false }
-        Surface(Modifier.fillMaxSize(), color = Color(0xF5111011)) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (isBack) "照片背面" else "照片正面",
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f).padding(start = 6.dp),
-                    )
-                    Surface(
-                        onClick = { showBack = !showBack },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isBack) Color(0xFFFFF4DC) else Color.White.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
-                        modifier = Modifier.testTag("space-photo-preview-flip"),
+        OrbisFullScreenDialogBars(lightSystemBars = false)
+        BackHandler(enabled = showBack || zoomScale > 1.01f) {
+            if (showBack) {
+                editingBackNote = false
+                showBack = false
+            } else {
+                zoomScale = 1f
+                panOffset = Offset.Zero
+            }
+        }
+        Surface(Modifier.fillMaxSize(), color = Color(0xFF0E0E10)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(ambient.copy(alpha = 0.36f), Color(0xFF0E0E10)),
+                            radius = 1100f,
+                        )
+                    ),
+            ) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (isBack) "看正面" else "看背面",
-                            color = if (isBack) paperInk else Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            text = if (isBack) "照片背面" else "照片正面",
+                            color = Color.White.copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f).padding(start = 6.dp),
                         )
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("space-photo-preview-close"),
-                    ) {
-                        Text("关闭", color = Color.White)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            rotationY = angle
-                            cameraDistance = 18 * density
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (!isBack) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                contentAlignment = Alignment.Center,
+                        if (!isBack && onMoveToAlbum != null) {
+                            Surface(
+                                onClick = onMoveToAlbum,
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.12f),
                             ) {
-                                AsyncImage(
-                                    model = file,
-                                    contentDescription = "照片原图",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize(),
+                                Text(
+                                    text = "归类",
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                 )
-                            }
-                            if (photo.note.isNotBlank()) {
-                                Surface(
-                                    onClick = { showBack = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color.White.copy(alpha = 0.12f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 12.dp, bottom = 4.dp)
-                                        .testTag("space-photo-preview-note-hint"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = photo.note.replace('\n', ' '),
-                                            color = Color.White.copy(alpha = 0.9f),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = "看背面 ›",
-                                            color = Color(0xFFFFE5B4),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                }
                             }
                         }
-                    } else {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp, vertical = 8.dp)
-                                .graphicsLayer { rotationY = 180f }
-                                .testTag("space-photo-preview-back"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = paperBg,
-                            contentColor = paperInk,
-                            border = BorderStroke(1.dp, Color(0xFFE3D7C6)),
-                            shadowElevation = 8.dp,
-                        ) {
-                            Column(Modifier.fillMaxSize().padding(22.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "照片背面",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = paperInk,
-                                        )
-                                        Text(
-                                            text = "${aiName.ifBlank { "伙伴" }}与你的留念备注",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = paperMuted,
-                                        )
-                                    }
-                                    Text("✦", fontSize = 18.sp, color = paperMuted.copy(alpha = 0.7f))
-                                }
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 14.dp),
-                                    color = paperMuted.copy(alpha = 0.22f),
+                        if (!isBack && onSetAsAlbumCover != null) {
+                            Surface(
+                                onClick = onSetAsAlbumCover,
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.12f),
+                            ) {
+                                Text(
+                                    text = "设封面",
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                 )
+                            }
+                        }
+                        Surface(
+                            onClick = { showBack = !showBack; editingBackNote = false },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isBack) Color(0xFFFFF4DC) else Color.White.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                            modifier = Modifier.testTag("space-photo-preview-flip"),
+                        ) {
+                            Text(
+                                text = if (isBack) "看正面" else "看背面",
+                                color = if (isBack) paperInk else Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                            )
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("space-photo-preview-close"),
+                        ) {
+                            Text("关闭", color = Color.White)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                rotationY = angle
+                                cameraDistance = 18 * density
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!isBack) {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState()),
-                                ) {
-                                    if (photo.note.isNotBlank()) {
-                                        SelectionContainer {
-                                            Text(
-                                                text = photo.note,
-                                                color = paperInk,
-                                                fontSize = 16.sp,
-                                                lineHeight = 26.sp,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("space-photo-preview-back-note"),
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .pointerInput(photo.id) {
+                                            detectTapGestures(
+                                                onDoubleTap = {
+                                                    if (zoomScale > 1.05f) {
+                                                        zoomScale = 1f
+                                                        panOffset = Offset.Zero
+                                                    } else {
+                                                        zoomScale = 2.4f
+                                                    }
+                                                },
                                             )
                                         }
-                                    } else {
-                                        Text(
-                                            text = "照片背面还是空白的。\n点击照片墙右上角「编辑」，即可写下或由伙伴留下一段话。",
-                                            color = paperMuted,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            lineHeight = 24.sp,
-                                            modifier = Modifier.padding(top = 12.dp),
-                                        )
+                                        .pointerInput(photo.id) {
+                                            detectTransformGestures { _, pan, zoom, _ ->
+                                                val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                                zoomScale = nextScale
+                                                panOffset = if (nextScale <= 1.01f) {
+                                                    Offset.Zero
+                                                } else {
+                                                    val maxX = size.width * (nextScale - 1f) / 2f
+                                                    val maxY = size.height * (nextScale - 1f) / 2f
+                                                    Offset(
+                                                        (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                                        (panOffset.y + pan.y).coerceIn(-maxY, maxY),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AsyncImage(
+                                        model = file,
+                                        contentDescription = "照片原图",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                scaleX = zoomScale
+                                                scaleY = zoomScale
+                                                translationX = panOffset.x
+                                                translationY = panOffset.y
+                                            },
+                                    )
+                                }
+                                if (photo.note.isNotBlank()) {
+                                    Surface(
+                                        onClick = { showBack = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color.White.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp, bottom = 4.dp)
+                                            .testTag("space-photo-preview-note-hint"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text(
+                                                text = photo.note.replace('\n', ' '),
+                                                color = Color.White.copy(alpha = 0.9f),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = "看背面 ›",
+                                                color = Color(0xFFFFE5B4),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
                                     }
                                 }
-                                Spacer(Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    TextButton(onClick = { showBack = false }) {
-                                        Text("↩ 翻回照片正面", color = paperMuted)
+                            }
+                        } else {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                                    .graphicsLayer { rotationY = 180f }
+                                    .testTag("space-photo-preview-back"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = paperBg,
+                                contentColor = paperInk,
+                                border = BorderStroke(1.dp, Color(0xFFE3D7C6)),
+                                shadowElevation = 10.dp,
+                            ) {
+                                Column(Modifier.fillMaxSize().padding(22.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "照片背面",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = paperInk,
+                                            )
+                                            Text(
+                                                text = "${aiName.ifBlank { "伙伴" }}与你的留念备注",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = paperMuted,
+                                            )
+                                        }
+                                        if (onSaveNote != null && !editingBackNote) {
+                                            TextButton(onClick = { draftNote = photo.note; editingBackNote = true }) {
+                                                Text("写备注", color = paperInk)
+                                            }
+                                        } else {
+                                            Text("✦", fontSize = 18.sp, color = paperMuted.copy(alpha = 0.7f))
+                                        }
+                                    }
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 14.dp),
+                                        color = paperMuted.copy(alpha = 0.22f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .verticalScroll(rememberScrollState()),
+                                    ) {
+                                        if (editingBackNote && onSaveNote != null) {
+                                            OutlinedTextField(
+                                                value = draftNote,
+                                                onValueChange = { draftNote = it },
+                                                modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp),
+                                                placeholder = { Text("把这一刻的心情写在照片背面……") },
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedTextColor = paperInk,
+                                                    unfocusedTextColor = paperInk,
+                                                ),
+                                            )
+                                        } else if (photo.note.isNotBlank()) {
+                                            SelectionContainer {
+                                                Text(
+                                                    text = photo.note,
+                                                    color = paperInk,
+                                                    fontSize = 16.sp,
+                                                    lineHeight = 26.sp,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("space-photo-preview-back-note"),
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "照片背面还是空白的。\n点击右上角「写备注」即可留下这一刻的话。",
+                                                color = paperMuted,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                lineHeight = 24.sp,
+                                                modifier = Modifier.padding(top = 12.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        if (editingBackNote && onSaveNote != null) {
+                                            TextButton(onClick = { editingBackNote = false }) { Text("取消", color = paperMuted) }
+                                            TextButton(
+                                                enabled = !busy && draftNote != photo.note,
+                                                onClick = {
+                                                    onSaveNote(draftNote)
+                                                    editingBackNote = false
+                                                },
+                                            ) { Text("保存备注", color = paperInk, fontWeight = FontWeight.SemiBold) }
+                                        } else {
+                                            TextButton(onClick = { showBack = false }) {
+                                                Text("↩ 翻回照片正面", color = paperMuted)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -475,6 +814,7 @@ internal fun SpaceStoryEditor(edit: StoryEditor, busy: Boolean, onClose: () -> U
     var paper by remember(edit) { mutableStateOf(edit.story?.paper ?: "letter") }
     val isBody = edit.field == "body"
     Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -587,7 +927,8 @@ private fun SpacePostComposer(store: OrbisCompanionSpacesStore, busy: Boolean, o
             finally { importing = false }
         } }
     }
-    Dialog(onDismissRequest = { if (!busy && !importing) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { if (!busy && !importing) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -611,64 +952,252 @@ private fun SpacePostComposer(store: OrbisCompanionSpacesStore, busy: Boolean, o
 }
 
 @Composable
-internal fun PhotoWallContent(state: CompanionSpaceSnapshot, store: OrbisCompanionSpacesStore, busy: Boolean,
-    onStyle: (String) -> Unit, onAdd: () -> Unit, onNote: (SpacePhoto, String) -> Unit, onMove: (SpacePhoto, Int) -> Unit, onDelete: (SpacePhoto) -> Unit, onImage: (String) -> Unit,
-    onPhotoPreview: ((SpacePhoto) -> Unit)? = null) {
+internal fun PhotoWallContent(
+    state: CompanionSpaceSnapshot,
+    store: OrbisCompanionSpacesStore,
+    busy: Boolean,
+    onStyle: (String) -> Unit,
+    onAdd: () -> Unit,
+    onNote: (SpacePhoto, String) -> Unit,
+    onMove: (SpacePhoto, Int) -> Unit,
+    onDelete: (SpacePhoto) -> Unit,
+    onImage: (String) -> Unit,
+    onPhotoPreview: ((SpacePhoto) -> Unit)? = null,
+    albumMode: String = "all",
+    selectedAlbumId: String? = null,
+    onSwitchAlbumMode: ((String) -> Unit)? = null,
+    onSelectAlbum: ((String?) -> Unit)? = null,
+    onCreateAlbum: (() -> Unit)? = null,
+    onEditAlbum: ((SpaceAlbum) -> Unit)? = null,
+    onMovePhotoToAlbum: ((SpacePhoto) -> Unit)? = null,
+    onImportFromStickers: (() -> Unit)? = null,
+) {
     var editing by rememberSaveable(store) { mutableStateOf(false) }
     BackHandler(enabled = editing) { if (!busy) editing = false }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .18f))) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            spaceWalls.forEach { (key, title) -> FilterChip(selected = state.wallStyle == key, enabled = !busy, onClick = { onStyle(key) }, label = { Text(title) }) }
+    val activeAlbum = selectedAlbumId?.takeIf { it != "default" }?.let { id -> state.albums.firstOrNull { it.id == id } }
+    val showingShelf = albumMode == "albums" && selectedAlbumId == null && !editing
+    val visiblePhotos = remember(state.photos, selectedAlbumId) {
+        when (selectedAlbumId) {
+            null -> state.photos
+            "default" -> state.photos.filter { it.albumId == null }
+            else -> state.photos.filter { it.albumId == selectedAlbumId }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (editing) "编辑照片 · 备注单独保存，排序自动保存" else "${state.photos.size} 张照片 · 轻触放大并可点【看背面】读备注全文",
-                Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(enabled = !busy, onClick = { editing = !editing }, modifier = Modifier.testTag("space-photo-edit-toggle")) {
-                Text(if (editing) "完成" else "编辑")
+    }
+    val activeStyle = activeAlbum?.wallStyle ?: state.wallStyle
+
+    Column(Modifier.fillMaxSize()) {
+        if (showingShelf) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onSwitchAlbumMode != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+                    ) {
+                        Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("albums" to "相册集", "all" to "全部").forEach { (mode, title) ->
+                                val selected = albumMode == mode
+                                Surface(
+                                    onClick = { if (!busy) onSwitchAlbumMode(mode) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                    shadowElevation = if (selected) 1.dp else 0.dp,
+                                ) {
+                                    Text(
+                                        text = title,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (onCreateAlbum != null) {
+                    Surface(
+                        onClick = { if (!busy) onCreateAlbum() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    ) {
+                        Text(
+                            text = "＋ 新建相册",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
             }
-        }
-        if (!editing) {
-            OrbisPhotoWallDisplay(state.photos, state.wallStyle, store, !busy, onAdd, onImage, onPhoto = onPhotoPreview)
+            OrbisPhotoWallAlbumShelf(
+                state = state,
+                store = store,
+                busy = busy,
+                onOpenDefaultAlbum = { onSelectAlbum?.invoke("default") },
+                onOpenAlbum = { album -> onSelectAlbum?.invoke(album.id) },
+                onCreateAlbum = { onCreateAlbum?.invoke() },
+                onEditAlbum = { album -> onEditAlbum?.invoke(album) },
+            )
             return@Column
         }
-        LazyVerticalGrid(columns = GridCells.Fixed(if (state.wallStyle == "album") 2 else 2), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(if (state.wallStyle == "hanging") 32.dp else 20.dp)) {
-            items(state.photos, key = { it.id }) { photo ->
-                val index = state.photos.indexOf(photo)
+
+        // Single ultra-slim editorial control strip (maximizes vertical canvas for the photos)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onSwitchAlbumMode != null && selectedAlbumId == null) {
+                    Surface(
+                        onClick = { if (!busy) onSwitchAlbumMode("albums") },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                    ) {
+                        Text(
+                            text = "相册集",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    )
+                }
+                spaceWalls.forEach { (key, title) ->
+                    val selected = activeStyle == key
+                    Surface(
+                        onClick = { if (!busy) onStyle(key) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        ),
+                    ) {
+                        Text(
+                            text = title,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+            Surface(
+                onClick = { if (!busy) editing = !editing },
+                shape = RoundedCornerShape(999.dp),
+                color = if (editing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                modifier = Modifier.testTag("space-photo-edit-toggle"),
+            ) {
+                Text(
+                    text = if (editing) "完成" else "编辑",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (editing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        if (!editing) {
+            OrbisPhotoWallDisplay(visiblePhotos, activeStyle, store, !busy, onAdd, onImage, onPhoto = onPhotoPreview)
+            return@Column
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            items(visiblePhotos, key = { it.id }) { photo ->
+                val globalIndex = state.photos.indexOf(photo)
                 var flipped by remember(photo.id) { mutableStateOf(false) }
                 var note by remember(photo.id, photo.revision) { mutableStateOf(photo.note) }
                 val angle by animateFloatAsState(if (flipped) 180f else 0f, label = "photoFlip")
                 val isBack = angle >= 90f
-                val tilt = if (state.wallStyle == "collage") (if (index % 2 == 0) -3f else 3f) else 0f
-                Column(Modifier.rotate(tilt)) {
-                    if (state.wallStyle == "hanging") Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.Center) {
-                        HorizontalDivider(color = Color(0xFFB9A78A)); Box(Modifier.size(12.dp, 24.dp).background(Color(0xFFCBB38E), RoundedCornerShape(2.dp)))
-                    }
-                    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 235.dp).graphicsLayer { rotationY = angle; cameraDistance = 16 * density }, shape = RoundedCornerShape(if (state.wallStyle == "album") 14.dp else 3.dp), shadowElevation = 5.dp, color = Color(0xFFFFFCF5), contentColor = Color(0xFF493F43)) {
-                        Column(Modifier.graphicsLayer { rotationY = if (isBack) 180f else 0f }.padding(if (state.wallStyle == "album") 6.dp else 10.dp)) {
+                Column {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 230.dp)
+                            .graphicsLayer { rotationY = angle; cameraDistance = 16 * density },
+                        shape = RoundedCornerShape(10.dp),
+                        shadowElevation = 4.dp,
+                        color = Color(0xFFFFFCF5),
+                        contentColor = Color(0xFF493F43),
+                    ) {
+                        Column(Modifier.graphicsLayer { rotationY = if (isBack) 180f else 0f }.padding(9.dp)) {
                             if (isBack) {
                                 TextButton(onClick = { flipped = false }, contentPadding = PaddingValues(0.dp)) { Text("↩ 照片正面") }
-                                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().heightIn(min = 140.dp).testTag("space-photo-note-${photo.id}"), placeholder = { Text("把这一刻写在背面……") }, minLines = 3, maxLines = 6,
-                                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color(0xFF493F43), unfocusedTextColor = Color(0xFF493F43)))
+                                OutlinedTextField(
+                                    note, { note = it },
+                                    Modifier.fillMaxWidth().heightIn(min = 132.dp).testTag("space-photo-note-${photo.id}"),
+                                    placeholder = { Text("把这一刻写在背面……") },
+                                    minLines = 3,
+                                    maxLines = 6,
+                                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color(0xFF493F43), unfocusedTextColor = Color(0xFF493F43)),
+                                )
                                 TextButton(enabled = !busy && note != photo.note, onClick = { onNote(photo, note) }) { Text("保存备注") }
                             } else {
-                                PhotoWallImage(photo, store, Modifier.fillMaxWidth().clickable { flipped = true }, "照片，点击翻到背面")
-                                Text(photo.note.ifBlank { "轻触照片 · 写下这一刻" }, Modifier.fillMaxWidth().clickable { flipped = true }.padding(top = 10.dp, bottom = 3.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                PhotoWallImage(photo, store, Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { flipped = true }, "照片，点击翻到背面")
+                                Text(
+                                    photo.note.ifBlank { "轻触翻到背面写备注" },
+                                    Modifier.fillMaxWidth().clickable { flipped = true }.padding(top = 8.dp, bottom = 2.dp),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     }
                     Row(Modifier.fillMaxWidth()) {
-                        TextButton(enabled = !busy && index > 0, onClick = { onMove(photo, index - 1) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("← 前移", style = MaterialTheme.typography.labelSmall) }
-                        TextButton(enabled = !busy && index < state.photos.lastIndex, onClick = { onMove(photo, index + 1) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("后移 →", style = MaterialTheme.typography.labelSmall) }
+                        TextButton(enabled = !busy && globalIndex > 0, onClick = { onMove(photo, globalIndex - 1) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("← 前移", style = MaterialTheme.typography.labelSmall) }
+                        TextButton(enabled = !busy && globalIndex in 0 until state.photos.lastIndex, onClick = { onMove(photo, globalIndex + 1) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("后移 →", style = MaterialTheme.typography.labelSmall) }
                     }
                     Row(Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { onPhotoPreview?.invoke(photo) ?: onImage(photo.mediaId) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("放大", style = MaterialTheme.typography.labelSmall) }
+                        if (onMovePhotoToAlbum != null) {
+                            TextButton(enabled = !busy, onClick = { onMovePhotoToAlbum(photo) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("移相册", style = MaterialTheme.typography.labelSmall) }
+                        } else {
+                            TextButton(onClick = { onPhotoPreview?.invoke(photo) ?: onImage(photo.mediaId) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("放大", style = MaterialTheme.typography.labelSmall) }
+                        }
                         TextButton(enabled = !busy, onClick = { onDelete(photo) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) { Text("删除", style = MaterialTheme.typography.labelSmall) }
                     }
                 }
             }
-            item { Surface(onClick = onAdd, modifier = Modifier.fillMaxWidth().height(220.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .65f), shape = RoundedCornerShape(10.dp)) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) { Text("＋", fontSize = 38.sp); Text("留一个位置", style = MaterialTheme.typography.titleMedium); Text("从本地选择照片", style = MaterialTheme.typography.bodySmall) }
-            } }
+            item {
+                Surface(onClick = onAdd, modifier = Modifier.fillMaxWidth().height(210.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .7f), shape = RoundedCornerShape(12.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("＋", fontSize = 32.sp)
+                        Text("添加照片", style = MaterialTheme.typography.titleSmall)
+                        Text("从手机相册选择", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
         }
     }
 }

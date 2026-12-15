@@ -18,7 +18,7 @@ import java.util.UUID
     init {
         require(listOf(eventId, assistantId, conversationId).all { UUID.fromString(it).toString() == it })
         require(at > 0 && (decidedAt == null || decidedAt >= at))
-        require(decision in setOf("NO_ACTION", "CONTINUE") && origin in setOf("live", "existing_receipt"))
+        require(decision in setOf("NO_ACTION", "CONTINUE", "PAT") && origin in setOf("live", "existing_receipt"))
         require(reminders.size in 1..64 && reminders.map { it.ruleId }.distinct().size == reminders.size)
         require(reminders.all { UUID.fromString(it.ruleId).toString() == it.ruleId && it.prompt.isNotBlank() && it.prompt.length <= 4000 })
     }
@@ -32,7 +32,11 @@ internal fun bodyDriveMemoryReport(records: List<BodyDriveDecisionMemory>, addre
         val excerpt = record.reminders.first().prompt.replace(Regex("\\s+"), " ").take(64)
         "${time.format(Instant.ofEpochMilli(record.at))} #${record.eventId.replace("-", "").take(12)}：" +
             "收到${record.reminders.size}条提醒（摘录：${kotlinx.serialization.json.JsonPrimitive(excerpt)}），" +
-            if (record.decision == "NO_ACTION") "我选择保持安静。" else "我选择继续行动。"
+            when (record.decision) {
+                "NO_ACTION" -> "我选择保持安静。"
+                "PAT" -> "我选择只拍一拍。"
+                else -> "我选择继续行动。"
+            }
     } + ""
 }
 

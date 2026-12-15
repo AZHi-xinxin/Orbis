@@ -68,6 +68,13 @@ interface SearchService<T : SearchServiceOptions> {
             } as SearchService<T>
         }
 
+        fun isConcurrencySafe(options: SearchServiceOptions): Boolean = when (options) {
+            is SearchServiceOptions.CustomJsOptions,
+            is SearchServiceOptions.BingLocalOptions,
+            -> false
+            else -> true
+        }
+
         @Volatile
         internal var httpClient: OkHttpClient = OkHttpClient.Builder()
             .retryOnConnectionFailure(true)
@@ -380,6 +387,9 @@ enum class DoubaoSearchMode {
 
 internal suspend fun Call.await(): Response {
     return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            runCatching { cancel() }
+        }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (continuation.isActive) {
@@ -388,7 +398,7 @@ internal suspend fun Call.await(): Response {
             }
 
             override fun onResponse(call: Call, response: Response) {
-                continuation.resume(response) { cause, _, _ ->
+                continuation.resume(response) { _, _, _ ->
                     response.closeQuietly()
                 }
             }

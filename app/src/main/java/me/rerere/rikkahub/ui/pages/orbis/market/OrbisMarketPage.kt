@@ -206,7 +206,9 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
     }
     val protectText = page in setOf("detail", "send", "editor") || recovery.isNotBlank()
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false,
         securePolicy = if(protectText) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = true)
         BackHandler { back() }
         MarketLetterTheme {
             val columns = if(LocalDensity.current.fontScale > 1.25f || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 1 else 2

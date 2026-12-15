@@ -292,7 +292,8 @@ internal fun GalleryNavigationPanel(expanded: Boolean, onToggle: () -> Unit, act
 @Composable private fun GalleryQuestionImportPreview(value: GalleryImportPreview, respondent: String, onRespondent: (String) -> Unit, onCancel: () -> Unit, onSave: (String) -> Unit) {
     var title by remember(value) { mutableStateOf(value.title) }
     var showOriginal by remember(value) { mutableStateOf(false) }
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), shape = RoundedCornerShape(22.dp)) {
             Column(Modifier.padding(16.dp)) {
                 Text("核对问卷再保存", style = MaterialTheme.typography.titleLarge)

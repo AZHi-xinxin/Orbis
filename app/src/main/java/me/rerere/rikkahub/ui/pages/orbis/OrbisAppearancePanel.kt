@@ -212,11 +212,93 @@ fun OrbisAppearancePanel(
         }
         AppearanceCard("当前 AI 头像") {
             if (assistant != null) {
+                val avatarSettingsStore = remember {
+                    org.koin.core.context.GlobalContext.getOrNull()
+                        ?.getOrNull<me.rerere.rikkahub.data.datastore.SettingsStore>()
+                }
+                val avatarScope = rememberCoroutineScope()
+                fun updateCurrentAssistant(transform: (Assistant) -> Assistant) {
+                    val store = avatarSettingsStore ?: return
+                    avatarScope.launch {
+                        store.update { latest ->
+                            latest.copy(
+                                assistants = latest.assistants.map { item ->
+                                    if (item.id == assistant.id) transform(item) else item
+                                },
+                            )
+                        }
+                    }
+                }
                 Text(assistantName, style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
                 AvatarChoices(assistantName, assistant.avatar, listOf(assistantName.take(1), "🌙", "✦"),
                     onUpdateAssistantAvatar)
                 Text("只修改当前会话所属 AI 的头像；主动选择后用于聊天头像。",
                     style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                if (avatarSettingsStore != null) {
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                    AppearanceToggle("允许 AI 更换它自己的头像", assistant.allowAiChangeSelfAvatar) { checked ->
+                        updateCurrentAssistant { it.copy(allowAiChangeSelfAvatar = checked) }
+                    }
+                    AppearanceToggle("允许 AI 更换我的头像（仅当前 AI 生效）", assistant.allowAiChangeHumanAvatar) { checked ->
+                        updateCurrentAssistant { it.copy(allowAiChangeHumanAvatar = checked) }
+                    }
+                    Text(
+                        "开启后 AI 可从当前照片墙选图、画网格预裁并在你审批后更换头像；换人类头像仅在此 AI 下生效，不影响其他助手。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedInk,
+                    )
+                    if (assistant.customUserAvatar != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UIAvatar(
+                                value = assistant.customUserAvatar,
+                                name = userName,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                "已启用本助手专属人类头像",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                updateCurrentAssistant {
+                                    it.copy(
+                                        previousCustomUserAvatar = it.customUserAvatar,
+                                        customUserAvatar = null,
+                                    )
+                                }
+                            }) { Text("恢复全局") }
+                        }
+                    }
+                    if (assistant.previousAssistantAvatar != null || assistant.previousCustomUserAvatar != null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            assistant.previousAssistantAvatar?.let { prevAi ->
+                                TextButton(onClick = {
+                                    updateCurrentAssistant {
+                                        it.copy(
+                                            avatar = prevAi,
+                                            previousAssistantAvatar = null,
+                                        )
+                                    }
+                                }) { Text("撤回上一个 AI 头像") }
+                            }
+                            assistant.previousCustomUserAvatar?.let { prevUser ->
+                                TextButton(onClick = {
+                                    updateCurrentAssistant {
+                                        it.copy(
+                                            customUserAvatar = prevUser,
+                                            previousCustomUserAvatar = null,
+                                        )
+                                    }
+                                }) { Text("恢复上一个专属人类头像") }
+                            }
+                        }
+                    }
+                }
             } else {
                 Text("此会话尚未关联可编辑的 AI 配置。", style = MaterialTheme.typography.bodySmall)
             }

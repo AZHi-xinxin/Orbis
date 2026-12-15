@@ -91,7 +91,7 @@ internal fun StickerMarketSection(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("表情包市场", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "共享静态小图表情，支持一键转存到本机表情库与公开点赞。",
+                        "共享静态图与 GIF 动图表情，支持一键转存到本机表情库与公开点赞。",
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )
@@ -185,8 +185,14 @@ internal fun StickerMarketSection(
                     modifier = Modifier.testTag("sticker-market-upload-btn"),
                 ) { Text("＋ 上传", fontSize = 12.sp) }
             }
+            val staticLimitKb = ((stats?.get("max_image_bytes") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: MarketStickerLimits.MAX_UPLOAD_BYTES) / 1024
+            val gifLimitKb = ((stats?.get("max_gif_bytes") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: MarketStickerLimits.MAX_GIF_UPLOAD_BYTES) / 1024
+            val maxGifFrames = ((stats?.get("max_gif_frames") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: MarketStickerLimits.MAX_GIF_FRAMES)
             Text(
-                "仅支持静态图片（自动压缩至 ≤320px、≤80KB）。满库时优先自动清理最早且 0 赞的表情，已转存到本机的不受影响。",
+                "支持静态图（最大不得超过 ${staticLimitKb} KB）与动图 GIF（最大不得超过 ${gifLimitKb} KB、最多 ${maxGifFrames} 帧），尺寸 ≤320×320，上传前自动压缩。满库时优先自动清理最早且 0 赞的表情，已转存到本机的不受影响。",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
             )
@@ -257,7 +263,7 @@ internal fun StickerMarketSection(
         } else if (items.isEmpty() && loadError == null) {
             StickerEmptyState(
                 if (activeQuery.isEmpty()) "表情包市场还是空的" else "没有找到匹配「$activeQuery」的表情",
-                if (activeQuery.isEmpty()) "点右上角「＋ 上传」，分享第一张可爱静态表情吧。" else "换个标签关键词，或者点重置查看全部。",
+                if (activeQuery.isEmpty()) "点右上角「＋ 上传」，分享第一张静态或 GIF 动图表情吧。" else "换个标签关键词，或者点重置查看全部。",
             )
         } else {
             items.chunked(2).forEach { pair ->
@@ -429,6 +435,22 @@ private fun StickerMarketCard(
                 } else {
                     Text("加载中…", fontSize = 11.sp, color = Color(0x99344154))
                 }
+                if (fmt.equals("gif", ignoreCase = true)) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color(0xCC2C3A4E),
+                    ) {
+                        Text(
+                            "GIF",
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
             Text(
                 tags.joinToString(" · ").ifBlank { "共享表情" },
@@ -529,7 +551,7 @@ private fun StickerMarketUploadDialog(
         errorMessage = null
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { compressStaticStickerForMarket(rawBytes) }
+                val result = withContext(Dispatchers.IO) { compressStickerForMarket(rawBytes) }
                 compressed = result
                 if (!suggestedTags.isNullOrEmpty() && (replaceTags || tagsText.isBlank())) {
                     tagsText = suggestedTags.joinToString("，")
@@ -538,7 +560,7 @@ private fun StickerMarketUploadDialog(
                 throw cancelled
             } catch (error: Exception) {
                 compressed = null
-                errorMessage = error.message ?: "图片处理失败，请选择静态 PNG / JPG / WebP"
+                errorMessage = error.message ?: "图片处理失败，支持静态 PNG / JPG / WebP（≤80 KB）或 GIF 动图（≤512 KB）"
             } finally {
                 preparing = false
             }
@@ -552,13 +574,13 @@ private fun StickerMarketUploadDialog(
         scope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) { readMarketStickerSource(context, uri) }
-                val result = withContext(Dispatchers.IO) { compressStaticStickerForMarket(raw) }
+                val result = withContext(Dispatchers.IO) { compressStickerForMarket(raw) }
                 compressed = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 compressed = null
-                errorMessage = error.message ?: "无法处理所选图片，仅支持静态图"
+                errorMessage = error.message ?: "无法处理所选图片，支持静态图（≤80 KB）或 GIF 动图（≤512 KB）"
             } finally {
                 preparing = false
             }
@@ -579,7 +601,7 @@ private fun StickerMarketUploadDialog(
             ) {
                 Text("上传共享表情包", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "仅支持静态图片（拒绝 GIF/动图），会自动缩图并压缩至 ≤80KB，所有市场用户都可见并可一键转存。",
+                    "支持静态图（最大不得超过 ${MarketStickerLimits.MAX_UPLOAD_BYTES / 1024} KB）与动图 GIF（最大不得超过 ${MarketStickerLimits.MAX_GIF_UPLOAD_BYTES / 1024} KB、最多 ${MarketStickerLimits.MAX_GIF_FRAMES} 帧），尺寸 ≤320×320，选中后自动压缩体积。也可以直接让 AI 帮你压缩后再「从 Orbis 库选」。",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                 )
@@ -713,7 +735,7 @@ private fun StickerMarketUploadDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("正在检查静态图并压缩体积…", fontSize = 12.sp)
+                        Text("正在检查图片并自动压缩体积…", fontSize = 12.sp)
                     }
                 }
 
@@ -723,18 +745,44 @@ private fun StickerMarketUploadDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AsyncImage(
-                            model = ready.bytes,
-                            contentDescription = "压缩后预览",
-                            modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp)),
-                            contentScale = ContentScale.Fit,
-                        )
+                        Box(modifier = Modifier.size(76.dp)) {
+                            AsyncImage(
+                                model = ready.bytes,
+                                contentDescription = "压缩后预览",
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
+                                contentScale = ContentScale.Fit,
+                            )
+                            if (ready.animated) {
+                                Surface(
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = Color(0xCC2C3A4E),
+                                ) {
+                                    Text(
+                                        "GIF",
+                                        fontSize = 8.sp,
+                                        lineHeight = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("已压缩就绪", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            val kind = if (ready.animated) "动图 GIF（${ready.frameCount} 帧）" else ready.format.uppercase(Locale.US)
+                            Text("已压缩就绪 · 上限 ${ready.marketLimitBytes / 1024} KB", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${ready.width}×${ready.height} · ${ready.format.uppercase(Locale.US)} · ${String.format(Locale.US, "%.1f KB", ready.bytes.size / 1024.0)}",
+                                "${ready.width}×${ready.height} · $kind · ${String.format(Locale.US, "%.1f KB", ready.bytes.size / 1024.0)}",
                                 fontSize = 11.sp,
                             )
+                            if (ready.originalBytes > ready.bytes.size + 1024) {
+                                Text(
+                                    "原图 ${String.format(Locale.US, "%.1f KB", ready.originalBytes / 1024.0)} → 压缩后 ${String.format(Locale.US, "%.1f KB", ready.bytes.size / 1024.0)}",
+                                    fontSize = 10.sp,
+                                    color = Color(0xAA344154),
+                                )
+                            }
                         }
                     }
                 }

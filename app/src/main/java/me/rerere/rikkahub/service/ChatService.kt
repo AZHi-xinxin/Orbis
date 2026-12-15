@@ -3,6 +3,8 @@ package me.rerere.rikkahub.service
 import me.rerere.ai.provider.providers.openai.canToggleManualReasoningScrub
 import me.rerere.ai.provider.providers.openai.hasManualReasoningScrubExclusion
 import me.rerere.ai.provider.providers.openai.withManualReasoningScrubExcluded
+import me.rerere.rikkahub.data.model.ChatAudioRoute
+import me.rerere.rikkahub.data.model.chatAudioRoute
 import me.rerere.rikkahub.data.model.callAudioAnalysisEnabled
 
 import me.rerere.rikkahub.data.model.withMessageRecall
@@ -58,6 +60,8 @@ import kotlinx.datetime.toLocalDateTime
 import me.rerere.rikkahub.data.model.reanchorDeletedToolRecords
 import me.rerere.rikkahub.data.model.withCommittedVoiceNotePlayed
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
@@ -321,7 +325,7 @@ class ChatService(
         val model: Model,
         val provider: ProviderSetting?,
         val requests: List<OrbisGatewayRequest>,
-        val reason: OrbisGatewayTerminalReason,
+        val reason: OrbisGatewayTerminalReason?,
         val localOnly: Boolean,
         @Volatile var unconfirmed: List<OrbisGatewayRequest> = requests,
         @Volatile var remotelyConfirmed: Boolean = false,
@@ -800,6 +804,8 @@ class ChatService(
             job.start()
         }
     }
+
+    internal suspend fun tabletopWindowExists(id: Uuid) = conversationRepo.existsConversationById(id)
 
     internal suspend fun readConversationForArchive(conversationId: Uuid): Conversation? =
         sessions[conversationId]?.displayedSnapshot() ?: conversationRepo.getConversationById(conversationId)
@@ -3037,8 +3043,13 @@ class ChatService(
                                     else -> GatewayStopProbe.CLEANUP_PENDING
                                 }
                             }, finish = { request, evidence ->
-                                gatewayTurnControl.finish(checkNotNull(permits.remove(request.requestId)),
-                                    ended.reason, evidence) == OrbisGatewayStopResult.RETIRED
+                                val terminalReason = ended.reason
+                                if (terminalReason != null) {
+                                    gatewayTurnControl.finish(checkNotNull(permits.remove(request.requestId)),
+                                        terminalReason, evidence) == OrbisGatewayStopResult.RETIRED
+                                } else {
+                                    gatewayTurnControl.stop(checkNotNull(permits.remove(request.requestId))) == OrbisGatewayStopResult.RETIRED
+                                }
                             }, explicitProbeWithoutCapability = true, manualStop = { request ->
                                 // The human's one-click action has the same exact-stop authority
                                 // as the old manual check; absent headers never authorize finish.
@@ -3465,6 +3476,35 @@ class ChatService(
             input.orbisEventId != null || session.state.value.isConsultation ||
             config.assistantId != session.state.value.assistantId.toString() ||
             input.voiceCallKind !in setOf(null, "turn")) return message
+        // Re-evaluate at acceptance: the main model may have changed while this input was queued.
+        // Keep the original opt-in and endpoint snapshot. Native mode never starts an observer job.
+        if (input.voiceCallKind == null) {
+            val settings = settingsStore.settingsFlow.value
+            val assistant = settings.getAssistantById(session.state.value.assistantId) ?: return message
+            val model = settings.findModelById(boundaryModelId(assistant, settings.chatModelId))
+            val provider = model?.findProvider(settings.providers)
+            val baseRoute = assistant.chatAudioRoute(model, provider)
+            val stAudioEnabled = if (
+                baseRoute == ChatAudioRoute.NATIVE &&
+                message.parts.any { it is UIMessagePart.Audio } &&
+                me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.isEligibleStOpenAiRoute(
+                    provider = provider,
+                    model = model,
+                )
+            ) {
+                val httpClient = runCatching {
+                    org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>()
+                }.getOrElse { okhttp3.OkHttpClient() }
+                me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.resolveAudioEnabled(
+                    client = httpClient,
+                    provider = provider,
+                    model = model,
+                )
+            } else null
+            if (assistant.chatAudioRoute(model, provider, stAudioEnabled = stAudioEnabled) != ChatAudioRoute.ANALYSIS) {
+                return message
+            }
+        }
         val packet = input.originalVoiceAudio?.takeIf { it.callId == input.voiceCallId &&
             it.config === config && input.voiceCallKind == "turn" }
         if (packet == null && message.parts.none { it is UIMessagePart.Audio }) return message
@@ -3782,7 +3822,7 @@ class ChatService(
                 captureLocalMemory = false,
                 readMessages = { lane.state.value.currentMessages },
                 readGameArchives = { val c=lane.state.value
-                    me.rerere.rikkahub.data.orbis.tabletop.gameArchiveContextReport(context,c.assistantId.toString(),c.id.toString(),c.currentMessages)
+                    me.rerere.rikkahub.data.orbis.tabletop.gameArchiveContextReport(context,c.assistantId.toString(),c.id.toString(),c.currentMessages,orbisEvents.inbox.state.value,::tabletopWindowExists)
                 },
                 readHistory = { JsonInstant.encodeToString(compactionRepository.listHistory(snapshot.assistantId)) },
                 commit = { before, replacement ->
@@ -3858,9 +3898,13 @@ class ChatService(
             var generationPrefixCount = snapshot.messageNodes.lastIndex.coerceAtLeast(0)
             val baselineMessageIds = snapshot.currentMessages.map { it.id }.toSet()
             fun projectContinuationOutput(base: Conversation, messages: List<UIMessage>): Conversation =
-                base.updateCurrentMessages(messages.map { message ->
+                me.rerere.rikkahub.data.model.projectMessagesPreservingMidTurnSilentPats(
+                    current = base,
+                    messages = messages,
+                    initialMessageIds = baselineMessageIds,
+                ) { message ->
                     generationVoiceOwnership(message, baselineMessageIds, voiceRecord?.id, "turn")
-                })
+                }
             suspend fun admitContinuationOutput(messages: List<UIMessage>): Boolean {
                 requireOwner()
                 val visible = lane.state.value
@@ -5236,6 +5280,7 @@ class ChatService(
         var terminalEvidenceCount = 0
         var historyCapacityStopped = false
         var toolStepLimitStopped = false
+        var voiceNoteTurnStopped = false
         val resumedGatewayBatch = gatewayApprovalBatch(initialConversation, model.id.toString())
         val gatewayInvocation = gatewayInvocations.begin(conversationId.toString(),
             resumedGatewayBatch)
@@ -5243,18 +5288,18 @@ class ChatService(
 
         fun projectGenerationMessages(current: Conversation, messages: List<UIMessage>): Conversation {
             val handle = checkNotNull(checkpointHandle)
-            val protectedSuffix = current.messageNodes.takeLast(handle.suffixCount)
-            val editable = if (handle.suffixCount == 0) current else
-                current.copy(messageNodes = current.messageNodes.dropLast(handle.suffixCount))
-            val projectedEditable = editable.updateCurrentMessages(messages.map { message ->
+            val projected = me.rerere.rikkahub.data.model.projectMessagesPreservingMidTurnSilentPats(
+                current = current,
+                messages = messages,
+                initialMessageIds = initialMessageIds,
+                suffixCount = handle.suffixCount,
+            ) { message ->
                 generationVoiceOwnership(message, initialMessageIds, voiceCallId, voiceCallKind).let { owned ->
                     if (message.role == MessageRole.ASSISTANT && message.id !in initialMessageIds &&
                         me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(triggeringEvent?.source.orEmpty()))
                         owned.copy(orbisBodyDriveReply = true) else owned
                 }
-            })
-            val projected = if (handle.suffixCount == 0) projectedEditable else
-                projectedEditable.copy(messageNodes = projectedEditable.messageNodes + protectedSuffix)
+            }
             return withCommittedVoiceNotePlayed(me.rerere.rikkahub.data.model.withCommittedEventPresentation(
                 me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(projected, current), current), current)
         }
@@ -5531,6 +5576,9 @@ class ChatService(
                         terminalEvidence = null
                         session.messageQueue.pause()
                     }
+                    is GenerationChunk.VoiceNoteTurnStop -> {
+                        voiceNoteTurnStopped = true
+                    }
                     is GenerationChunk.TerminalResponse -> {
                         terminalEvidenceCount++
                         terminalEvidence = if ((consultationTurn != null || onNormalTerminal != null) && terminalEvidenceCount == 1)
@@ -5744,6 +5792,15 @@ class ChatService(
                 settleTerminatedGatewayInvocation(initialSession, initialConversation.assistantId,
                     model, model.findProvider(settings.providers),
                     endedRequests, OrbisGatewayTerminalReason.BUDGET_EXHAUSTED)
+            } else if (voiceNoteTurnStopped) {
+                // AI intentionally finished the turn right after delivering a voice note with
+                // finish_turn=true. On ST gateways, release the delivered tool wait via exact
+                // /v1/turns/stop (never reporting a normal success as failed/cancelled/budget_exhausted)
+                // so the single gateway lane is freed immediately for the next human turn or wake.
+                val endedRequests = gatewayInvocations.requests(gatewayInvocation)
+                gatewayInvocations.finish(gatewayInvocation)
+                releaseGatewayToolWaitAfterVoiceNoteFinish(initialSession, initialConversation.assistantId,
+                    model, model.findProvider(settings.providers), endedRequests)
             } else {
                 // A pending approval is a suspended owner, not a terminal failure. Hand its
                 // precise requests only to an identical batch on the next invocation.
@@ -5876,6 +5933,77 @@ class ChatService(
                 holdAutomaticWakes(session, "gateway_terminal_unconfirmed")
             }
         }
+
+    /**
+     * Releases an ST gateway's `waiting_tool_results` hold after a successful voice note with
+     * `finish_turn=true`. Uses `/v1/turns/status` + `/v1/turns/stop` (NOT `/v1/turns/finish`,
+     * which in ST 1.0.8 only accepts abnormal terminal reasons `failed`/`cancelled`/`budget_exhausted`).
+     * Makes zero extra HTTP calls on direct non-ST providers.
+     */
+    private suspend fun releaseGatewayToolWaitAfterVoiceNoteFinish(
+        session: ConversationSession,
+        assistantId: Uuid,
+        model: Model,
+        provider: ProviderSetting?,
+        requests: List<OrbisGatewayRequest>,
+    ) = withContext(kotlinx.coroutines.NonCancellable) {
+        if (requests.none { it.supportsAutomaticFinish }) return@withContext
+        val ended = EndedGatewayRecovery(
+            session = session,
+            assistantId = assistantId,
+            model = model,
+            provider = provider?.copyProvider(models = emptyList()),
+            requests = requests.toList(),
+            reason = null,
+            localOnly = false,
+        )
+        endedGatewayRecoveries.compute(session.id) { _, previous ->
+            previous.orEmpty().filterNot { it.settled } + ended
+        }
+        try {
+            queueControls.run(session.id) {
+                val permits = mutableMapOf<String, OrbisGatewayStopPermit>()
+                val result = finishTerminatedGatewayRequests(
+                    requests = requests,
+                    advertised = { it.supportsAutomaticFinish },
+                    sameScope = { request, evidence -> request.hasAutomaticControlScopeOf(evidence) },
+                    probe = { request ->
+                        val status = gatewayTurnControl.status(request)
+                        status.stopPermit?.let { permits[request.requestId] = it }
+                        when {
+                            status.stopPermit != null -> GatewayStopProbe.CAN_STOP
+                            status.state == OrbisGatewayState.NOT_CURRENT -> GatewayStopProbe.NOT_CURRENT
+                            status.state == OrbisGatewayState.UNSUPPORTED -> GatewayStopProbe.UNSUPPORTED
+                            status.state == OrbisGatewayState.GENERATING -> GatewayStopProbe.GENERATING
+                            else -> GatewayStopProbe.CLEANUP_PENDING
+                        }
+                    },
+                    finish = { request, _ ->
+                        gatewayTurnControl.stop(checkNotNull(permits.remove(request.requestId))) == OrbisGatewayStopResult.RETIRED
+                    },
+                )
+                if (result.mustKeepPaused) {
+                    gatewayStopNotices.update {
+                        it + (session.id to "语音条已发送，但网关等待收尾尚未确认；队列保持暂停，可点检查恢复。没有重发语音条。")
+                    }
+                    holdGatewayRecovery(session, model, provider, assistantId)
+                    holdAutomaticWakes(session, "gateway_terminal_unconfirmed")
+                } else {
+                    ended.remotelyConfirmed = result.attempted && result.checked == requests.size
+                    if (result.attempted) {
+                        Log.i(TAG, "Gateway voice-note finish tool wait released: checked=${result.checked}, retired=${result.retired}")
+                    }
+                    if (!ended.settled) {
+                        holdGatewayRecovery(session, model, provider, assistantId)
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (!queueControls.isResetting(session.id)) throw cancelled
+            holdGatewayRecovery(session, model, provider, assistantId)
+            holdAutomaticWakes(session, "gateway_terminal_unconfirmed")
+        }
+    }
 
     private fun checkInvalidMessages(conversationId: Uuid) {
         val conversation = getConversationFlow(conversationId).value
@@ -6304,7 +6432,7 @@ class ChatService(
         readMessages = { getConversationFlow(conversationId).value.currentMessages },
         readGameArchives = {
             val c=getConversationFlow(conversationId).value
-            me.rerere.rikkahub.data.orbis.tabletop.gameArchiveContextReport(context,c.assistantId.toString(),conversationId.toString(),c.currentMessages)
+            me.rerere.rikkahub.data.orbis.tabletop.gameArchiveContextReport(context,c.assistantId.toString(),conversationId.toString(),c.currentMessages,orbisEvents.inbox.state.value,::tabletopWindowExists)
         },
         readHistory = { JsonInstant.encodeToString(getCompactionHistory(conversationId)) },
         commit = { before, replacement ->
@@ -6729,6 +6857,7 @@ class ChatService(
         expectedAssistantId: Uuid,
         stopSecondarySentinels: Boolean,
         backupPrimaryHistoryOnly: Boolean,
+        onlyNewBranchMessages: Boolean = false,
     ): Result<me.rerere.rikkahub.data.model.ConversationMergeResult> = runCatching {
         require(primaryId != secondaryId) { "不能将同一个窗口与自己合并。" }
         withContext(Dispatchers.Main.immediate) {
@@ -6785,6 +6914,7 @@ class ChatService(
                                     primary = primary,
                                     secondary = secondary,
                                     now = now,
+                                    onlyNewBranchMessages = onlyNewBranchMessages,
                                 )
                                 val primaryBackup = if (backupPrimaryHistoryOnly) {
                                     me.rerere.rikkahub.data.model.createMergePrimaryBackup(primary, now)
@@ -6887,6 +7017,7 @@ class ChatService(
                                     backupConversationId = primaryBackup?.id,
                                     backupConversationTitle = primaryBackup?.title,
                                     rollbackAvailable = true,
+                                    skippedSharedPrefixCount = plan.skippedSharedPrefixCount,
                                 )
                             }
                         } finally {
@@ -7856,6 +7987,285 @@ class ChatService(
             throw failure
         } finally {
             if (stopGatewayWait) gatewayStopInFlight.remove(conversationId)
+        }
+    }
+
+    // ---- 双向静默拍一拍与人类拍 AI 防抖唤醒 (14582 / 14586 / 14588) ----
+
+    private data class HumanPatBurst(
+        val assistantId: Uuid,
+        var count: Int,
+        var latestNote: String?,
+        var latestEffectLabel: String?,
+        var latestAtMs: Long,
+        var job: Job? = null,
+    )
+
+    private val humanPatBursts = java.util.concurrent.ConcurrentHashMap<Uuid, HumanPatBurst>()
+
+    /**
+     * Appends a lightweight centered pat event directly into the conversation timeline.
+     * Preserves [Conversation.updateAt] so AI pats never reorder chats, never increment unread counts,
+     * and never emit system notifications (14586 §2).
+     */
+    suspend fun appendSilentPatMessage(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        pat: me.rerere.ai.ui.OrbisPatMetadata,
+    ) {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            val settings = settingsStore.settingsFlow.value
+            val humanLabel = settings.displaySetting.userNickname.trim()
+                .ifBlank { me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress).human }
+            val createdAtLocal = kotlinx.datetime.Instant.fromEpochMilliseconds(pat.createdAtMs)
+                .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+            val patMsg = UIMessage(
+                role = if (pat.actor == "human") MessageRole.USER else MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text(me.rerere.ai.ui.formatPatModelContextLine(pat, humanLabel))),
+                createdAt = createdAtLocal,
+                orbisPat = pat,
+            )
+            val patNode = MessageNode(messages = listOf(patMsg), selectIndex = 0)
+            val liveSession = sessions[conversationId]
+            if (liveSession != null) {
+                val activeLane = synchronized(liveSession) { liveSession.humanContinuation.value }
+                if (activeLane != null) {
+                    val laneSnapshot = activeLane.state.value
+                    if (laneSnapshot.assistantId != assistantId || laneSnapshot.isConsultation) return@withContext
+                    if (activeLane.acceptSilentPat(patNode)) return@withContext
+                }
+                liveSession.orbisPromptEditMutex.withLock {
+                    val lockedLane = synchronized(liveSession) { liveSession.humanContinuation.value }
+                    if (lockedLane != null) {
+                        val laneSnapshot = lockedLane.state.value
+                        if (laneSnapshot.assistantId != assistantId || laneSnapshot.isConsultation) return@withLock
+                        if (lockedLane.acceptSilentPat(patNode)) return@withLock
+                    }
+                    val current = if (liveSession.isInitialized) liveSession.state.value
+                    else conversationRepo.getConversationById(conversationId) ?: return@withLock
+                    if (current.assistantId != assistantId || current.isConsultation) return@withLock
+                    if (current.messageNodes.any { it.currentMessage.orbisPat?.patId == pat.patId }) return@withLock
+                    val updated = current.copy(messageNodes = current.messageNodes + patNode)
+                    if (conversationRepo.existsConversationById(conversationId)) {
+                        conversationRepo.updateConversation(updated, requireExistingOwner = assistantId)
+                    } else {
+                        conversationRepo.insertConversation(updated)
+                    }
+                    synchronized(liveSession) {
+                        if (sessions[conversationId] === liveSession && liveSession.isInitialized) {
+                            liveSession.state.update { latest ->
+                                if (latest.messageNodes.any { it.currentMessage.orbisPat?.patId == pat.patId }) latest
+                                else latest.copy(messageNodes = latest.messageNodes + patNode)
+                            }
+                        }
+                    }
+                }
+            } else {
+                val current = conversationRepo.getConversationById(conversationId) ?: return@withContext
+                if (current.assistantId != assistantId || current.isConsultation) return@withContext
+                if (current.messageNodes.any { it.currentMessage.orbisPat?.patId == pat.patId }) return@withContext
+                val updated = current.copy(messageNodes = current.messageNodes + patNode)
+                conversationRepo.updateConversation(updated, requireExistingOwner = assistantId)
+            }
+        }
+    }
+
+    /**
+     * Human pats AI or self from avatar double-tap / long-press (14586 §4).
+     * Immediately writes the neutral pat line to chat; when patting AI, merges rapid taps via
+     * AI-configured debounce window before routing through the assistant's 3-tier wakeup mode.
+     */
+    suspend fun humanPat(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        target: String,
+        note: String? = null,
+    ): me.rerere.ai.ui.OrbisPatMetadata {
+        val resolvedTarget = if (target == "self" || target == "human") "human" else "ai"
+        val cleanedNote = note?.let {
+            me.rerere.rikkahub.data.orbis.pat.sanitizePatText(
+                it, me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.MAX_NOTE_LENGTH, "附言",
+            ).ifEmpty { null }
+        }
+        val settings = settingsStore.settingsFlow.value
+        val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
+        val cfg = patStore.config(assistantId.toString())
+        val resolvedSuffix = (if (resolvedTarget == "ai") cfg.aiSuffix else settings.displaySetting.orbisHumanPatSuffix)
+            .trim().ifEmpty { null }
+        val scanText = listOfNotNull(cleanedNote, resolvedSuffix).joinToString(" ")
+        val matched = me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.match(scanText, cfg.customKeywords)
+        val nowMs = System.currentTimeMillis()
+        val pat = me.rerere.ai.ui.OrbisPatMetadata(
+            patId = java.util.UUID.randomUUID().toString(),
+            actor = "human",
+            target = resolvedTarget,
+            note = cleanedNote,
+            suffix = resolvedSuffix,
+            effectId = matched?.spec?.id,
+            effectLabel = matched?.spec?.label,
+            createdAtMs = nowMs,
+            silent = true,
+        )
+        withContext(Dispatchers.IO) {
+            patStore.recordPat(assistantId.toString(), conversationId.toString(), pat)
+        }
+        appendSilentPatMessage(conversationId, assistantId, pat)
+
+        if (resolvedTarget == "ai") {
+            val debounceMs = (cfg.humanPatDebounceSeconds ?: 3).coerceIn(1, 60) * 1000L
+            synchronized(humanPatBursts) {
+                val existing = humanPatBursts[conversationId]
+                val burst = if (existing != null && existing.assistantId == assistantId) {
+                    existing.job?.cancel()
+                    existing.count += 1
+                    existing.latestNote = cleanedNote ?: existing.latestNote
+                    existing.latestEffectLabel = matched?.spec?.label ?: existing.latestEffectLabel
+                    existing.latestAtMs = nowMs
+                    existing
+                } else {
+                    HumanPatBurst(assistantId, 1, cleanedNote, matched?.spec?.label, nowMs).also {
+                        humanPatBursts[conversationId] = it
+                    }
+                }
+                burst.job = appScope.launch(Dispatchers.IO) {
+                    delay(debounceMs)
+                    val snapshot = synchronized(humanPatBursts) {
+                        val cur = humanPatBursts[conversationId]
+                        if (cur === burst) {
+                            humanPatBursts.remove(conversationId)
+                            cur.copy(job = null)
+                        } else null
+                    } ?: return@launch
+                    runCatching { dispatchHumanPatWakeup(conversationId, snapshot) }
+                }
+            }
+        }
+        return pat
+    }
+
+    private suspend fun dispatchHumanPatWakeup(conversationId: Uuid, burst: HumanPatBurst) {
+        val settings = settingsStore.settingsFlow.value
+        val assistant = settings.getAssistantById(burst.assistantId) ?: return
+        val assistantIdStr = assistant.id.toString()
+        val conversationIdStr = conversationId.toString()
+        val conv = bodyDriveDecisionConversation(conversationId, assistant.id) ?: return
+        val humanName = settings.displaySetting.userNickname.trim()
+            .ifBlank { me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress).human }
+        val promptText = buildString {
+            if (burst.count > 1) append("${humanName}刚刚连拍了你 ${burst.count} 下")
+            else append("${humanName}刚刚拍了拍你")
+            burst.latestNote?.let { append("「$it」") }
+            burst.latestEffectLabel?.let { append("（带特效：$it）") }
+            append("。")
+        }
+        val mode = assistant.wakeupRefusalMode
+        val eventId = "pat:${java.util.UUID.randomUUID()}"
+        val source = "human_pat.$conversationIdStr"
+        val decisionStore = me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
+
+        if (mode == me.rerere.rikkahub.data.orbis.sentinel.OrbisWakeupRefusalMode.MUST_REPLY) {
+            bindOrbisEvents(setOf(source), OrbisEventBinding(assistantIdStr, conversationIdStr))
+            acceptOrbisEvent(OrbisIncomingEvent(
+                event_id = eventId,
+                source = source,
+                text = promptText,
+                wake = true,
+                occurred_at = burst.latestAtMs,
+            ))
+            return
+        }
+
+        if (!mayRunBodyDriveDecision(conversationId, assistant.id, conv)) return
+        val runner = me.rerere.rikkahub.data.orbis.sentinel.ProactiveDecisionRunner(context)
+        val adapter = me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelRule(
+            id = java.util.UUID.randomUUID().toString(),
+            assistantId = assistantIdStr,
+            conversationId = conversationIdStr,
+            type = me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelType.AGREEMENT,
+            prompt = promptText,
+        )
+        val fp = runner.fingerprint(adapter, conv) ?: return
+        val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
+        val nowMs = System.currentTimeMillis()
+        val lastHumanMs = conv.currentMessages.lastOrNull {
+            it.role == MessageRole.USER && it.orbisEvent == null && it.orbisPat == null &&
+                (it.orbisVoiceCallKind == null || it.orbisVoiceCallKind == "turn")
+        }?.createdAt?.toInstant(kotlinx.datetime.TimeZone.currentSystemDefault())?.toEpochMilliseconds()
+            ?: conv.createAt.toEpochMilli()
+        val snap = me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(context).snapshot(nowMs).snapshotAt(nowMs)
+        val stats = decisionStore.statsSince(assistantIdStr, conversationIdStr, lastHumanMs)
+        val allowed = if (mode == me.rerere.rikkahub.data.orbis.sentinel.OrbisWakeupRefusalMode.PAT_OR_REPLY) {
+            setOf(
+                me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.CONTINUE,
+                me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.PAT,
+            )
+        } else {
+            setOf(
+                me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.CONTINUE,
+                me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.PAT,
+                me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.NO_ACTION,
+            )
+        }
+        val facts = me.rerere.rikkahub.data.orbis.sentinel.HiddenJudgmentFacts(
+            nowMs = nowMs,
+            screenState = snap?.screen,
+            charging = snap?.charging,
+            lastHumanMessageMs = lastHumanMs,
+            consecutiveQuietCount = decisionStore.consecutiveQuietCount(assistantIdStr, conversationIdStr, lastHumanMs),
+            recentAiPats = patStore.recentAiPats(assistantIdStr, conversationIdStr, 3).map {
+                me.rerere.rikkahub.data.orbis.sentinel.RecentAiPatSnippet(it.createdAtMs, it.target, it.note)
+            },
+            spokeSinceLastHuman = stats.spokeCount,
+            patSinceLastHuman = stats.patCount,
+            quietSinceLastHuman = stats.quietCount,
+            humanWakeupMode = mode,
+            allowedChoices = allowed,
+            sourceKind = "human_pat",
+        )
+        val stillActive: () -> Unit = {
+            check(mayRunBodyDriveDecision(conversationId, assistant.id, conv)) { "human_pat_context_changed" }
+        }
+        val choice = withTimeout(90_000) { runner.decideChoice(adapter, conv, facts, stillActive) }
+        val freshConv = bodyDriveDecisionConversation(conversationId, assistant.id) ?: return
+        if (runner.fingerprint(adapter, freshConv) != fp) return
+        when (choice) {
+            me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.CONTINUE -> {
+                decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                    eventId = eventId, assistantId = assistantIdStr, conversationId = conversationIdStr,
+                    sourceKind = "human_pat", atMs = nowMs, decision = "CONTINUE", excerpt = promptText.take(64),
+                ))
+                bindOrbisEvents(setOf(source), OrbisEventBinding(assistantIdStr, conversationIdStr))
+                acceptOrbisEvent(OrbisIncomingEvent(
+                    event_id = eventId,
+                    source = source,
+                    text = promptText,
+                    wake = true,
+                    occurred_at = burst.latestAtMs,
+                ))
+            }
+            me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.PAT -> {
+                val receipt = withTimeout(90_000) {
+                    runner.executeLightweightPat(
+                        rule = adapter,
+                        conversation = freshConv,
+                        facts = facts,
+                        appendSilentPat = { pat -> appendSilentPatMessage(conversationId, assistant.id, pat) },
+                        stillCurrent = stillActive,
+                    )
+                }
+                decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                    eventId = eventId, assistantId = assistantIdStr, conversationId = conversationIdStr,
+                    sourceKind = "human_pat", atMs = nowMs, decision = "PAT",
+                    patTarget = receipt?.pat?.target, patNote = receipt?.pat?.note, excerpt = promptText.take(64),
+                ))
+            }
+            me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.NO_ACTION -> {
+                decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                    eventId = eventId, assistantId = assistantIdStr, conversationId = conversationIdStr,
+                    sourceKind = "human_pat", atMs = nowMs, decision = "NO_ACTION", excerpt = promptText.take(64),
+                ))
+            }
+            null -> Unit
         }
     }
 }

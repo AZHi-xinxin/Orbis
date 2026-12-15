@@ -1047,4 +1047,112 @@ class TabletopArchiveRecoveryTest {
         assertEquals(TABLETOP_ARCHIVE_KIND_ASSISTANT_SUBMIT, upgradedIdx.effectiveArchiveKind)
         assertTrue(upgradedIdx.summaryText.contains("事后补写"))
     }
+
+    private fun pendingReceipt(owner: String = aiId) = buildJsonObject {
+        put("assistant", owner)
+        put("room", room)
+        put("record", "rec-end-0")
+        put("game", "undercover")
+        put("event_state", "unknown")
+        put("status", "summary_pending")
+        put("created_at", 2000L)
+    }
+
+    @Test
+    fun missingSourceIsSeparateReversibleAndNeverAnArchive() = runTest {
+        val receipt = pendingReceipt()
+        val key = "archive-pending:$aiId:$room"
+        val prefs = mapOf(key to receipt.toString(), "$aiId:$room" to convId)
+        val inbox = OrbisInboxState(events = listOf(inboxEnding()))
+        for (snapshot in listOf(inbox, OrbisInboxState())) {
+            val view = tabletopPendingView(aiId, prefs, emptySet(), snapshot) {
+                assertEquals(convId, it.toString())
+                false
+            }
+            assertTrue(view.pending.isEmpty())
+            val item = view.unavailable.single().jsonObject
+            assertEquals("source_unavailable", item["status"]!!.jsonPrimitive.content)
+            assertEquals("false", item["recoverable"]!!.jsonPrimitive.content)
+            assertEquals("conversation_missing", item["error"]!!.jsonPrimitive.content)
+            assertEquals("2000", item["pending_since_ms"]!!.jsonPrimitive.content)
+            assertFalse(item.containsKey("source_digest"))
+            assertFalse(item.containsKey("id"))
+            assertEquals(receipt.toString(), prefs[key])
+            val restored = tabletopPendingView(aiId, prefs, emptySet(), snapshot) { true }
+            assertTrue(restored.unavailable.isEmpty())
+            assertEquals("summary_pending", restored.pending.single().jsonObject["status"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun errorsAmbiguousIdsActiveAndForeignSourcesNeverConfirmLoss() = runTest {
+        val p = pendingReceipt()
+        val inbox = OrbisInboxState(events = listOf(inboxEnding()))
+        val active = OrbisInboxState(events = listOf(inboxEnding(state = "generating")))
+        val mismatch = OrbisInboxState(events = listOf(inboxEnding(source = "tabletop.$otherAiId.$convId")))
+        assertFalse(tabletopWindowMissing(aiId, room, p, inbox, convId) { error("db busy") })
+        assertFalse(tabletopWindowMissing(aiId, room, p, active, convId) { false })
+        assertFalse(tabletopWindowMissing(aiId, room, p, mismatch, convId) { false })
+        assertFalse(tabletopWindowMissing(aiId, room, p, inbox, otherConvId) { false })
+        assertFalse(tabletopWindowMissing(aiId, room, p, null, "broken") { false })
+        assertFalse(tabletopWindowMissing(aiId, room, p, null, null) { false })
+        assertFalse(tabletopWindowMissing(aiId, otherRoom, p, inbox, convId) { false })
+        assertFalse(tabletopWindowMissing(aiId, room, pendingReceipt(otherAiId), inbox, convId) { false })
+        assertTrue(tabletopWindowMissing(aiId, room, p, inbox, null) { false })
+        try {
+            tabletopWindowMissing(aiId, room, p, inbox, convId) { throw kotlinx.coroutines.CancellationException() }
+            fail("cancellation swallowed")
+        } catch (_: kotlinx.coroutines.CancellationException) {}
+    }
+
+    @Test
+    fun completedAndArchivedRoomsStayOutOfBothQueues() = runTest {
+        val prefs = mapOf("archive-pending:$aiId:$room" to pendingReceipt().toString(), "$aiId:$room" to convId)
+        val completed = prefs + ("archive-complete:$aiId:$room" to true)
+        for (view in listOf(
+            tabletopPendingView(aiId, completed, emptySet(), null) { error("unexpected lookup") },
+            tabletopPendingView(aiId, prefs, setOf(room), null) { error("unexpected lookup") },
+            tabletopPendingView(otherAiId, prefs, emptySet(), null) { error("unexpected lookup") },
+        )) {
+            assertTrue(view.pending.isEmpty())
+            assertTrue(view.unavailable.isEmpty())
+        }
+    }
+
+    @Test
+    fun unavailableSourceHasActionableFailureAndExpiryDoesNotFabricateArchive() = runTest {
+        val inbox = OrbisInboxState(events = listOf(inboxEnding()))
+        val read = readPendingTabletopSource(aiId, room, "undercover", "rec-end-0", convId,
+            0, 500, { inbox }, { null }, { null })
+        assertEquals("false", read["ok"]!!.jsonPrimitive.content)
+        assertEquals("conversation_missing", read["error"]!!.jsonPrimitive.content)
+        assertFalse(read.containsKey("source_digest"))
+        assertFalse(read.containsKey("recoverable"))
+        val failed = tabletopArchiveFailure("invalid_source_digest", "请核对指纹")
+        assertEquals("invalid_source_digest", failed["error"]!!.jsonPrimitive.content)
+        assertEquals("请核对指纹", failed["message"]!!.jsonPrimitive.content)
+        val outcome = archiveExpiredPendingTabletop(aiId, room, "undercover", "rec-end-0",
+            2000L, convId, 3, 2000L + 4 * TABLETOP_DAY_MS, { inbox }, { null }, { false },
+            { _, _, _ -> error("saved summary") }, { _, _, _, _, _, _ -> error("saved placeholder") })
+        assertEquals(TabletopExpiredFallbackOutcome.Skipped("conversation_missing"), outcome)
+    }
+
+    @Test
+    fun laterLiveReceiptRemainsVisibleAfterManyMissingWindows() = runTest {
+        val receipts = buildMap {
+            repeat(26) { index ->
+                val key = "room-$index"
+                put("archive-pending:$aiId:$key", buildJsonObject {
+                    put("assistant", aiId)
+                    put("room", key)
+                    put("status", "summary_pending")
+                    put("event_state", "unknown")
+                }.toString())
+                put("$aiId:$key", if (index == 25) convId else otherConvId)
+            }
+        }
+        val view = tabletopPendingView(aiId, receipts, emptySet(), null) { it.toString() == convId }
+        assertEquals(25, view.unavailable.size)
+        assertEquals("room-25", view.pending.single().jsonObject["room"]!!.jsonPrimitive.content)
+    }
 }

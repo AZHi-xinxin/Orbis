@@ -53,6 +53,7 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var actionId by remember { mutableStateOf("") }
+    var paramValues by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var seconds by remember { mutableStateOf("2") }
     var reaction by remember { mutableStateOf("不确定") }
     var stopped by remember { mutableStateOf("不确定") }
@@ -61,7 +62,9 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
     var editorError by remember { mutableStateOf<String?>(null) }
     var selectedDevice by remember { mutableStateOf<LabNearby?>(null) }
     var confirmRun by remember { mutableStateOf(false) }
+    var pendingImportText by remember { mutableStateOf<String?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
+    var pendingExportMessage by remember { mutableStateOf("档案已导出，不包含蓝牙地址、助手身份或授权。") }
     var saved by remember { mutableStateOf<List<Pair<String,String>>>(emptyList()) }
     var channelDetails by remember { mutableStateOf(false) }
     fun launch(block: suspend () -> Unit) { scope.launch {
@@ -78,21 +81,31 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
                 val bytes = buffer.toByteArray(); require(bytes.size <= 512 * 1024) { "档案超过512KiB" }; bytes.toString(Charsets.UTF_8)
             } ?: error("无法读取档案")
         }
-        controller.importArchive(text); tab = 2
+        pendingImportText = text
     } }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val text = pendingExport; pendingExport = null
+        val msg = pendingExportMessage
         if (uri != null && text != null) launch {
             withContext(Dispatchers.IO) { checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(text.toByteArray(Charsets.UTF_8)) } }
-            controller.message("档案已导出，不包含蓝牙地址、助手身份或授权。")
+            controller.message(msg)
         }
     }
     LaunchedEffect(state.archive?.latest()?.revision, state.archiveId) {
-        actionId = state.archive?.latest()?.profile?.actions?.firstOrNull()?.id.orEmpty()
+        val first = state.archive?.latest()?.profile?.actions?.firstOrNull()
+        actionId = first?.id.orEmpty()
+        paramValues = first?.params?.associate { it.name to it.defaultValue }.orEmpty()
+    }
+    LaunchedEffect(actionId, state.archive?.latest()?.revision) {
+        val act = state.archive?.latest()?.profile?.actions?.firstOrNull { it.id == actionId }
+        paramValues = act?.params?.associate { it.name to it.defaultValue }.orEmpty()
     }
     LaunchedEffect(running.trial?.id) { reaction = "不确定"; stopped = "不确定"; note = "" }
     DisposableEffect(Unit) { onDispose { controller.stopScan() } }
-    val back = { launch { controller.stop(); onBack() } }
+    val back = {
+        val keepConnection = (state.sharedWith != null && !running.busy) || (state.continuousEnabled && state.latestVerified)
+        if (keepConnection) onBack() else launch { controller.stop(); onBack() }
+    }
     BackHandler(onBack = back)
     OrbisPageSurface {
         Scaffold(containerColor = Color.Transparent, contentColor = OrbisTheme.colors.ink, topBar = {
@@ -178,29 +191,73 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
                             labCandidates(archive.report).forEach { p ->
                                 TextButton(enabled = !running.busy,onClick = { editor = ToyLabJson.encodeToString(p) }) { Text("查看 ${p.name}") }
                             }
-                            OutlinedButton(enabled = !running.busy,onClick = {
-                                val p = rev?.profile
-                                editor = p?.let { ToyLabJson.encodeToString(it) } ?: "{\n  \"name\": \"我的方案\",\n  \"model\": \"待核实\",\n  \"firmware\": \"待核实\",\n  \"protocol\": \"待核实\",\n  \"source\": \"请填写参数来源\",\n  \"actions\": []\n}"
-                            }) { Text(if (rev == null) "粘贴 / 编辑方案" else "查看 / 修改方案") }
-                            Text("支持直接粘贴信道台导出的完整JSON，也可在档案页导入文件；不用让AI手工补型号或重写格式。",style = MaterialTheme.typography.bodySmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(enabled = !running.busy, onClick = {
+                                    importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                                }) { Text("导入方案文件") }
+                                OutlinedButton(enabled = !running.busy, onClick = {
+                                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                    val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                    if (clip.isBlank()) {
+                                        controller.message("剪贴板是空的，请先复制方案 JSON 或直接点「导入方案文件」。")
+                                    } else {
+                                        pendingImportText = clip
+                                    }
+                                }) { Text("从剪贴板导入") }
+                                OutlinedButton(enabled = !running.busy,onClick = {
+                                    val p = rev?.profile
+                                    editor = p?.let { ToyLabJson.encodeToString(it) } ?: "{\n  \"name\": \"我的方案\",\n  \"model\": \"待核实\",\n  \"firmware\": \"待核实\",\n  \"protocol\": \"待核实\",\n  \"source\": \"请填写参数来源\",\n  \"actions\": []\n}"
+                                }) { Text(if (rev == null) "手动编辑" else "查看 / 修改") }
+                            }
+                            Text("支持直接粘贴或导入分享方案 JSON / 信道台 JSON（自动忽略 profileSchema 元信息），导入后按当前设备通道校验。",style = MaterialTheme.typography.bodySmall)
                             Text("需动态鉴权或解析通知才能工作的协议，当前调试台不能直接执行；可保留诊断后扩展适配。",style = MaterialTheme.typography.bodySmall)
                         } }
                         if (rev != null) item { LabCard {
-                            Text("单次试调",style = MaterialTheme.typography.titleMedium)
+                            val continuousActive = state.continuousEnabled && state.latestVerified
+                            val selectedAction = rev.profile.actions.firstOrNull { it.id == actionId }
+                            Text(if (continuousActive) "持续控制 / 试调" else "单次试调",style = MaterialTheme.typography.titleMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { rev.profile.actions.forEach { action ->
                                 FilterChip(selected = action.id == actionId,onClick = { actionId = action.id },label = { Text(action.label) })
                             } }
-                            Text(rev.profile.actions.firstOrNull { it.id == actionId }?.meaning.orEmpty(),style = MaterialTheme.typography.bodySmall)
+                            Text(selectedAction?.meaning.orEmpty(),style = MaterialTheme.typography.bodySmall)
+                            selectedAction?.params.orEmpty().forEach { param ->
+                                val currentVal = (paramValues[param.name] ?: param.defaultValue).coerceIn(param.min, param.max)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("${param.label}：$currentVal（${param.min}–${param.max}）", style = MaterialTheme.typography.labelMedium)
+                                    Slider(
+                                        value = currentVal.toFloat(),
+                                        onValueChange = { raw ->
+                                            val snapped = if (param.step <= 1) {
+                                                kotlin.math.round(raw).toInt()
+                                            } else {
+                                                param.min + kotlin.math.round((raw - param.min) / param.step).toInt() * param.step
+                                            }.coerceIn(param.min, param.max)
+                                            paramValues = paramValues + (param.name to snapped)
+                                        },
+                                        valueRange = param.min.toFloat()..param.max.toFloat(),
+                                    )
+                                }
+                            }
                             OutlinedTextField(value = seconds,onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) seconds = it },
-                                label = { Text("本次时长（秒）") },modifier = Modifier.fillMaxWidth(),singleLine = true)
-                            Text("新方案先从短时试调开始（最多10秒）。退出Orbis前台请求停止；系统强杀时不能保证停机，请保留实体开关。不会自动保存观察。",style = MaterialTheme.typography.bodySmall)
-                            Button(enabled = state.connected && !running.busy && actionId.isNotBlank(),onClick = { confirmRun = true }) { Text("开始试调") }
+                                label = { Text(if (continuousActive) "运行时长（秒，填 0 表示持续运行直到切档或停止）" else "本次时长（秒）") },modifier = Modifier.fillMaxWidth(),singleLine = true)
+                            Text(if (continuousActive) "持续模式已开启：切换档位不会断开蓝牙，点「暂停输出」可停住动作并保持连接，点底栏「停止并断开」可立刻断开。"
+                                else "新方案请先短试一次（最多 10 秒），并在下方保存「有反应 + 确认已停」观察记录，之后即可在「档案」页开启持续控制模式。",style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(enabled = state.connected && (continuousActive || !running.busy) && actionId.isNotBlank(),onClick = {
+                                    if (continuousActive) launch { controller.start(actionId, seconds.toIntOrNull() ?: 0, params = paramValues) }
+                                    else confirmRun = true
+                                }) { Text(if (continuousActive) (if (running.busy) "切换档位" else "开始运行") else "开始试调") }
+                                if (continuousActive && state.connected) {
+                                    OutlinedButton(onClick = { launch { controller.pauseOutput() } }) { Text("暂停输出") }
+                                }
+                            }
                             Text(running.message,style = MaterialTheme.typography.bodySmall)
                         } }
                     } ?: item { LabCard { Text("先到“设备”页选择自己的设备并检查通道。") } }
                     running.trial?.let { trial -> item { LabCard {
                         Text("你观察到了什么？",style = MaterialTheme.typography.titleMedium)
-                        Text("方案第${trial.revision}版 · ${trial.actionId} · ${trial.seconds}秒",style = MaterialTheme.typography.labelMedium)
+                        val paramNote = if (trial.params.isEmpty()) "" else " · " + trial.params.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                        Text("方案第${trial.revision}版 · ${trial.actionId}$paramNote · ${trial.seconds}秒",style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("有反应","没反应","不确定").forEach { value ->
                             FilterChip(selected = reaction == value,onClick = { reaction = value },label = { Text(value) })
                         } }
@@ -235,20 +292,45 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
                                 Switch(checked = assistantId != null && state.sharedWith == assistantId,enabled = assistantId != null && !state.connecting,
                                     onCheckedChange = { enabled -> launch { controller.share(if (enabled) assistantId else null) } },modifier = Modifier.testTag("toy_lab_share"))
                             }
-                            Text("开启后，所选AI可查询此档案、安装修改方案、连接你选的设备并请求试调。实际反应仍由你确认；只有查询时才会交给当前模型。",style = MaterialTheme.typography.bodySmall)
+                            Text("开启后，所选AI可查询此档案、安装修改方案、连接你选的设备并请求控制（开启时蓝牙保持不断连，返回聊天也会保留待命连接）。",style = MaterialTheme.typography.bodySmall)
                             if (state.sharedWith != null && state.sharedWith != assistantId) TextButton(onClick = { launch { controller.share(null) } }) { Text("收回其他助手的授权") }
-                            Text("重开 Orbis 后需重新选设备并授权。关闭开关会停止调试；已进入模型的历史内容不会被远端抹除。",style = MaterialTheme.typography.bodySmall)
+                            Text("重开 Orbis 后需重新选设备并授权。关闭开关会停止并断开；已进入模型的历史内容不会被远端抹除。",style = MaterialTheme.typography.bodySmall)
+                        } }
+                        item { LabCard {
+                            val canContinuous = controller.canEnableContinuousMode()
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("正式使用 · 持续控制模式",style = MaterialTheme.typography.titleMedium)
+                                    Text(if (canContinuous) "当前方案已在本机验证通过，可开启连续控制" else "需先在「调试」页试调一次并保存「有反应 + 确认已停」",style = MaterialTheme.typography.bodySmall)
+                                }
+                                Switch(
+                                    checked = state.continuousEnabled && state.latestVerified,
+                                    enabled = canContinuous && !state.connecting,
+                                    onCheckedChange = { enabled -> launch { controller.setContinuousMode(enabled) } },
+                                    modifier = Modifier.testTag("toy_lab_continuous"),
+                                )
+                            }
+                            Text("开启后：AI 连续切档不会自动断开蓝牙，且审批弹窗支持勾选“记住本次连接授权”（不用动一下点一次同意）；随时可用底部「停止并断开」或让 AI 停机。切后台不会主动断连，仍请保持实体开关在手边。",style = MaterialTheme.typography.bodySmall)
                         } }
                     }
                     item { LabCard {
-                        LabHeading("档案管理", HugeIcons.Folder01)
+                        LabHeading("档案与方案管理", HugeIcons.Folder01)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled = state.archive != null,onClick = { launch { pendingExport = controller.exportArchive(); exporter.launch("Orbis-设备适配档案.json") } }) { Text("导出档案") }
-                            OutlinedButton(enabled = state.archive != null && !running.busy,onClick = { importer.launch(arrayOf("application/json","text/plain","application/octet-stream")) }) { Text("导入档案") }
+                            OutlinedButton(enabled = state.archive?.latest() != null,onClick = { launch {
+                                pendingExport = controller.exportShareableProfile()
+                                pendingExportMessage = "分享方案已导出（仅含协议动作表，不含设备名称、观察记录与授权）。"
+                                exporter.launch("Orbis-调试台分享方案.json")
+                            } }) { Text("导出分享方案") }
+                            OutlinedButton(enabled = state.archive != null,onClick = { launch {
+                                pendingExport = controller.exportArchive()
+                                pendingExportMessage = "完整档案已导出，不包含蓝牙地址、助手身份或授权。"
+                                exporter.launch("Orbis-设备适配档案.json")
+                            } }) { Text("导出完整档案") }
+                            OutlinedButton(enabled = state.archive != null && !running.busy,onClick = { importer.launch(arrayOf("application/json","text/plain","application/octet-stream")) }) { Text("导入档案 / 方案") }
                         }
                         TextButton(onClick = { launch { saved = controller.savedArchives() } }) { Text("查看本机已存档案") }
                         saved.forEach { (id,name) -> TextButton(enabled = state.archive != null,onClick = { launch { controller.loadArchive(id) } }) { Text("打开 $name") } }
-                        Text("先选设备，再导入对应档案。导入不继承AI权限或本机验证；修改有版本，随时可收回授权。",style = MaterialTheme.typography.bodySmall)
+                        Text("先连接自己的设备，再导入分享方案或档案。Orbis 只提供通用调试工具，不对外部方案兼容或硬件风险作保证；导入后需重新在本机短试确认反应与停止。",style = MaterialTheme.typography.bodySmall)
                     } }
                 }
             }
@@ -259,12 +341,25 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
         confirmButton = { TextButton(onClick = { selectedDevice = null; controller.choose(device.id) }) { Text("连接并检查") } },
         dismissButton = { TextButton(onClick = { selectedDevice = null }) { Text("取消") } }) }
     if (confirmRun) AlertDialog(onDismissRequest = { confirmRun = false },title = { Text("开始本次试调？") },
-        text = { Text("只发送所选方案第${state.archive?.latest()?.revision}版的 $actionId，持续 $seconds 秒，结束后按方案请求停止并断开。\n请在能观察设备、能操作实体开关时测试；发送成功不能证明实际动作或停止。") },
-        confirmButton = { TextButton(onClick = { confirmRun = false; launch { controller.start(actionId,seconds.toIntOrNull() ?: 0) } }) { Text("开始") } },
+        text = {
+            val paramText = if (paramValues.isEmpty()) "" else "（" + paramValues.entries.joinToString(", ") { "${it.key}=${it.value}" } + "）"
+            Text("只发送所选方案第${state.archive?.latest()?.revision}版的 $actionId$paramText，持续 $seconds 秒，结束后按方案请求停止并断开。\n请在能观察设备、能操作实体开关时测试；发送成功不能证明实际动作或停止。")
+        },
+        confirmButton = { TextButton(onClick = { confirmRun = false; launch { controller.start(actionId, seconds.toIntOrNull() ?: 0, params = paramValues) } }) { Text("开始") } },
         dismissButton = { TextButton(onClick = { confirmRun = false }) { Text("取消") } })
+    pendingImportText?.let { rawImport -> AlertDialog(
+        onDismissRequest = { pendingImportText = null },
+        title = { Text("导入外部方案 / 档案安全确认") },
+        text = { Text("即将校验并导入外部 JSON 文件。请注意：\n• Orbis 主程序不内置、不背书第三方设备协议，亦不对外部方案导致的设备异常或硬件损坏负责；\n• 请确认来源可信，且不含未知固件升级（如 OTA）或不需要的加热指令；\n• 导入仅保存配置，不会自动发送蓝牙指令，也不会继承 AI 权限或本机验证。导入后请先在「调试」页低强度短试，确认反应与停止正常。") },
+        confirmButton = { TextButton(onClick = {
+            pendingImportText = null
+            launch { controller.importArchive(rawImport); tab = 1 }
+        }) { Text("我已知晓并导入") } },
+        dismissButton = { TextButton(onClick = { pendingImportText = null }) { Text("取消") } },
+    ) }
     editor?.let { text -> AlertDialog(onDismissRequest = { editor = null; editorError = null },title = { Text("适配方案 · JSON") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("只安装配置，不会开始运行。不要用不明包猜测功能；首次可让已授权AI帮你整理。",style = MaterialTheme.typography.bodySmall)
+            Text("仅保存配置，不会自动运行。请勿写入未知固件 OTA 或高风险指令；第三方方案风险由使用者自行承担。",style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(value = text,onValueChange = { if (it.length <= 32000) editor = it },modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp))
             editorError?.let { Text(it,color = MaterialTheme.colorScheme.error) }
         } },confirmButton = { TextButton(onClick = { scope.launch { try {

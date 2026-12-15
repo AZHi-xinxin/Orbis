@@ -211,7 +211,7 @@ internal fun orbisEventSourceLabel(source: String): String = when (source) {
     "lc_sentinel" -> "手机陪伴哨兵"
     "self_reminder" -> "自主提醒"
     "legacy_sentinel" -> "旧哨兵（归属待核实）"
-    else -> if (source.startsWith("display_rule:")) "外部唤醒 · ${source.removePrefix("display_rule:")}" else if(me.rerere.rikkahub.data.orbis.external.isExternalChatSource(source)) "外部消息 · ${me.rerere.rikkahub.data.orbis.external.externalChatSourceLabel(source)}" else if(me.rerere.rikkahub.data.orbis.isTabletopEventSource(source)) "剧本杀 · 本局提醒" else if (me.rerere.rikkahub.data.orbis.isNativeSentinelSource(source)) "本地自主哨兵" else if (me.rerere.rikkahub.data.orbis.isDeviceEventSource(source)) "外部设备事件" else "未识别来源：$source"
+    else -> if (source.startsWith("display_rule:")) "外部唤醒 · ${source.removePrefix("display_rule:")}" else if(me.rerere.rikkahub.data.orbis.external.isExternalChatSource(source)) "外部消息 · ${me.rerere.rikkahub.data.orbis.external.externalChatSourceLabel(source)}" else if(me.rerere.rikkahub.data.orbis.isTabletopEventSource(source)) "剧本杀 · 本局提醒" else if (me.rerere.rikkahub.data.orbis.isHumanPatEventSource(source)) "拍一拍互动" else if (me.rerere.rikkahub.data.orbis.isNativeSentinelSource(source)) "本地自主哨兵" else if (me.rerere.rikkahub.data.orbis.isDeviceEventSource(source)) "外部设备事件" else "未识别来源：$source"
 }
 
 internal fun orbisEventReceivedTime(receivedAt: Long): String = runCatching {

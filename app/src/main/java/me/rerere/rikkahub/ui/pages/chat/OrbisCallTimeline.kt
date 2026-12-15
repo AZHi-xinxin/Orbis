@@ -40,6 +40,12 @@ internal fun orbisCallTimeline(nodes: List<MessageNode>, enabled: Boolean = true
     nodes.forEachIndexed { index, node ->
         val message = node.currentMessage
         if (message.isOrbisInternalInput()) return@forEachIndexed
+        // Human pat already renders a clean centered pat line; fold its internal wake trigger event
+        // so the chat does not show a duplicate sentinel card beneath the pat line.
+        if (enabled &&
+            message.orbisEvent?.source?.let { me.rerere.rikkahub.data.orbis.isHumanPatEventSource(it) } == true &&
+            message.parts.none { part -> part is UIMessagePart.Tool && part.isPending }
+        ) return@forEachIndexed
         // Ownership metadata is written by the host. Plain text resembling CALL_MODE is not ownership.
         // An approval/question must remain actionable; folding must not silently approve/hide it.
         val callId = message.orbisVoiceCallId?.takeIf {

@@ -209,6 +209,66 @@ internal fun AssistantBasicContent(
                     )
                 }
             )
+            if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED) {
+                HorizontalDivider()
+                FormItem(
+                    modifier = Modifier.padding(8.dp),
+                    label = { Text("允许 AI 更换它自己的头像") },
+                    description = { Text("开启后可从当前照片墙选图、裁切预览并在你审批后更换 AI 头像。") },
+                    tail = {
+                        Switch(
+                            checked = assistant.allowAiChangeSelfAvatar,
+                            onCheckedChange = {
+                                onUpdate(assistant.copy(allowAiChangeSelfAvatar = it))
+                            }
+                        )
+                    }
+                )
+                HorizontalDivider()
+                FormItem(
+                    modifier = Modifier.padding(8.dp),
+                    label = { Text("允许 AI 更换我的头像（仅当前 AI 生效）") },
+                    description = { Text("仅覆盖当前助手下显示的人类头像，不影响其他助手与全局默认头像。") },
+                    tail = {
+                        Switch(
+                            checked = assistant.allowAiChangeHumanAvatar,
+                            onCheckedChange = {
+                                onUpdate(assistant.copy(allowAiChangeHumanAvatar = it))
+                            }
+                        )
+                    }
+                )
+                if (assistant.previousAssistantAvatar != null || assistant.customUserAvatar != null || assistant.previousCustomUserAvatar != null) {
+                    HorizontalDivider()
+                    androidx.compose.foundation.layout.FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        assistant.previousAssistantAvatar?.let { prevAi ->
+                            TextButton(onClick = {
+                                onUpdate(assistant.copy(avatar = prevAi, previousAssistantAvatar = null))
+                            }) { Text("撤回上一个 AI 头像") }
+                        }
+                        if (assistant.customUserAvatar != null) {
+                            TextButton(onClick = {
+                                onUpdate(
+                                    assistant.copy(
+                                        previousCustomUserAvatar = assistant.customUserAvatar,
+                                        customUserAvatar = null,
+                                    )
+                                )
+                            }) { Text("恢复全局人类头像") }
+                        }
+                        assistant.previousCustomUserAvatar?.let { prevUser ->
+                            TextButton(onClick = {
+                                onUpdate(assistant.copy(customUserAvatar = prevUser, previousCustomUserAvatar = null))
+                            }) { Text("恢复上一个专属人类头像") }
+                        }
+                    }
+                }
+            }
         }
 
         if (!identityOnly && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)

@@ -14,10 +14,11 @@ import me.rerere.rikkahub.data.orbis.cloudtools.CloudToolInvocationContext
 
 internal const val ORBIS_BODY_TOOL = "orbis_body"
 
-internal const val BODY_INJECTION_TOOL_SUMMARY = "条件句：injection_rules读取配置；injection_save保存开关和整组规则，injection_rule_set按id新增或替换一条，injection_rule_delete删除一条。默认关闭时继续带入完整数值；开启后按条件带入你写的原句。"
+internal const val BODY_INJECTION_TOOL_SUMMARY = "条件句：injection_rules读取配置；injection_save保存开关、是否对人类公开(visibleToHuman默认false)和整组规则，injection_rule_set按id新增或替换一条，injection_rule_delete删除一条。默认关闭时继续带入完整数值；开启后按条件带入你写的原句。"
 internal const val BODY_INJECTION_TOOL_HELP = """
 身体条件句配置独立于身体定义和drive。默认enabled=false，聊天继续带入原有完整数字。enabled=true时按规则顺序带入命中的text原句，多条用换行连接；没有命中时本轮身体文字为空。state始终可以读取精确数值。
-action=injection_rules返回revision、injection_version和injection={enabled,rules}。injection_save传expected_revision及完整injection；开关通过injection.enabled设置。injection_rule_set传expected_revision和完整rule，按id新增或替换该条，其余配置保留；injection_rule_delete传expected_revision及id。expected_revision使用刚读到的injection_rules.revision。写入后返回保存结果、最新revision与完整injection，身体运行时也可修改。
+条件句原文默认不对人类公开（visibleToHuman=false），后台身体记录仅显示折叠摘要；如你愿意让人类查看，可在injection_save中设injection.visibleToHuman=true（随时可改回false收回）。
+action=injection_rules返回revision、injection_version和injection={enabled,rules,visibleToHuman?}。injection_save传expected_revision及完整injection；开关与公开性通过injection.enabled、injection.visibleToHuman设置。injection_rule_set传expected_revision和完整rule，按id新增或替换该条，其余配置保留；injection_rule_delete传expected_revision及id。expected_revision使用刚读到的injection_rules.revision。写入后返回保存结果、最新revision与完整injection，身体运行时也可修改。
 每条rule={id,conditions:[{dimension,op,value或min/max}],text}，可选description填写备注，保存后可读回；自动注入使用text原句。dimension使用已发布身体维度id；同条conditions全部成立时命中。op=gte/lte分别比较本轮数值>=value/<=value；range比较min<=本轮数值<=max；delta_gte/delta_lte分别比较本轮数值减本会话上次记录的人类输入对应值>=value/<=value。第一次没有前次值时，差值条件不命中。数值按身体规则计算，text由你自由填写并按原文带入。
 配置从后续新的人类输入起参与计算；同轮工具续聊与重试沿用该轮结果。规则示例：{"id":"sample","conditions":[{"dimension":"energy","op":"gte","value":60}],"text":"假设正文输出内容占位"}。先按自己的已发布维度和表达需要填写。drive仍按自身规则运行；私密维度和本机展开设置沿用原有规则。
 """
@@ -57,9 +58,10 @@ internal fun bodyTool(conversation: String, enabled: () -> Boolean,
         put("injection", buildJsonObject {
             put("type", "object")
             put("additionalProperties", false)
-            put("description", "injection_save的完整配置；enabled默认false，rules按顺序匹配。")
+            put("description", "injection_save的完整配置；enabled默认false，visibleToHuman默认false（是否对人类公开展示条件句原文），rules按顺序匹配。")
             put("properties", buildJsonObject {
                 put("enabled", buildJsonObject { put("type", "boolean") })
+                put("visibleToHuman", buildJsonObject { put("type", "boolean"); put("description", "是否允许人类在后台身体记录里点击查看条件句原文，默认false不公开。") })
                 put("rules", buildJsonObject { put("type", "array"); put("items", injectionRule) })
             })
         })

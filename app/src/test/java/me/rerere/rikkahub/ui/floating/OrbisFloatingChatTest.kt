@@ -158,4 +158,62 @@ class OrbisFloatingChatTest {
         assertTrue(failedState.failed)
         assertEquals("网络超时", failedState.statusText())
     }
+
+    @Test
+    fun customBubbleAvatarOverridesBubbleWhilePreservingAssistantAvatarAndFileProtection() {
+        val conv = Conversation.ofId(id = Uuid.random())
+        val assistant = Assistant(name = "阿止", avatar = Avatar.Image("file:///assistant.jpg"))
+
+        val defaultState = buildOrbisFloatingChatUiState(
+            conversation = conv,
+            assistant = assistant,
+            generating = false,
+            processingStatus = null,
+            queue = MessageQueueState(),
+            error = null,
+            customBubbleAvatarUri = null,
+        )
+        assertEquals(Avatar.Image("file:///assistant.jpg"), defaultState.assistantAvatar)
+        assertEquals(Avatar.Image("file:///assistant.jpg"), defaultState.bubbleAvatar)
+
+        val blankCustomState = buildOrbisFloatingChatUiState(
+            conversation = conv,
+            assistant = assistant,
+            generating = false,
+            processingStatus = null,
+            queue = MessageQueueState(),
+            error = null,
+            customBubbleAvatarUri = "   ",
+        )
+        assertEquals(Avatar.Image("file:///assistant.jpg"), blankCustomState.bubbleAvatar)
+
+        val customState = buildOrbisFloatingChatUiState(
+            conversation = conv,
+            assistant = assistant,
+            generating = false,
+            processingStatus = null,
+            queue = MessageQueueState(),
+            error = null,
+            customBubbleAvatarUri = "file:///custom_bubble.jpg",
+        )
+        assertEquals(Avatar.Image("file:///assistant.jpg"), customState.assistantAvatar)
+        assertEquals(Avatar.Image("file:///custom_bubble.jpg"), customState.bubbleAvatar)
+
+        val root = java.nio.file.Files.createTempDirectory("orbis-bubble-protect-").toFile()
+        try {
+            val uploadDir = java.io.File(root, "upload").apply { mkdirs() }
+            val bubbleFile = java.io.File(uploadDir, "bubble_custom.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val protected = me.rerere.rikkahub.data.files.protectedAppearancePaths(
+                root = root,
+                settings = me.rerere.rikkahub.data.datastore.Settings(
+                    displaySetting = me.rerere.rikkahub.data.datastore.DisplaySetting(
+                        floatingChatBubbleAvatarUri = bubbleFile.toURI().toString(),
+                    ),
+                ),
+            )
+            assertTrue(protected.contains("upload/bubble_custom.jpg"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

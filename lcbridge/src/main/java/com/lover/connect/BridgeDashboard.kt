@@ -9,12 +9,15 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +34,7 @@ fun BridgeDashboard(
     var selectedName by rememberSaveable(initialSection) {
         mutableStateOf(initialSection?.takeIf { name -> BridgeSection.entries.any { it.name == name } })
     }
+    var showCompanionHelp by rememberSaveable { mutableStateOf(false) }
     val selected = BridgeSection.entries.firstOrNull { it.name == selectedName }
     BackHandler(selected != null) { selectedName = null }
     if (selected != null) {
@@ -81,10 +85,28 @@ fun BridgeDashboard(
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text("手机与陪伴", fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                            Text("内嵌陪伴功能已分组收纳。按需配置、逐项授权；进入页面不会开始观察。请先停止旧独立应用的相应功能，避免重复运行。",
-                                fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Surface(
+                                onClick = { showCompanionHelp = true },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier.size(28.dp).testTag("bridge-dashboard-help"),
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "?",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -108,20 +130,33 @@ fun BridgeDashboard(
                     }
                 }
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Text(if (legacyAutomationReadOnly)
-                        "设备操作仍需陪伴服务及系统授权。旧哨兵链路迁移中；这里的旧行为配置仅供查看，不可修改。请在 Orbis 的本地哨兵面板查看 AI 管理的规则与人类总开关；系统权限、隐私选择与停止采集仍由你控制。"
-                        else "本地引擎与设置已内嵌；可为当前 AI 启用原生陪伴工具，不需要再连接本机 MCP。设备操作仍需运行陪伴服务及系统权限；离线记忆不依赖服务。哨兵和自我唤醒仍是外部服务，不因安装 Orbis 自动改目标。",
-                        Modifier.padding(14.dp), fontSize = 12.sp, lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        }
+        if (showCompanionHelp) {
+            AlertDialog(
+                onDismissRequest = { showCompanionHelp = false },
+                title = { Text("手机与陪伴说明") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("1. 按需开启，不会偷偷运行", fontWeight = FontWeight.SemiBold)
+                        Text("这里的陪伴功能已经按分类收好，每一项都要你单独打开和授权，点进页面本身不会开始观察或采集。如果你手机上以前装过单独的旧陪伴 App，记得先把那边关掉，免得两边重复跑。")
+                        HorizontalDivider()
+                        Text("2. 权限与提醒规则", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (legacyAutomationReadOnly) {
+                                "让 AI 帮忙操作手机仍需要打开陪伴服务和对应的系统权限。现在的定时提醒与主动唤醒统一在「哨兵与自我唤醒」里管理（可以查看 AI 建的规则和你的总开关）；这里保留的旧自动化设置只能查看、不能修改。所有权限、隐私范围和随时停止，都始终由你控制。"
+                            } else {
+                                "陪伴能力已经内置在 Orbis 里，直接给当前 AI 开启原生工具就行，不用再手动连本机 MCP。操作手机仍需要开启陪伴服务和系统权限；本地资料不依赖后台服务。"
+                            }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showCompanionHelp = false }) { Text("知道了") }
+                },
+            )
         }
         }
     }

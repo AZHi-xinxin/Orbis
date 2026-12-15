@@ -130,4 +130,48 @@ class OrbisMiniGameRepositoryTest {
             assertEquals(raw, f.storage.raw)
         }
     }
+
+    @Test fun `human deletion removes target game and its sessions while keeping other games intact`() {
+        val f = Fixture()
+        val first = f.install("<html>first</html>")
+        val second = f.repo.install("assistant-2", "other AI", "贪吃蛇", "", "<html>second</html>")
+        val s1Done = f.repo.start(first.id); f.repo.finish(s1Done.id, "win", 4)
+        f.repo.start(first.id) // unfinished session
+        val s2 = f.repo.start(second.id)
+
+        val deleted = f.repo.delete(first.id)
+        assertEquals(first, deleted.game)
+        assertEquals(1, deleted.removedFinishedSessions)
+        assertEquals(1, deleted.removedUnfinishedSessions)
+
+        val reloaded = OrbisMiniGameRepository(f.storage).readSnapshot()
+        assertEquals(listOf(second), reloaded.games)
+        assertEquals(listOf(s2), reloaded.sessions)
+    }
+
+    @Test fun `author deletion enforces ownership and matching revision without mutating on rejection`() {
+        val f = Fixture()
+        val game = f.install("<html>owned</html>")
+        val session = f.repo.start(game.id)
+        val rawBefore = f.storage.raw
+
+        assertThrows(IllegalArgumentException::class.java) {
+            f.repo.delete(game.id, authorId = "other-assistant", expectedSha256 = game.sha256)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            f.repo.delete(game.id, authorId = game.authorId, expectedSha256 = "0".repeat(64))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            f.repo.delete("missing-id", authorId = game.authorId, expectedSha256 = game.sha256)
+        }
+        assertEquals(rawBefore, f.storage.raw)
+
+        val deleted = f.repo.delete(game.id, authorId = game.authorId, expectedSha256 = game.sha256)
+        assertEquals(game.id, deleted.game.id)
+        assertEquals(0, deleted.removedFinishedSessions)
+        assertEquals(1, deleted.removedUnfinishedSessions)
+        assertTrue(OrbisMiniGameRepository(f.storage).readSnapshot().games.isEmpty())
+        assertTrue(OrbisMiniGameRepository(f.storage).readSnapshot().sessions.isEmpty())
+        assertEquals(session.gameId, deleted.game.id)
+    }
 }

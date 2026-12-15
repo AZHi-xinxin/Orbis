@@ -84,6 +84,8 @@ internal fun OrbisContextBudgetButton(
     onManualContext: (() -> Unit)? = null,
     onOriginalArchives: (() -> Unit)? = null,
     onSetPairedCompactionEnabled: ((Boolean) -> Unit)? = null,
+    segmentArchiveRecords: List<Pair<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord, String>> = emptyList(),
+    onRestoreSegmentArchive: ((String) -> Unit)? = null,
     nativeFrame: ThemeDrawing? = null,
     nativeMeter: me.rerere.rikkahub.data.orbis.theme.ThemeContextMeter? = null,
 ) {
@@ -117,6 +119,8 @@ internal fun OrbisContextBudgetButton(
         onManualContext = onManualContext?.let { action -> { open = false; action() } },
         onOriginalArchives = onOriginalArchives?.let { action -> { open = false; action() } },
         onSetPairedCompactionEnabled = onSetPairedCompactionEnabled,
+        segmentArchiveRecords = segmentArchiveRecords,
+        onRestoreSegmentArchive = onRestoreSegmentArchive,
     )
 }
 
@@ -131,6 +135,8 @@ internal fun OrbisContextBudgetSheet(
     onManualContext: (() -> Unit)? = null,
     onOriginalArchives: (() -> Unit)? = null,
     onSetPairedCompactionEnabled: ((Boolean) -> Unit)? = null,
+    segmentArchiveRecords: List<Pair<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord, String>> = emptyList(),
+    onRestoreSegmentArchive: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
@@ -180,6 +186,70 @@ internal fun OrbisContextBudgetSheet(
                         Text("压缩前原文保留", fontWeight = FontWeight.Bold)
                         Text("AI 压缩前默认另存完整原文窗口，可关闭；只读档案独立可选。原文不会自动加入当前上下文。", fontSize = 12.sp)
                         TextButton(onClick = onOriginalArchives) { Text("分支、原文保留开关与管理") }
+                    }
+                    if (segmentArchiveRecords.isNotEmpty()) {
+                        var inspectingSegment by remember {
+                            mutableStateOf<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord?>(null)
+                        }
+                        BudgetCard {
+                            Text("局部归档（抽段摘要）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("聊天原文完整保留，生效中的局部归档在发给模型时用「本助手整理」的摘要代替该段对话。",
+                                fontSize = 12.sp, lineHeight = 18.sp, color = colors.mutedInk)
+                            segmentArchiveRecords.forEach { (record, status) ->
+                                val statusLabel = when (status) {
+                                    "active" -> "生效中"
+                                    "restored" -> "已恢复"
+                                    "source_changed" -> "原文已改动（未折叠）"
+                                    else -> "不在当前分支"
+                                }
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.panel,
+                                    border = BorderStroke(0.8.dp, colors.border),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text("《${record.title}》", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                            Text(statusLabel, fontSize = 11.sp, color = colors.mutedInk)
+                                        }
+                                        Text("${record.sourceMessageIds.size} 条原文 · 约 ${record.approximateCharacters} 字符 · ${record.authorLabel}",
+                                            fontSize = 11.sp, color = colors.mutedInk)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                onClick = { inspectingSegment = record },
+                                            ) { Text("查看摘要", fontSize = 12.sp) }
+                                            if (!record.restored && onRestoreSegmentArchive != null) {
+                                                TextButton(
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    onClick = { onRestoreSegmentArchive(record.id) },
+                                                ) { Text("恢复进上下文", fontSize = 12.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        inspectingSegment?.let { target ->
+                            me.rerere.rikkahub.ui.components.message.OrbisSegmentArchiveSummaryDialog(
+                                archive = target,
+                                onRestore = if (!target.restored && onRestoreSegmentArchive != null) {
+                                    {
+                                        onRestoreSegmentArchive(target.id)
+                                        inspectingSegment = null
+                                    }
+                                } else null,
+                                onDismiss = { inspectingSegment = null },
+                            )
+                        }
                     }
                     if (onManualContext != null) BudgetCard {
                         Text("人类手动整理", fontWeight = FontWeight.Bold, fontSize = 14.sp)

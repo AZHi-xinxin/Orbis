@@ -22,7 +22,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.model.readChatVideoMeta
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,8 +43,11 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Files02
+import me.rerere.hugeicons.stroke.Location01
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
+import me.rerere.rikkahub.data.model.createOrbisLocationCardPart
+import me.rerere.rikkahub.data.model.readOrbisLocationCard
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import org.koin.compose.koinInject
@@ -99,16 +108,110 @@ internal fun MediaFileInputRow(
                 }
 
                 is UIMessagePart.Video -> {
+                    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+                    val settings = me.rerere.rikkahub.ui.context.LocalSettings.current
+                    val assistant = remember(settings) { settings.getCurrentAssistant() }
+                    val chatModel = remember(settings, assistant) {
+                        settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
+                    }
+                    val provider = remember(settings, chatModel) {
+                        chatModel?.findProvider(settings.providers)
+                    }
+                    val meta = remember(part) { part.readChatVideoMeta() }
+                    val openAiRoute = remember(chatModel, assistant.customBodies) {
+                        me.rerere.rikkahub.data.model.resolveEffectiveOpenAiVideoRoute(chatModel, assistant)
+                    }
+                    val stVideoCapability by androidx.compose.runtime.produceState<me.rerere.ai.provider.providers.openai.StVideoCapability?>(
+                        initialValue = null,
+                        key1 = provider,
+                        key2 = chatModel,
+                        key3 = openAiRoute.effectiveModelId to meta.confirmedStVideoMode,
+                    ) {
+                        value = if (meta.confirmedStVideoMode != null &&
+                            !openAiRoute.hasMessagesOverride &&
+                            !openAiRoute.hasInvalidModelOverride &&
+                            me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.isEligibleStOpenAiRoute(
+                                provider = provider,
+                                model = chatModel,
+                                effectiveModelIdOverride = openAiRoute.effectiveModelId,
+                            )
+                        ) {
+                            val httpClient = runCatching {
+                                org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>()
+                            }.getOrElse { okhttp3.OkHttpClient() }
+                            me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.resolveCapability(
+                                client = httpClient,
+                                provider = provider,
+                                model = chatModel,
+                                effectiveModelIdOverride = openAiRoute.effectiveModelId,
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                    val plan = remember(chatModel, provider, settings, assistant, meta, stVideoCapability) {
+                        me.rerere.rikkahub.data.model.resolveChatVideoDeliveryPlan(
+                            model = chatModel,
+                            provider = provider,
+                            settings = settings,
+                            assistant = assistant,
+                            meta = meta,
+                            stVideoCapability = stVideoCapability,
+                            requirePreviewConfirmationForSt = true,
+                        )
+                    }
+                    val thumbFile by androidx.compose.runtime.produceState<java.io.File?>(null, part.url, meta.startMs) {
+                        val file = me.rerere.rikkahub.data.model.resolveChatVideoFile(part.url) ?: return@produceState
+                        value = me.rerere.rikkahub.data.orbis.video.OrbisChatVideoProcessor.extractThumbnailFile(context, file, meta.startMs)
+                    }
+                    var editingVideo by androidx.compose.runtime.remember(part) { androidx.compose.runtime.mutableStateOf(false) }
+                    val durationText = meta.selectedSpanMs.takeIf { it > 0L }
+                        ?.let { me.rerere.rikkahub.data.model.OrbisAttachmentMaterialFormat.formatDurationLabel(it) }
+                    val label = listOfNotNull(durationText, plan.badgeText).joinToString(" · ")
+                        .ifBlank {
+                            attachmentNameFromUrl(
+                                url = part.url,
+                                fallback = "video",
+                                displayNameByRelativePath = displayNameByRelativePath,
+                                displayNameByFileName = displayNameByFileName
+                            )
+                        }
                     AttachmentChip(
-                        title = attachmentNameFromUrl(
-                            url = part.url,
-                            fallback = "video",
-                            displayNameByRelativePath = displayNameByRelativePath,
-                            displayNameByFileName = displayNameByFileName
-                        ),
-                        leading = { AttachmentLeadingIcon(icon = HugeIcons.Video01) },
+                        title = label,
+                        leading = {
+                            if (thumbFile != null) {
+                                Surface(
+                                    modifier = Modifier.size(34.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    AsyncImage(
+                                        model = thumbFile,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            } else {
+                                AttachmentLeadingIcon(icon = HugeIcons.Video01)
+                            }
+                        },
+                        onClick = { editingVideo = true },
                         onRemove = { removePart(part, part.url) }
                     )
+                    if (editingVideo) {
+                        OrbisVideoPreviewDialog(
+                            videoPart = part,
+                            settings = settings,
+                            assistant = assistant,
+                            confirmLabel = "保存设置",
+                            onDismiss = { editingVideo = false },
+                            onConfirm = { updated ->
+                                state.messageContent = state.messageContent.map { if (it == part) updated else it }
+                                editingVideo = false
+                            },
+                        )
+                    }
                 }
 
                 is UIMessagePart.Audio -> {
@@ -137,6 +240,32 @@ internal fun MediaFileInputRow(
                     )
                 }
 
+                is UIMessagePart.Text -> {
+                    val locationCard = remember(part) { part.readOrbisLocationCard() }
+                    if (locationCard != null) {
+                        var editingLocation by remember(part) { mutableStateOf(false) }
+                        AttachmentChip(
+                            title = locationCard.title.ifBlank { "位置分享" },
+                            leading = { AttachmentLeadingIcon(icon = HugeIcons.Location01) },
+                            onClick = { editingLocation = true },
+                            onRemove = {
+                                state.messageContent = state.messageContent.filterNot { it == part }
+                            },
+                        )
+                        if (editingLocation) {
+                            OrbisLocationPickerDialog(
+                                initialCard = locationCard,
+                                onDismiss = { editingLocation = false },
+                                onConfirm = { updated ->
+                                    val updatedPart = createOrbisLocationCardPart(updated)
+                                    state.messageContent = state.messageContent.map { if (it == part) updatedPart else it }
+                                    editingLocation = false
+                                },
+                            )
+                        }
+                    }
+                }
+
                 else -> Unit
             }
         }
@@ -148,8 +277,10 @@ private fun AttachmentChip(
     title: String,
     leading: @Composable () -> Unit,
     onRemove: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     Surface(
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
         shape = RoundedCornerShape(18.dp),
         tonalElevation = 1.dp,
         shadowElevation = 0.dp,

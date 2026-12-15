@@ -178,27 +178,32 @@ class OrbisGatewayTurnControl private constructor(private val transport: Gateway
     catch (_: Exception) { throw OrbisGatewayControlFailure("request_or_response_failed") }
 }
 
+private data class OrbisRequestModelTag(val model: String)
+
 /** Called after headers/key roulette/body are final and before the request is dispatched. */
 internal fun Request.observeOrbisGatewayRequest(params: TextGenerationParams, effectiveModel: String?): Request {
-    val observer = params.onGatewayRequest ?: return this
-    val conversationId = params.orbisConversationId ?: return this
-    val thread = header("X-ST-Thread-ID") ?: return this
-    val requestId = header("X-ST-Request-ID") ?: return this
+    val cleanModel = effectiveModel?.takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+    val withModelTag = if (cleanModel != null) newBuilder().tag(OrbisRequestModelTag::class.java, OrbisRequestModelTag(cleanModel)).build() else this
+    val observer = params.onGatewayRequest ?: return withModelTag
+    val conversationId = params.orbisConversationId ?: return withModelTag
+    val thread = header("X-ST-Thread-ID") ?: return withModelTag
+    val requestId = header("X-ST-Request-ID") ?: return withModelTag
     val authorizations = headers.values("Authorization")
     // Ambiguous custom authentication is deliberately not turned into a remotely controllable handle.
-    val authorization = authorizations.singleOrNull()?.takeIf { it.startsWith("Bearer ") && it.length > 7 } ?: return this
-    val model = effectiveModel?.takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) } ?: return this
+    val authorization = authorizations.singleOrNull()?.takeIf { it.startsWith("Bearer ") && it.length > 7 } ?: return withModelTag
+    val model = cleanModel ?: return withModelTag
     if (thread != "orbis:$conversationId" || !requestId.matches(Regex("[0-9a-f]{32}")) ||
-        url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return this
+        url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return withModelTag
     val handle = OrbisGatewayRequest(conversationId, requestId, model, url, authorization, thread)
     observer(handle)
-    return newBuilder().tag(OrbisGatewayRequest::class.java, handle).build()
+    return withModelTag.newBuilder().tag(OrbisGatewayRequest::class.java, handle).build()
 }
 
 /** Response headers are capability evidence only for the exact non-redirected accepted request. */
 internal fun Request.observeOrbisGatewayResponse(response: Response) {
     GatewayImagePeers.observe(this, response)
-    StGatewayPeers.observe(this, response)
+    val effectiveModel = tag(OrbisGatewayRequest::class.java)?.model ?: tag(OrbisRequestModelTag::class.java)?.model
+    StGatewayPeers.observe(this, response, effectiveModel)
     val handle = tag(OrbisGatewayRequest::class.java) ?: return
     val actual = response.request
     if (!response.isSuccessful || response.priorResponse != null || actual.url != url || actual.method != method ||
@@ -225,6 +230,7 @@ private fun controlRequest(
     }
     return Request.Builder().url(endpoint).header("Authorization", request.authorization)
         .header("X-ST-Thread-ID", request.thread).header("X-ST-Client-ID", "orbis-dev")
+        .header("Connection", "close")
         .post(body.toString().toRequestBody("application/json".toMediaType())).build()
 }
 

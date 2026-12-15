@@ -4,6 +4,8 @@ import android.content.Context
 import me.rerere.ai.ui.HostUserAddress
 import android.util.AtomicFile
 import kotlinx.coroutines.*
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.orbis.*
@@ -31,18 +33,23 @@ class BodyDriveHost private constructor(private val context: Context) {
         // Carry only still-verifiable terminal receipts across this upgrade. Unknown work is
         // never turned into a remembered choice, and deleted/overwritten receipts are not invented.
         store.snapshot().rules.filter { it.eventId != null && it.lastFiredAt != null &&
-            it.outcome in setOf("quiet", "continue", "accepted") }
+            it.outcome in setOf("quiet", "pat", "continue", "accepted") }
             .groupBy { Triple(it.assistantId, it.conversationId, it.eventId) }.values.forEach { claims ->
-                if (claims.map { it.outcome == "quiet" }.distinct().size == 1) runCatching {
-                    history.record(decisionMemory(claims, claims.first().outcome != "quiet", legacy = true))
+                if (claims.map { it.outcome }.distinct().size == 1) runCatching {
+                    val dec = when (claims.first().outcome) {
+                        "quiet" -> "NO_ACTION"
+                        "pat" -> "PAT"
+                        else -> "CONTINUE"
+                    }
+                    history.record(decisionMemory(claims, dec, legacy = true))
                 }
             }
     }
-    private fun decisionMemory(claims: List<BodyDriveRule>, proceed: Boolean, legacy: Boolean = false): BodyDriveDecisionMemory {
+    private fun decisionMemory(claims: List<BodyDriveRule>, decision: String, legacy: Boolean = false): BodyDriveDecisionMemory {
         val first = claims.first()
         val at = checkNotNull(first.lastFiredAt)
         return BodyDriveDecisionMemory(checkNotNull(first.eventId), first.assistantId, first.conversationId,
-            at, if (proceed) "CONTINUE" else "NO_ACTION", claims.map { BodyDriveReminder(it.id, it.prompt) },
+            at, decision, claims.map { BodyDriveReminder(it.id, it.prompt) },
             decidedAt = if (legacy) null else System.currentTimeMillis().takeIf { it >= at },
             origin = if (legacy) "existing_receipt" else "live")
     }
@@ -120,18 +127,88 @@ class BodyDriveHost private constructor(private val context: Context) {
                     adapter = adapter.copy(id = p.first.id, prompt = p.prompt)
                     val eventId = checkNotNull(p.first.eventId)
                     permits[eventId] = p
-                    val answer = withTimeout(90_000) { runner.decide(adapter, conversation, bodyDrive = true) {
-                        check(valid(p) && chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) { "body_drive_changed" }
-                    } }
+                    val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
+                    val decisionStore = me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
+                    val lastHumanMs = conversation.currentMessages.lastOrNull {
+                        it.role == me.rerere.ai.core.MessageRole.USER && it.orbisEvent == null && it.orbisPat == null &&
+                            (it.orbisVoiceCallKind == null || it.orbisVoiceCallKind == "turn")
+                    }?.createdAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds()
+                        ?: conversation.createAt.toEpochMilli()
+                    val nowDecision = System.currentTimeMillis()
+                    val latestSnap = liveDevice.snapshotAt(nowDecision)
+                    val stats = decisionStore.statsSince(rule.assistantId, rule.conversationId, lastHumanMs)
+                    val judgmentFacts = HiddenJudgmentFacts(
+                        nowMs = nowDecision,
+                        screenState = latestSnap?.screen,
+                        charging = latestSnap?.charging,
+                        lastHumanMessageMs = lastHumanMs,
+                        consecutiveQuietCount = decisionStore.consecutiveQuietCount(rule.assistantId, rule.conversationId, lastHumanMs),
+                        recentAiPats = patStore.recentAiPats(rule.assistantId, rule.conversationId, 3).map {
+                            RecentAiPatSnippet(it.createdAtMs, it.target, it.note)
+                        },
+                        spokeSinceLastHuman = stats.spokeCount,
+                        patSinceLastHuman = stats.patCount,
+                        quietSinceLastHuman = stats.quietCount,
+                        allowedChoices = setOf(HiddenWakeupChoice.CONTINUE, HiddenWakeupChoice.PAT, HiddenWakeupChoice.NO_ACTION),
+                        sourceKind = "body_drive",
+                    )
+                    val choice = withTimeout(90_000) {
+                        runner.decideChoice(adapter, conversation, judgmentFacts) {
+                            check(valid(p) && chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) { "body_drive_changed" }
+                        }
+                    }
                     val current = chat.bodyDriveDecisionConversation(conversation.id, conversation.assistantId)
                     val sameContext = current != null && runner.fingerprint(adapter, current) == fingerprint
                     if (!valid(p) || !sameContext || !chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) {
                         store.finishBatch(claims, "changed"); return@launch
                     }
-                    if (answer != null) history.record(decisionMemory(claims, answer))
-                    if (answer != true) {
-                        if (!store.finishBatch(claims, if (answer == false) "quiet" else "unknown")) store.finishBatch(claims, "changed")
-                        return@launch
+                    when (choice) {
+                        HiddenWakeupChoice.NO_ACTION -> {
+                            history.record(decisionMemory(claims, "NO_ACTION"))
+                            decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                                eventId = eventId, assistantId = rule.assistantId, conversationId = rule.conversationId,
+                                sourceKind = "body_drive", ruleId = p.first.id, atMs = p.first.lastFiredAt ?: nowDecision,
+                                decision = "NO_ACTION", excerpt = p.prompt.take(64),
+                            ))
+                            if (!store.finishBatch(claims, "quiet")) store.finishBatch(claims, "changed")
+                            return@launch
+                        }
+                        HiddenWakeupChoice.PAT -> {
+                            val patReceipt = withTimeout(90_000) {
+                                runner.executeLightweightPat(
+                                    rule = adapter,
+                                    conversation = conversation,
+                                    facts = judgmentFacts,
+                                    appendSilentPat = { pat ->
+                                        chat.appendSilentPatMessage(conversation.id, conversation.assistantId, pat)
+                                    },
+                                    stillCurrent = {
+                                        check(valid(p) && chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) { "body_drive_changed" }
+                                    },
+                                )
+                            }
+                            history.record(decisionMemory(claims, "PAT"))
+                            decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                                eventId = eventId, assistantId = rule.assistantId, conversationId = rule.conversationId,
+                                sourceKind = "body_drive", ruleId = p.first.id, atMs = p.first.lastFiredAt ?: nowDecision,
+                                decision = "PAT", patTarget = patReceipt?.pat?.target, patNote = patReceipt?.pat?.note,
+                                excerpt = p.prompt.take(64),
+                            ))
+                            if (!store.finishBatch(claims, "pat")) store.finishBatch(claims, "changed")
+                            return@launch
+                        }
+                        HiddenWakeupChoice.CONTINUE -> {
+                            history.record(decisionMemory(claims, "CONTINUE"))
+                            decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                                eventId = eventId, assistantId = rule.assistantId, conversationId = rule.conversationId,
+                                sourceKind = "body_drive", ruleId = p.first.id, atMs = p.first.lastFiredAt ?: nowDecision,
+                                decision = "CONTINUE", excerpt = p.prompt.take(64),
+                            ))
+                        }
+                        null -> {
+                            if (!store.finishBatch(claims, "unknown")) store.finishBatch(claims, "changed")
+                            return@launch
+                        }
                     }
                     if (!store.finishBatch(claims, "continue")) { store.finishBatch(claims, "changed"); return@launch }
                     val source = "body_drive.${p.first.id}"

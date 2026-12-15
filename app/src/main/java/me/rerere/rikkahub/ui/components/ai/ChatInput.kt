@@ -16,6 +16,9 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,12 +29,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,28 +61,42 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dokar.sonner.ToastType
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -85,7 +104,12 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.blur.material3.Material3
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.chatgpt.ChatGptPlanCapabilities
 import me.rerere.ai.provider.ModelType
@@ -95,7 +119,9 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.ArrowUp02
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Edit01
 import me.rerere.hugeicons.stroke.Fullscreen
+import me.rerere.hugeicons.stroke.Voice
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.BuildConfig
@@ -107,13 +133,18 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getQuickMessagesOfAssistant
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ChatAudioRoute
 import me.rerere.rikkahub.data.model.QuickMessage
+import me.rerere.rikkahub.data.model.chatAudioRoute
 import me.rerere.rikkahub.data.model.OrbisComposerPanel
 import me.rerere.rikkahub.data.model.OrbisComposerAction
 import me.rerere.rikkahub.data.model.OrbisDictationDraft
+import me.rerere.rikkahub.data.model.OrbisVoicePcmBuffer
+import me.rerere.rikkahub.data.orbis.audioanalysis.hasSupportedAudioAnalysisModel
 import me.rerere.rikkahub.data.model.toggleOrbisComposerPanel
 import me.rerere.rikkahub.data.model.orbisComposerPanelAfterCapability
 import me.rerere.rikkahub.data.model.orbisStickerSendUnavailableReason
+import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceNotes
 import me.rerere.rikkahub.service.OrbisVoiceCallPreflight
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.asr.ASRProviderSetting
@@ -179,6 +210,7 @@ fun ChatInput(
     orbisPromptActive: Boolean = false,
     onOrbisSendSticker: (suspend (String) -> Boolean)? = null,
     onOrbisSendTextEmotion: ((String) -> Boolean)? = null,
+    onOrbisSendVoiceNote: ((UIMessagePart.Audio) -> Boolean)? = null,
     onSetOrbisNavigationHidden: ((Boolean) -> Unit)? = null,
     onClearWindowToolRecords: (() -> Unit)? = null,
     onClearStuckQueueAndTools: (() -> Unit)? = null,
@@ -280,6 +312,88 @@ fun ChatInput(
     }
     val asrPermission = rememberPermissionState(PermissionRecordAudio)
     PermissionManager(permissionState = asrPermission)
+    val filesManager = koinInject<FilesManager>()
+    val quickVoiceScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val hostView = LocalView.current
+    val inputFocusRequester = remember { FocusRequester() }
+    var textInputFocused by remember { mutableStateOf(false) }
+    var textInputLineCount by remember { mutableIntStateOf(1) }
+    var fullScreenEditorOpen by remember { mutableStateOf(false) }
+    var quickVoiceHoldBarMode by rememberSaveable { mutableStateOf(false) }
+    var quickVoiceRecording by remember { mutableStateOf(false) }
+    var quickVoiceDirectSending by remember { mutableStateOf(false) }
+    var quickVoiceZone by remember { mutableStateOf(QuickVoiceZone.REVIEW) }
+    var quickVoiceElapsed by remember { mutableIntStateOf(0) }
+    var quickVoiceWaveLevels by remember { mutableStateOf(List(18) { 0.16f }) }
+    var quickVoiceLiveTranscript by remember { mutableStateOf("") }
+    var quickVoiceCaptured by remember { mutableStateOf<QuickVoiceNoteCaptured?>(null) }
+    val quickVoiceRawRecorder = remember { OrbisRawPcmRecorder() }
+    var quickVoiceBuffer by remember { mutableStateOf<OrbisVoicePcmBuffer?>(null) }
+    var quickVoiceUsesAsr by remember { mutableStateOf(true) }
+    var quickVoiceEpoch by remember { mutableIntStateOf(0) }
+    var quickVoiceTriggerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var quickVoiceLastWaveMs by remember { mutableStateOf(0L) }
+
+    val chatProvider = chatModel?.findProvider(settings.providers)
+    val baseChatAudioRoute = if (orbis) {
+        assistant.chatAudioRoute(chatModel, chatProvider)
+    } else {
+        ChatAudioRoute.TEXT
+    }
+    val stAudioEnabled by androidx.compose.runtime.produceState<Boolean?>(
+        initialValue = null,
+        orbis,
+        baseChatAudioRoute,
+        chatProvider,
+        chatModel?.modelId,
+    ) {
+        value = if (
+            orbis &&
+            baseChatAudioRoute == ChatAudioRoute.NATIVE &&
+            me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.isEligibleStOpenAiRoute(
+                provider = chatProvider,
+                model = chatModel,
+            )
+        ) {
+            val httpClient = runCatching {
+                org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>()
+            }.getOrElse { okhttp3.OkHttpClient() }
+            me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.resolveAudioEnabled(
+                client = httpClient,
+                provider = chatProvider,
+                model = chatModel,
+            )
+        } else {
+            null
+        }
+    }
+    val resolvedChatAudioRoute = if (orbis) {
+        assistant.chatAudioRoute(chatModel, chatProvider, stAudioEnabled = stAudioEnabled)
+    } else {
+        ChatAudioRoute.TEXT
+    }
+    val nativeAudioCapable = resolvedChatAudioRoute == ChatAudioRoute.NATIVE
+    val audioAnalysisCapable = resolvedChatAudioRoute == ChatAudioRoute.ANALYSIS && hasSupportedAudioAnalysisModel(settings)
+    val allowEmptyVoiceNoteTranscript = canDirectSendVoiceNoteWithoutTranscript(nativeAudioCapable, audioAnalysisCapable)
+    val quickVoiceAvailable = canQuickRecordVoiceNote(asrState.isAvailable, nativeAudioCapable, audioAnalysisCapable)
+    val canStartQuickVoice = orbis && !loading && !voiceState.isActive && !asrState.isRecording &&
+        !state.isEditing() && !quickVoiceRecording && !quickVoiceDirectSending && !voiceNoteOpen && quickVoiceCaptured == null
+
+    LaunchedEffect(state.isEditing(), voiceState.phase) {
+        if (state.isEditing() || voiceState.phase != VoicePhase.Off) {
+            quickVoiceHoldBarMode = false
+        }
+    }
+    LaunchedEffect(state.textContent.text.isEmpty()) {
+        if (state.textContent.text.isEmpty()) {
+            textInputLineCount = 1
+        }
+    }
+    val canToggleQuickVoiceMode = orbis && !state.isEditing() && voiceState.phase == VoicePhase.Off
+    val isMultilineInput = !quickVoiceHoldBarMode && state.textContent.text.isNotEmpty() &&
+        (textInputLineCount >= 2 || state.textContent.text.contains('\n'))
+
     var asrBaseText by remember { mutableStateOf("") }
     val dictationDraft = remember(state) { OrbisDictationDraft() }
     var ownsManualDictation by remember { mutableStateOf(false) }
@@ -292,8 +406,260 @@ fun ChatInput(
             }
         }
     }
+
+    fun toggleQuickVoiceHoldMode(haptic: Boolean = false) {
+        if (!canToggleQuickVoiceMode || quickVoiceRecording || quickVoiceDirectSending) return
+        val nextMode = !quickVoiceHoldBarMode
+        quickVoiceHoldBarMode = nextMode
+        if (haptic) hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (nextMode) {
+            closeManualDictation()
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            composerExpanded = false
+            composerPanel = null
+        }
+    }
+
+    fun abortQuickVoiceRecording(discardBuffer: Boolean = true) {
+        if (!quickVoiceRecording) return
+        quickVoiceRecording = false
+        if (quickVoiceUsesAsr) asr.stop() else quickVoiceRawRecorder.stop()
+        if (discardBuffer) {
+            quickVoiceBuffer?.discard()
+            quickVoiceBuffer = null
+        }
+    }
+
+    fun beginQuickVoiceCapture(): Boolean {
+        if (!canStartQuickVoice) return false
+        if (!asrPermission.allRequiredPermissionsGranted) {
+            asrPermission.requestPermissions()
+            return false
+        }
+        if (!quickVoiceAvailable) {
+            toaster.show(
+                message = "请先配置语音识别服务，或为支持听觉的模型开启原生听觉直传。",
+                type = ToastType.Normal,
+            )
+            return false
+        }
+        closeManualDictation()
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        composerExpanded = false
+        composerPanel = null
+
+        val epoch = quickVoiceEpoch + 1
+        quickVoiceEpoch = epoch
+        val buf = OrbisVoicePcmBuffer()
+        quickVoiceBuffer = buf
+        quickVoiceLiveTranscript = ""
+        quickVoiceElapsed = 0
+        quickVoiceZone = QuickVoiceZone.REVIEW
+        quickVoiceWaveLevels = List(18) { 0.16f }
+        quickVoiceLastWaveMs = 0L
+
+        val onPcmChunk: (ByteArray, Int) -> Unit = { data, rate ->
+            buf.append(data, rate)
+            val now = System.currentTimeMillis()
+            if (now - quickVoiceLastWaveMs >= 75L) {
+                quickVoiceLastWaveMs = now
+                val level = computePcmNormalizedLevel(data)
+                quickVoiceScope.launch(Dispatchers.Main.immediate) {
+                    if (quickVoiceEpoch == epoch && quickVoiceRecording) {
+                        quickVoiceWaveLevels = (quickVoiceWaveLevels.drop(1) + level)
+                    }
+                }
+            }
+        }
+
+        val useAsr = asrState.isAvailable
+        val accepted = try {
+            if (useAsr) {
+                asr.startVoiceNote(
+                    onTranscriptChange = { text ->
+                        quickVoiceScope.launch(Dispatchers.Main.immediate) {
+                            if (quickVoiceEpoch == epoch) quickVoiceLiveTranscript = text
+                        }
+                    },
+                    onPcm = onPcmChunk,
+                )
+            } else {
+                quickVoiceRawRecorder.start(quickVoiceScope, onPcmChunk)
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!accepted) {
+            buf.discard()
+            quickVoiceBuffer = null
+            toaster.show(
+                message = "没有启动录音，请检查麦克风权限或语音设置。",
+                type = ToastType.Error,
+            )
+            return false
+        }
+
+        quickVoiceUsesAsr = useAsr
+        quickVoiceRecording = true
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (!useAsr) soundEffectPlayer.play(R.raw.asr_start)
+        return true
+    }
+
+    fun updateQuickVoicePointer(windowX: Float, windowY: Float) {
+        if (!quickVoiceRecording) return
+        val viewportW = hostView.rootView.width.toFloat().takeIf { it > 0f } ?: hostView.width.toFloat()
+        val viewportH = hostView.rootView.height.toFloat().takeIf { it > 0f } ?: hostView.height.toFloat()
+        val next = resolveQuickVoiceZone(windowX, windowY, viewportW, viewportH)
+        if (next != quickVoiceZone) {
+            quickVoiceZone = next
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun finishQuickVoiceCapture(autoStoppedByLimit: Boolean) {
+        if (!quickVoiceRecording) return
+        val epoch = quickVoiceEpoch
+        val zone = quickVoiceZone
+        val elapsed = quickVoiceElapsed
+        val usesAsr = quickVoiceUsesAsr
+        val buf = quickVoiceBuffer
+        quickVoiceRecording = false
+        quickVoiceBuffer = null
+        if (usesAsr) asr.stop() else {
+            quickVoiceRawRecorder.stop()
+            soundEffectPlayer.play(R.raw.asr_stop)
+        }
+        val hasAudio = buf?.acousticSnapshot() != null
+        val action = decideQuickVoiceReleaseAction(zone, autoStoppedByLimit, hasAudio)
+        when (action) {
+            QuickVoiceReleaseAction.CANCELLED -> {
+                buf?.discard()
+                if (zone != QuickVoiceZone.CANCEL && !hasAudio) {
+                    toaster.show("说话时间太短，已取消", type = ToastType.Normal)
+                }
+            }
+            QuickVoiceReleaseAction.OPEN_REVIEW -> {
+                if (buf != null) {
+                    val original = if (usesAsr) {
+                        asr.correctionReview.value?.original?.takeIf { it.isNotBlank() } ?: quickVoiceLiveTranscript
+                    } else ""
+                    quickVoiceCaptured = QuickVoiceNoteCaptured(
+                        buffer = buf,
+                        initialTranscript = quickVoiceLiveTranscript,
+                        originalTranscript = original,
+                        elapsedSeconds = elapsed,
+                        usesAsr = usesAsr,
+                        initialNotice = if (autoStoppedByLimit) "已达到 2 分钟录音上限，请核对后发送或加入草稿。" else null,
+                    )
+                }
+            }
+            QuickVoiceReleaseAction.SEND_DIRECTLY -> {
+                if (buf == null) return
+                quickVoiceDirectSending = true
+                quickVoiceScope.launch {
+                    try {
+                        if (usesAsr) {
+                            var waited = 0
+                            while (waited < 12_000) {
+                                val st = asr.state.value.status
+                                if (st != ASRStatus.Stopping && st != ASRStatus.Connecting) break
+                                delay(80L)
+                                waited += 80
+                            }
+                        }
+                        if (quickVoiceEpoch != epoch) {
+                            buf.discard()
+                            return@launch
+                        }
+                        val finalTranscript = if (usesAsr) {
+                            quickVoiceLiveTranscript.ifBlank { asr.state.value.transcript }.trim()
+                        } else ""
+                        val original = if (usesAsr) {
+                            asr.correctionReview.value?.original?.takeIf { it.isNotBlank() } ?: finalTranscript
+                        } else ""
+                        if (finalTranscript.isBlank() && !allowEmptyVoiceNoteTranscript) {
+                            quickVoiceDirectSending = false
+                            quickVoiceCaptured = QuickVoiceNoteCaptured(
+                                buffer = buf,
+                                initialTranscript = "",
+                                originalTranscript = "",
+                                elapsedSeconds = elapsed,
+                                usesAsr = usesAsr,
+                                initialNotice = "未能识别到文字，可手动补充后发送或取消。",
+                            )
+                            return@launch
+                        }
+                        val (wav, duration) = withContext(Dispatchers.Default) { buf.finish() }
+                        val audio = OrbisVoiceNotes(choiceContext.applicationContext, filesManager)
+                            .save(wav, "wav", finalTranscript, original, duration)
+                        val sent = onOrbisSendVoiceNote?.invoke(audio) == true
+                        if (!sent) {
+                            state.messageContent = state.messageContent + audio
+                            toaster.show("已保存语音条到草稿，可随时发送。", type = ToastType.Normal)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        buf.discard()
+                        throw cancelled
+                    } catch (_: Exception) {
+                        buf.discard()
+                        toaster.show("录音太短或保存失败，请重新录制。", type = ToastType.Error)
+                    } finally {
+                        quickVoiceDirectSending = false
+                    }
+                }
+            }
+        }
+    }
+
+    val currentBeginQuickVoice by rememberUpdatedState(::beginQuickVoiceCapture)
+    val currentUpdateQuickVoice by rememberUpdatedState(::updateQuickVoicePointer)
+    val currentFinishQuickVoice by rememberUpdatedState(::finishQuickVoiceCapture)
+    val currentAbortQuickVoice by rememberUpdatedState(::abortQuickVoiceRecording)
+    val currentIsQuickVoiceRecording by rememberUpdatedState(quickVoiceRecording)
+    val currentFocusInputForTyping by rememberUpdatedState {
+        inputFocusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    LaunchedEffect(quickVoiceRecording, quickVoiceEpoch) {
+        val epoch = quickVoiceEpoch
+        while (quickVoiceRecording && quickVoiceEpoch == epoch) {
+            delay(1000L)
+            if (!quickVoiceRecording || quickVoiceEpoch != epoch) break
+            quickVoiceElapsed += 1
+            if (quickVoiceElapsed >= 120 || quickVoiceBuffer?.limitReached == true) {
+                finishQuickVoiceCapture(autoStoppedByLimit = true)
+                break
+            }
+        }
+    }
+
+    LaunchedEffect(asrState.status) {
+        if (quickVoiceRecording && quickVoiceUsesAsr && asrState.status == ASRStatus.Error) {
+            finishQuickVoiceCapture(autoStoppedByLimit = true)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && quickVoiceRecording) {
+                abortQuickVoiceRecording(discardBuffer = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     DisposableEffect(asr, state) {
-        onDispose { if (orbis) closeManualDictation() }
+        onDispose {
+            if (orbis) closeManualDictation()
+            abortQuickVoiceRecording(discardBuffer = true)
+            quickVoiceRawRecorder.stop()
+        }
     }
     fun toggleAsr() {
         when (asrState.status) {
@@ -424,28 +790,230 @@ fun ChatInput(
                     if (loading) KeepScreenOn()
 
                     Row(verticalAlignment = Alignment.Top) {
-                        if (orbis) IconButton(onClick = {
-                            val expanded = !composerExpanded
-                            composerExpanded = expanded
-                            if (!expanded) { closeManualDictation(); composerPanel = null }
-                        }, modifier = Modifier.size(48.dp).testTag("orbis-composer-expand")) {
-                            Icon(if (composerExpanded) HugeIcons.Cancel01 else HugeIcons.Add01,
-                                if (composerExpanded) "收起输入功能" else "展开输入功能", modifier = Modifier.size(19.dp))
-                        }
-                        TextInputRow(
-                            assistant = assistant,
-                            state = state,
-                            modifier = Modifier.weight(1f),
-                            completionProviders = completionProviders,
-                            onSendMessage = { sendMessage() },
-                        )
                         if (orbis) {
-                            AnimatedVisibility(visible = !asrState.isRecording,
-                                enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
-                                SendButton(loading = loading, empty = state.isEmpty(),
-                                    onClick = { sendMessage() },
-                                    onLongClick = { sendMessageWithoutAnswer() },
-                                    modifier = Modifier.padding(top = 4.dp))
+                            Column(
+                                modifier = Modifier.width(42.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(width = 42.dp, height = 46.dp)
+                                        .clip(CircleShape)
+                                        .combinedClickable(
+                                            enabled = !quickVoiceRecording && !quickVoiceDirectSending,
+                                            onClick = {
+                                                if (quickVoiceHoldBarMode) {
+                                                    toggleQuickVoiceHoldMode()
+                                                } else {
+                                                    val expanded = !composerExpanded
+                                                    composerExpanded = expanded
+                                                    if (!expanded) { closeManualDictation(); composerPanel = null }
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (canToggleQuickVoiceMode) {
+                                                    toggleQuickVoiceHoldMode(haptic = true)
+                                                }
+                                            },
+                                        )
+                                        .testTag("orbis-composer-expand"),
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            quickVoiceHoldBarMode -> HugeIcons.Edit01
+                                            composerExpanded -> HugeIcons.Cancel01
+                                            else -> HugeIcons.Add01
+                                        },
+                                        contentDescription = when {
+                                            quickVoiceHoldBarMode -> "切回键盘输入"
+                                            composerExpanded -> "收起输入功能"
+                                            else -> "展开输入功能，长按切换按住说语音条"
+                                        },
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                                if (canToggleQuickVoiceMode && isMultilineInput) {
+                                    IconButton(
+                                        onClick = { toggleQuickVoiceHoldMode() },
+                                        enabled = !quickVoiceRecording && !quickVoiceDirectSending,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("orbis-voice-hold-toggle"),
+                                    ) {
+                                        Icon(
+                                            imageVector = HugeIcons.Voice,
+                                            contentDescription = "切换到按住说语音条",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (orbis && quickVoiceHoldBarMode && !state.isEditing() && voiceState.phase == VoicePhase.Off) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (quickVoiceRecording) OrbisTheme.colors.accent.copy(alpha = 0.22f)
+                                else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .height(40.dp)
+                                    .onGloballyPositioned { quickVoiceTriggerCoords = it }
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            down.consume()
+                                            var startedHere = false
+                                            try {
+                                                startedHere = currentBeginQuickVoice()
+                                                if (!startedHere) {
+                                                    waitForUpOrCancellation()
+                                                    return@awaitEachGesture
+                                                }
+                                                quickVoiceTriggerCoords?.let { coords ->
+                                                    val win = coords.localToWindow(down.position)
+                                                    currentUpdateQuickVoice(win.x, win.y)
+                                                }
+                                                var activeId = down.id
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == activeId }
+                                                        ?: event.changes.firstOrNull()
+                                                        ?: break
+                                                    activeId = change.id
+                                                    if (!change.pressed) {
+                                                        change.consume()
+                                                        break
+                                                    }
+                                                    change.consume()
+                                                    quickVoiceTriggerCoords?.let { coords ->
+                                                        val win = coords.localToWindow(change.position)
+                                                        currentUpdateQuickVoice(win.x, win.y)
+                                                    }
+                                                }
+                                                startedHere = false
+                                                currentFinishQuickVoice(false)
+                                            } finally {
+                                                if (startedHere && currentIsQuickVoiceRecording) {
+                                                    currentAbortQuickVoice(true)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .testTag("orbis-hold-to-talk-bar"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = if (quickVoiceRecording) "松开 结束录音" else "按住 说话",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    )
+                                }
+                            }
+                        } else {
+                            val enableEmptyLongPressVoice = quickVoiceRecording || (orbis && !textInputFocused &&
+                                state.textContent.text.isEmpty() && !state.isEditing() &&
+                                voiceState.phase == VoicePhase.Off && !loading &&
+                                !quickVoiceDirectSending)
+                            Box(modifier = Modifier.weight(1f)) {
+                                TextInputRow(
+                                    assistant = assistant,
+                                    state = state,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    completionProviders = completionProviders,
+                                    onSendMessage = { sendMessage() },
+                                    placeholderOverride = if (orbis && !state.isEditing() && voiceState.phase == VoicePhase.Off) {
+                                        "输入消息，长按＋或此处发语音…"
+                                    } else null,
+                                    focusRequester = inputFocusRequester,
+                                    onFocusStateChanged = { textInputFocused = it },
+                                    onLineCountChanged = { textInputLineCount = it },
+                                    showInlineFullscreenIcon = !orbis,
+                                )
+                                if (enableEmptyLongPressVoice) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .onGloballyPositioned { quickVoiceTriggerCoords = it }
+                                            .pointerInput(Unit) {
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    val upBeforeLongPress = withTimeoutOrNull(220L) {
+                                                        waitForUpOrCancellation()
+                                                    }
+                                                    if (upBeforeLongPress != null) {
+                                                        currentFocusInputForTyping()
+                                                        return@awaitEachGesture
+                                                    }
+                                                    var startedHere = false
+                                                    try {
+                                                        startedHere = currentBeginQuickVoice()
+                                                        if (!startedHere) {
+                                                            waitForUpOrCancellation()
+                                                            return@awaitEachGesture
+                                                        }
+                                                        quickVoiceTriggerCoords?.let { coords ->
+                                                            val win = coords.localToWindow(down.position)
+                                                            currentUpdateQuickVoice(win.x, win.y)
+                                                        }
+                                                        var activeId = down.id
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            val change = event.changes.firstOrNull { it.id == activeId }
+                                                                ?: event.changes.firstOrNull()
+                                                                ?: break
+                                                            activeId = change.id
+                                                            if (!change.pressed) {
+                                                                change.consume()
+                                                                break
+                                                            }
+                                                            change.consume()
+                                                            quickVoiceTriggerCoords?.let { coords ->
+                                                                val win = coords.localToWindow(change.position)
+                                                                currentUpdateQuickVoice(win.x, win.y)
+                                                            }
+                                                        }
+                                                        startedHere = false
+                                                        currentFinishQuickVoice(false)
+                                                    } finally {
+                                                        if (startedHere && currentIsQuickVoiceRecording) {
+                                                            currentAbortQuickVoice(true)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .testTag("orbis-quick-voice-input-trigger"),
+                                    )
+                                }
+                            }
+                        }
+                        if (orbis) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                AnimatedVisibility(visible = !asrState.isRecording && !quickVoiceRecording,
+                                    enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
+                                    SendButton(loading = loading, empty = state.isEmpty(),
+                                        onClick = { sendMessage() },
+                                        onLongClick = { sendMessageWithoutAnswer() },
+                                        modifier = Modifier.padding(top = 2.dp))
+                                }
+                                if (isMultilineInput && !asrState.isRecording && !quickVoiceRecording) {
+                                    IconButton(
+                                        onClick = { fullScreenEditorOpen = true },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("orbis-input-fullscreen"),
+                                    ) {
+                                        Icon(
+                                            imageVector = HugeIcons.Fullscreen,
+                                            contentDescription = stringResource(R.string.text_area_fullscreen_edit),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -563,6 +1131,16 @@ fun ChatInput(
                             )
                         }
                     }
+                    val workspaceServiceHandle = if (orbis && assistant.workspaceId != null) {
+                        rememberOrbisWorkspaceServiceQuickHandle(
+                            assistant = assistant,
+                            onOpenWorkspaceDetail = {
+                                navController.navigate(Screen.WorkspaceDetail(assistant.workspaceId.toString())) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    } else null
                     if (orbis && composerExpanded) {
                         OrbisComposerControls {
                         OrbisComposerTabs(composerPanel, orbisPromptActive,
@@ -598,6 +1176,23 @@ fun ChatInput(
                                         clearAction()
                                     }
                                 },
+                                extraTiles = listOfNotNull(
+                                    workspaceServiceHandle?.let { handle ->
+                                        OrbisCapabilityExtraTile(
+                                            testTag = "orbis-workspace-services-tile",
+                                            glyph = if (handle.totalActive > 0) "●" else "◎",
+                                            title = if (handle.totalActive > 0) "后台服务 · ${handle.totalActive}" else "后台服务",
+                                            onClick = {
+                                                closeManualDictation()
+                                                focusManager.clearFocus(force = true)
+                                                keyboardController?.hide()
+                                                composerPanel = null
+                                                composerExpanded = false
+                                                handle.openSheet()
+                                            },
+                                        )
+                                    },
+                                ),
                             ) { action ->
                                 composerPanel = orbisComposerPanelAfterCapability(composerPanel, action)
                                 if (action == OrbisComposerAction.SCREEN_SHARE) {
@@ -665,8 +1260,43 @@ fun ChatInput(
         }
     }
 
-    if (voiceNoteOpen) OrbisVoiceNoteRecorder(asr, onDismiss = { voiceNoteOpen = false },
-        onDraft = { state.messageContent = state.messageContent + it })
+    if (orbis && (quickVoiceRecording || quickVoiceDirectSending)) {
+        OrbisQuickVoiceOverlay(
+            zone = quickVoiceZone,
+            elapsedSeconds = quickVoiceElapsed,
+            waveLevels = quickVoiceWaveLevels,
+            directSending = quickVoiceDirectSending,
+            directSendHint = when {
+                nativeAudioCapable -> "当前模型支持原声直传，松手即发"
+                audioAnalysisCapable -> "将附带原声分析并直接发出"
+                else -> "识别完成后直接发出"
+            },
+        )
+    }
+
+    if (voiceNoteOpen) OrbisVoiceNoteRecorder(
+        asr = asr,
+        onDismiss = { voiceNoteOpen = false },
+        onDraft = { state.messageContent = state.messageContent + it },
+        allowEmptyTranscript = allowEmptyVoiceNoteTranscript,
+        onSendNow = onOrbisSendVoiceNote,
+    )
+    quickVoiceCaptured?.let { captured ->
+        OrbisVoiceNoteRecorder(
+            asr = asr,
+            onDismiss = { quickVoiceCaptured = null },
+            onDraft = { state.messageContent = state.messageContent + it },
+            initialCapture = captured,
+            liveTranscript = quickVoiceLiveTranscript,
+            allowEmptyTranscript = allowEmptyVoiceNoteTranscript,
+            onSendNow = onOrbisSendVoiceNote,
+        )
+    }
+    if (orbis && fullScreenEditorOpen) {
+        FullScreenEditor(state = state) {
+            fullScreenEditorOpen = false
+        }
+    }
     ModelListSheet(
         state = modelListState,
         onSelect = onUpdateChatModel,
@@ -750,6 +1380,11 @@ private fun TextInputRow(
     modifier: Modifier = Modifier,
     completionProviders: List<ChatCompletionProvider>,
     onSendMessage: () -> Unit,
+    placeholderOverride: String? = null,
+    focusRequester: FocusRequester? = null,
+    onFocusStateChanged: ((Boolean) -> Unit)? = null,
+    onLineCountChanged: ((Int) -> Unit)? = null,
+    showInlineFullscreenIcon: Boolean = true,
 ) {
     val settings = LocalSettings.current
     val filesManager: FilesManager = koinInject()
@@ -878,19 +1513,30 @@ private fun TextInputRow(
             outputTransformation = if (BuildConfig.ORBIS_ENABLED) OrbisStickerDraftOutputTransformation else null,
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .testTag("chat_input")
                 .contentReceiver(receiveContentListener)
                 .onFocusChanged {
                     isFocused = it.isFocused
+                    onFocusStateChanged?.invoke(it.isFocused)
                 },
             shape = MaterialTheme.shapes.largeIncreased,
             textStyle = if (BuildConfig.ORBIS_ENABLED) MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 21.sp) else MaterialTheme.typography.bodyLarge,
-            contentPadding = if (BuildConfig.ORBIS_ENABLED) PaddingValues(horizontal = 10.dp, vertical = 12.dp) else TextFieldDefaults.contentPaddingWithoutLabel(),
+            contentPadding = if (BuildConfig.ORBIS_ENABLED) PaddingValues(horizontal = 6.dp, vertical = 12.dp) else TextFieldDefaults.contentPaddingWithoutLabel(),
             placeholder = {
-                Text(if (BuildConfig.ORBIS_ENABLED) "输入消息，与我聊聊…" else stringResource(R.string.chat_input_placeholder),
-                    style = if (BuildConfig.ORBIS_ENABLED) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = placeholderOverride ?: if (BuildConfig.ORBIS_ENABLED) "输入消息，与我聊聊…" else stringResource(R.string.chat_input_placeholder),
+                    style = if (BuildConfig.ORBIS_ENABLED) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             },
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+            onTextLayout = if (onLineCountChanged != null) {
+                { getResult ->
+                    onLineCountChanged(getResult()?.lineCount ?: 1)
+                }
+            } else null,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
                 imeAction = if (settings.displaySetting.sendOnEnter) ImeAction.Send else ImeAction.Default
@@ -901,21 +1547,23 @@ private fun TextInputRow(
                 }
             },
             colors = chatInputFieldColors(),
-            trailingIcon = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (isFocused) {
-                        IconButton(
-                            onClick = {
-                                isFullScreen = !isFullScreen
-                            }) {
-                            Icon(HugeIcons.Fullscreen, null)
+            trailingIcon = if (showInlineFullscreenIcon) {
+                {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (isFocused) {
+                            IconButton(
+                                onClick = {
+                                    isFullScreen = !isFullScreen
+                                }) {
+                                Icon(HugeIcons.Fullscreen, null)
+                            }
                         }
                     }
                 }
-            },
+            } else null,
             leadingIcon = if (!BuildConfig.ORBIS_ENABLED && quickMessages.isNotEmpty()) {
                 {
                     QuickMessageButton(quickMessages = quickMessages, state = state)

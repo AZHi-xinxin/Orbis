@@ -247,7 +247,9 @@ internal fun OrbisVoiceNoteBubble(
                                 started = {
                                     heard = true
                                     preferences.edit().putBoolean(key, true).apply()
-                                    currentOnPlayed?.invoke()
+                                    if (!audio.voiceNotePlayed()) {
+                                        currentOnPlayed?.invoke()
+                                    }
                                 },
                                 failed = { error = "暂时无法播放，请检查本机语音文件是否仍在。" })
                         }

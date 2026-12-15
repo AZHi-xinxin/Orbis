@@ -187,11 +187,6 @@ fun ImageWorkshopPage(assistantId: String? = null, conversationId: String? = nul
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     TextButton(onClick = onConfigureProviders) { Text("添加 / 管理生图 AI 和密钥") }
                     TextButton(onClick = { novelAiDialog = true }, enabled = !busy) { Text("连接 NovelAI") }
-                    Text("支持 NovelAI 官方文生图、图生图、OpenAI 兼容生图接口，以及可输出图片的 Gemini 模型。密钥在连接配置中管理。", style = MaterialTheme.typography.bodySmall)
-
-                    Text("豆包生图请选 Seedream（例如 doubao-seedream-4-0-20260415）；Seedance 是视频模型，不能在这里生图。请核对完整模型 ID 和版本日期：旧版本即使仍列在模型列表中，也可能已停止新开通或不可调用。方舟连接使用 OpenAI 兼容格式，Base URL 填 https://ark.cn-beijing.volces.com/api/v3，不要把 /images/generations 拼进 Base URL。工坊会自行选用图片路径，不使用聊天 API 路径。先在方舟开通对应图片模型，再在连接的“模型”页添加；已有 Seedream 4/5 会在工坊自动识别。", style = MaterialTheme.typography.bodySmall)
-                    Text(WORKSHOP_ACCESS_NOTICE, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
                     OutlinedTextField(value = prompt, onValueChange = { prompt = it.take(12000) },
                         label = { Text("描述想画的内容，或填写 Q 版人物外貌") }, minLines = 4, modifier = Modifier.fillMaxWidth())
                     WorkshopReferenceSection(library, referenceIds, !busy, workshop::assetFile,

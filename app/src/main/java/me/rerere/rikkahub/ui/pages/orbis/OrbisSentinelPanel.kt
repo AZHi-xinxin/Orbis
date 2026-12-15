@@ -212,6 +212,7 @@ internal data class OrbisSentinelCategory(val id: String, val title: String, val
 internal val orbisSentinelCategories = listOf(
     OrbisSentinelCategory("ritual", "仪式唤醒", setOf(OrbisSentinelType.RITUAL)),
     OrbisSentinelCategory("agreement", "约定唤醒", setOf(OrbisSentinelType.AGREEMENT)),
+    OrbisSentinelCategory("screen_unlock", "刚解锁唤醒", setOf(OrbisSentinelType.SCREEN_UNLOCK)),
     OrbisSentinelCategory("screen_observation", "屏幕观察唤醒", setOf(OrbisSentinelType.SCREEN_OBSERVATION)),
     OrbisSentinelCategory("night_usage", "夜间使用手机唤醒", setOf(OrbisSentinelType.NIGHT_USAGE)),
     OrbisSentinelCategory("phone_context", "手机情景唤醒", setOf(OrbisSentinelType.LOW_BATTERY, OrbisSentinelType.SCREEN_ON)),
@@ -316,6 +317,7 @@ internal fun orbisSentinelConditionLabel(rule: OrbisSentinelRule): String = when
     OrbisSentinelType.APP_USAGE -> "应用 ${rule.appPackage ?: "未指定"} 使用达到 ${orbisSentinelDurationLabel(rule.thresholdMs)}"
     OrbisSentinelType.RITUAL -> "每天 ${rule.dailyAtLocal ?: "未设置"}${rule.dailyWindowEndLocal?.let { "–$it 内随机一次" } ?: " 定点一次"}"
     OrbisSentinelType.AGREEMENT -> "会话无新活动达到 ${orbisSentinelDurationLabel(rule.thresholdMs)}，按 ${rule.probabilityPercent}% 概率唤醒"
+    OrbisSentinelType.SCREEN_UNLOCK -> "息屏达到 ${orbisSentinelDurationLabel(rule.thresholdMs)} 后刚解锁时触发"
     OrbisSentinelType.SCREEN_OBSERVATION -> "每 ${orbisSentinelDurationLabel(rule.intervalMs)} 观察一次屏幕"
     OrbisSentinelType.NIGHT_USAGE -> "${rule.windowStartLocal}–${rule.windowEndLocal}，非聊天应用持续使用 ${orbisSentinelDurationLabel(rule.thresholdMs)}"
     OrbisSentinelType.SCREEN_ON -> "屏幕持续亮起 ${orbisSentinelDurationLabel(rule.thresholdMs)}"

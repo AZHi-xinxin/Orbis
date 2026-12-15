@@ -213,6 +213,34 @@ class OrbisDeferredToolsTest {
         val unknownRes = resolveEffectiveToolInvocation(unknownProxyCall, partition.advertised, partition.fullCatalog, json)
         assertTrue(unknownRes is ResolvedToolInvocation.ProxyError)
         assertTrue((unknownRes as ResolvedToolInvocation.ProxyError).errorJson.contains("deferred_tool_not_found"))
+
+        // Direct call to a selected folded tool resolves cleanly with full approval binding,
+        // while unselected or unknown tools still fail with NotProvided.
+        val directFoldedCall = UIMessagePart.Tool("c6", "mcp__AzhiVPS__exec", """{"q":"whoami"}""")
+        val directFoldedRes = resolveEffectiveToolInvocation(directFoldedCall, partition.advertised, partition.fullCatalog, json)
+        assertTrue(directFoldedRes is ResolvedToolInvocation.Target)
+        val directFoldedTarget = directFoldedRes as ResolvedToolInvocation.Target
+        assertFalse(directFoldedTarget.isDeferredProxy)
+        assertEquals("mcp__AzhiVPS__exec", directFoldedTarget.definition.name)
+        assertEquals("whoami", (directFoldedTarget.arguments as JsonObject)["q"]?.jsonPrimitive?.content)
+
+        val disabledTool = sampleTool("mcp__AzhiVPS__disabled", selected = false)
+        val partitionWithDisabled = partitionDeferredTools(listOf(target, disabledTool), enabled = true)
+        val directDisabledRes = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c7", "mcp__AzhiVPS__disabled", """{"q":"x"}"""),
+            partitionWithDisabled.advertised,
+            partitionWithDisabled.fullCatalog,
+            json,
+        )
+        assertTrue(directDisabledRes is ResolvedToolInvocation.NotProvided)
+
+        val directUnknownRes = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c8", "totally_unknown_tool", "{}"),
+            partition.advertised,
+            partition.fullCatalog,
+            json,
+        )
+        assertTrue(directUnknownRes is ResolvedToolInvocation.NotProvided)
     }
 
     @Test

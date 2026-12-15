@@ -56,13 +56,66 @@ data class LabStep(val packet: LabPacket, val delayAfterMs: Long = 0) {
     }
 }
 @Serializable
+data class LabByteParam(
+    val name: String,
+    val label: String,
+    val byteIndex: Int,
+    val min: Int,
+    val max: Int,
+    val defaultValue: Int = min,
+    val step: Int = 1,
+) {
+    fun validate(packetLength: Int) {
+        require(name.matches(Regex("[a-z][a-z0-9_]{0,23}"))) { "参数名须为1–24位小写字母/数字/下划线且以字母开头。" }
+        require(label.isNotBlank() && label.length <= 32) { "参数显示名称须为1–32字。" }
+        require(byteIndex in 0 until packetLength) { "参数 $name 的字节位置 $byteIndex 超出数据包长度 $packetLength。" }
+        require(min in 0..255 && max in min..255) { "参数 $name 的范围须在 0–255 内且下限不高于上限。" }
+        require(defaultValue in min..max) { "参数 $name 的默认值 $defaultValue 不在 $min..$max 内。" }
+        require(step in 1..64) { "参数 $name 的步长须在 1–64 内。" }
+    }
+}
+@Serializable
 data class LabAction(
     val id: String, val label: String, val packet: LabPacket, val meaning: String = "",
     val startup: List<LabStep> = emptyList(),
     val cycle: List<LabStep> = emptyList(),
     val stopPackets: List<LabPacket> = emptyList(),
     val repeatMs: Long? = null,
-)
+    val params: List<LabByteParam> = emptyList(),
+) {
+    fun resolvePacket(values: Map<String, Int> = emptyMap()): LabPacket {
+        if (params.isEmpty()) {
+            require(values.isEmpty()) { "动作 $id 不接受额外参数。" }
+            return packet
+        }
+        val allowedNames = params.mapTo(mutableSetOf()) { it.name }
+        val unknown = values.keys.filterNot { it in allowedNames }
+        require(unknown.isEmpty()) { "动作 $id 不支持参数：${unknown.joinToString("、")}。" }
+        val bytes = packet.bytes()
+        for (p in params) {
+            val v = values[p.name] ?: p.defaultValue
+            require(v in p.min..p.max) { "参数 ${p.label}（${p.name}）超出允许范围 ${p.min}..${p.max}。" }
+            bytes[p.byteIndex] = (v and 0xFF).toByte()
+        }
+        return packet.copy(hex = bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) })
+    }
+    fun normalizedParams(values: Map<String, Int> = emptyMap()): Map<String, Int> {
+        if (params.isEmpty()) {
+            require(values.isEmpty()) { "动作 $id 不接受额外参数。" }
+            return emptyMap()
+        }
+        val allowedNames = params.mapTo(mutableSetOf()) { it.name }
+        val unknown = values.keys.filterNot { it in allowedNames }
+        require(unknown.isEmpty()) { "动作 $id 不支持参数：${unknown.joinToString("、")}。" }
+        return linkedMapOf<String, Int>().apply {
+            for (p in params) {
+                val v = values[p.name] ?: p.defaultValue
+                require(v in p.min..p.max) { "参数 ${p.label}（${p.name}）超出允许范围 ${p.min}..${p.max}。" }
+                put(p.name, v)
+            }
+        }
+    }
+}
 @Serializable
 data class LabProfile(
     val name: String,
@@ -74,25 +127,39 @@ data class LabProfile(
     val handshake: List<LabPacket> = emptyList(),
     val notifications: List<LabNotify> = emptyList(),
     val stop: LabPacket? = null,
+    val stopPackets: List<LabPacket> = emptyList(),
     val stopMethod: String = "disconnect",
     val repeatMs: Long = 0,
     val maxRunSeconds: Int = 10,
     val notes: String = "",
 ) {
+    fun allStopPackets(): List<LabPacket> = buildList {
+        if (stop != null) add(stop)
+        for (p in stopPackets) if (p !in this) add(p)
+    }
     fun validate(report: LabDeviceReport) {
         require(listOf(name, model, firmware, protocol, source).all { it.isNotBlank() && it.length <= 160 }) {
             "请填写名称、适用型号、固件、协议版本和参数来源；未知型号或固件请明确写“待核实”。"
         }
-        require(notes.length <= 2000 && actions.size in 1..128 && handshake.size <= 8 && notifications.size <= 4)
+        require(notes.length <= 2000 && actions.size in 1..128 && handshake.size <= 8 && notifications.size <= 4 && stopPackets.size <= 8)
         require(actions.map { it.id }.distinct().size == actions.size)
         require(actions.all { it.id.matches(Regex("[a-zA-Z0-9_-]{1,32}")) && it.label.isNotBlank() && it.label.length <= 60 && it.meaning.length <= 300 })
         require(repeatMs == 0L || repeatMs in 100L..10000L) { "重复间隔为0（单发）或100–10000毫秒。" }
         require(maxRunSeconds in 1..300) { "本调试台单次时长为1–300秒，初次试调最多10秒。" }
         require(stopMethod in setOf("packet_then_disconnect", "disconnect"))
-        require((stopMethod == "packet_then_disconnect") == (stop != null)) { "停止方式与停止数据必须对应；不推定0就是停止。" }
+        val hasProfileStop = stop != null || stopPackets.isNotEmpty()
+        require((stopMethod == "packet_then_disconnect") == hasProfileStop) { "停止方式与停止数据必须对应；不推定0就是停止。" }
         actions.forEach { action ->
             action.packet.validate(report)
-            require(action.startup.size <= 16 && action.cycle.size <= 32 && action.stopPackets.size <= 8)
+            require(action.startup.size <= 16 && action.cycle.size <= 32 && action.stopPackets.size <= 8 && action.params.size <= 4)
+            if (action.params.isNotEmpty()) {
+                require(action.startup.isEmpty() && action.cycle.isEmpty()) { "带数值参数的动作仅支持单包模板，不能同时配置 startup 或 cycle。" }
+                val baseLen = action.packet.bytes().size
+                require(action.params.map { it.name }.distinct().size == action.params.size) { "动作 ${action.id} 存在重复参数名。" }
+                require(action.params.map { it.byteIndex }.distinct().size == action.params.size) { "动作 ${action.id} 多个参数不能指向同一字节位置。" }
+                action.params.forEach { it.validate(baseLen) }
+                action.resolvePacket().validate(report)
+            }
             action.startup.forEach { it.validate(report) }; action.cycle.forEach { it.validate(report) }
             action.stopPackets.forEach { it.validate(report) }
             val interval = action.repeatMs ?: repeatMs
@@ -101,7 +168,7 @@ data class LabProfile(
                 "循环动作必须有至少100毫秒的等待，不能无间隔写入。"
             }
         }; handshake.forEach { it.validate(report) }
-        stop?.validate(report); notifications.forEach { it.validate(report) }
+        stop?.validate(report); stopPackets.forEach { it.validate(report) }; notifications.forEach { it.validate(report) }
         require(notifications.distinct().size == notifications.size)
     }
     fun digest(): String = sha256(ToyLabJson.encodeToString(this))
@@ -112,6 +179,7 @@ data class LabProfileRevision(val revision: Int, val profile: LabProfile, val cr
 data class LabTrial(
     val id: String, val revision: Int, val actionId: String, val seconds: Int, val startedAt: Long,
     val writeSucceeded: Boolean = false, val transportResult: String = "", val stopRequestSucceeded: Boolean = false,
+    val params: Map<String, Int> = emptyMap(),
 )
 @Serializable
 data class LabObservation(val trial: LabTrial, val reaction: String, val note: String,

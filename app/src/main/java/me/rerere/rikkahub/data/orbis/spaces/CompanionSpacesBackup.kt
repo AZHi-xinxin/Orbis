@@ -103,6 +103,7 @@ internal object CompanionSpacesBackup {
                     photos = merge(old.photos, backup.photos) { it.id },
                     media = merge(old.media, backup.media) { it.id },
                     videoReceipts = merge(old.videoReceipts, backup.videoReceipts) { "${it.callId}\u0000${it.frameId}" },
+                    albums = merge(old.albums, backup.albums) { it.id },
                     coverMediaId = old.coverMediaId ?: backup.coverMediaId,
                 )
                 repo.validateSnapshot(merged)

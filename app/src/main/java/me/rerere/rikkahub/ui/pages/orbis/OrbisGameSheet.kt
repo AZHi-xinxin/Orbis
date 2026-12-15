@@ -83,6 +83,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.rikkahub.data.orbis.GomokuRules
 import me.rerere.rikkahub.data.orbis.OrbisGameMatch
 import me.rerere.rikkahub.data.orbis.OrbisGameRecord
@@ -149,6 +150,7 @@ internal fun OrbisGameSheet(
         if (useDialog) {
             Dialog(onDismissRequest = onDismiss,
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                OrbisFullScreenDialogBars()
                 Box(Modifier.fillMaxSize()) {
                     sheetBody()
                     OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = selectedAssistant?.id?.toString())
@@ -182,6 +184,7 @@ internal fun GameContent(
     var htmlGame by remember { mutableStateOf<OpenHtmlGame?>(null) }
     var htmlCrashed by remember { mutableStateOf(false) }
     var htmlRestartChoice by remember { mutableStateOf<OrbisMiniGameSession?>(null) }
+    var pendingDeleteGame by remember { mutableStateOf<OrbisInstalledGame?>(null) }
     var repairGuideCopied by remember { mutableStateOf(false) }
     var htmlRecordsExpanded by rememberSaveable { mutableStateOf(false) }
     var nativeRecordsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -286,6 +289,57 @@ internal fun GameContent(
             catch (_: Exception) { saveFailed = true }
             finally { busy = false }
         }
+    }
+    // If a game is removed (e.g. by the human or by an approved AI delete), clear stale overlays safely.
+    LaunchedEffect(miniState.games) {
+        val ids = miniState.games.mapTo(mutableSetOf()) { it.id }
+        if (htmlGame?.source?.id?.let { it !in ids } == true) {
+            htmlGame = null
+            htmlCrashed = false
+        }
+        if (htmlRestartChoice?.gameId?.let { it !in ids } == true) {
+            htmlRestartChoice = null
+        }
+        if (pendingDeleteGame?.id?.let { it !in ids } == true) {
+            pendingDeleteGame = null
+        }
+    }
+    pendingDeleteGame?.let { target ->
+        val relatedSessions = miniState.sessions.filter { it.gameId == target.id }
+        val unfinishedCount = relatedSessions.count { it.finishedAt == null }
+        AlertDialog(
+            onDismissRequest = { if (!busy) pendingDeleteGame = null },
+            title = { Text("删除小游戏「${target.title}」？") },
+            text = {
+                val detail = buildString {
+                    append("作者：${target.authorName}。")
+                    if (relatedSessions.isEmpty()) {
+                        append("将删除该作品源码，不影响内置五子棋与其他小游戏。")
+                    } else {
+                        append("将同时删除该作品源码与 ${relatedSessions.size} 条关联游戏记录")
+                        if (unfinishedCount > 0) append("（含 $unfinishedCount 局未完成进度）")
+                        append("，删除后无法恢复；不影响内置五子棋与其他小游戏。")
+                    }
+                }
+                Text(detail, fontSize = 13.sp, lineHeight = 20.sp)
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && !writeBlocked,
+                    modifier = Modifier.testTag("html-delete-confirm-${target.id}"),
+                    onClick = {
+                        perform({ miniRepository.delete(target.id) }) {
+                            if (htmlGame?.source?.id == target.id) leaveBoard()
+                            if (htmlRestartChoice?.gameId == target.id) htmlRestartChoice = null
+                            pendingDeleteGame = null
+                        }
+                    },
+                ) { Text("确认删除", color = Color(0xFFC62828)) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { pendingDeleteGame = null }) { Text("取消") }
+            },
+        )
     }
     htmlRestartChoice?.let { previous ->
         AlertDialog(onDismissRequest = { htmlRestartChoice = null }, title = { Text("旧局尚不能恢复") },
@@ -471,7 +525,7 @@ internal fun GameContent(
                         Text("未完成的游戏都在这里，不用到历史记录里找。", fontSize = 11.sp, color = colors.mutedInk)
                     }
                     items(pendingHtml, key = { "pending-${it.id}" }) { session ->
-                        val source = miniState.games.single { it.id == session.gameId }
+                        val source = miniState.games.find { it.id == session.gameId } ?: return@items
                         val resumable = session.checkpoint != null && session.gameSha256 == source.sha256
                         Surface(shape = RoundedCornerShape(18.dp), color = colors.tintedPanel,
                             modifier = Modifier.fillMaxWidth().testTag("html-pending-${session.id}")) {
@@ -539,7 +593,14 @@ internal fun GameContent(
                                 pending.checkpoint != null && pending.gameSha256 == game.sha256 -> "继续本局"
                                 else -> "查看未完成的旧局"
                             }
-                            MiniGameCard(game, !busy, Modifier.weight(1f), label) { startHtml(game.id) }
+                            MiniGameCard(
+                                game = game,
+                                enabled = !busy && !writeBlocked,
+                                modifier = Modifier.weight(1f),
+                                action = label,
+                                onOpen = { startHtml(game.id) },
+                                onDelete = { pendingDeleteGame = game },
+                            )
                         }
                         if (row.size == 1) Box(Modifier.weight(1f))
                     }
@@ -558,8 +619,8 @@ internal fun GameContent(
                                     " · ${if (session.result == "abandoned") "主动结束" else "游戏上报 / 宿主计时"}",
                                 fontSize = 10.sp, color = colors.mutedInk)
                             if (session.finishedAt == null) {
-                                val source = miniState.games.single { it.id == session.gameId }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val source = miniState.games.find { it.id == session.gameId }
+                                if (source != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TextButton(onClick = { startHtml(session.gameId, session.id) }, enabled = !busy && !writeBlocked,
                                         modifier = Modifier.testTag("html-history-resume-${session.id}")) {
                                         Text(if (session.checkpoint != null && session.gameSha256 == source.sha256) "继续这一局" else "查看旧局与处理办法")
@@ -636,7 +697,14 @@ internal fun ModelOpponentOptions(enabled: Boolean, assistantName: String, avail
 }
 
 @Composable
-private fun MiniGameCard(game: OrbisInstalledGame, enabled: Boolean, modifier: Modifier, action: String, onOpen: () -> Unit) {
+private fun MiniGameCard(
+    game: OrbisInstalledGame,
+    enabled: Boolean,
+    modifier: Modifier,
+    action: String,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val colors = OrbisTheme.colors
     Surface(modifier.clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, role = Role.Button,
         onClickLabel = "$action · ${game.title}", onClick = onOpen), shape = RoundedCornerShape(18.dp), color = colors.tintedPanel,
@@ -646,7 +714,27 @@ private fun MiniGameCard(game: OrbisInstalledGame, enabled: Boolean, modifier: M
             Text(game.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = colors.ink)
             Text(game.description.ifBlank { "点开游玩" }, maxLines = 3, fontSize = 11.sp, color = colors.mutedInk)
             Text("${game.authorName} · 本地游戏", maxLines = 1, fontSize = 10.sp, color = colors.mutedInk)
-            Text(action, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.ink)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(action, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.ink)
+                IconButton(
+                    onClick = onDelete,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("html-delete-${game.id}"),
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.Delete01,
+                        contentDescription = "删除 ${game.title}",
+                        tint = colors.mutedInk,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }

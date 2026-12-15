@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsTopBar as LargeFlexibleTopAppBar
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +92,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
     val scope = rememberCoroutineScope()
     val chatFontFamily = rememberChatFontFamily(displaySetting)
     var reasoningTranslationSettings by remember { mutableStateOf(false) }
+    var showHumanPatSuffixDialog by remember { mutableStateOf(false) }
 
     if (reasoningTranslationSettings) {
         me.rerere.rikkahub.ui.components.message.ReasoningTranslationSettingsDialog(
@@ -348,6 +351,29 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                     updateDisplaySetting(displaySetting.copy(showModelName = it))
                                 }
                             )
+                        },
+                    )
+                    item(
+                        headlineContent = { Text("拍一拍与聊天全屏特效") },
+                        supportingContent = { Text("控制拍一拍及普通聊天消息触发的全屏动画特效；点击屏幕任意处可提前结束。系统开启减少动画时自动降级为静态图标。") },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.orbisPatEffectsEnabled,
+                                onCheckedChange = {
+                                    updateDisplaySetting(displaySetting.copy(orbisPatEffectsEnabled = it))
+                                }
+                            )
+                        },
+                    )
+                    item(
+                        headlineContent = { Text("我的被拍后缀") },
+                        supportingContent = {
+                            Text(
+                                displaySetting.orbisHumanPatSuffix.trim().ifEmpty { "未设置 · 双击头像可拍一拍，长按可附带一句话" }
+                            )
+                        },
+                        trailingContent = {
+                            androidx.compose.material3.TextButton(onClick = { showHumanPatSuffixDialog = true }) { Text("设置") }
                         },
                     )
                     item(
@@ -671,6 +697,55 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                 }
             }
         }
+    }
+
+    if (showHumanPatSuffixDialog) {
+        var suffixDraft by remember(displaySetting.orbisHumanPatSuffix) {
+            mutableStateOf(displaySetting.orbisHumanPatSuffix)
+        }
+        var suffixError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showHumanPatSuffixDialog = false },
+            title = { Text("设置我的被拍后缀") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "当对方或你自己拍一拍你时，会自动接在后面，例如填写「的头」会显示为「拍了拍你的头」。留空表示清除，最多 30 字。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = suffixDraft,
+                        onValueChange = {
+                            suffixDraft = it.replace("\n", "").replace("\r", "").take(30)
+                            suffixError = null
+                        },
+                        singleLine = true,
+                        placeholder = { Text("例如：的头") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    suffixError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val cleaned = suffixDraft.trim()
+                        if (cleaned.length > 30) {
+                            suffixError = "最多 30 个字符。"
+                        } else {
+                            updateDisplaySetting(displaySetting.copy(orbisHumanPatSuffix = cleaned))
+                            showHumanPatSuffixDialog = false
+                        }
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showHumanPatSuffixDialog = false }) { Text("取消") }
+            },
+        )
     }
 }
 

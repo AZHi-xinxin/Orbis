@@ -141,6 +141,7 @@ private fun createReadFileTool(
     consultationReferenceOnly: Boolean,
 ) = Tool(
     name = "workspace_read_file",
+    concurrencySafe = true,
     description = if (consultationReferenceOnly) "读取 /workspace/orbis-reference-v02/ 中的 UTF-8 参考章节，需 Android 10 或更新版本。支持该目录下以 ASCII 命名的 .md/.txt 文件，单个文件最多 16 KiB。" else """
         用应用内原生文件接口读取文件；工作区文件路径为 /workspace。
         UTF-8 文本按字节分块返回，默认 65536、最多 262144 字节。

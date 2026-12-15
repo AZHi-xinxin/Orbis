@@ -77,6 +77,26 @@ data class UIMessage(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val orbisExternalAssistant: ExternalAssistantMetadata? = null,
+    /** Host-recorded explicit provider content-filter finish reason; UI notice only, never sent to providers. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val orbisContentFilterReason: String? = null,
+    /** Host-owned lightweight bidirectional pat event; rendered as centered system notice, never a bubble. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val orbisPat: OrbisPatMetadata? = null,
+    /** Host-recorded proof that this assistant turn intentionally early-finished after voice-note tool(s). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val orbisVoiceNoteTurnFinished: Boolean = false,
+    /** Ordered toolCallIds of the exact batch that triggered voice-note early finish (survives JSON roundtrip). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val orbisVoiceNoteFinishedToolCallIds: List<String>? = null,
+    /** Ordered toolCallIds of the full model response batch paused for tool approval (cleared once batch finishes). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val orbisPendingApprovalBatchToolCallIds: List<String>? = null,
 ) {
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + projectHumanThought().parts.joinToString(separator = "\n") { part ->

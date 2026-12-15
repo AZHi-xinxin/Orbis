@@ -134,4 +134,47 @@ class OrbisGameLibraryToolsTest {
         }
         assertEquals(0, reads)
     }
+
+    @Test fun `delete tool requires fresh non-rememberable approval and enforces ownership and sha256`() {
+        val f = Fixture()
+        val tools = createOrbisGameLibraryTools(
+            address = me.rerere.ai.ui.HostUserAddress(),
+            readLibrary = f.repo::readSnapshot,
+            install = { r -> f.repo.install("ai", "synthetic", r.title, r.description, r.html, r.gameId, r.expectedSha256) },
+            delete = { r -> f.repo.delete(r.gameId, authorId = "ai", expectedSha256 = r.expectedSha256) },
+        )
+        assertEquals(3, tools.size)
+        val deleteTool = tools[2]
+        assertEquals("orbis_games_delete", deleteTool.name)
+        assertTrue(deleteTool.needsApproval(JsonObject(emptyMap())))
+        assertTrue(deleteTool.requiresFreshApproval(JsonObject(emptyMap())))
+        assertFalse(deleteTool.hostApproval!!.rememberable)
+
+        val own = f.repo.install("ai", "synthetic", "Own", "", "<html>own</html>")
+        val other = f.repo.install("other-ai", "other", "Other", "", "<html>other</html>")
+        val finishedSession = f.repo.start(own.id); f.repo.finish(finishedSession.id, "win", 3)
+        f.repo.start(own.id) // unfinished
+
+        // Invalid params rejected before touching storage
+        assertEquals("invalid_game_parameters", call(deleteTool, """{"game_id":"${own.id}"}""").getValue("error").jsonPrimitive.content)
+        assertEquals("invalid_game_parameters", call(deleteTool, """{"game_id":"${own.id}","expected_sha256":"short"}""").getValue("error").jsonPrimitive.content)
+        assertEquals("invalid_game_parameters", call(deleteTool, """{"game_id":"${own.id}","expected_sha256":"${own.sha256}","extra":1}""").getValue("error").jsonPrimitive.content)
+
+        // Cannot delete another author's game or stale revision
+        assertEquals("game_belongs_to_another_author", call(deleteTool, """{"game_id":"${other.id}","expected_sha256":"${other.sha256}"}""").getValue("error").jsonPrimitive.content)
+        assertEquals("game_revision_changed_query_library_first", call(deleteTool, """{"game_id":"${own.id}","expected_sha256":"${"0".repeat(64)}"}""").getValue("error").jsonPrimitive.content)
+        assertEquals(2, f.repo.readSnapshot().games.size)
+
+        // Deleting own game with matching sha256 succeeds and cleans its sessions only
+        val deleted = call(deleteTool, """{"game_id":"${own.id}","expected_sha256":"${own.sha256}"}""")
+        assertTrue(deleted.getValue("ok").jsonPrimitive.boolean)
+        assertTrue(deleted.getValue("deleted").jsonPrimitive.boolean)
+        assertEquals(1, deleted.getValue("removed_finished_sessions").jsonPrimitive.int)
+        assertEquals(1, deleted.getValue("removed_unfinished_sessions").jsonPrimitive.int)
+        assertEquals(listOf(other), f.repo.readSnapshot().games)
+        assertTrue(f.repo.readSnapshot().sessions.isEmpty())
+
+        // Repeating delete reports game_not_found cleanly
+        assertEquals("game_not_found", call(deleteTool, """{"game_id":"${own.id}","expected_sha256":"${own.sha256}"}""").getValue("error").jsonPrimitive.content)
+    }
 }

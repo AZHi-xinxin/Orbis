@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.orbis.tabletop
 
+import me.rerere.rikkahub.data.orbis.market.ms
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -83,6 +84,48 @@ internal fun tabletopEndingEventsForRoom(
     state.events.forEach(::consider)
     state.historyReceipts.forEach { consider(it.event) }
     return byId.values.sortedByDescending { it.receivedAt }
+}
+
+// A missing window is a reversible view of a retained receipt, never a completed archive.
+// Only a successful database lookup for the unambiguous original ID can establish absence.
+internal suspend fun tabletopWindowMissing(
+    assistant: String,
+    room: String,
+    pending: JsonObject,
+    inbox: OrbisInboxState?,
+    saved: String?,
+    exists: suspend (Uuid) -> Boolean,
+): Boolean {
+    if (room.isBlank() || assistant.isBlank() || pending.ms("assistant") != assistant ||
+        pending.ms("room") != room || pending.ms("status") == "generating") return false
+    val endings = inbox?.let { tabletopEndingEventsForRoom(it, assistant, room, pending.ms("record")) }.orEmpty()
+    if (endings.isEmpty() && pending.ms("event_state") in TABLETOP_ACTIVE_EVENT_STATES) return false
+    if (endings.any { it.state in TABLETOP_ACTIVE_EVENT_STATES ||
+            !tabletopSourceMatchesWindow(it.source, assistant, it.conversationId) }) return false
+    val original = (endings.map { it.conversationId } + listOfNotNull(saved?.takeIf { it.isNotBlank() }))
+        .distinct().singleOrNull() ?: return false
+    val id = Uuid.parseOrNull(original) ?: return false
+    return try {
+        !exists(id)
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        false
+    }
+}
+
+internal fun tabletopSourceUnavailable() = buildJsonObject {
+    put("ok", false)
+    put("error", "conversation_missing")
+    put("status", "source_unavailable")
+    put("recoverable", false)
+    put("message", "原聊天窗口不存在，原文不可读。恢复原窗口后可重新核验。")
+}
+
+internal fun tabletopArchiveFailure(code: String, message: String) = buildJsonObject {
+    put("ok", false)
+    put("error", code)
+    put("message", if (code == "conversation_missing") "暂时读不到原聊天窗口，请核对窗口后再试。" else message)
 }
 
 internal fun tabletopPreferredEndingEvent(
@@ -519,14 +562,14 @@ internal suspend fun readPendingTabletopSource(
             ?: error("结束通知的来源窗口归属不一致，无法读取本局待归档原文。")
     } else {
         savedConversationId?.takeIf { it.isNotBlank() }
-            ?: error("未找到本局对应的原聊天窗口，无法读取待归档原文。")
+            ?: return tabletopArchiveFailure("conversation_missing", "")
     }
     val existing = findExistingArchive(conversationId)
     if (existing != null && existing.effectiveArchiveKind != TABLETOP_ARCHIVE_KIND_EXPIRED_NO_SUMMARY) {
         error("本局已完成正式归档（id=${existing.id}），请直接用 orbis_game_record(id=\"${existing.id}\") 读取已归档原文。")
     }
     val conversation = loadConversation(conversationId)
-        ?: error("原聊天窗口不存在，无法读取待归档原文。")
+        ?: return tabletopArchiveFailure("conversation_missing", "")
     check(conversation.assistantId.toString() == assistant && conversation.id.toString() == conversationId) {
         "原聊天窗口所属助手或窗口标识不符，拒绝跨窗读取。"
     }

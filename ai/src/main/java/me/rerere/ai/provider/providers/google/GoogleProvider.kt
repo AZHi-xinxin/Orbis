@@ -62,9 +62,9 @@ import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.encodeWireAudio
+import me.rerere.ai.util.encodeWireVideo
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
-import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
@@ -196,7 +196,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         val response = client.newCall(request).await()
         if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
+            response.use { error("Google 接口请求失败（HTTP ${it.code}）。") }
         }
 
         val bodyStr = response.body?.string() ?: ""
@@ -279,37 +279,23 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 t: Throwable?,
                 response: Response?
             ) {
-                var exception = t
-
-                Log.w(TAG, "onFailure: status=${response?.code}, error=${t?.javaClass?.simpleName}")
-
-                try {
-                    if (t == null && response != null) {
-                        val bodyStr = response.body.stringSafe()
-                        if (!bodyStr.isNullOrEmpty()) {
-                            val bodyElement = json.parseToJsonElement(bodyStr)
-                            if (bodyElement is JsonObject) {
-                                exception = Exception(
-                                    bodyElement["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                                        ?: "unknown"
-                                )
-                            }
-                        } else {
-                            exception = Exception("Unknown error: ${response.code}")
-                        }
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: error response parse failed, error=${e.javaClass.simpleName}")
-                    exception = e
-                } finally {
-                    close(exception ?: Exception("Stream failed"))
+                val status = response?.code
+                Log.w(TAG, "onFailure: status=$status, error=${t?.javaClass?.simpleName}")
+                when {
+                    status != null && status !in 200..299 ->
+                        close(IllegalStateException("Google 流式请求失败（HTTP $status）。"))
+                    else -> close(t ?: IllegalStateException("Google 流式连接中断。"))
                 }
             }
 
             override fun onClosed(eventSource: EventSource) {
                 println("[onClosed] 连接已关闭")
-                sendChunks(decoder.onClosed())
-                close()
+                try {
+                    sendChunks(decoder.onClosed())
+                    close()
+                } catch (e: IllegalStateException) {
+                    close(e)
+                }
             }
         }
 
@@ -524,7 +510,19 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private fun parseMessageParts(parts: JsonArray?): List<UIMessagePart> = buildList {
         parts.orEmpty().forEachIndexed { index, element ->
-            val part = parseMessagePart(element.jsonObject, index)
+            val part = parseMessagePart(element.jsonObject, index) ?: return@forEachIndexed
+            if (part is UIMessagePart.Text && part.text.isEmpty() && part.metadata != null) {
+                val previous = lastOrNull()
+                val updated = when (previous) {
+                    is UIMessagePart.Text -> previous.copy(metadata = part.metadata)
+                    is UIMessagePart.Reasoning -> previous.copy(metadata = part.metadata)
+                    else -> null
+                }
+                if (updated != null && previous?.metadata == null) {
+                    set(lastIndex, updated)
+                    return@forEachIndexed
+                }
+            }
             if (part !is UIMessagePart.ServerTool) {
                 add(part)
                 return@forEachIndexed
@@ -548,9 +546,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 )
             }
         }
+        if (isEmpty() && !parts.isNullOrEmpty()) error("Google 回复只包含暂不支持的内容类型。")
     }
 
-    private fun parseMessagePart(jsonObject: JsonObject, index: Int): UIMessagePart {
+    private fun parseMessagePart(jsonObject: JsonObject, index: Int): UIMessagePart? {
         return when {
             jsonObject.containsKey("text") -> {
                 val thought = jsonObject["thought"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -638,7 +637,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 )
             }
 
-            else -> error("unknown message part type: $jsonObject")
+            jsonObject.containsKey("error") -> error("Google 回复包含错误片段。")
+            else -> jsonObject.toGoogleThoughtMetadata()?.let { UIMessagePart.Text("", it) }
         }
     }
 
@@ -744,11 +744,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         is UIMessagePart.Video -> {
-            encodeBase64(false).getOrNull()?.let { base64Data ->
+            encodeWireVideo().getOrNull()?.let { wireVideo ->
                 buildJsonObject {
                     put("inlineData", buildJsonObject {
-                        put("mimeType", "video/mp4")
-                        put("data", base64Data)
+                        put("mimeType", wireVideo.mimeType)
+                        put("data", wireVideo.base64)
                     })
                 }
             }

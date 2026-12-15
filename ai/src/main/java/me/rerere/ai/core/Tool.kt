@@ -27,6 +27,8 @@ data class Tool(
     @kotlinx.serialization.Transient val originalMcpName: String? = null,
     /** Fixed host prose only. Not plugin/MCP content; never serialized into an approval or request. */
     @kotlinx.serialization.Transient val hostTextSource: HostToolTextSource? = null,
+    /** Explicit opt-in for verified pure read/query tools safe to run concurrently within one turn. */
+    @kotlinx.serialization.Transient val concurrencySafe: Boolean = false,
 )
 
 data class HostToolTextSource(val description: String, val parameters: InputSchema?, val address: HostUserAddress)

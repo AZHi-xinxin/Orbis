@@ -91,8 +91,12 @@ class FileProtection(private val file: File) {
 
 internal fun protectedAppearancePaths(root: File, settings: Settings): Set<String> = buildList {
     (settings.displaySetting.userAvatar as? Avatar.Image)?.url?.let(::add)
+    settings.displaySetting.floatingChatBubbleAvatarUri?.takeIf { it.isNotBlank() }?.let(::add)
     settings.assistants.forEach { assistant ->
         (assistant.avatar as? Avatar.Image)?.url?.let(::add)
+        (assistant.customUserAvatar as? Avatar.Image)?.url?.let(::add)
+        (assistant.previousAssistantAvatar as? Avatar.Image)?.url?.let(::add)
+        (assistant.previousCustomUserAvatar as? Avatar.Image)?.url?.let(::add)
         assistant.background?.let(::add)
     }
     settings.displaySetting.orbisAppearance.backgroundImage?.let(::add)

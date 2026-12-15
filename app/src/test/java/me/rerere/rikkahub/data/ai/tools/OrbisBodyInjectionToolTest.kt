@@ -268,4 +268,26 @@ class OrbisBodyInjectionToolTest {
         assertEquals(decoded, decodeBodyInjectionRule(withEmptyDescription))
         assertEquals(old, f.rule(decodeBodyInjectionRule(withEmptyDescription)).toString())
     }
+
+    @Test fun aiControlsHumanVisibilityOfInjectionRulesAndDefaultsToHidden() = runBlocking {
+        val f = Fixture()
+        assertFalse(f.repo.injectionConfig().visibleToHuman)
+        val publishArgs = buildJsonObject {
+            put("enabled", true)
+            put("visibleToHuman", true)
+            put("rules", JsonArray(listOf(f.rule(rule("r1", "公开原句")))))
+        }
+        assertTrue(f.call("pub", f.writeArgs("injection_save", "injection", publishArgs)).ok())
+        assertTrue(f.repo.injectionConfig().visibleToHuman)
+        assertTrue(f.read().getValue("injection").jsonObject.getValue("visibleToHuman").jsonPrimitive.boolean)
+
+        val hideArgs = buildJsonObject {
+            put("enabled", true)
+            put("visibleToHuman", false)
+            put("rules", JsonArray(listOf(f.rule(rule("r1", "公开原句")))))
+        }
+        assertTrue(f.call("hide", f.writeArgs("injection_save", "injection", hideArgs)).ok())
+        assertFalse(f.repo.injectionConfig().visibleToHuman)
+        assertFalse(f.read().getValue("injection").jsonObject.containsKey("visibleToHuman"))
+    }
 }

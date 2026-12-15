@@ -6,6 +6,7 @@ import me.rerere.ai.core.HostToolApproval
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.withVoiceNoteFinishTurn
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceNotes
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 
@@ -26,10 +27,15 @@ internal fun existingAudioExtension(path: String, bytes: ByteArray): String {
 internal fun createOrbisSendAudioTool(notes: OrbisVoiceNotes, workspaceId: String,
     repository: WorkspaceRepository, stillBound: () -> Boolean) = Tool(
     name = "orbis_send_audio",
-    description = "把当前工作区的WAV/MP3/OGG文件发送为可点播的原生语音气泡。path使用/workspace/下的文件，最大32MiB；transcript可填对应转写。成功后气泡已发出，可保存此助手与工作区的发送授权。",
+    description = "把当前工作区的WAV/MP3/OGG文件发送为可点播的原生语音气泡。path使用/workspace/下的文件，最大32MiB；transcript可填对应转写；可选 finish_turn（布尔，默认 false）：设为 true 时发送成功后直接结束本轮，不再额外输出文字。可保存此助手与工作区的发送授权。",
     parameters = { InputSchema.Obj(properties = buildJsonObject {
         put("path", buildJsonObject { put("type", "string") })
         put("transcript", buildJsonObject { put("type", "string"); put("maxLength", 32000) })
+        put("finish_turn", buildJsonObject {
+            put("type", "boolean")
+            put("default", false)
+            put("description", "可选，默认 false。设为 true 时，发送成功后直接结束本轮，不再额外输出文字。")
+        })
     }, required = listOf("path")) },
     needsApproval = { true },
     hostApproval = HostToolApproval("orbis:send_audio:$workspaceId", "local-audio-v1", "发送工作区音频 · 不调用语音服务"),
@@ -38,17 +44,20 @@ internal fun createOrbisSendAudioTool(notes: OrbisVoiceNotes, workspaceId: Strin
         try {
             check(stillBound())
             val fields = args.jsonObject
-            require(fields.keys.all { it in setOf("path", "transcript") })
+            require(fields.keys.all { it in setOf("path", "transcript", "finish_turn") })
             val path = (fields["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("path_required")
             require(path.startsWith("/workspace/") && path.length <= 4096)
             val transcript = fields["transcript"]?.let {
                 (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: error("invalid_transcript")
             }.orEmpty()
             require(transcript.length <= 32000)
+            val finishTurn = fields["finish_turn"]?.let {
+                (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.booleanOrNull ?: error("invalid_finish_turn")
+            } ?: false
             val bytes = repository.readNativeAudio(workspaceId, path)
             val extension = existingAudioExtension(path, bytes)
             check(stillBound())
-            listOf(notes.save(bytes, extension, transcript))
+            listOf(notes.save(bytes, extension, transcript).withVoiceNoteFinishTurn(finishTurn))
         } catch(cancelled: CancellationException) { throw cancelled }
         catch(_: Exception) { listOf(UIMessagePart.Text("音频未发送，原文件保留。请使用当前工作区/workspace/下的完整WAV、MP3或OGG文件，最大32MiB。")) }
     },

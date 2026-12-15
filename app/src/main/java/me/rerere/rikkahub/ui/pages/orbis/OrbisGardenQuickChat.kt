@@ -53,6 +53,7 @@ import androidx.compose.foundation.rememberScrollState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.OrbisEventMetadata
+import me.rerere.ai.ui.hasContentFilterNotice
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.Settings
@@ -262,7 +263,9 @@ private fun GardenChatConversation(id: Uuid, owner: Uuid, settings: Settings, dr
                                         service.saveVoiceNotePlayed(id, OrbisVoiceNotePlayedEdit(node.id, message.id,
                                             partIndex, outputIndex, playbackKey), expectedAssistantId = owner)
                                     } catch (cancelled: CancellationException) { throw cancelled }
-                                    catch (_: Exception) { notice = "语音已播放，但已听标记未确认保存。" }
+                                    catch (_: Exception) {
+                                        // Local SharedPreferences already persists the heard mark; Room sync is best-effort.
+                                    }
                                 }
                             },
                             onEventPresentation = { metadata ->
@@ -442,13 +445,21 @@ internal fun GardenQuickChatMessage(
     val voiceRows = remember(message.parts, message.role) {
         if (message.role == MessageRole.ASSISTANT) message.parts.orbisVoiceNoteDisplay() else null
     }
+    val hasVisibleBody = !message.parts.isEmptyUIMessage() || message.hasContentFilterNotice()
     if (voiceRows != null) {
         OrbisVoiceNoteRows(message, voiceRows, model, assistant, loading, segmented,
             onPlayed = { row -> onVoiceNotePlayed?.invoke(row.partIndex, row.outputIndex,
                 row.audio.voiceNotePlaybackKey(message.id.toString(), row.occurrenceKey)) }, renderParts = content)
-    } else if (BuildConfig.ORBIS_ENABLED && !message.parts.isEmptyUIMessage()) {
-        OrbisChatMessageLayout(message, model, assistant, loading, segmented) { content(message.parts) }
-    } else content(message.parts)
+        me.rerere.rikkahub.ui.components.message.OrbisContentFilterNotice(message)
+    } else if (BuildConfig.ORBIS_ENABLED && hasVisibleBody) {
+        OrbisChatMessageLayout(message, model, assistant, loading, segmented) {
+            content(message.parts)
+            me.rerere.rikkahub.ui.components.message.OrbisContentFilterNotice(message)
+        }
+    } else {
+        content(message.parts)
+        me.rerere.rikkahub.ui.components.message.OrbisContentFilterNotice(message)
+    }
 }
 
 /** The main composer's palette, opacity and shape; a small text-only input, not a second ChatInputState. */

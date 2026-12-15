@@ -74,6 +74,18 @@ class MarketStickerCompressorTest {
         assertStaticStickerBytes(sampleWebp(animatedFlag = false, animChunk = false))
     }
 
+    @Test fun `market guard accepts gif and static formats while still rejecting apng and animated webp`() {
+        assertSupportedMarketStickerBytes("GIF89a123456".toByteArray(Charsets.US_ASCII))
+        assertSupportedMarketStickerBytes(samplePng(animated = false))
+        assertSupportedMarketStickerBytes(sampleWebp(animatedFlag = false, animChunk = false))
+        assertThrows(IllegalArgumentException::class.java) {
+            assertSupportedMarketStickerBytes(samplePng(animated = true))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            assertSupportedMarketStickerBytes(sampleWebp(animatedFlag = true, animChunk = false))
+        }
+    }
+
     @Test fun `scaled size preserves aspect ratio within 320px`() {
         assertEquals(120 to 80, marketStickerScaledSize(120, 80, 320))
         assertEquals(320 to 160, marketStickerScaledSize(1000, 500, 320))

@@ -200,6 +200,15 @@ class WorkspaceSessions(
     @Synchronized fun humanStop(root: String,id: String) {
         check(states[id]?.scope?.root == root) { "workspace_session_scope_denied" }; stopInternal(id)
     }
+    @Synchronized fun humanReadTail(root: String, id: String, maxBytes: Int = 8192): String {
+        val state = states[id] ?: error("workspace_session_not_found")
+        check(state.scope.root == root) { "workspace_session_scope_denied" }
+        val buffer = runs[id]?.buffer ?: readBuffer(id)
+        val probe = buffer.read(state, 0L, 4)
+        val total = probe.oldestCursor + (if (probe.more) maxOf(probe.nextCursor - probe.oldestCursor, 0L) else 0L)
+        val start = maxOf(probe.oldestCursor, (buffer.read(state, Long.MAX_VALUE / 2, 4).nextCursor) - maxBytes)
+        return buffer.read(state, start.coerceAtLeast(0L), maxBytes.coerceIn(64, 65536)).text
+    }
     private fun stopInternal(id: String, code: String?=null) {
         val run=runs[id] ?: return
         if(states[id]?.phase == "pending") { finish(id,run,"stopped",code); return }

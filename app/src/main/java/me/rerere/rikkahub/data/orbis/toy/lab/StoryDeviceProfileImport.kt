@@ -12,9 +12,34 @@ internal fun decodeLabProfile(text: String, report: LabDeviceReport): LabProfile
     return decodeLabProfile(ToyLabJson.parseToJsonElement(text).jsonObject, report)
 }
 
+private val HARMLESS_PROFILE_META_KEYS = setOf(
+    "profileSchema",
+    "\$schema",
+    "schema",
+    "format",
+    "version",
+    "exportedBy",
+    "exportedAt",
+)
+
+internal fun isStandaloneLabProfileJson(value: JsonObject): Boolean {
+    if ("functions" in value) return true
+    val fmt = (value["format"] as? JsonPrimitive)?.contentOrNull
+    if (fmt == "orbis-toy-lab") return false
+    return "actions" in value && "revisions" !in value
+}
+
 internal fun decodeLabProfile(value: JsonObject, report: LabDeviceReport): LabProfile {
-    val profile = if ("functions" in value) importStoryDeviceProfile(value, report)
-        else ToyLabJson.decodeFromJsonElement<LabProfile>(value)
+    val profile = if ("functions" in value) {
+        importStoryDeviceProfile(value, report)
+    } else {
+        val fmt = (value["format"] as? JsonPrimitive)?.contentOrNull
+        require(fmt == null || fmt == "orbis-toy-profile") {
+            "不支持的方案格式：$fmt（若为整份档案请在档案页导入）。"
+        }
+        val cleaned = JsonObject(value.filterKeys { it !in HARMLESS_PROFILE_META_KEYS })
+        ToyLabJson.decodeFromJsonElement<LabProfile>(cleaned)
+    }
     return profile.also { it.validate(report) }
 }
 

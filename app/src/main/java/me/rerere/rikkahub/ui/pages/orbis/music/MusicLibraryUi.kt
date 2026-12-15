@@ -97,15 +97,7 @@ import me.rerere.rikkahub.data.orbis.music.*
     val showingVoices = playlist == null && tab == VOICE_FAVORITES_TAB
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val light = LocalMusicLight.current
-        val view = androidx.compose.ui.platform.LocalView.current
-        DisposableEffect(view, light) {
-            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { window ->
-                androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light
-                }
-            }
-            onDispose { }
-        }
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = light)
         val colors = if(light) lightColorScheme(primary = MusicMint, onPrimary = androidx.compose.ui.graphics.Color.White,
             secondary = MusicGold, secondaryContainer = androidx.compose.ui.graphics.Color(0xFFDCE9EE), onSecondaryContainer = MusicInk,
             surfaceContainerHigh = Color(0xFFE7EFF4), surfaceContainerHighest = Color(0xFFDCE8EE), outline = MusicMuted.copy(alpha = .45f), outlineVariant = MusicMuted.copy(alpha = .22f),

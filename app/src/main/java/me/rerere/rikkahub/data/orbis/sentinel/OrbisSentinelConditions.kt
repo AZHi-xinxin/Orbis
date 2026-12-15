@@ -14,6 +14,7 @@ data class OrbisSentinelObservation(
     val isCharging: Boolean? = null,
     val eventKey: String? = null,
     val eventObservedAtMs: Long? = null,
+    val deviceTimeline: me.rerere.rikkahub.data.orbis.body.BodyDeviceTimeline? = null,
 )
 
 enum class OrbisSentinelCondition { DUE, WAITING, RESET, UNKNOWN }
@@ -81,6 +82,18 @@ fun sentinelCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObservation, 
             facts.eventObservedAtMs > now -> OrbisSentinelCondition.UNKNOWN
             facts.eventObservedAtMs < baseline || facts.eventKey == rule.policy.lastOccurrenceKey -> OrbisSentinelCondition.WAITING
             else -> OrbisSentinelCondition.DUE
+        }
+        OrbisSentinelType.SCREEN_UNLOCK -> when {
+            sentinelInsideLocalWindow(now, rule.quietStartLocal, rule.quietEndLocal, rule.timezone) -> OrbisSentinelCondition.WAITING
+            facts.deviceTimeline == null -> OrbisSentinelCondition.UNKNOWN
+            detectRecentScreenUnlock(
+                timeline = facts.deviceTimeline,
+                minScreenOffMs = checkNotNull(rule.thresholdMs),
+                baselineMs = baseline,
+                lastOccurrenceKey = rule.policy.lastOccurrenceKey,
+                nowMs = now,
+            ) != null -> OrbisSentinelCondition.DUE
+            else -> OrbisSentinelCondition.WAITING
         }
     }
 }

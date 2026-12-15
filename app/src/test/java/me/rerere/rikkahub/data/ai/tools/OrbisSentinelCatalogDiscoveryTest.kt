@@ -194,14 +194,15 @@ class OrbisSentinelCatalogDiscoveryTest {
         assertTrue(DISCOVERY_TOOL in advertisedNames)
         assertTrue(DEFERRED_CALL_TOOL in advertisedNames)
         assertTrue("orbis_sentinel_list" in advertisedNames)
+        assertTrue("orbis_sentinel_read" in advertisedNames)
         assertTrue("orbis_sentinel_create" in advertisedNames)
         assertTrue("orbis_sentinel_update" in advertisedNames)
         assertTrue("orbis_sentinel_rebind" in advertisedNames)
         assertTrue("orbis_sentinel_delete" in advertisedNames)
-        assertTrue(deferredNames.containsAll(setOf("orbis_sentinel_guide", "orbis_sentinel_read", "orbis_sentinel_pause", "orbis_sentinel_resume")))
+        assertTrue(deferredNames.containsAll(setOf("orbis_sentinel_guide", "orbis_sentinel_pause", "orbis_sentinel_resume")))
 
         val proxyDesc = run.advertised.first { it.name == DEFERRED_CALL_TOOL }.description
-        assertTrue("Deferred proxy description should surface native sentinels group", proxyDesc.contains("本机哨兵(4)"))
+        assertTrue("Deferred proxy description should surface native sentinels group", proxyDesc.contains("本机哨兵(3)"))
 
         for (directName in listOf("orbis_sentinel_create", "orbis_sentinel_rebind")) {
             val res = discover(run, buildJsonObject { put("name", directName) })

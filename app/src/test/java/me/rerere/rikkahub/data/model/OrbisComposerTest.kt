@@ -14,28 +14,46 @@ class OrbisComposerTest {
         assertEquals(OrbisComposerPanel.VOICE, toggleOrbisComposerPanel(OrbisComposerPanel.EMOTIONS, OrbisComposerPanel.VOICE))
     }
     @Test fun capabilitiesKeepPrototypeOrderWithoutExecuteAction() {
-        assertEquals(listOf("CAMERA", "IMAGE", "FILE", "SCREEN_SHARE", "TOOLS", "CONTEXT", "EXTENSIONS"), OrbisComposerAction.entries.map { it.name })
+        assertEquals(
+            listOf("ALBUM", "SHOOT", "LOCATION", "FILE", "SCREEN_SHARE", "TOOLS", "CONTEXT", "EXTENSIONS"),
+            OrbisComposerAction.entries.map { it.name },
+        )
     }
     @Test fun eachCapabilityDispatchesOnlyItsOwnDestination() {
         val expected = mapOf(
-            OrbisComposerAction.CAMERA to "camera", OrbisComposerAction.IMAGE to "image",
-            OrbisComposerAction.FILE to "file", OrbisComposerAction.TOOLS to "mcp_settings",
-            OrbisComposerAction.CONTEXT to "context", OrbisComposerAction.EXTENSIONS to "extensions",
+            OrbisComposerAction.ALBUM to "album",
+            OrbisComposerAction.SHOOT to "shoot",
+            OrbisComposerAction.LOCATION to "location",
+            OrbisComposerAction.FILE to "file",
+            OrbisComposerAction.TOOLS to "mcp_settings",
+            OrbisComposerAction.CONTEXT to "context",
+            OrbisComposerAction.EXTENSIONS to "extensions",
             OrbisComposerAction.SCREEN_SHARE to "screen_share",
         )
         expected.forEach { (action, target) ->
             val calls = mutableListOf<String>()
-            dispatchOrbisCapability(action, { calls += "camera" }, { calls += "image" },
-                { calls += "file" }, { calls += "mcp_settings" }, { calls += "context" },
-                { calls += "extensions" }, { calls += "screen_share" })
+            dispatchOrbisCapability(
+                action = action,
+                pickAlbum = { calls += "album" },
+                shoot = { calls += "shoot" },
+                pickLocation = { calls += "location" },
+                pickFile = { calls += "file" },
+                openMcpSettings = { calls += "mcp_settings" },
+                openContext = { calls += "context" },
+                openExtensions = { calls += "extensions" },
+                openScreenShare = { calls += "screen_share" },
+            )
             assertEquals(listOf(target), calls)
         }
     }
     @Test fun permissionEntryClosesCapabilityPanelButDoesNotExecuteAnyCallback() {
         assertNull(orbisComposerPanelAfterCapability(OrbisComposerPanel.CAPABILITIES, OrbisComposerAction.SCREEN_SHARE))
         assertNull(orbisComposerPanelAfterCapability(OrbisComposerPanel.CAPABILITIES, OrbisComposerAction.TOOLS))
-        assertEquals(OrbisComposerPanel.CAPABILITIES,
-            orbisComposerPanelAfterCapability(OrbisComposerPanel.CAPABILITIES, OrbisComposerAction.IMAGE))
+        assertNull(orbisComposerPanelAfterCapability(OrbisComposerPanel.CAPABILITIES, OrbisComposerAction.LOCATION))
+        assertEquals(
+            OrbisComposerPanel.CAPABILITIES,
+            orbisComposerPanelAfterCapability(OrbisComposerPanel.CAPABILITIES, OrbisComposerAction.ALBUM),
+        )
         assertNull(orbisComposerPanelAfterCapability(null, OrbisComposerAction.SCREEN_SHARE))
     }
     @Test fun emotionsHaveUniqueIdsAndOnlyKnownCategories() {

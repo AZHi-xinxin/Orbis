@@ -1,6 +1,8 @@
 package me.rerere.ai.provider.providers.google
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -33,22 +35,41 @@ internal class GoogleStreamDecoder(
     private var finishReason: String? = null
     private var finished = false
     private var toolSequence = 0
+    private var sawUnknownPart = false
+    private var sawKnownPart = false
 
     override fun accept(event: SseEvent): DecodeResult {
         if (finished) return DecodeResult(completed = true)
+        if (event.event.equals("error", ignoreCase = true)) {
+            error("Google 流式接口返回了错误事件，请核对服务端记录。")
+        }
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val jsonData = json.parseToJsonElement(event.data).jsonObject
+        // Some relays send failures in a regular SSE data frame after HTTP 200.
+        // Keep any user text, credentials and upstream details out of the exception.
+        val failure = jsonData["error"]
+        if (failure is JsonObject || (failure as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true &&
+            failure.booleanOrNull != false && failure.content != "0"
+        ) {
+            val code = (failure as? JsonObject)?.get("code")?.jsonPrimitiveOrNull?.intOrNull
+                ?.takeIf { it in 400..599 }
+            error("Google 流式接口返回错误" + (code?.let { "（$it）" } ?: "") + "，请核对服务端记录。")
+        }
         val blockedReason = jsonData["promptFeedback"]?.jsonObject
             ?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
         if (blockedReason != null) error("Prompt feedback: $blockedReason")
 
+        if ("candidates" !in jsonData && (jsonData["choices"] as? JsonArray)?.isNotEmpty() == true) {
+            error("Google 流式接口收到了 choices 数据，请核对模型的接口协议。")
+        }
         val chunks = buildList {
             parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             val candidate = jsonData["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@buildList
             candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
             val content = candidate["content"]?.jsonObject ?: return@buildList
             val message = parseMessage(content, candidate["groundingMetadata"] as? JsonObject)
+            if (message.parts.isNotEmpty()) sawKnownPart = true
             addAll(streamState.append(message, responseId))
         }
         return DecodeResult(chunks)
@@ -59,18 +80,21 @@ internal class GoogleStreamDecoder(
     private fun finish(): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
+        if (sawUnknownPart && !sawKnownPart && (finishReason == null || finishReason == "STOP")) {
+            error("Google 流式回复只包含暂不支持的内容类型。")
+        }
         return streamState.finish(finishReason, responseId, model)
     }
 
     private fun parseMessage(content: JsonObject, groundingMetadata: JsonObject?): UIMessage = UIMessage(
         role = MessageRole.ASSISTANT,
-        parts = content["parts"]?.jsonArray?.mapIndexed { index, part ->
-            parsePart(part.jsonObject, index)
+        parts = content["parts"]?.jsonArray?.mapIndexedNotNull { index, part ->
+            parsePart(part.jsonObject, index).also { if (it == null) sawUnknownPart = true }
         }.orEmpty(),
         annotations = parseAnnotations(groundingMetadata),
     )
 
-    private fun parsePart(part: JsonObject, index: Int): UIMessagePart = when {
+    private fun parsePart(part: JsonObject, index: Int): UIMessagePart? = when {
         part.containsKey("text") -> {
             val text = part["text"]?.jsonPrimitive?.contentOrNull ?: ""
             val metadata = part.toGoogleThoughtMetadata()
@@ -139,7 +163,8 @@ internal class GoogleStreamDecoder(
                 )
             }
         }
-        else -> error("unknown message part type: $part")
+        "error" in part -> error("Google 流式回复包含错误片段。")
+        else -> part.toGoogleThoughtMetadata()?.let { UIMessagePart.Text("", it) }
     }
 
     private fun parseAnnotations(metadata: JsonObject?): List<UIMessageAnnotation> =
@@ -168,6 +193,7 @@ internal class GoogleStreamDecoder(
     private class GoogleStreamState {
         private var sequence = 0
         private var textId: String? = null
+        private var signedBlock: String? = null
         private var reasoningId: String? = null
         private var imageId: String? = null
         private val openToolIds = linkedSetOf<String>()
@@ -177,18 +203,34 @@ internal class GoogleStreamDecoder(
             var emittedImages = 0
             message.parts.forEach { part ->
                 when (part) {
-                    is UIMessagePart.Text -> if (part.text.isNotEmpty()) {
+                    is UIMessagePart.Text -> {
+                        val signature = part.metadata
+                        if (part.text.isEmpty()) {
+                            if (signature == null) return@forEach
+                            // A detached signature may follow a text or thought in the next SSE frame.
+                            val target = textId ?: reasoningId
+                            if (target != null && target != signedBlock) {
+                                signedBlock = target
+                                add(if (target == textId) StreamChunk.TextDelta(target, "", signature)
+                                    else StreamChunk.ReasoningDelta(target, "", signature))
+                                return@forEach
+                            }
+                        }
+                        if (signature != null && textId == signedBlock) addAll(closeText())
                         addAll(closeReasoning()); addAll(closeImage()); addAll(closeTools())
                         val id = textId ?: nextId(responseId, "text").also {
                             textId = it; add(StreamChunk.TextStart(it, part.metadata))
                         }
-                        add(StreamChunk.TextDelta(id, part.text, part.metadata))
+                        if (signature != null) signedBlock = id
+                        add(StreamChunk.TextDelta(id, part.text, signature))
                     }
                     is UIMessagePart.Reasoning -> if (part.reasoning.isNotEmpty() || part.metadata != null) {
+                        if (part.metadata != null && reasoningId == signedBlock) addAll(closeReasoning())
                         addAll(closeText()); addAll(closeImage()); addAll(closeTools())
                         val id = reasoningId ?: nextId(responseId, "reasoning").also {
                             reasoningId = it; add(StreamChunk.ReasoningStart(it, part.metadata))
                         }
+                        if (part.metadata != null) signedBlock = id
                         add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata))
                     }
                     is UIMessagePart.Tool -> {

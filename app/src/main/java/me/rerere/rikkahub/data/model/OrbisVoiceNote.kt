@@ -17,6 +17,9 @@ import java.util.UUID
 import kotlin.uuid.Uuid
 
 private const val VOICE_NOTE_KEY = "orbis_voice_note"
+private const val VOICE_NOTE_FINISH_TURN_KEY = "finish_turn"
+private const val VOICE_NOTE_CLOSING_PREVIEW_MAX_CHARS = 200
+private val VOICE_NOTE_TOOL_NAMES = setOf("orbis_voice_note", "orbis_send_audio")
 const val ORBIS_VOICE_NOTE_MAX_TEXT_CHARS = 2000
 fun UIMessagePart.Audio.isOrbisVoiceNote() = (metadata?.get(VOICE_NOTE_KEY) as? JsonPrimitive)
     ?.takeUnless { it.isString }?.booleanOrNull == true
@@ -28,6 +31,16 @@ fun UIMessagePart.Audio.voiceNoteId(): String? = (metadata?.get("voice_note_id")
     ?.takeIf { it.isString }?.contentOrNull?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
 fun UIMessagePart.Audio.voiceNotePlayed(): Boolean = (metadata?.get("voice_note_played") as? JsonPrimitive)
     ?.takeUnless { it.isString }?.booleanOrNull == true
+fun UIMessagePart.Audio.voiceNoteFinishedTurn(): Boolean = (metadata?.get(VOICE_NOTE_FINISH_TURN_KEY) as? JsonPrimitive)
+    ?.takeUnless { it.isString }?.booleanOrNull == true
+
+fun UIMessagePart.Audio.withVoiceNoteFinishTurn(finishTurn: Boolean): UIMessagePart.Audio {
+    if (!finishTurn) return this
+    return copy(metadata = buildJsonObject {
+        metadata?.forEach { (key, value) -> put(key, value) }
+        put(VOICE_NOTE_FINISH_TURN_KEY, true)
+    })
+}
 
 /** Stable across database replay and backup URL relocation. Legacy notes use their original slot. */
 fun UIMessagePart.Audio.voiceNotePlaybackKey(messageKey: String, occurrenceKey: String = ""): String =
@@ -37,7 +50,7 @@ fun UIMessagePart.Audio.voiceNotePlaybackKey(messageKey: String, occurrenceKey: 
     ).joinToString("") { "%02x".format(it.toInt() and 255) }
 
 fun orbisVoiceNoteMetadata(transcript: String, original: String = transcript, durationMs: Long = 0L,
-    noteId: String = UUID.randomUUID().toString()) = buildJsonObject {
+    noteId: String = UUID.randomUUID().toString(), finishTurn: Boolean = false) = buildJsonObject {
     require(noteId.matches(Regex("[A-Za-z0-9_-]{1,128}")))
     put(VOICE_NOTE_KEY, true)
     put("voice_note_id", noteId)
@@ -45,14 +58,125 @@ fun orbisVoiceNoteMetadata(transcript: String, original: String = transcript, du
     put("transcript", transcript.take(32_000))
     put("original_transcript", original.take(32_000))
     put("duration_ms", durationMs.takeIf { it in 0..86_400_000L } ?: 0L)
+    if (finishTurn) put(VOICE_NOTE_FINISH_TURN_KEY, true)
+}
+
+/**
+ * Resolves the effective native voice-note tool name for both direct calls (`orbis_voice_note`,
+ * `orbis_send_audio`) and deferred proxy calls (`orbis_tool_call`).
+ * When [hostResolvedName] is supplied from host tool dispatch, it takes strict precedence.
+ */
+@JvmOverloads
+fun UIMessagePart.Tool.resolvedVoiceNoteToolName(hostResolvedName: String? = null): String? {
+    if (hostResolvedName != null) {
+        return hostResolvedName.takeIf { it in VOICE_NOTE_TOOL_NAMES }
+    }
+    if (toolName in VOICE_NOTE_TOOL_NAMES) return toolName
+    if (toolName == "orbis_tool_call") {
+        val approvalId = hostApproval?.stableId
+        if (approvalId == "orbis:voice_note") return "orbis_voice_note"
+        if (approvalId?.startsWith("orbis:send_audio:") == true) return "orbis_send_audio"
+        val parsedName = runCatching {
+            (Json.parseToJsonElement(input.ifBlank { "{}" }) as? JsonObject)
+                ?.get("name")
+                ?.let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
+        }.getOrNull()
+        return parsedName?.takeIf { it in VOICE_NOTE_TOOL_NAMES }
+    }
+    return null
 }
 
 /** Only a completed, audio-only native result is presentation-safe. Never conceal errors/mixed output. */
-fun UIMessagePart.Tool.successfulOrbisVoiceNotes(): List<UIMessagePart.Audio> {
-    if (toolName !in setOf("orbis_voice_note", "orbis_send_audio") || !isExecuted || hostToolFailure() != null ||
+@JvmOverloads
+fun UIMessagePart.Tool.successfulOrbisVoiceNotes(hostResolvedName: String? = null): List<UIMessagePart.Audio> {
+    if (resolvedVoiceNoteToolName(hostResolvedName) == null || !isExecuted || hostToolFailure() != null ||
         approvalState is ToolApprovalState.Denied || approvalState is ToolApprovalState.Pending) return emptyList()
-    if (output.any { it !is UIMessagePart.Audio || !it.isOrbisVoiceNote() }) return emptyList()
+    if (output.isEmpty() || output.any { it !is UIMessagePart.Audio || !it.isOrbisVoiceNote() }) return emptyList()
     return output.filterIsInstance<UIMessagePart.Audio>()
+}
+
+@JvmOverloads
+fun UIMessagePart.Tool.isSuccessfulFinishTurnVoiceNote(hostResolvedName: String? = null): Boolean =
+    successfulOrbisVoiceNotes(hostResolvedName).any { it.voiceNoteFinishedTurn() }
+
+/**
+ * Extracts the contiguous trailing batch of `UIMessagePart.Tool` parts from [parts], skipping only
+ * blank whitespace `Text` parts and stopping at any non-blank `Text`, `Reasoning`, or other part.
+ * Returns empty when the last meaningful part is NOT a `Tool` (e.g., model already wrote prose).
+ */
+internal fun trailingToolBatch(parts: List<UIMessagePart>): List<UIMessagePart.Tool> {
+    val lastMeaningfulIdx = parts.indexOfLast { part ->
+        part !is UIMessagePart.Text || part.text.isNotBlank()
+    }
+    if (lastMeaningfulIdx < 0) return emptyList()
+    if (parts[lastMeaningfulIdx] !is UIMessagePart.Tool) return emptyList()
+
+    val batch = mutableListOf<UIMessagePart.Tool>()
+    var idx = lastMeaningfulIdx
+    while (idx >= 0) {
+        val part = parts[idx]
+        when {
+            part is UIMessagePart.Tool -> {
+                batch.add(0, part)
+                idx--
+            }
+            part is UIMessagePart.Text && part.text.isBlank() -> idx--
+            else -> break
+        }
+    }
+    return batch
+}
+
+/**
+ * Allows `GenerationLoop` to end the turn right after a voice-note tool batch completes when:
+ * - The active route supports local early finish ([allowEarlyFinishForRoute] is false on ST routes
+ *   until both sides negotiate a dedicated voice-note completion receipt so ST captures short-term
+ *   handover cleanly and returns to `gateway_lane_idle`).
+ * - No terminal prose evidence is required by the caller (e.g. consultation/summary runners).
+ * - No compaction is pending in the same batch.
+ * - No unexecuted or pending tools remain on [currentAssistantMessage].
+ * - Every tool in the full original step batch (or full trailing batch on approval resume — NEVER
+ *   only the resumed subset, so an earlier failed/non-voice peer in the same batch cannot be missed)
+ *   resolved by the host to a native voice-note tool (including via `orbis_tool_call`), succeeded,
+ *   and at least one requested `finish_turn = true`.
+ */
+@JvmOverloads
+internal fun shouldFinishTurnAfterVoiceNoteTools(
+    executedTools: List<UIMessagePart.Tool>,
+    currentAssistantMessage: UIMessage,
+    hasPendingCompaction: Boolean,
+    emitTerminalEvidence: Boolean,
+    allowEarlyFinishForRoute: Boolean = true,
+    originalBatchToolCallIds: Set<String>? = null,
+    resolvedToolNamesByCallId: Map<String, String> = emptyMap(),
+): Boolean {
+    if (!allowEarlyFinishForRoute || emitTerminalEvidence || hasPendingCompaction || executedTools.isEmpty()) {
+        return false
+    }
+    if (executedTools.any { it.isPending }) return false
+    val allMessageTools = currentAssistantMessage.getTools()
+    if (allMessageTools.any { !it.isExecuted }) return false
+
+    val trailingBatch = trailingToolBatch(currentAssistantMessage.parts)
+    if (trailingBatch.isEmpty()) return false
+    val trailingIds = trailingBatch.map { it.toolCallId }.toSet()
+
+    val effectiveBatch = if (originalBatchToolCallIds != null) {
+        if (originalBatchToolCallIds.isEmpty()) return false
+        val byId = allMessageTools.associateBy { it.toolCallId }
+        val originalTools = originalBatchToolCallIds.map { id -> byId[id] ?: return false }
+        if (!originalBatchToolCallIds.all { it in trailingIds }) return false
+        originalTools
+    } else {
+        if (!executedTools.all { it.toolCallId in trailingIds }) return false
+        trailingBatch
+    }
+
+    return effectiveBatch.all { tool ->
+        tool.successfulOrbisVoiceNotes(resolvedToolNamesByCallId[tool.toolCallId]).isNotEmpty()
+    } && effectiveBatch.any { tool ->
+        tool.isSuccessfulFinishTurnVoiceNote(resolvedToolNamesByCallId[tool.toolCallId])
+    }
 }
 
 /** Host should merge this narrow edit into the latest persisted message, never replace a streamed node. */
@@ -135,15 +259,89 @@ fun withCommittedVoiceNotePlayed(snapshot: Conversation, current: Conversation):
 
 /** Only project native voice notes to text on the request copy. Never change stored history.
  * Works inside tool results too, so text-only gateways never receive an unsupported audio part.
+ * When [closeTrailingFinishTurnVoiceNote] is true (i.e. a completed historical assistant turn
+ * followed by a later message), appends a faithful closing text part on the request copy ONLY
+ * so OpenAI/DeepSeek/Claude/Gemini/ST see a protocol-legal closed assistant turn before the next user message.
  */
-fun UIMessage.withVoiceNoteTranscripts(address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress()): UIMessage {
+fun UIMessage.withVoiceNoteTranscripts(
+    address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress(),
+    closeTrailingFinishTurnVoiceNote: Boolean = false,
+): UIMessage {
     val call = isOwnedCallAudioTurn()
-    return copy(parts = parts.mapNotNull { part ->
+    val closingVoiceNoteText = if (closeTrailingFinishTurnVoiceNote && role == MessageRole.ASSISTANT) {
+        trailingFinishTurnVoiceNoteClosure(parts, orbisVoiceNoteFinishedToolCallIds)
+    } else null
+    val projected = parts.mapNotNull { part ->
         if (call && part is UIMessagePart.Audio && part.isCallObservationAudio()) {
             // No repeated ASR or failure paragraph. The opening rule establishes this source.
             part.callObservationNote()?.let { UIMessagePart.Text("【声音补充】$it") }
         } else part.voiceNoteRequestPart(includeAudioObservation = role == MessageRole.USER, address = address)
-    })
+    }
+    return copy(parts = if (closingVoiceNoteText != null) projected + UIMessagePart.Text(closingVoiceNoteText) else projected)
+}
+
+/**
+ * Projects native voice notes across a full request message list:
+ * - Never closes the trailing message (in-progress tool continuation must stay open).
+ * - Closes an earlier completed assistant message ONLY when the host explicitly recorded
+ *   `orbisVoiceNoteTurnFinished = true` (proving the turn actually early-finished after voice-note
+ *   tool execution) AND a later `USER` turn boundary follows. Non-early-stopped mixed batches or
+ *   ST routes that continued normally are NEVER falsely synthesized.
+ * - When `orbisVoiceNoteFinishedToolCallIds` is present, builds the closure strictly from those
+ *   persisted tool calls (still present at the end of the message), so an earlier step's non-voice
+ *   tool or earlier voice note merged into the same UI bubble is never mixed in, and deleting the
+ *   finished voice note never falsely closes an earlier non-finishing voice note.
+ */
+fun List<UIMessage>.withVoiceNoteTranscripts(
+    address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress(),
+): List<UIMessage> = mapIndexed { idx, msg ->
+    val hasFollowingUser = idx < lastIndex && subList(idx + 1, size).any { it.role == MessageRole.USER }
+    msg.withVoiceNoteTranscripts(
+        address = address,
+        closeTrailingFinishTurnVoiceNote = hasFollowingUser && msg.orbisVoiceNoteTurnFinished,
+    )
+}
+
+private fun trailingFinishTurnVoiceNoteClosure(
+    parts: List<UIMessagePart>,
+    finishedToolCallIds: List<String>? = null,
+): String? {
+    val trailingTools = trailingToolBatch(parts)
+    if (trailingTools.isEmpty()) return null
+    val closingTools = if (finishedToolCallIds != null) {
+        if (finishedToolCallIds.isEmpty()) return null
+        val distinctIds = finishedToolCallIds.distinct()
+        val trailingById = trailingTools.associateBy { it.toolCallId }
+        val surviving = distinctIds.mapNotNull { trailingById[it] }
+        if (surviving.isEmpty()) return null
+        // The surviving finished-batch calls must still occupy the exact tail of the message
+        // (e.g. deleting an earlier non-finishing voice note from the same batch keeps the
+        // surviving finishing voice note closed cleanly, while appending another tool after it
+        // or deleting the finishing voice note itself stops closure).
+        val tailIds = trailingTools.takeLast(surviving.size).map { it.toolCallId }.toSet()
+        if (surviving.map { it.toolCallId }.toSet() != tailIds) return null
+        surviving
+    } else {
+        trailingTools
+    }
+    if (closingTools.any { it.successfulOrbisVoiceNotes().isEmpty() } ||
+        closingTools.none { it.isSuccessfulFinishTurnVoiceNote() }
+    ) {
+        return null
+    }
+    val transcripts = closingTools
+        .flatMap { it.successfulOrbisVoiceNotes() }
+        .map { it.voiceNoteTranscript().trim() }
+        .filter { it.isNotBlank() }
+    if (transcripts.isEmpty()) return "[已发送语音条]"
+    val joined = transcripts.joinToString("\n")
+    // Keep the closing assistant turn concise: the verbatim full transcript is already present in
+    // the immediately-preceding tool result, avoiding tripling multi-kilobyte audio transcripts.
+    return if (joined.length <= VOICE_NOTE_CLOSING_PREVIEW_MAX_CHARS) {
+        "[语音条回复] $joined"
+    } else {
+        "[语音条回复] ${joined.take(VOICE_NOTE_CLOSING_PREVIEW_MAX_CHARS)}…（完整转写见上方工具结果）"
+    }
 }
 fun UIMessagePart.Audio.withSharedAcoustics(measurement: OrbisVoiceAcoustics): UIMessagePart.Audio = copy(metadata = buildJsonObject {
     metadata?.forEach { (key, value) -> put(key, value) }

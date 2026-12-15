@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.orbis.tabletop
 import me.rerere.rikkahub.data.orbis.privateroom.privateRoomSafePresentation
 import android.content.Context
 import android.util.AtomicFile
+import me.rerere.rikkahub.data.orbis.OrbisInboxState
+import kotlin.uuid.Uuid
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -405,31 +407,9 @@ internal class TabletopArchiveStore internal constructor(
     fun hasRecordsOrPending(assistant:String):Boolean = hasRecords(assistant) || hasPending(assistant)
     fun hasSubmittablePendingOrExpired(assistant:String):Boolean =
         hasPending(assistant) || indexes(assistant).any { it.archiveKind==TABLETOP_ARCHIVE_KIND_EXPIRED_NO_SUMMARY }
-    fun pending(assistant:String,inboxState:me.rerere.rikkahub.data.orbis.OrbisInboxState?=null):JsonArray=buildJsonArray {
-        val archivedRooms=indexes(assistant).map { it.room }.toSet()
-        prefs.all.filterKeys {it.startsWith("archive-pending:$assistant:")}.forEach {(_,value)->
-            runCatching {Json.parseToJsonElement(value as String).jsonObject}.getOrNull()?.let {p->
-                val room=p.ms("room")
-                if(room.isBlank() || room in archivedRooms || prefs.getBoolean("archive-complete:$assistant:$room",false))return@let
-                val recordId=p.ms("record")
-                val roomEndings=inboxState?.let { tabletopEndingEventsForRoom(it,assistant,room,recordId) }.orEmpty()
-                val hasActiveEnding=roomEndings.any { it.state in TABLETOP_ACTIVE_EVENT_STATES }
-                val liveState=inboxState?.let { tabletopPreferredEndingEvent(it,assistant,room,recordId)?.state }
-                    ?: p.ms("event_state").ifBlank { null }
-                val status=p.ms("status").ifBlank {"save_pending"}
-                val recoverable=!hasActiveEnding && liveState !in TABLETOP_ACTIVE_EVENT_STATES && status!="generating"
-                val endedAtMs=roomEndings.maxOfOrNull { it.receivedAt }?.takeIf { it>0L }
-                    ?: p["created_at"]?.jsonPrimitive?.longOrNull?.takeIf { it>0L }
-                add(buildJsonObject {
-                    put("room",room);put("game",p.ms("game"));put("status",status)
-                    put("message",p.ms("message").ifBlank {"总结已完成，归档尚未确认；原文保留，重新连接时重试保存，不重复生成总结。"})
-                    put("recoverable",recoverable)
-                    liveState?.let { put("event_state",it) }
-                    endedAtMs?.let { put("pending_since_ms",it) }
-                })
-            }
-        }
-    }
+    suspend fun pending(assistant: String, inbox: OrbisInboxState?, exists: suspend (Uuid) -> Boolean): TabletopPendingView =
+        tabletopPendingView(assistant, prefs.all, indexes(assistant).map { it.room }.toSet(), inbox, exists)
+
     // Healthy indexes carry archiveSha256 + file size/mtime and have no .index.pending marker, so
     // hot chat turns and unrelated conversations read 0 bytes of .json bodies. Any partial write
     // (.index.pending present), missing/legacy .index, or size/mtime drift falls back to full
@@ -629,7 +609,51 @@ internal suspend fun gameArchiveProjection(context:Context,assistant:String,conv
     projectGameIndexes(messages,TabletopArchiveStore(context).indexes(assistant,conversationFilter=conversation))
 }
 
-internal suspend fun gameArchiveContextReport(context:Context,assistant:String,conversation:String,messages:List<UIMessage>):JsonObject = withContext(Dispatchers.IO) {
+internal data class TabletopPendingView(val pending: JsonArray, val unavailable: JsonArray)
+
+internal suspend fun tabletopPendingView(
+    assistant: String,
+    receipts: Map<String, *>,
+    archivedRooms: Set<String>,
+    inboxState: OrbisInboxState?,
+    exists: suspend (Uuid) -> Boolean,
+): TabletopPendingView {
+    val pending = mutableListOf<JsonObject>()
+    val unavailable = mutableListOf<JsonObject>()
+    val prefix = "archive-pending:$assistant:"
+    for ((key, value) in receipts) {
+        if (!key.startsWith(prefix) || value !is String) continue
+        val p = runCatching { Json.parseToJsonElement(value).jsonObject }.getOrNull() ?: continue
+        val room = p.ms("room")
+        if (room.isBlank() || key != prefix + room || room in archivedRooms ||
+            receipts["archive-complete:$assistant:$room"] == true) continue
+        val recordId=p.ms("record")
+        val roomEndings=inboxState?.let { tabletopEndingEventsForRoom(it,assistant,room,recordId) }.orEmpty()
+        val hasActiveEnding=roomEndings.any { it.state in TABLETOP_ACTIVE_EVENT_STATES }
+        val liveState=inboxState?.let { tabletopPreferredEndingEvent(it,assistant,room,recordId)?.state }
+            ?: p.ms("event_state").ifBlank { null }
+        val status=p.ms("status").ifBlank {"save_pending"}
+        val recoverable=!hasActiveEnding && liveState !in TABLETOP_ACTIVE_EVENT_STATES && status!="generating"
+        val endedAtMs=roomEndings.maxOfOrNull { it.receivedAt }?.takeIf { it>0L }
+            ?: p["created_at"]?.jsonPrimitive?.longOrNull?.takeIf { it>0L }
+        val item=buildJsonObject {
+            put("room",room);put("game",p.ms("game"));put("status",status)
+            put("message",p.ms("message").ifBlank {"总结已完成，归档尚未确认；原文保留，重新连接时重试保存，不重复生成总结。"})
+            put("recoverable",recoverable)
+            liveState?.let { put("event_state",it) }
+            endedAtMs?.let { put("pending_since_ms",it) }
+        }
+        if (recoverable && tabletopWindowMissing(assistant, room, p, inboxState,
+                receipts["$assistant:$room"] as? String, exists)) {
+            unavailable.add(JsonObject(item + tabletopSourceUnavailable()))
+        } else {
+            pending.add(item)
+        }
+    }
+    return TabletopPendingView(JsonArray(pending), JsonArray(unavailable))
+}
+
+internal suspend fun gameArchiveContextReport(context:Context,assistant:String,conversation:String,messages:List<UIMessage>,inbox:OrbisInboxState?,exists:suspend (Uuid)->Boolean):JsonObject = withContext(Dispatchers.IO) {
     val store=TabletopArchiveStore(context)
     val indexes=store.indexes(assistant,conversationFilter=conversation)
     val games=projectGameIndexes(messages,indexes)
@@ -642,8 +666,9 @@ internal suspend fun gameArchiveContextReport(context:Context,assistant:String,c
         put("after_all_archive_body_estimated_tokens",me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(calls).tokens)
         put("note","只保留已核验摘要；原文及工具仍可查。此处是发送前正文估算，不是计费或远端接收回执。")
     }
+    val view = store.pending(assistant, inbox, exists)
     JsonObject(gameArchiveProjectionReport(messages,indexes)+
-        mapOf("pending_archives" to store.pending(assistant),"voice_projection" to voice))
+        mapOf("pending_archives" to view.pending, "unavailable_archives" to view.unavailable, "voice_projection" to voice))
 }
 
 internal suspend fun gameArchiveList(
@@ -658,10 +683,12 @@ internal suspend fun gameArchiveList(
         val c=runCatching {repo.getConversationById(kotlin.uuid.Uuid.parse(a.conversation))}.getOrNull()
         branches[a.conversation]=c?.takeIf {it.assistantId.toString()==assistant}?.currentMessages.orEmpty()
     }
+    val view = store.pending(assistant, inboxState, repo::existsConversationById)
     buildJsonObject {
-        put("pending",store.pending(assistant,inboxState))
+        put("pending",view.pending)
+        put("unavailable",view.unavailable)
         put("expired_fallback_days",store.expiredFallbackDays())
-        put("note","原文仍在聊天里供回看；归档排除只改变后续模型输入。未完成的已结束对局可由人类在星夜桌游恢复，或由助手读取原文后调用 orbis_game_archive_submit 补写总结。")
+        put("note","可在星夜桌游恢复待归档对局，或由助手读取原文后调用 orbis_game_archive_submit 补写总结。归档排除只改变后续模型输入。")
         put("items",buildJsonArray {indexes.forEach {a->add(buildJsonObject {
             put("id",a.id);put("game",a.game);put("room",a.room);put("created",a.created);put("summary",a.summaryText)
             put("messages",a.sourceDigests.size);put("recovered",a.isRecovered)
@@ -684,6 +711,7 @@ internal suspend fun gameArchiveList(
 
 internal fun gameArchiveTool(context:Context,assistant:String):Tool = Tool(
     name="orbis_game_record",
+    concurrencySafe=true,
     description="只读当前助手的桌游归档与待归档记录。省略id与room列出已归档及待补档房间；传id读取已归档逐条原文；传room读取待归档旧局的核验原文并取得source_digest（供orbis_game_archive_submit本人补写总结）。offset为字符游标，has_more时用next_offset继续。",
     parameters={InputSchema.Obj(buildJsonObject {
         put("id",buildJsonObject {put("type","string")})

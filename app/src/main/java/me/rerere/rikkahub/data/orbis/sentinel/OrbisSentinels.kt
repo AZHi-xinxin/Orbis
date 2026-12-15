@@ -68,6 +68,19 @@ class OrbisSentinels private constructor(private val context: Context) {
     private var companionRegistration: AutoCloseable? = null
     private var companionSources = emptySet<String>()
 
+    init {
+        runCatching {
+            me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(context).addTransitionListener {
+                scope.launch {
+                    val s = runCatching { rules.refresh() }.getOrNull() ?: return@launch
+                    if (s.enabled && s.rules.any { it.enabled && it.type == OrbisSentinelType.SCREEN_UNLOCK }) {
+                        runCatching { tick() }
+                    }
+                }
+            }
+        }
+    }
+
     private fun <T> atomicStore(name: String, factory: (() -> String?, (String) -> Unit) -> T): T {
         val target = AtomicFile(File(context.noBackupFilesDir, name))
         return factory({ readSentinelAtomicText(target.baseFile) { target.openRead() } },
@@ -214,6 +227,7 @@ class OrbisSentinels private constructor(private val context: Context) {
             return me.rerere.rikkahub.data.orbis.plugins.externalChatPluginAllowed(context, event)
         if (me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(event.source))
             return sentinelMayDeliver(rules.refresh(), event) && me.rerere.rikkahub.data.orbis.body.BodyDriveHost.get(context).accepts(event)
+        if (me.rerere.rikkahub.data.orbis.isHumanPatEventSource(event.source)) return true
         // A call's requested summary is an internal end-of-call notification, not a timed rule.
         // ChatService validates the durable call owner and wake identity at admission/dispatch.
         if (me.rerere.rikkahub.data.orbis.isVoiceArchiveEventSource(event.source)) return true
@@ -253,6 +267,9 @@ class OrbisSentinels private constructor(private val context: Context) {
             state = rules.refresh()
         }
         val tickNow = System.currentTimeMillis()
+        if (rules.applyDueRelaxations(tickNow) > 0) {
+            state = rules.refresh()
+        }
         if (state.historyRetention.isDue(tickNow)) {
             runCatching { GlobalContext.get().get<ChatService>().cleanOrbisHistoryIfDue() }
             state = rules.refresh()
@@ -271,6 +288,11 @@ class OrbisSentinels private constructor(private val context: Context) {
         // Reconcile a human service/privacy change made after the rule was originally configured.
         CompanionSentinelRuntime.setPhoneObservationEnabled(context, active.any { it.type in PHONE_RULES })
         val phone = if (active.any { it.type in PHONE_RULES }) CompanionSentinelRuntime.phoneFacts(context) else null
+        val deviceTimeline = me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(context).snapshot(now)
+        val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
+        val settingsSnapshot = runCatching {
+            GlobalContext.get().get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+        }.getOrNull()
         locations.cancelInactive(active.filter { it.type == OrbisSentinelType.GEOFENCE }.map { it.id }.toSet(), state.resumedAtMs)
         deliverLocationJobs(chat, repo, now)
         for (snapshot in active) {
@@ -289,10 +311,15 @@ class OrbisSentinels private constructor(private val context: Context) {
                     deliver(rule, chat)
                     continue
                 }
-                val lastHuman = conversation.currentMessages.lastOrNull {
-                    it.role == MessageRole.USER && it.orbisEvent == null &&
+                val lastHumanMsg = conversation.currentMessages.lastOrNull {
+                    it.role == MessageRole.USER && it.orbisEvent == null && it.orbisPat == null &&
                         (it.orbisVoiceCallKind == null || it.orbisVoiceCallKind == "turn")
                 }?.createdAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds() ?: conversation.createAt.toEpochMilli()
+                val patCfg = patStore.config(rule.assistantId)
+                val lastHumanPatMs = if (patCfg.humanPatResetsSilence == true) {
+                    patStore.lastHumanPatAt(rule.assistantId, rule.conversationId) ?: 0L
+                } else 0L
+                val lastHuman = maxOf(lastHumanMsg, lastHumanPatMs)
                 val lastWake = chat.orbisEvents.inbox.state.value.lastWakeAt(rule.conversationId)
                 val lastMessage = conversation.currentMessages.maxOfOrNull {
                     (it.finishedAt ?: it.createdAt).toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
@@ -301,10 +328,20 @@ class OrbisSentinels private constructor(private val context: Context) {
                     OrbisSentinelPresence.leftAt(rule.conversationId, now), app?.first, app?.second,
                     lastConversationActivityMs = maxOf(lastMessage, lastWake, lastHuman),
                     screenOnMs = phone?.continuousScreenOnMs, nonChatUsageMs = phone?.nonChatUsageMs,
-                    batteryPercent = phone?.batteryPercent, isCharging = phone?.charging)
+                    batteryPercent = phone?.batteryPercent, isCharging = phone?.charging,
+                    deviceTimeline = deviceTimeline)
                 val reservation = rules.evaluateAndReserve(rule.id, "native:${UUID.randomUUID()}", facts,
                     expectedUpdatedAtMs = rule.updatedAtMs,
                     expectedMasterGeneration = fresh.masterGeneration) ?: continue
+                val assistantMode = settingsSnapshot?.assistants?.firstOrNull { it.id.toString() == rule.assistantId }?.wakeupRefusalMode
+                    ?: OrbisWakeupRefusalMode.MUST_REPLY
+                if (reservation.rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK) &&
+                    assistantMode != OrbisWakeupRefusalMode.MUST_REPLY &&
+                    reservation.rule.refusalConfig?.refusable != false
+                ) {
+                    decideRefusableSentinelWake(reservation.rule, chat, assistantMode, deviceTimeline, lastHuman)
+                    continue
+                }
                 val decisionPolicy = proactive.snapshot()
                 val previousDecision = decisionPolicy.receipts.firstOrNull { it.eventId == reservation.rule.pendingEventId }
                 if (previousDecision != null) {
@@ -411,6 +448,179 @@ class OrbisSentinels private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * Hidden judgment for agreement / screen_unlock under human tier 2 (PAT_OR_REPLY) or tier 3 (CAN_REFUSE)
+     * (14581, 14586, 14588). Enforces AI-authored deadlines in tier 3 and supports CONTINUE / PAT / NO_ACTION.
+     */
+    private fun decideRefusableSentinelWake(
+        initial: OrbisSentinelRule,
+        chat: ChatService,
+        mode: OrbisWakeupRefusalMode,
+        deviceTimeline: me.rerere.rikkahub.data.orbis.body.BodyDeviceTimeline,
+        lastHumanMs: Long,
+    ) {
+        if (!deciding.add(initial.id)) return
+        scope.launch {
+            val eventId = checkNotNull(initial.pendingEventId)
+            val sourceKind = if (initial.type == OrbisSentinelType.SCREEN_UNLOCK) "screen_unlock" else "agreement"
+            try {
+                val original = sentinelStep(SentinelFailureStage.TARGET) { proactiveRunner.conversation(initial) }
+                if (original == null) {
+                    tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_target_changed") }
+                    return@launch
+                }
+                val decisionStore = me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
+                val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
+                val patCfg = patStore.config(initial.assistantId)
+                val nowMs = System.currentTimeMillis()
+                val zone = sentinelZone(initial.timezone)
+                val lastAiSpokeAtMs = original.currentMessages.lastOrNull {
+                    it.role == MessageRole.ASSISTANT && it.orbisPat == null && !it.orbisRecalled
+                }?.createdAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds() ?: 0L
+                val lastAiPatAtMs = patStore.lastAiPatAt(initial.assistantId, initial.conversationId) ?: 0L
+                val consecutiveQuiet = decisionStore.consecutiveQuietCount(initial.assistantId, initial.conversationId, lastHumanMs)
+
+                // Tier 3 forced deadline check: skip hidden judgment and force normal action!
+                if (mode == OrbisWakeupRefusalMode.CAN_REFUSE) {
+                    val deadlineHit = evaluateWakeupDeadline(
+                        config = initial.refusalConfig,
+                        nowMs = nowMs,
+                        zone = zone,
+                        lastAiSpokeAtMs = lastAiSpokeAtMs,
+                        lastAiPatAtMs = lastAiPatAtMs,
+                        consecutiveQuietCount = consecutiveQuiet,
+                        patCountsForDeadline = patCfg.patCountsForDeadline == true,
+                        lastForcedDaytimeDate = initial.policy.lastForcedDeadlineDate,
+                    )
+                    if (deadlineHit != null) {
+                        tickMutex.withLock {
+                            val current = rules.get(initial.id)
+                            if (current == null || current.pendingEventId != eventId || current.pendingBlocked || !rules.refresh().enabled) {
+                                finishProactiveWithoutDelivery(initial, "proactive_target_changed")
+                                return@withLock
+                            }
+                            if (deadlineHit.code == "daytime_window_empty") {
+                                rules.recordForcedDeadlineDate(current.id, deadlineHit.dateKey, nowMs)
+                            }
+                            decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                                eventId = eventId, assistantId = current.assistantId, conversationId = current.conversationId,
+                                sourceKind = sourceKind, ruleId = current.id, atMs = nowMs,
+                                decision = "FORCED_DEADLINE", excerpt = deadlineHit.description,
+                            ))
+                            val forcedNote = "【底线强制唤醒】${deadlineHit.description}；本次跳过隐藏判断，直接进入正常行动。"
+                            deliver(rules.get(current.id) ?: current, chat, systemFacts = null, extraPrefix = forcedNote)
+                        }
+                        return@launch
+                    }
+                }
+
+                val fingerprint = proactiveRunner.fingerprint(initial, original)
+                if (fingerprint == null || !chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original)) {
+                    tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_target_changed") }
+                    return@launch
+                }
+                val snap = deviceTimeline.snapshotAt(nowMs)
+                val stats = decisionStore.statsSince(initial.assistantId, initial.conversationId, lastHumanMs)
+                val allowed = if (mode == OrbisWakeupRefusalMode.PAT_OR_REPLY) {
+                    setOf(HiddenWakeupChoice.CONTINUE, HiddenWakeupChoice.PAT)
+                } else {
+                    setOf(HiddenWakeupChoice.CONTINUE, HiddenWakeupChoice.PAT, HiddenWakeupChoice.NO_ACTION)
+                }
+                val facts = HiddenJudgmentFacts(
+                    nowMs = nowMs,
+                    zone = zone,
+                    screenState = snap?.screen,
+                    charging = snap?.charging,
+                    lastHumanMessageMs = lastHumanMs,
+                    inQuietHours = sentinelInsideLocalWindow(nowMs, initial.quietStartLocal, initial.quietEndLocal, initial.timezone),
+                    consecutiveQuietCount = consecutiveQuiet,
+                    recentAiPats = patStore.recentAiPats(initial.assistantId, initial.conversationId, 3).map {
+                        RecentAiPatSnippet(it.createdAtMs, it.target, it.note)
+                    },
+                    spokeSinceLastHuman = stats.spokeCount,
+                    patSinceLastHuman = stats.patCount,
+                    quietSinceLastHuman = stats.quietCount,
+                    humanWakeupMode = mode,
+                    allowedChoices = allowed,
+                    sourceKind = sourceKind,
+                )
+                val stillActive: () -> Unit = {
+                    val s = rules.refresh()
+                    val cur = s.rules.firstOrNull { it.id == initial.id }
+                    check(s.enabled && cur?.enabled == true && !cur.pendingBlocked && cur.pendingEventId == eventId &&
+                        s.masterGeneration == initial.pendingMasterGeneration &&
+                        chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original)) { "refusable_wakeup_paused" }
+                }
+                val choice = withTimeout(90_000) { proactiveRunner.decideChoice(initial, original, facts, stillActive) }
+                val afterFp = proactiveRunner.fingerprint(initial)
+                val stillValid = afterFp == fingerprint && tickMutex.withLock {
+                    val s = rules.refresh()
+                    val cur = s.rules.firstOrNull { it.id == initial.id }
+                    s.enabled && cur?.enabled == true && !cur.pendingBlocked && cur.pendingEventId == eventId &&
+                        cur.updatedAtMs == initial.updatedAtMs && s.masterGeneration == initial.pendingMasterGeneration
+                }
+                if (!stillValid) {
+                    tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_target_changed") }
+                    return@launch
+                }
+                when (choice) {
+                    HiddenWakeupChoice.CONTINUE -> {
+                        decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                            eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
+                            sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
+                            decision = "CONTINUE", excerpt = initial.prompt.take(64),
+                        ))
+                        tickMutex.withLock {
+                            val current = rules.get(initial.id) ?: return@withLock
+                            if (current.pendingEventId == eventId && !current.pendingBlocked) deliver(current, chat)
+                        }
+                    }
+                    HiddenWakeupChoice.PAT -> {
+                        val patReceipt = withTimeout(90_000) {
+                            proactiveRunner.executeLightweightPat(
+                                rule = initial,
+                                conversation = original,
+                                facts = facts,
+                                appendSilentPat = { pat ->
+                                    chat.appendSilentPatMessage(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), pat)
+                                },
+                                stillCurrent = stillActive,
+                            )
+                        }
+                        decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                            eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
+                            sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
+                            decision = "PAT", patTarget = patReceipt?.pat?.target, patNote = patReceipt?.pat?.note,
+                            excerpt = initial.prompt.take(64),
+                        ))
+                        tickMutex.withLock { finishProactiveWithoutDelivery(initial, "refusable_pat_only") }
+                    }
+                    HiddenWakeupChoice.NO_ACTION -> {
+                        decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                            eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
+                            sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
+                            decision = "NO_ACTION", excerpt = initial.prompt.take(64),
+                        ))
+                        tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_no_action") }
+                    }
+                    null -> {
+                        tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_unknown_no_replay") }
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                withContext(NonCancellable) { tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_unknown_no_replay") } }
+                throw cancel
+            } catch (error: Exception) {
+                tickMutex.withLock {
+                    recordFailure(initial, error, fallback = SentinelFailureStage.PROACTIVE)
+                    finishProactiveWithoutDelivery(initial, "proactive_failed_no_retry")
+                }
+            } finally {
+                withContext(NonCancellable) { tickMutex.withLock { deciding.remove(initial.id) } }
+            }
+        }
+    }
+
     /** The reservation is durable before leaving the scheduler lock. Recheck it after IO. */
     private fun observeScreenInBackground(initial: OrbisSentinelRule, chat: ChatService) {
         val eventId = checkNotNull(initial.pendingEventId)
@@ -463,6 +673,7 @@ class OrbisSentinels private constructor(private val context: Context) {
         chat: ChatService,
         systemFacts: String? = null,
         notificationTitleOverride: String? = null,
+        extraPrefix: String? = null,
     ) {
         if (!recordTargetAvailability(initial, targetAvailable(initial.binding))) return
         val id = checkNotNull(initial.pendingEventId)
@@ -483,7 +694,7 @@ class OrbisSentinels private constructor(private val context: Context) {
                 check(rule.type != OrbisSentinelType.SCREEN_OBSERVATION) { "screen_observation_not_staged" }
             }
             val text = sentinelStep(SentinelFailureStage.STAGE) { when (rule.action) {
-                OrbisSentinelAction.WAKE -> sentinelWakeText(rule, systemFacts, emittedAtMs = rule.pendingSinceMs ?: System.currentTimeMillis(), addressSettings = rules.refresh().addressSettings, hostAddress = hostAddress())
+                OrbisSentinelAction.WAKE -> (extraPrefix?.let { "$it\n" } ?: "") + sentinelWakeText(rule, systemFacts, emittedAtMs = rule.pendingSinceMs ?: System.currentTimeMillis(), addressSettings = rules.refresh().addressSettings, hostAddress = hostAddress())
                 OrbisSentinelAction.DEVICE_CONTEXT, OrbisSentinelAction.SCREENSHOT -> {
                     val operation = if (rule.action == OrbisSentinelAction.SCREENSHOT) "take_screenshot" else "get_device_context"
                     val result = sentinelStep(SentinelFailureStage.OBSERVE) { CompanionNativeTools(context).execute(operation, "{}") }
@@ -664,6 +875,9 @@ class OrbisSentinels private constructor(private val context: Context) {
         // Use the existing attachment directory so normal include-files backups retain images.
         return File(context.filesDir, "upload").apply { mkdirs() }.resolve(name)
     }
+
+    internal fun globalStaleAlertHours(assistantId: String): Double? =
+        me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context).config(assistantId).staleAlertHours
 
     companion object {
         private val PHONE_RULES = setOf(OrbisSentinelType.NIGHT_USAGE, OrbisSentinelType.SCREEN_ON, OrbisSentinelType.LOW_BATTERY)

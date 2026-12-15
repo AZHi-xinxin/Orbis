@@ -51,6 +51,7 @@ class OrbisGatewayThreadControl private constructor(private val transport: Gatew
                 .url(scope.endpoint.newBuilder().encodedPath("/v1/turns/thread-status").query(null).fragment(null).build())
                 .header("Authorization", scope.authorization).header("X-ST-Thread-ID", scope.thread)
                 .header("X-ST-Client-ID", "orbis-dev").header("Cache-Control", "no-store")
+                .header("Connection", "close")
                 .post(buildJsonObject { put("model", model.modelId); put("challenge", challenge) }
                     .toString().toRequestBody("application/json".toMediaType())).build()
             try {

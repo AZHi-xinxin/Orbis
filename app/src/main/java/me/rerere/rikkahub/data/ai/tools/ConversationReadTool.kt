@@ -17,6 +17,7 @@ internal fun createConversationReadTool(
     readConversation: suspend (Uuid) -> Conversation?,
 ): Tool = Tool(
     name = "conversation_read",
+    concurrencySafe = true,
     description = "按页读取历史对话当前分支的用户和助手正文。先用 recent_chats 或 conversation_search 找到 conversation_id。" +
         (if (allAssistants) "可读所有助手的普通聊天；咨询对话仍限当前助手。" else "仅可读当前助手的对话，可跨窗口。") +
         "offset是从0开始的消息位置；limit默认20、最大40。每条最多返回12000字；" +

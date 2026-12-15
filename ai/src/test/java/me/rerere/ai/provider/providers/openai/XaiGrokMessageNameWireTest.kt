@@ -201,6 +201,9 @@ class XaiGrokMessageNameWireTest {
             "https://openrouter.ai/api/v1" to "x-ai/grok-4",
             "https://relay.example.invalid/v1" to "grok-4-0709",
             "https://relay.example.invalid/v1" to "xai/grok-3-beta",
+            "https://api.dzzi.ai/v1" to "[按次]grok-4.7",
+            "https://relay.example.invalid/v1" to "【官转】grok-4",
+            "https://relay.example.invalid/v1" to "vip-grok4",
         )) {
             val body = buildRequest(conversation, baseUrl = baseUrl, modelId = modelId)
             assertNoNonUserMessageName(body)

@@ -40,6 +40,20 @@ class BodyInjectionPresentationTest {
         assertEquals(listOf(publicRule, mixedRule), original.injectionConfig().rules)
     }
 
+    @Test fun humanVisibleInjectionRulesStayHiddenUntilAiExplicitlyPublishes() {
+        val hiddenDefault = state(shared = true)
+        assertFalse(hiddenDefault.injectionConfig().visibleToHuman)
+        assertTrue(BodyPresentation.humanVisibleInjectionRules(hiddenDefault, "chat", true).isEmpty())
+
+        val published = hiddenDefault.copy(
+            injectionVersions = listOf(
+                BodyInjectionVersion(1, 1, BodyInjectionConfig(true, listOf(publicRule, mixedRule), visibleToHuman = true), bodyVersion = 1)
+            )
+        )
+        assertEquals(listOf(publicRule), BodyPresentation.humanVisibleInjectionRules(published, "chat", false))
+        assertEquals(listOf(publicRule, mixedRule), BodyPresentation.humanVisibleInjectionRules(published, "chat", true))
+    }
+
     @Test fun disabledConfigurationRetainsVisibleAuthoredRulesWithoutEnablingThem() {
         val original = state().copy(injectionVersions = listOf(BodyInjectionVersion(1, 1,
             BodyInjectionConfig(false, listOf(publicRule, mixedRule)), bodyVersion = 1)))

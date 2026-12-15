@@ -307,7 +307,8 @@ class StreamChunkHandler(private val model: Model? = null, private val clock: Cl
             is StreamChunk.Annotations -> copy(annotations = (annotations + chunk.annotations).distinct())
             is StreamChunk.Usage -> withFreshProviderUsage(chunk.usage)
             is StreamChunk.Finish -> copy(
-                finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+                finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
+                orbisContentFilterReason = resolveNextContentFilterReason(chunk.finishReason),
             ).finishReasoning().also {
                 // Finish 同时结束尚未显式结束的 reasoning，并释放本次响应流的索引状态。
                 textPartIndexes.clear()
@@ -356,13 +357,16 @@ fun List<UIMessage>.handleTextGenerationResult(
         modelId = model?.id,
         usage = result.usage,
         finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
+        orbisContentFilterReason = result.message.resolveNextContentFilterReason(result.finishReason),
     ).finishReasoning()
     return if (last().role != incoming.role) {
         this + incoming
     } else {
-        dropLast(1) + last().appendMessage(incoming).copy(
+        val merged = last().appendMessage(incoming)
+        dropLast(1) + merged.copy(
             modelId = model?.id ?: last().modelId,
             finishedAt = incoming.finishedAt,
+            orbisContentFilterReason = last().resolveNextContentFilterReason(result.finishReason),
         ).withFreshProviderUsage(result.usage).finishReasoning()
     }
 }

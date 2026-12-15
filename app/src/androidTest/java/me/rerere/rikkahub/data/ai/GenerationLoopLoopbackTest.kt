@@ -2938,6 +2938,7 @@ class GenerationLoopLoopbackTest {
                 when (chunk) {
                     is GenerationChunk.HistoryBudgetStop -> historyBudgetStops++
                     is GenerationChunk.ToolStepLimitStop -> toolStepLimitStops++
+                    is GenerationChunk.VoiceNoteTurnStop -> Unit
                     is GenerationChunk.Messages -> {
                         lastPublishedContextEpoch = chunk.contextEpoch
                         onMessages(chunk.messages)

@@ -416,7 +416,8 @@ private suspend fun exportToImage(
 
     // The off-screen compositor captures quickly. Warm the two avatar images first so a
     // fresh local/remote avatar is not silently replaced by an empty loading box in the PNG.
-    val avatars=listOf(settings.displaySetting.userAvatar,settings.assistants.firstOrNull {it.id==conversation.assistantId}?.avatar)
+    val ownerAssistant = settings.assistants.firstOrNull {it.id==conversation.assistantId}
+    val avatars=listOf(ownerAssistant?.effectiveUserAvatar(settings.displaySetting.userAvatar) ?: settings.displaySetting.userAvatar, ownerAssistant?.avatar)
         .filterIsInstance<Avatar.Image>().map {it.url}.distinct()
     for(url in avatars) withTimeoutOrNull(5_000) {
         SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(url).size(256).allowHardware(false).build())
@@ -554,7 +555,7 @@ internal fun ExportedChatMessage(
     val settings = LocalSettings.current
     val assistant=settings.assistants.firstOrNull {it.id==conversation.assistantId}
     val speaker=exportSpeakerName(message.role,settings.displaySetting.userNickname,assistant?.name)
-    val avatar=if(message.role==MessageRole.USER) settings.displaySetting.userAvatar else assistant?.avatar ?: Avatar.Dummy
+    val avatar=if(message.role==MessageRole.USER) (assistant?.effectiveUserAvatar(settings.displaySetting.userAvatar) ?: settings.displaySetting.userAvatar) else assistant?.avatar ?: Avatar.Dummy
     val groupedParts = remember(message.parts) { message.parts.groupMessageParts() }
     val messageContent: @Composable () -> Unit = {
         Column(

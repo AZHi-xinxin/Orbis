@@ -52,32 +52,166 @@ internal class ProactiveDecisionRunner(private val context: Context) {
     }
 
     suspend fun decide(rule: OrbisSentinelRule, conversation: Conversation, bodyDrive: Boolean = false, stillCurrent: () -> Unit): Boolean? {
+        if (bodyDrive) {
+            val choice = decideChoice(
+                rule = rule,
+                conversation = conversation,
+                facts = HiddenJudgmentFacts(
+                    nowMs = System.currentTimeMillis(),
+                    sourceKind = "body_drive",
+                    allowedChoices = setOf(HiddenWakeupChoice.CONTINUE, HiddenWakeupChoice.PAT, HiddenWakeupChoice.NO_ACTION),
+                ),
+                stillCurrent = stillCurrent,
+            )
+            return when (choice) {
+                HiddenWakeupChoice.CONTINUE -> true
+                HiddenWakeupChoice.NO_ACTION, HiddenWakeupChoice.PAT -> false
+                null -> null
+            }
+        }
+        val terminalText = runDecisionModel(
+            rule = rule,
+            conversation = conversation,
+            prompt = proactiveDecisionPrompt(rule.prompt, false, HostUserAddress(di.get<SettingsStore>().settingsFlow.value.displaySetting.hostUserAddress)),
+            syntheticSource = null,
+            maxTokensOverride = 128,
+            stillCurrent = stillCurrent,
+        )
+        return terminalText?.let(::proactiveDecision)
+    }
+
+    /**
+     * Unified 2-way / 3-way hidden wakeup judgment (CONTINUE / PAT / NO_ACTION) with full objective facts
+     * (14581 §1, 14586 §3, 14588 §2). No tools, no conversation writes, no UI publication.
+     */
+    suspend fun decideChoice(
+        rule: OrbisSentinelRule,
+        conversation: Conversation,
+        facts: HiddenJudgmentFacts,
+        stillCurrent: () -> Unit,
+    ): HiddenWakeupChoice? {
+        if (conversation.assistantId.toString() != rule.assistantId || conversation.id.toString() != rule.conversationId) return null
+        val settings = di.get<SettingsStore>().settingsFlow.value
+        val prompt = wakeupHiddenJudgmentPrompt(rule.prompt, facts, HostUserAddress(settings.displaySetting.hostUserAddress))
+        val terminalText = runDecisionModel(
+            rule = rule,
+            conversation = conversation,
+            prompt = prompt,
+            syntheticSource = if (facts.sourceKind == "body_drive") "body_drive.${rule.id}" else "${facts.sourceKind}.${rule.id}",
+            maxTokensOverride = null,
+            stillCurrent = stillCurrent,
+        )
+        return parseHiddenWakeupChoice(terminalText, facts.allowedChoices)
+    }
+
+    /**
+     * Lightweight PAT-only execution stage (14586 §3): exposes ONLY `orbis_pat(action="pat")`,
+     * never persists an assistant chat bubble, and returns the executed pat receipt (if any).
+     */
+    suspend fun executeLightweightPat(
+        rule: OrbisSentinelRule,
+        conversation: Conversation,
+        facts: HiddenJudgmentFacts,
+        appendSilentPat: suspend (me.rerere.ai.ui.OrbisPatMetadata) -> Unit,
+        stillCurrent: () -> Unit,
+    ): me.rerere.rikkahub.data.ai.tools.ExecutedPatReceipt? {
         if (conversation.assistantId.toString() != rule.assistantId || conversation.id.toString() != rule.conversationId) return null
         val settings = di.get<SettingsStore>().settingsFlow.value
         val original = settings.assistants.singleOrNull { it.id == conversation.assistantId } ?: return null
         val originalModel = settings.findModelById(original.chatModelId ?: settings.chatModelId) ?: return null
-        val model = originalModel.copy(tools = emptySet(), abilities = originalModel.abilities.filterNot { it == ModelAbility.TOOL }, customBodies = emptyList())
-        val assistant = original.copy(streamOutput = false, customBodies = emptyList(), maxTokens = if (bodyDrive) original.maxTokens else 128, enableWebSearch = false)
+        val model = originalModel.copy(customBodies = emptyList())
+        val assistant = original.copy(streamOutput = false, customBodies = emptyList(), enableWebSearch = false)
         val memory = di.get<MemoryRepository>()
         val memories = if (!legacyMemoryEnabled(assistant.enableMemory)) emptyList()
             else if (assistant.useGlobalMemory) memory.getGlobalMemories() else memory.getMemoriesOfAssistant(assistant.id.toString())
         val client = di.get<OkHttpClient>().newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
         val loop = GenerationLoop(context, ProviderManager(client, context), di.get<Json>(), di.get<OrbisMemoryRuntime>())
-        val prompt = proactiveDecisionPrompt(rule.prompt, bodyDrive, HostUserAddress(settings.displaySetting.hostUserAddress))
-        // This hidden check does not acquire new media or upload historical images/documents.
-        val history = conversation.currentMessages.map { message -> message.copy(parts = message.parts.mapNotNull { part ->
-            when (part) {
-                is UIMessagePart.Text, is UIMessagePart.Reasoning -> part
-                is UIMessagePart.Tool -> part.copy(output = part.output.filterIsInstance<UIMessagePart.Text>())
-                else -> null
-            }
-        }) }
+        val address = HostUserAddress(settings.displaySetting.hostUserAddress)
+        var executed: me.rerere.rikkahub.data.ai.tools.ExecutedPatReceipt? = null
+        val patTool = me.rerere.rikkahub.data.ai.tools.createOrbisPatTool(
+            store = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context),
+            assistantId = assistant.id.toString(),
+            assistantName = assistant.name,
+            conversationId = conversation.id.toString(),
+            humanSuffix = { di.get<SettingsStore>().settingsFlow.value.displaySetting.orbisHumanPatSuffix },
+            humanWakeupMode = { assistant.wakeupRefusalMode },
+            appendSilentPat = { pat ->
+                if (executed == null) appendSilentPat(pat)
+            },
+            patOnlyMode = true,
+            onPatExecuted = { receipt -> if (executed == null) executed = receipt },
+            address = address,
+        )
+        val prompt = lightweightPatStagePrompt(rule.prompt, facts, address)
+        val history = sanitizedHistory(conversation)
+        loop.generateText(
+            settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false)),
+            model = model,
+            messages = history + UIMessage.user(prompt).copy(isSynthetic = true),
+            assistant = assistant,
+            memories = memories,
+            tools = listOf(patTool),
+            maxSteps = 2,
+            maxAutomaticContinuations = 0,
+            conversationId = conversation.id,
+            conversationSystemPrompt = conversation.customSystemPrompt,
+            orbisPrompt = conversation.orbisPrompt,
+            conversationModeInjectionIds = conversation.modeInjectionIds,
+            conversationLorebookIds = conversation.lorebookIds,
+            workspaceCwd = conversation.workspaceCwd,
+            inputTransformers = listOf(
+                OrbisContextPruningTransformer(me.rerere.rikkahub.data.ai.contextpruning.AndroidContextPruning.open(context, assistant.id, conversation.id)),
+                TimeReminderTransformer, PromptInjectionTransformer, PlaceholderTransformer, OrbisEventTransformer,
+                di.get<TemplateTransformer>(), WorkspaceReminderTransformer(di.get<WorkspaceRepository>()),
+                OrbisQuotedReplyTransformer, OrbisUserMessageTimeTransformer),
+            outputTransformers = listOf(ThinkTagTransformer),
+            initialContextEpoch = conversation.compactionEpoch,
+            readOnlyLocalMemory = true,
+            emitTerminalEvidence = true,
+            requireActiveTurn = stillCurrent,
+        ).collect { }
+        return executed
+    }
+
+    private fun sanitizedHistory(conversation: Conversation): List<UIMessage> =
+        conversation.currentMessages.map { message ->
+            message.copy(parts = message.parts.mapNotNull { part ->
+                when (part) {
+                    is UIMessagePart.Text, is UIMessagePart.Reasoning -> part
+                    is UIMessagePart.Tool -> part.copy(output = part.output.filterIsInstance<UIMessagePart.Text>())
+                    else -> null
+                }
+            })
+        }
+
+    private suspend fun runDecisionModel(
+        rule: OrbisSentinelRule,
+        conversation: Conversation,
+        prompt: String,
+        syntheticSource: String?,
+        maxTokensOverride: Int?,
+        stillCurrent: () -> Unit,
+    ): String? {
+        if (conversation.assistantId.toString() != rule.assistantId || conversation.id.toString() != rule.conversationId) return null
+        val settings = di.get<SettingsStore>().settingsFlow.value
+        val original = settings.assistants.singleOrNull { it.id == conversation.assistantId } ?: return null
+        val originalModel = settings.findModelById(original.chatModelId ?: settings.chatModelId) ?: return null
+        val model = originalModel.copy(tools = emptySet(), abilities = originalModel.abilities.filterNot { it == ModelAbility.TOOL }, customBodies = emptyList())
+        val assistant = original.copy(streamOutput = false, customBodies = emptyList(), maxTokens = maxTokensOverride ?: original.maxTokens, enableWebSearch = false)
+        val memory = di.get<MemoryRepository>()
+        val memories = if (!legacyMemoryEnabled(assistant.enableMemory)) emptyList()
+            else if (assistant.useGlobalMemory) memory.getGlobalMemories() else memory.getMemoriesOfAssistant(assistant.id.toString())
+        val client = di.get<OkHttpClient>().newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
+        val loop = GenerationLoop(context, ProviderManager(client, context), di.get<Json>(), di.get<OrbisMemoryRuntime>())
+        val history = sanitizedHistory(conversation)
         var terminalText: String? = null
         loop.generateText(settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false)),
             model = model, messages = history + UIMessage.user(prompt).copy(isSynthetic = true,
-                orbisEvent = if (bodyDrive) me.rerere.ai.ui.OrbisEventMetadata(
-                    recordId = rule.id, source = "body_drive.${rule.id}", eventId = rule.id,
-                    receivedAt = System.currentTimeMillis()) else null), assistant = assistant,
+                orbisEvent = syntheticSource?.let {
+                    me.rerere.ai.ui.OrbisEventMetadata(
+                        recordId = rule.id, source = it, eventId = rule.id,
+                        receivedAt = System.currentTimeMillis())
+                }), assistant = assistant,
             memories = memories, tools = emptyList(), maxSteps = 1, maxAutomaticContinuations = 0,
             conversationId = conversation.id, conversationSystemPrompt = conversation.customSystemPrompt,
             orbisPrompt = conversation.orbisPrompt, conversationModeInjectionIds = conversation.modeInjectionIds,
@@ -90,6 +224,6 @@ internal class ProactiveDecisionRunner(private val context: Context) {
             outputTransformers = listOf(ThinkTagTransformer), initialContextEpoch = conversation.compactionEpoch,
             readOnlyLocalMemory = true, emitTerminalEvidence = true, requireActiveTurn = stillCurrent,
         ).collect { chunk -> if (chunk is GenerationChunk.TerminalResponse) terminalText = chunk.evidence.text }
-        return if (bodyDrive) when (terminalText?.trim()) { "CONTINUE" -> true; "NO_ACTION" -> false; else -> null } else terminalText?.let(::proactiveDecision)
+        return terminalText
     }
 }

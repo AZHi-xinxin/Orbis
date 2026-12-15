@@ -52,7 +52,7 @@ internal suspend fun createOrbisIncomingCallTools(context: Context, assistantId:
                 val seconds = obj["max_ring_seconds"]?.jsonPrimitive?.int ?: 30
                 listOf(UIMessagePart.Text(runtime.request(assistantId, conversationId, reason, seconds).incomingResult().toString()))
             }),
-        Tool(name = "orbis_incoming_call_records", description = "分页查询当前AI的全部主动来电尝试日志：时间、reason、结果、是否尝试/发出降级通知及朗读回执。",
+        Tool(name = "orbis_incoming_call_records", concurrencySafe = true, description = "分页查询当前AI的全部主动来电尝试日志：时间、reason、结果、是否尝试/发出降级通知及朗读回执。",
             parameters = { InputSchema.Obj(properties = buildJsonObject {
                 put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0) })
                 put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 100) })

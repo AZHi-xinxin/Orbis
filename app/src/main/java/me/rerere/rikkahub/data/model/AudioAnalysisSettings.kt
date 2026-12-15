@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
@@ -62,11 +65,45 @@ internal fun Settings.audioAnalysisProviders(): List<ProviderSetting> = provider
     if (models.isEmpty()) null else provider.copyProvider(models = models)
 }
 
-/** Independent observation and native audio input allow audio attachments; video stays Google-only. */
-internal fun canPickVideoAttachment(provider: ProviderSetting?): Boolean = provider is ProviderSetting.Google
-internal fun canPickAudioAttachment(provider: ProviderSetting?, settings: Settings, assistant: Assistant): Boolean {
+internal enum class ChatAudioRoute { NATIVE, ANALYSIS, TEXT }
+
+/** Use the resolved route, including per-model overrides. Calls have their own capture policy. */
+internal fun Assistant.chatAudioRoute(
+    model: Model?,
+    provider: ProviderSetting?,
+    stAudioEnabled: Boolean? = null,
+): ChatAudioRoute {
+    val fallback = if (orbisAudioAnalysisEnabled) ChatAudioRoute.ANALYSIS else ChatAudioRoute.TEXT
+    if (!orbisNativeAudioInputEnabled || model?.supportsAudioInput != true ||
+        model.type != ModelType.CHAT || provider?.enabled != true) return fallback
+
+    // Only these serializers write native audio. Apply the same override order as GenerationLoop.
+    val bodies = customBodies + model.customBodies
+    val canAttach = when (provider) {
+        is ProviderSetting.Google -> bodies.none { it.key == "contents" }
+        is ProviderSetting.OpenAI -> stAudioEnabled != false &&
+            !provider.useResponseApi && provider.chatGptAccountId == null &&
+            bodies.none { it.key == "messages" } &&
+            bodies.lastOrNull { it.key == "model" }?.let { it.value == JsonPrimitive(model.modelId) } != false
+        else -> false
+    }
+    return if (canAttach) ChatAudioRoute.NATIVE else fallback
+}
+
+/**
+ * Chat video is now available across models (Gemini native passthrough, local keyframes for vision
+ * models, or optional ASR subtitles for text models). Audio attachment stays strictly decoupled so
+ * enabling video never implicitly opens raw audio for non-Google chat models.
+ */
+internal fun canPickVideoAttachment(provider: ProviderSetting?): Boolean = provider != null && provider.enabled
+internal fun canPickAudioAttachment(
+    provider: ProviderSetting?,
+    settings: Settings,
+    assistant: Assistant,
+    stAudioEnabled: Boolean? = null,
+): Boolean {
     val chatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId)
-    return canPickVideoAttachment(provider) ||
+    return provider is ProviderSetting.Google ||
         (assistant.orbisAudioAnalysisEnabled && hasSupportedAudioAnalysisModel(settings)) ||
-        (assistant.orbisNativeAudioInputEnabled && chatModel?.supportsAudioInput == true)
+        (assistant.chatAudioRoute(chatModel, chatModel?.providerOverwrite ?: provider, stAudioEnabled = stAudioEnabled) == ChatAudioRoute.NATIVE)
 }

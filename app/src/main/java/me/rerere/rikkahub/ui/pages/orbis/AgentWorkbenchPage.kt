@@ -38,6 +38,7 @@ import kotlin.uuid.Uuid
     var catalog by remember(owner) { mutableStateOf<AgentCatalogReceipt?>(null) }
     var apps by remember(owner) { mutableStateOf<List<Pair<String,String>>>(emptyList()) }
     var showApps by remember { mutableStateOf(false) }
+    var showFoldingManager by remember { mutableStateOf(false) }
     var phoneConsent by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -73,7 +74,8 @@ import kotlin.uuid.Uuid
     }
     // While this visible page is open, refresh the connection indicator on return from system settings.
     LaunchedEffect(owner) { while (true) { connected = PhoneControlService.instance != null; delay(1000) } }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -92,18 +94,32 @@ import kotlin.uuid.Uuid
                     if (tab == 0) {
                         item { AgentSwitch("允许工具发现与任务卡", "开启后，AI可按用途查找真实工具、检查故障，并记录多步任务；不会因此打开其他工具权限。",
                             agentEnabled, !busy && assistant != null) { toggle(LocalToolOption.AgentWork,it) } }
-                        item { AgentSwitch(
-                            "低频工具按需折叠（省 Token 模式）",
-                            "开启后保留全部已选工具可用，每轮仅直出核心工具与 StillerBrain，其余通过 orbis_tool_discover + orbis_tool_call 按需调用；目录固定不破缓存，可大幅减少输入 Token。",
-                            assistant?.orbisDeferredToolsEnabled == true,
-                            !busy && assistant != null,
-                        ) { enabled ->
-                            perform {
-                                settings.update { current ->
-                                    orbisSettingsWithDeferredToolsEnabled(current, owner, enabled)
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AgentSwitch(
+                                    "低频工具按需折叠（省 Token 模式）",
+                                    "支持按需勾选折叠单个工具、使用一键默认折叠，或开启「全部精简」（未折叠工具只发名称与一句话定义）；AI 也可通过 orbis_tool_folding 自主调整。",
+                                    assistant?.orbisDeferredToolsEnabled == true,
+                                    !busy && assistant != null,
+                                ) { enabled ->
+                                    perform {
+                                        settings.update { current ->
+                                            orbisSettingsWithDeferredToolsEnabled(current, owner, enabled)
+                                        }
+                                    }
+                                }
+                                if (assistant != null) {
+                                    OutlinedButton(
+                                        enabled = !busy,
+                                        onClick = { showFoldingManager = true },
+                                        modifier = Modifier.testTag("agent-open-folding-manager"),
+                                    ) {
+                                        val compactTag = if (assistant.orbisToolFolding.compactDirectDescriptions) " · 全部精简已开" else ""
+                                        Text("自定义折叠与精简列表$compactTag")
+                                    }
                                 }
                             }
-                        } }
+                        }
                         item { SelfCheckCard(owner, LocalToolOption.SelfCheck in assistant?.localTools.orEmpty(),
                             { toggle(LocalToolOption.SelfCheck,it) }) }
                         item {
@@ -166,6 +182,21 @@ import kotlin.uuid.Uuid
         text = { Text("开启并选择应用、完成系统授权后，AI可按需读取这些应用的界面并执行点击、输入、滚动。读到的内容会交给你配置的模型服务；执行沿用你的工具确认设置。不会持续记录屏幕，你可以随时关闭。") },
         confirmButton = { TextButton(onClick = { phoneConsent = false; toggle(LocalToolOption.PhoneControl,true) }) { Text("了解并开启") } },
         dismissButton = { TextButton(onClick = { phoneConsent = false }) { Text("取消") } })
+    if (showFoldingManager && assistant != null) {
+        OrbisToolFoldingManagerDialog(
+            assistant = assistant,
+            settings = live,
+            busy = busy,
+            onSave = { nextEnabled, nextConfig ->
+                perform {
+                    settings.update { current ->
+                        orbisSettingsWithToolFolding(current, owner, nextEnabled, nextConfig)
+                    }
+                }
+            },
+            onDismiss = { showFoldingManager = false },
+        )
+    }
     if (showApps) PhoneAppSelectionDialog(
         apps = apps, allowed = allowed, busy = busy, error = error,
         select = ::selectApps, close = { showApps = false },

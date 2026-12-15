@@ -18,10 +18,16 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 fun createSearchTools(settings: Settings): Set<Tool> {
+    val activeOptions = settings.searchServices.getOrElse(
+        index = settings.searchServiceSelected,
+        defaultValue = { SearchServiceOptions.DEFAULT },
+    )
+    val searchConcurrencySafe = SearchService.isConcurrencySafe(activeOptions)
     return buildSet {
         add(
             Tool(
                 name = "search_web",
+                concurrencySafe = searchConcurrencySafe,
                 description = """搜索网页中的最新或特定信息。使用具体关键词，可按需要填写发布日期与域名筛选。
 今天：${LocalDate.now().toLocalString(true)}。
 返回retrievedAt（检索时间）、items[]（id、index、title、url、publishedDate、highlights、text）及images[]图片地址。
@@ -69,6 +75,7 @@ fun createSearchTools(settings: Settings): Set<Tool> {
             add(
                 Tool(
                     name = "scrape_web",
+                    concurrencySafe = searchConcurrencySafe,
                     description = """读取指定URL的页面内容，用于查看完整文章、补充搜索片段或核查具体来源。""".trimIndent(),
                     parameters = {
                         val options = settings.searchServices.getOrElse(

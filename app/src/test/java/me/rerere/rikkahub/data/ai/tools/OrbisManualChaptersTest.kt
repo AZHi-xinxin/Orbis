@@ -49,6 +49,11 @@ class OrbisManualChaptersTest {
         listOf("看背面", "看正面", "保存备注").forEach {
             assertTrue(it, photoWall.contains(it))
         }
+        val imageWorkshop = guide("image_workshop")
+        listOf("添加 / 管理生图 AI 和密钥", "连接 NovelAI", "Seedream", "Seedance",
+            "https://ark.cn-beijing.volces.com/api/v3", "/images/generations", "orbis_image_workshop").forEach {
+            assertTrue(it, imageWorkshop.contains(it))
+        }
         val community = guide("community_use")
         listOf("忘记账号或密码（支持原邀请码找回）", "退出登录", "键入 @ 时会自动弹出").forEach {
             assertTrue(it, community.contains(it))
@@ -290,7 +295,7 @@ class OrbisManualChaptersTest {
             "secret_base" to setOf("orbis_secret_base"),
             "shared_space" to setOf("orbis_shared_space", "orbis_photo_wall"),
             "photo_wall" to setOf("orbis_photo_wall", "orbis_video_frame_keep"),
-            "video" to setOf("start_video_call", "end_voice_call", "orbis_video_frame_now", "orbis_video_frames", "orbis_video_frame_read", "orbis_video_frame_keep"),
+            "video" to setOf("start_video_call", "end_voice_call", "orbis_video_frame_now", "orbis_video_frames", "orbis_video_frame_read", "orbis_video_frame_keep", "orbis_video_inspect"),
         )
         descriptions.forEach { (chapter, names) ->
             val registered = names.first()

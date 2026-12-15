@@ -90,7 +90,7 @@ fun UIMessage.privateRoomSafePresentation(): UIMessage = privateRoomPresentation
 
 private fun UIMessage.privateRoomPresentationOnly(): UIMessage = if (isOrbisInternalInput()) copy(
     parts = emptyList(), annotations = emptyList(), translation = null, orbisEvent = null,
-    orbisQuote = null, deletedToolRecords = emptyList()) else if (orbisRecalled) recallPresentation()
+    orbisQuote = null, deletedToolRecords = emptyList(), orbisContentFilterReason = null) else if (orbisRecalled) recallPresentation()
     else if (orbisQuoteRecalled) copy(orbisQuote = null, orbisQuoteRecalled = false).privateRoomSafePresentation().copy(orbisQuoteRecalled = true)
     else if (!hasPrivateRoomToolContent() && !orbisBodyDriveReply) this else copy(
     privateRoomContentHidden = false,

@@ -14,6 +14,7 @@ fun UIMessage.recallPresentation(): UIMessage = if (orbisRecalled) copy(
     parts = listOf(UIMessagePart.Text(recallNotice())), annotations = emptyList(), translation = null,
     orbisQuote = null, orbisEvent = null, deletedToolRecords = emptyList(), usage = null,
     orbisPreparedContextUsage = null, configuredModelReceipt = null,
+    orbisContentFilterReason = null,
     privateRoomContentHidden = false, privateRoomPendingPresentation = false,
 ) else if (orbisQuoteRecalled) copy(orbisQuote = null) else this
 

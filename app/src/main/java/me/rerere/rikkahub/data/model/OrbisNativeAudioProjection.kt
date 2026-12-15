@@ -12,6 +12,7 @@ import me.rerere.ai.ui.HostUserAddress
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.ORBIS_DEFAULT_WIRE_AUDIO_MAX_BYTES
+import me.rerere.rikkahub.data.orbis.audioanalysis.AUDIO_OBSERVATION_KEY
 import me.rerere.rikkahub.data.orbis.audioanalysis.isCallObservationAudio
 import me.rerere.rikkahub.data.orbis.voice.VoiceNoteExport
 import java.io.File
@@ -19,6 +20,7 @@ import java.net.URI
 import java.security.MessageDigest
 
 internal const val ORBIS_NATIVE_AUDIO_WIRE_KEY = "orbis_native_audio_wire_v1"
+internal const val ORBIS_NATIVE_AUDIO_ATTACHED_NOTE = "[音频附件：已附当轮原始音频]"
 internal const val ORBIS_NATIVE_AUDIO_MAX_PARTS_PER_TURN = 1
 private const val ORBIS_DIRECT_WAV_PASSTHROUGH_BYTES = 256_000L
 private const val NATIVE_AUDIO_CACHE_DIR = "native-audio-wire"
@@ -114,6 +116,12 @@ internal suspend fun projectOrbisNativeAudioForRequest(
                     addAll(companionTexts)
                 }
 
+                // The model can change while independent analysis is running or before a retry.
+                // Preserve that decision, including a failed/uncertain result, on the request copy.
+                if (part.metadata?.containsKey(AUDIO_OBSERVATION_KEY) == true && companionTexts.isNotEmpty()) {
+                    return@forEach
+                }
+
                 if (remainingBudget <= 0) {
                     if (companionTexts.isEmpty()) {
                         add(UIMessagePart.Text("[音频附件：单轮最多直传 ${maxPartsPerTurn} 段原始音频，超出部分仅保留文字占位]"))
@@ -127,7 +135,7 @@ internal suspend fun projectOrbisNativeAudioForRequest(
                     is PreparedNativeAudioResult.Ready -> {
                         remainingBudget -= 1
                         if (companionTexts.isEmpty()) {
-                            add(UIMessagePart.Text("[音频附件：已附当轮原始音频]"))
+                            add(UIMessagePart.Text(ORBIS_NATIVE_AUDIO_ATTACHED_NOTE))
                         }
                         add(
                             UIMessagePart.Audio(

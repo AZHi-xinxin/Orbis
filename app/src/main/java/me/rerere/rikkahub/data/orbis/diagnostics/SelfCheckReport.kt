@@ -76,6 +76,12 @@ internal val diagnosticCodes = localCapacityCodes.associateWith {
     "upstream_invalid_stream" to "上游流式响应未能完整解析。保留已收到内容和工具结果，反馈该码与时间，不能据此认定工具没有执行。",
     "upstream_unavailable" to "网关报告上游暂不可用。保留当前内容，稍后从新消息继续。",
     "human_turn_in_progress" to "网关仍在处理该窗口的另一轮请求；等待旧轮结束，避免重复发送。",
+    "input_audio_unsupported_route" to "当前 ST 线路未开启原声直传（中转路线默认关闭，或非 Chat Completions / 非普通主聊天）。如需直传请在 ST 配置对应音频路由白名单，否则可关闭当前模型的「原生音频输入」，改用原声分析或语音转文字。",
+    "input_audio_text_required" to "ST 要求原声消息同轮附带非空文字说明或转写；请保留语音转写或附带文字后重试。",
+    "multiple_input_audio_parts" to "ST 单条消息最多附带一段原始音频；请分条发送语音。",
+    "invalid_input_audio" to "ST 拒绝了本次音频数据格式（仅支持标准 WAV 或 MP3）；请重新录音后发送。",
+    "input_audio_too_large" to "单段原始音频超过 ST 大小上限；请录短一些或开启语音转文字 / 原声分析。",
+    "input_audio_continuation_mismatch" to "同一轮重试或工具续轮中的录音与首次发送不一致；请沿用原录音或仅带原转写继续发送。",
     "model_request_rejected" to "服务商拒绝了请求参数。核对报告中的HTTP状态与参数名，保留原始错误卡用于定位。",
     "model_server_failed" to "本次请求收到服务端错误状态。不能仅凭此状态判断是网关还是上游故障。",
     "history_recovery_pending" to "本机旧轮恢复副本尚未完成核对，历史编辑被保护；新消息仍可发送。保留原记录及错误卡，不要清数据。",
@@ -131,6 +137,12 @@ internal fun diagnosticCode(message: String): String {
         text.contains("tool_continuation_catalog_mismatch") -> "tool_continuation_catalog_mismatch"
         text.contains("tool_continuation_thread_mismatch") -> "tool_continuation_thread_mismatch"
         text.contains("tool_not_advertised") -> "tool_not_advertised"
+        text.contains("input_audio_unsupported_route") -> "input_audio_unsupported_route"
+        text.contains("input_audio_text_required") -> "input_audio_text_required"
+        text.contains("multiple_input_audio_parts") -> "multiple_input_audio_parts"
+        text.contains("invalid_input_audio") -> "invalid_input_audio"
+        text.contains("input_audio_too_large") -> "input_audio_too_large"
+        text.contains("input_audio_continuation_mismatch") -> "input_audio_continuation_mismatch"
         (text.contains("function_declarations", true) || text.contains("functionDeclarations", true)) &&
             (text.contains("Invalid JSON", true) || text.contains("missing field", true) || text.contains("INVALID_ARGUMENT")) -> "model_schema_rejected"
         // ICU treats a leading [: as a POSIX property opener inside a character class.

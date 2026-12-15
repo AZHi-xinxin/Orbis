@@ -207,8 +207,10 @@ private fun PrivateRoomContent(owner: PrivateRoomOwner, owners: List<PrivateRoom
 
     Dialog(onDismissRequest = {
         if (!busy) { if (screen == PrivateRoomScreen.HOME) close() else go(PrivateRoomScreen.HOME) }
-    }, properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn,
+    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        securePolicy = SecureFlagPolicy.SecureOn,
         dismissOnClickOutside = false, dismissOnBackPress = !busy)) {
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

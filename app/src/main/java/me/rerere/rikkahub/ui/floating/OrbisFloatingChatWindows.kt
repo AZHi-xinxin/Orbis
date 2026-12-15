@@ -131,9 +131,13 @@ class OrbisFloatingChatWindows(
         }
         val conversationAndAssistant = combine(
             chatService.getDisplayedConversationFlow(id),
-            settingsStore.settingsFlow.map { it.assistants },
-        ) { conversation, assistants ->
-            conversation to assistants.firstOrNull { it.id == conversation.assistantId }
+            settingsStore.settingsFlow.map { it.assistants to it.displaySetting.floatingChatBubbleAvatarUri }.distinctUntilChanged(),
+        ) { conversation, (assistants, customBubbleAvatarUri) ->
+            Triple(
+                conversation,
+                assistants.firstOrNull { it.id == conversation.assistantId },
+                customBubbleAvatarUri,
+            )
         }
         return combine(
             conversationAndAssistant,
@@ -141,7 +145,7 @@ class OrbisFloatingChatWindows(
             chatService.getProcessingStatusFlow(id),
             chatService.getMessageQueueFlow(id),
             error,
-        ) { (conversation, assistant), generating, processingStatus, queue, currentError ->
+        ) { (conversation, assistant, customBubbleAvatarUri), generating, processingStatus, queue, currentError ->
             buildOrbisFloatingChatUiState(
                 conversation = conversation,
                 assistant = assistant,
@@ -149,6 +153,7 @@ class OrbisFloatingChatWindows(
                 processingStatus = processingStatus,
                 queue = queue,
                 error = currentError,
+                customBubbleAvatarUri = customBubbleAvatarUri,
             )
         }.flowOn(Dispatchers.Default)
     }

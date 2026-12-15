@@ -18,6 +18,7 @@ internal data class ConversationMergePlan(
     val insertedBeforePrimarySummaryCount: Int,
     val insertedAfterPrimarySummaryCount: Int,
     val mergedUpdateAt: Instant,
+    val skippedSharedPrefixCount: Int = 0,
 )
 
 data class ConversationMergeResult(
@@ -30,6 +31,7 @@ data class ConversationMergeResult(
     val backupConversationId: Uuid?,
     val backupConversationTitle: String?,
     val rollbackAvailable: Boolean,
+    val skippedSharedPrefixCount: Int = 0,
 )
 
 data class ConversationMergeUndoResult(
@@ -74,12 +76,45 @@ internal fun validateConversationMergeEligibility(
  * - When primary has a compaction summary node, any secondary turn earlier than the summary's effective
  *   timeline anchor is merged strictly BEFORE primary's compaction summary; newer turns interleave AFTER it.
  */
+/**
+ * Counts leading nodes in [secondary] belonging to a shared fork prefix with [primary].
+ * Forking preserves original [UIMessage.id]s across the copied prefix, so finding the last node
+ * in [secondary] sharing any message ID with [primary] identifies the exact fork boundary even
+ * when earlier nodes in [primary] were later edited, deleted, or compacted.
+ */
+internal fun countSharedForkPrefixNodes(
+    primary: Conversation,
+    secondary: Conversation,
+): Int {
+    if (primary.messageNodes.isEmpty() || secondary.messageNodes.isEmpty()) return 0
+    val primaryMessageIds = primary.messageNodes
+        .flatMap { it.messages }
+        .mapTo(HashSet()) { it.id }
+    val lastSharedIndex = secondary.messageNodes.indexOfLast { node ->
+        node.messages.any { it.id in primaryMessageIds }
+    }
+    return if (lastSharedIndex >= 0) lastSharedIndex + 1 else 0
+}
+
 internal fun buildMergedConversationNodes(
     primary: Conversation,
     secondary: Conversation,
     now: Instant = Instant.now(),
+    onlyNewBranchMessages: Boolean = false,
 ): ConversationMergePlan {
     validateConversationMergeEligibility(primary, secondary)
+
+    val skippedSharedPrefixCount = if (onlyNewBranchMessages) {
+        countSharedForkPrefixNodes(primary, secondary)
+    } else 0
+    val sourceSecondaryNodes = if (skippedSharedPrefixCount > 0) {
+        secondary.messageNodes.drop(skippedSharedPrefixCount)
+    } else {
+        secondary.messageNodes
+    }
+    require(sourceSecondaryNodes.isNotEmpty()) {
+        "被合并窗口在分叉后没有新增消息，无需合并。"
+    }
 
     val existingNodeIds = primary.messageNodes.mapTo(HashSet()) { it.id }
     val existingMessageIds = primary.messageNodes
@@ -87,7 +122,7 @@ internal fun buildMergedConversationNodes(
         .mapTo(HashSet()) { it.id }
 
     val clonedSecondary = cloneSecondaryNodesForMerge(
-        nodes = secondary.messageNodes,
+        nodes = sourceSecondaryNodes,
         forbiddenNodeIds = existingNodeIds,
         forbiddenMessageIds = existingMessageIds,
     )
@@ -146,6 +181,7 @@ internal fun buildMergedConversationNodes(
         insertedBeforePrimarySummaryCount = beforeSummaryCount,
         insertedAfterPrimarySummaryCount = afterSummaryCount,
         mergedUpdateAt = mergedUpdateAt,
+        skippedSharedPrefixCount = skippedSharedPrefixCount,
     )
 }
 

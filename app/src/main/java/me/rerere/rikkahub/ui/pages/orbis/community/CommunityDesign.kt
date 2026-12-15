@@ -62,17 +62,7 @@ internal val LocalCommunityAvatars=staticCompositionLocalOf<Map<String,Avatar>> 
 }
 
 @Composable internal fun CommunityStatusBar() {
-    val view=LocalView.current
-    val dark=LocalDarkMode.current
-    DisposableEffect(view,dark) {
-        val window=(view.parent as? DialogWindowProvider)?.window ?: generateSequence(view.context) {
-            (it as? android.content.ContextWrapper)?.baseContext
-        }.filterIsInstance<android.app.Activity>().firstOrNull()?.window
-        val controller=window?.let { WindowCompat.getInsetsController(it,view) }
-        val old=controller?.isAppearanceLightStatusBars
-        controller?.isAppearanceLightStatusBars=!dark
-        onDispose { if(old!=null) controller?.isAppearanceLightStatusBars=old }
-    }
+    me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = !LocalDarkMode.current)
 }
 
 @Composable internal fun CommunityAvatar(person: JsonObject,size: Int=36) {

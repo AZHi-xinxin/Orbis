@@ -66,6 +66,7 @@ import org.koin.compose.koinInject
         }
     }
     Dialog(onDismissRequest = { if(selected != null) selected = null else close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = LocalMusicLight.current)
         val colors = if(LocalMusicLight.current) lightColorScheme(primary = MusicMint, secondary = MusicGold, background = MusicNight, surface = MusicNight, onSurface = MusicInk, onBackground = MusicInk, onSurfaceVariant = MusicMuted)
             else darkColorScheme(primary = MusicMint, secondary = MusicGold, background = MusicNight, surface = MusicNight, onSurface = MusicInk, onBackground = MusicInk, onSurfaceVariant = MusicMuted)
         MaterialTheme(colorScheme = colors) {

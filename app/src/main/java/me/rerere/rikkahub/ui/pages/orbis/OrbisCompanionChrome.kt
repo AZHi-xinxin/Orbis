@@ -66,19 +66,7 @@ internal fun CompanionWindow(onClose: () -> Unit, content: @Composable ColumnSco
         labelMedium=base.labelMedium.copy(fontSize=12.sp,lineHeight=18.sp),
     )
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        val view=LocalView.current
-        DisposableEffect(view,dark) {
-            val window=(view.parent as? DialogWindowProvider)?.window
-            val controller=window?.let { WindowCompat.getInsetsController(it,view) }
-            val oldStatus=controller?.isAppearanceLightStatusBars
-            val oldNav=controller?.isAppearanceLightNavigationBars
-            controller?.isAppearanceLightStatusBars=!dark
-            controller?.isAppearanceLightNavigationBars=!dark
-            onDispose {
-                if(oldStatus!=null) controller.isAppearanceLightStatusBars=oldStatus
-                if(oldNav!=null) controller.isAppearanceLightNavigationBars=oldNav
-            }
-        }
+        OrbisFullScreenDialogBars(lightSystemBars = !dark)
         MaterialTheme(colorScheme=colors,typography=type) {
             Box(Modifier.fillMaxSize()) {
                 Surface(Modifier.fillMaxSize().testTag("companion-window"),color=colors.background) {

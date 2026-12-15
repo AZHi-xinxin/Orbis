@@ -57,9 +57,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import coil3.compose.AsyncImage
+import me.rerere.rikkahub.data.model.readChatVideoMeta
+import me.rerere.rikkahub.data.model.readOrbisLocationCard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -87,10 +92,12 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.hasContentFilterNotice
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
+import me.rerere.hugeicons.stroke.Play
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.BuildConfig
@@ -145,6 +152,8 @@ fun ChatMessage(
     onRestoreToolRecord: ((String) -> Unit)? = null,
     contextPruningState: me.rerere.rikkahub.data.ai.contextpruning.ContextPruningState? = null,
     onRestoreContextPruning: ((String) -> Unit)? = null,
+    segmentArchive: me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord? = null,
+    onRestoreSegmentArchive: ((String) -> Unit)? = null,
     onEventPresentation: suspend (me.rerere.rikkahub.data.model.OrbisEventPresentationEdit) -> Unit = {
         error("event_presentation_unavailable")
     },
@@ -159,6 +168,7 @@ fun ChatMessage(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
 ) {
     val originalMessage = node.messages[node.selectIndex]
+    val patUi = me.rerere.rikkahub.ui.pages.orbis.LocalOrbisPatInteraction.current
     if (originalMessage.orbisRecalled) {
         Box(modifier = modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
             Text(if (originalMessage.role == MessageRole.ASSISTANT) "此条消息已被对方撤回" else "该条消息已撤回",
@@ -166,6 +176,34 @@ fun ChatMessage(
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 7.dp))
+        }
+        return
+    }
+    originalMessage.orbisPat?.let { pat ->
+        val displayLine = remember(pat, assistant?.name) {
+            me.rerere.ai.ui.formatPatDisplayText(pat, assistant?.name.orEmpty())
+        }
+        val effectSpec = remember(pat.effectId) {
+            me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.findById(pat.effectId)
+        }
+        val canReplay = effectSpec != null && patUi.effectsEnabled && !patUi.reducedMotion
+        val label = if (effectSpec != null && patUi.reducedMotion) "${effectSpec.badgeIcon} $displayLine" else displayLine
+        Box(
+            modifier = modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("orbis-pat-line-${pat.patId}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
+                    .then(
+                        if (canReplay) Modifier.clickable { patUi.onReplayEffect(effectSpec!!.id) } else Modifier
+                    )
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            )
         }
         return
     }
@@ -192,7 +230,8 @@ fun ChatMessage(
     val deepSeek = LocalOrbisDeepSeekStyle.current
     val segmentedReply = BuildConfig.ORBIS_ENABLED && message.role == MessageRole.ASSISTANT &&
         settings.appearanceForStyle(LocalOrbisDeepSeekStyle.current).chatFlow.enabled
-    val hasSideAvatar = (!deepSeek || settings.deepSeekShowAvatars) && !message.parts.isEmptyUIMessage() && when (message.role) {
+    val hasVisibleBody = !message.parts.isEmptyUIMessage() || message.hasContentFilterNotice()
+    val hasSideAvatar = (!deepSeek || settings.deepSeekShowAvatars) && hasVisibleBody && when (message.role) {
         MessageRole.USER -> settings.showUserAvatar
         MessageRole.ASSISTANT -> settings.showModelIcon && (model != null || assistant?.useAssistantAvatar == true)
         else -> false
@@ -252,7 +291,7 @@ fun ChatMessage(
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (!BuildConfig.ORBIS_ENABLED && !message.parts.isEmptyUIMessage()) {
+        if (!BuildConfig.ORBIS_ENABLED && hasVisibleBody) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth(),
@@ -268,7 +307,7 @@ fun ChatMessage(
                 )
                 ChatMessageUserAvatar(
                     message = message,
-                    avatar = settings.userAvatar,
+                    avatar = assistant?.effectiveUserAvatar(settings.userAvatar) ?: settings.userAvatar,
                     nickname = settings.userNickname,
                     modifier = Modifier.weight(1f)
                 )
@@ -301,9 +340,40 @@ fun ChatMessage(
             }
             }
         }
+        val matchedMessageEffect = remember(message.id, message.parts, loading, patUi.effectsEnabled, patUi.customKeywords) {
+            if (!BuildConfig.ORBIS_ENABLED || loading || !patUi.effectsEnabled || privateOperation ||
+                originalMessage.orbisEvent != null || originalMessage.orbisPat != null ||
+                message.role !in setOf(MessageRole.USER, MessageRole.ASSISTANT)
+            ) null
+            else me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.match(message.toText(), patUi.customKeywords)
+        }
         val messageExtras = @Composable {
             ProvideTextStyle(textStyle) {
+                OrbisContentFilterNotice(message = message)
+                if (matchedMessageEffect != null) {
+                    val spec = matchedMessageEffect.spec
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
+                            .then(
+                                if (!patUi.reducedMotion) Modifier.clickable { patUi.onReplayEffect(spec.id) } else Modifier
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("orbis-effect-replay-${message.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (patUi.reducedMotion) spec.badgeIcon else "${spec.badgeIcon} 重播特效",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        )
+                    }
+                }
                 ContextPruningNotice(pruning, onRestoreContextPruning)
+                OrbisSegmentArchiveNotice(segmentArchive, onRestoreSegmentArchive)
                 if (BuildConfig.ORBIS_ENABLED && message.deletedToolRecords.isNotEmpty()) {
                     OrbisDeletedToolRecords(
                         records = message.deletedToolRecords.map {
@@ -342,7 +412,7 @@ fun ChatMessage(
                 }
             }
             messageExtras()
-        } else if (BuildConfig.ORBIS_ENABLED && !message.parts.isEmptyUIMessage()) {
+        } else if (BuildConfig.ORBIS_ENABLED && hasVisibleBody) {
             OrbisChatMessageLayout(message, model, assistant, loading, segmentedReply) {
                 renderParts(message.parts)
                 messageExtras()
@@ -390,7 +460,7 @@ fun ChatMessage(
         val showActions = if (lastMessage) {
             !loading
         } else {
-            message.parts.isEmptyUIMessage().not()
+            hasVisibleBody
         }
 
         AnimatedVisibility(
@@ -621,8 +691,13 @@ internal fun MessagePartsBlock(
             is MessagePartBlock.ContentBlock -> key(block.index) {
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
+                        val locationCard = remember(part) {
+                            if (BuildConfig.ORBIS_ENABLED) part.readOrbisLocationCard() else null
+                        }
                         val textContent = @Composable {
-                            if (role == MessageRole.USER && part.isHumanThought()) {
+                            if (locationCard != null) {
+                                OrbisLocationCardBubble(card = locationCard)
+                            } else if (role == MessageRole.USER && part.isHumanThought()) {
                                 HumanThoughtCard(content = part.text, messageKey = "$messageKey:${block.index}")
                             } else if (BuildConfig.ORBIS_ENABLED && !renderCompactionAsOrdinary &&
                                 part.metadata?.get(me.rerere.rikkahub.data.ai.compaction.COMPACTION_SUMMARY_MARKER) ==
@@ -724,7 +799,7 @@ internal fun MessagePartsBlock(
                         // 生成结束后内容稳定，再启用文本选择。
                         // Human thought owns selection inside its expanded body. Wrapping the
                         // header in another selector can consume a rapid second collapse tap.
-                        if (loading || role == MessageRole.USER && part.isHumanThought()) {
+                        if (loading || (role == MessageRole.USER && part.isHumanThought()) || locationCard != null) {
                             textContent()
                         } else {
                             SelectionContainer {
@@ -734,25 +809,64 @@ internal fun MessagePartsBlock(
                     }
 
                     is UIMessagePart.Video -> {
+                        val videoMeta = remember(part) { part.readChatVideoMeta() }
+                        var showVideoPlayer by remember(part.url) { mutableStateOf(false) }
+                        val thumbFile by androidx.compose.runtime.produceState<java.io.File?>(null, part.url, videoMeta.startMs) {
+                            val file = me.rerere.rikkahub.data.model.resolveChatVideoFile(part.url) ?: return@produceState
+                            value = me.rerere.rikkahub.data.orbis.video.OrbisChatVideoProcessor.extractThumbnailFile(context, file, videoMeta.startMs)
+                        }
                         Surface(
                             tonalElevation = 2.dp,
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW)
-                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                intent.data = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    part.url.toUri().toFile()
-                                )
-                                val chooserIndent = Intent.createChooser(intent, null)
-                                context.startActivity(chooserIndent)
-                            },
-                            modifier = Modifier,
-                            shape = RoundedCornerShape(8.dp),
+                            onClick = { showVideoPlayer = true },
+                            modifier = Modifier.size(width = 188.dp, height = 116.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF1A1D24),
                         ) {
-                            Box(modifier = Modifier.size(72.dp), contentAlignment = Alignment.Center) {
-                                Icon(HugeIcons.Video01, null)
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (thumbFile != null) {
+                                    AsyncImage(
+                                        model = thumbFile,
+                                        contentDescription = "视频缩略图",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Surface(
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(HugeIcons.Play, contentDescription = "在 Orbis 中播放视频", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                                val badgeParts = buildList {
+                                    val dur = videoMeta.selectedSpanMs.takeIf { it > 0L } ?: videoMeta.durationMs
+                                    if (dur > 0L) add(me.rerere.rikkahub.data.model.OrbisAttachmentMaterialFormat.formatDurationLabel(dur))
+                                    if (videoMeta.includeSubtitles) add("字幕")
+                                }
+                                if (badgeParts.isNotEmpty()) {
+                                    Surface(
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                    ) {
+                                        Text(
+                                            text = badgeParts.joinToString(" · "),
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
                             }
+                        }
+                        if (showVideoPlayer) {
+                            me.rerere.rikkahub.ui.components.ui.OrbisVideoPlayerDialog(
+                                videoUrl = part.url,
+                                videoMeta = videoMeta,
+                                onDismiss = { showVideoPlayer = false },
+                            )
                         }
                     }
 

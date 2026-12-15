@@ -66,12 +66,20 @@ class OrbisToolGroupCatalogTest {
     }
 
     @Test fun stickersAndKaomojiFactoriesShareTheDocumentedGroup() {
-        verify("stickers", listOf(createOrbisStickersTool { error("library") }) + createOrbisKaomojiTools { error("library") })
+        verify("stickers", listOf(
+            createOrbisStickersTool { error("library") },
+            createOrbisStickerCompressTool({ null }, { null }, saveToLibrary = { _, _ -> error("library") }),
+        ) + createOrbisKaomojiTools { error("library") })
     }
 
     @Test fun gamesFactoriesIncludeReadOnlyRecordsAndLibraryAsWellAsInstall() {
         verify("games", listOf(createOrbisGamesRecordsTool { error("records") }) +
-            createOrbisGameLibraryTools({ error("library") }, { error("install") }))
+            createOrbisGameLibraryTools(
+                address = me.rerere.ai.ui.HostUserAddress(),
+                readLibrary = { error("library") },
+                install = { error("install") },
+                delete = { error("delete") },
+            ))
     }
 
     @Test fun companionFactoriesAreOneExplicitSharedFamilyAndGroupHistoryIsIncluded() {

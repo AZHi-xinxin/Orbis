@@ -200,7 +200,8 @@ import kotlin.uuid.Uuid
 }
 
 @Composable internal fun TopicDialog(title:String,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
-    Dialog(close,properties=DialogProperties(usePlatformDefaultWidth=false,securePolicy=SecureFlagPolicy.SecureOff)) {
+    Dialog(close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false,securePolicy=SecureFlagPolicy.SecureOff)) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = true)
         MarketLetterTheme { Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().background(LetterPaper).safeDrawingPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){TextButton(close){Text("‹ 返回")};Text(title,fontSize=21.sp)}

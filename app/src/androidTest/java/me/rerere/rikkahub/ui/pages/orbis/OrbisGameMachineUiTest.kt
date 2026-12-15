@@ -161,6 +161,48 @@ class OrbisGameMachineUiTest {
         }
     }
 
+    @Test fun humanCanDeleteInstalledMiniGameWithConfirmationAndCascadeSessionsWithoutTouchingOthers() {
+        val native = OrbisGameRepository(MemoryStorage())
+        val gomoku = native.start()
+        val mini = OrbisMiniGameRepository(MemoryStorage())
+        val g1 = mini.install("assistant-a", "助手甲", "待删小游戏", "测试删除", "<html><body>one</body></html>")
+        val g2 = mini.install("assistant-b", "助手乙", "保留小游戏", "不受影响", "<html><body>two</body></html>")
+        val g1Done = mini.start(g1.id).also { mini.finish(it.id, "win", 3) }
+        val g1Pending = mini.start(g1.id).also { mini.saveCheckpoint(it.id, 0, "{\"turn\":2}") }
+        val g2Done = mini.start(g2.id).also { mini.finish(it.id, "draw", 5) }
+
+        compose.setContent { MaterialTheme { OrbisVisualTheme(darkTheme = false) {
+            GameContent(native, mini, "assistant-a", "助手甲", { error("No model") }, {})
+        } } }
+
+        // Open delete confirmation for g1, verify details, then cancel -> nothing removed.
+        compose.onNodeWithTag("orbis-game-list").performScrollToNode(hasTestTag("html-delete-${g1.id}"))
+        compose.onNodeWithTag("html-delete-${g1.id}").performClick()
+        compose.onNodeWithText("删除小游戏「${g1.title}」？").assertIsDisplayed()
+        compose.onNodeWithText("2 条关联游戏记录", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("1 局未完成进度", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("删除小游戏「${g1.title}」？").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(g1.id, g2.id), mini.readSnapshot().games.map { it.id })
+            assertEquals(setOf(g1Done.id, g1Pending.id, g2Done.id), mini.readSnapshot().sessions.map { it.id }.toSet())
+        }
+
+        // Open delete confirmation again and confirm -> g1 + its sessions removed, g2 + gomoku intact.
+        compose.onNodeWithTag("html-delete-${g1.id}").performClick()
+        compose.onNodeWithTag("html-delete-confirm-${g1.id}").performClick()
+        compose.waitUntil(5000) { mini.state.value.games.none { it.id == g1.id } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("html-delete-${g1.id}").assertDoesNotExist()
+        compose.onNodeWithTag("html-resume-${g1Pending.id}").assertDoesNotExist()
+        compose.runOnIdle {
+            val snap = mini.readSnapshot()
+            assertEquals(listOf(g2.id), snap.games.map { it.id })
+            assertEquals(listOf(g2Done.id), snap.sessions.map { it.id })
+            assertEquals(gomoku.id, native.readSnapshot().active?.id)
+        }
+    }
+
     private class MemoryStorage : OrbisGameStorage {
         private var text: String? = null
         override fun read() = text

@@ -93,8 +93,45 @@ data class Assistant(
     val allowConversationPromptInjection: Boolean = false, // 允许对话单独绑定提示词注入
     val deepSeekReasoningFilter: me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig =
         me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig(),
+    /** Optional default-OFF mode to inject completed historical reasoning into regular assistant text context. */
+    val injectHistoryReasoningIntoContext: Boolean = false,
     val orbisDeferredToolsEnabled: Boolean = false, // 低频工具按需折叠（仅直发核心工具 + orbis_tool_discover/orbis_tool_call，固定列表保前缀缓存）
+    val orbisToolFolding: OrbisToolFoldingConfig = OrbisToolFoldingConfig(), // 人类与 AI 共用的工具折叠与精简配置
     val contextPruningScope: OrbisContextPruningScope = OrbisContextPruningScope.BOTH, // 允许 AI 清理旧记录的范围：两者/仅工具/仅思考
+    // Human-only 3-tier wakeup refusal mode (must_reply / pat_or_reply / can_refuse). Default preserves legacy behavior.
+    val wakeupRefusalMode: me.rerere.rikkahub.data.orbis.sentinel.OrbisWakeupRefusalMode =
+        me.rerere.rikkahub.data.orbis.sentinel.OrbisWakeupRefusalMode.MUST_REPLY,
+    // Human-controlled per-assistant permissions for AI avatar inspection & changes (default off).
+    val allowAiChangeSelfAvatar: Boolean = false,
+    val allowAiChangeHumanAvatar: Boolean = false,
+    // Optional per-assistant human avatar override (null = inherit global DisplaySetting.userAvatar).
+    val customUserAvatar: Avatar? = null,
+    // Automatic 1-step rollback snapshots preserved by FileProtection whenever AI changes an avatar.
+    val previousAssistantAvatar: Avatar? = null,
+    val previousCustomUserAvatar: Avatar? = null,
+) {
+    fun effectiveUserAvatar(globalAvatar: Avatar): Avatar = customUserAvatar ?: globalAvatar
+}
+
+/**
+ * Per-assistant declarative tool folding & wire compaction settings, shared identically by
+ * human settings UI and the AI self-management tool (`orbis_tool_folding`).
+ *
+ * Semantics when `orbisDeferredToolsEnabled == true`:
+ * - System-required tools (`orbis_tool_discover`, `orbis_tool_call`, `orbis_tool_folding`, `compact`,
+ *   private room tools, and approval-pending tools) are always direct.
+ * - Tools in [pinnedDirectTools] are always direct (unfolded).
+ * - Tools in [foldedTools] are always folded into `orbis_tool_call`.
+ * - Remaining tools follow [useDefaultPreset] (true = built-in curated default; false = direct by default).
+ * - When [compactDirectDescriptions] is true, unfolded direct tools send only their name, a concise
+ *   one-sentence definition, and stripped parameter schemas (keys/types/enum/required only).
+ */
+@Serializable
+data class OrbisToolFoldingConfig(
+    val useDefaultPreset: Boolean = true,
+    val foldedTools: Set<String> = emptySet(),
+    val pinnedDirectTools: Set<String> = emptySet(),
+    val compactDirectDescriptions: Boolean = false,
 )
 
 @Serializable

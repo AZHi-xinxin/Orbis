@@ -92,6 +92,16 @@ data class TextGenerationParams(
     // Dual-gated in GenerationLoop (assistant opt-in + model.supportsAudioInput); direct :ai callers follow model capability.
     @kotlinx.serialization.Transient
     val enableNativeAudioInput: Boolean = model.supportsAudioInput,
+    // Per-turn frozen attachment-material wire layout (keeps tool continuations byte-identical).
+    @kotlinx.serialization.Transient
+    val attachmentMaterialTurn: me.rerere.ai.util.AttachmentMaterialTurn? = null,
+    // Opt-in only when the route is explicitly verified to project orbis_host_data_v1 as non-system data.
+    @kotlinx.serialization.Transient
+    val confirmedStAttachmentDataProjection: Boolean = false,
+    // Opt-in only for a current turn whose effective ST route is explicitly verified as google_inline_video
+    // (covers custom ST aliases without "gemini" in their name while keeping filtering for other models).
+    @kotlinx.serialization.Transient
+    val preserveGoogleToolSignaturesForEffectiveRoute: Boolean = false,
 ) {
     init { require(maxAutomaticContinuations in 0..5) { "invalid_automatic_continuation_limit" } }
 }

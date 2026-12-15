@@ -3,7 +3,10 @@ package me.rerere.ai.provider.providers.openai
 import me.rerere.ai.util.deepSeekFileId
 import me.rerere.ai.util.deepSeekFileBlock
 import me.rerere.ai.util.orbisSourceHeaders
+import me.rerere.ai.util.AttachmentMaterialLayoutPolicy
 import me.rerere.ai.util.chatCompletionsHostMemoryLayout
+import me.rerere.ai.util.chatCompletionsHostMemoryLayoutWithAttachmentPolicy
+import me.rerere.ai.util.isAttachmentMaterialHostData
 import me.rerere.ai.util.isRequestHostDataMessage
 import me.rerere.ai.ui.hasCompactionPairMarker
 import me.rerere.ai.util.projectCompactionPairsForProvider
@@ -70,6 +73,7 @@ import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.encodeWireAudio
+import me.rerere.ai.util.encodeWireVideo
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.parseErrorDetail
@@ -96,6 +100,7 @@ class ChatCompletionsAPI(
         val endpoint: HttpUrl,
         val authorization: String,
         val body: JsonObject,
+        val attachmentMaterialPolicy: AttachmentMaterialLayoutPolicy = AttachmentMaterialLayoutPolicy.KEEP_IN_USER,
     )
 
     private suspend fun prepareOutboundRequest(
@@ -109,6 +114,10 @@ class ChatCompletionsAPI(
             keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
         } ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
         val authorization = "Bearer $selectedKey"
+        val callerOwnedMessages = params.customBody.any { it.key == "messages" }
+        val hasAttachmentMaterial = !callerOwnedMessages && messages.any { msg ->
+            msg.role == MessageRole.USER && msg.parts.any { it.isAttachmentMaterialHostData() }
+        }
 
         var requestBody = buildChatCompletionRequest(
             messages = messages,
@@ -116,12 +125,53 @@ class ChatCompletionsAPI(
             providerSetting = providerSetting,
             stream = stream,
             isStGatewayOverride = true, // Apply tool-image layout below after credential-bound ST resolution.
+            attachmentMaterialPolicy = AttachmentMaterialLayoutPolicy.KEEP_IN_USER,
         )
-        val callerOwnedMessages = params.customBody.any { it.key == "messages" }
+        val effectiveModel = (requestBody["model"] as? JsonPrimitive)?.contentOrNull ?: params.model.modelId
         var resolvedStClassification: StGatewayClassification? = null
         suspend fun classifyStGateway(): StGatewayClassification =
             resolvedStClassification ?: resolveStGatewayClassification(endpoint, authorization, params, requestBody)
                 .also { resolvedStClassification = it }
+
+        val attachmentPolicy = if (!hasAttachmentMaterial) {
+            AttachmentMaterialLayoutPolicy.KEEP_IN_USER
+        } else {
+            val scopeDigest = attachmentMaterialScopeDigest(endpoint, authorization, effectiveModel)
+            val frozen = params.attachmentMaterialTurn?.frozenPolicyFor(scopeDigest)
+            val frozenStillValid = frozen != null && (
+                frozen != AttachmentMaterialLayoutPolicy.LIFT_TO_HOST_DATA ||
+                    params.confirmedStAttachmentDataProjection ||
+                    StGatewayPeers.knownNonSystemHostDataStatus(endpoint, authorization, effectiveModel) != false
+                )
+            if (frozen != null && frozenStillValid) {
+                frozen
+            } else {
+                resolveAttachmentMaterialPolicy(
+                    endpoint = endpoint,
+                    authorization = authorization,
+                    effectiveModel = effectiveModel,
+                    params = params,
+                    requestBody = requestBody,
+                    onProbeClassification = { resolvedStClassification = it },
+                ).also { policy ->
+                    params.attachmentMaterialTurn?.freeze(scopeDigest, policy)
+                }
+            }
+        }
+
+        if (hasAttachmentMaterial && attachmentPolicy != AttachmentMaterialLayoutPolicy.KEEP_IN_USER) {
+            requestBody = buildChatCompletionRequest(
+                messages = messages,
+                params = params,
+                providerSetting = providerSetting,
+                stream = stream,
+                isStGatewayOverride = true,
+                attachmentMaterialPolicy = attachmentPolicy,
+                onSubtitlesOmittedLocally = params.attachmentMaterialTurn?.let { turn ->
+                    { hasImages -> turn.notifySubtitlesOmittedLocally(hasImages) }
+                },
+            )
+        }
         if (!callerOwnedMessages && hasToolImageInMessages(requestBody)) {
             // Only rewrite tool images to a trailing user carrier when non-ST is confirmed.
             // Both CONFIRMED_ST and UNCONFIRMED (e.g. 401/403/503/timeout/transient) keep role=tool intact.
@@ -145,7 +195,7 @@ class ChatCompletionsAPI(
             if (turn.supported != false || turn.referencesUsed) requestBody = me.rerere.ai.util.GatewayImageFiles(client).project(
                 requestBody, endpoint, authorization, turn)
         }
-        return PreparedOutboundRequest(endpoint, authorization, requestBody)
+        return PreparedOutboundRequest(endpoint, authorization, requestBody, attachmentPolicy)
     }
 
     override suspend fun generateText(
@@ -156,7 +206,7 @@ class ChatCompletionsAPI(
         me.rerere.ai.provider.requireModelAccess(params.model)
         val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = false)
         val requestBody = prepared.body
-        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
+        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages, prepared.attachmentMaterialPolicy)
         val request = Request.Builder()
             .url(prepared.endpoint)
             .headers(params.orbisSourceHeaders())
@@ -211,7 +261,7 @@ class ChatCompletionsAPI(
         me.rerere.ai.provider.requireModelAccess(params.model)
         val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = true)
         val requestBody = prepared.body
-        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
+        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages, prepared.attachmentMaterialPolicy)
         val request = Request.Builder()
             .url(prepared.endpoint)
             .headers(params.orbisSourceHeaders())
@@ -258,14 +308,14 @@ class ChatCompletionsAPI(
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     private fun observePrefix(provider: ProviderSetting.OpenAI, params: TextGenerationParams, body: JsonObject,
-        messages: List<UIMessage>): PrefixObservation? {
+        messages: List<UIMessage>, attachmentMaterialPolicy: AttachmentMaterialLayoutPolicy = AttachmentMaterialLayoutPolicy.KEEP_IN_USER): PrefixObservation? {
         val callback=params.onPrefixObservation ?: return null
         val session=params.orbisConversationId ?: return null
         if(provider.baseUrl.toHttpUrl().host!="api.deepseek.com" && !provider.cacheDiagnostics) return null
         return try {
             val projected=if(provider.baseUrl.toHttpUrl().host=="api.deepseek.com" &&
                 (body["model"] as? JsonPrimitive)?.contentOrNull=="deepseek-v4-pro")
-                proHostNoticeDataLayout(messages) else chatCompletionsHostMemoryLayout(messages)
+                proHostNoticeDataLayout(messages) else chatCompletionsHostMemoryLayoutWithAttachmentPolicy(messages, attachmentMaterialPolicy)
             DeepSeekPrefixProbe.shared.observe("${provider.id}|$session|${body["model"]}",body,
                 prefixSystemSourceHints(projected)).also(callback)
         } catch(_: Exception) { null /* Diagnostics must never prevent a model request. */ }
@@ -296,6 +346,23 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         stream: Boolean = false,
         isStGatewayOverride: Boolean? = null,
+    ): JsonObject = buildChatCompletionRequest(
+        messages = messages,
+        params = params,
+        providerSetting = providerSetting,
+        stream = stream,
+        isStGatewayOverride = isStGatewayOverride,
+        attachmentMaterialPolicy = AttachmentMaterialLayoutPolicy.KEEP_IN_USER,
+    )
+
+    private fun buildChatCompletionRequest(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        providerSetting: ProviderSetting.OpenAI,
+        stream: Boolean = false,
+        isStGatewayOverride: Boolean? = null,
+        attachmentMaterialPolicy: AttachmentMaterialLayoutPolicy = AttachmentMaterialLayoutPolicy.KEEP_IN_USER,
+        onSubtitlesOmittedLocally: ((hasImages: Boolean) -> Unit)? = null,
     ): JsonObject {
         me.rerere.ai.util.checkDeepSeekFilesTarget(messages, providerSetting.baseUrl,
             params.customBody.lastOrNull { it.key == "model" }?.value?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId)
@@ -308,7 +375,7 @@ class ChatCompletionsAPI(
         val effectiveModel = params.customBody.lastOrNull { it.key == "model" }?.value
             ?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId
         val wireMessages = if (host == "api.deepseek.com" && effectiveModel == "deepseek-v4-pro")
-            proHostNoticeDataLayout(messages) else chatCompletionsHostMemoryLayout(messages)
+            proHostNoticeDataLayout(messages) else chatCompletionsHostMemoryLayoutWithAttachmentPolicy(messages, attachmentMaterialPolicy, onSubtitlesOmittedLocally)
         val hasCompactionPairs = wireMessages.any { it.hasCompactionPairMarker() }
         val callerOwnedMessages = params.customBody.any { it.key == "messages" }
         val mightFilterHistoryReasoning = params.deepSeekReasoningFilter != null && (
@@ -318,8 +385,10 @@ class ChatCompletionsAPI(
         val deferMessageBuild = !callerOwnedMessages && (hasCompactionPairs || mightFilterHistoryReasoning)
         val supportsGoogleSignatures = host == "generativelanguage.googleapis.com" ||
             host == "aiplatform.googleapis.com" || host.endsWith(".aiplatform.googleapis.com") ||
-            params.model.modelId.contains("gemini", ignoreCase = true)
-        val isGoogleSchemaTarget = isGoogleOpenAICompatibleTarget(host, effectiveModel)
+            effectiveModel.contains("gemini", ignoreCase = true) ||
+            params.preserveGoogleToolSignaturesForEffectiveRoute
+        val isGoogleSchemaTarget = isGoogleOpenAICompatibleTarget(host, effectiveModel) ||
+            params.preserveGoogleToolSignaturesForEffectiveRoute
         val request = buildJsonObject {
             put("model", params.model.modelId)
             put(
@@ -599,11 +668,13 @@ class ChatCompletionsAPI(
         return normalized == "api.x.ai" || normalized.endsWith(".x.ai")
     }
 
+    private val grokModelTokenRegex = Regex("""(?:^|[^a-z0-9])grok(?:$|[^a-z])""")
+
     private fun isGrokModelId(modelId: String): Boolean {
         val normalized = modelId.trim().lowercase()
         val tail = normalized.substringAfterLast('/')
         return normalized.startsWith("x-ai/") || normalized.startsWith("xai/") ||
-            tail == "grok" || tail.startsWith("grok-") || tail.startsWith("grok.")
+            grokModelTokenRegex.containsMatchIn(tail)
     }
 
     private fun shouldStripNonUserMessageNames(host: String, modelId: String, isStGateway: Boolean): Boolean =
@@ -669,6 +740,75 @@ class ChatCompletionsAPI(
         UNCONFIRMED,
     }
 
+    private fun attachmentMaterialScopeDigest(
+        endpoint: HttpUrl,
+        authorization: String,
+        effectiveModel: String,
+    ): String {
+        val raw = "${endpoint}\u0000${authorization}\u0000${effectiveModel}"
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Known direct official non-ST LLM API hosts. Custom, self-hosted, loopback, or reverse-proxy
+     * hosts are NEVER assumed non-ST merely because `/v1/turns/thread-status` returns 404 (a
+     * reverse proxy in front of ST may fail to forward that route).
+     */
+    private fun isKnownDirectNonStProviderHost(host: String): Boolean =
+        me.rerere.ai.util.isKnownDirectNonStProviderHost(host)
+
+    /**
+     * Resolves attachment-material placement strictly by verified route capability:
+     * - NEVER treats `X-ST-Source-Kind`, `X-ST-Execution-Profile`, or generic `st-thread-recovery/1`
+     *   alone as proof that ST projects `orbis_host_data_v1` as non-system data.
+     * - Known direct official non-ST hosts keep attachment material in `user` without probing.
+     * - Custom/self-hosted/proxy endpoints ALWAYS re-check `/v1/turns/thread-status` once per fresh
+     *   attachment turn (detecting both ST upgrades and ST rollbacks on the very first turn):
+     *   - Enables `LIFT_TO_HOST_DATA` ONLY when this exact `(endpoint, authorization, effectiveModel)`
+     *   - Every other endpoint MUST pass this turn's verified `/v1/turns/thread-status` probe
+     *     (`CONFIRMED_ST` with matching `protocol`, `challenge`, `model`, `thread_id`) AND advertise
+     *     single-value `X-ST-Attachment-Data-Projection: non-system-v1` to lift into `orbis_host_data_v1`.
+     *   - Stale cached capability from an earlier turn NEVER promotes a new turn if the live probe
+     *     fails (404/503/timeout/missing-header): rollback turns fail closed immediately to
+     *     `OMIT_SUBTITLES_UNCONFIRMED_ST` (pure human prose + images only; omission notice stays local).
+     */
+    private data class StProbeOutcome(
+        val classification: StGatewayClassification,
+        val supportsNonSystemHostData: Boolean = false,
+    )
+
+    private suspend fun resolveAttachmentMaterialPolicy(
+        endpoint: HttpUrl,
+        authorization: String,
+        effectiveModel: String,
+        params: TextGenerationParams,
+        requestBody: JsonObject,
+        onProbeClassification: (StGatewayClassification) -> Unit,
+    ): AttachmentMaterialLayoutPolicy {
+        if (params.confirmedStAttachmentDataProjection) {
+            return AttachmentMaterialLayoutPolicy.LIFT_TO_HOST_DATA
+        }
+        val explicitStHeaders = hasExplicitStHeaders(params)
+        if (!explicitStHeaders && isKnownDirectNonStProviderHost(endpoint.host)) {
+            return AttachmentMaterialLayoutPolicy.KEEP_IN_USER
+        }
+
+        val probed = probeStGateway(endpoint, authorization, params, requestBody)
+        if (!explicitStHeaders) {
+            onProbeClassification(probed.classification)
+        }
+        // Strictly use THIS probe's immutable return value — NEVER read back from shared
+        // StGatewayPeers global cache where concurrent windows targeting different ST versions
+        // behind the same endpoint/credential/model could overwrite each other.
+        return if (probed.classification == StGatewayClassification.CONFIRMED_ST && probed.supportsNonSystemHostData) {
+            AttachmentMaterialLayoutPolicy.LIFT_TO_HOST_DATA
+        } else {
+            AttachmentMaterialLayoutPolicy.OMIT_SUBTITLES_UNCONFIRMED_ST
+        }
+    }
+
     private suspend fun resolveStGatewayClassification(
         endpoint: HttpUrl,
         authorization: String,
@@ -681,7 +821,7 @@ class ChatCompletionsAPI(
         }
         if (StGatewayPeers.known(endpoint, authorization)) return StGatewayClassification.CONFIRMED_ST
         if (StGatewayPeers.knownNonSt(endpoint, authorization)) return StGatewayClassification.CONFIRMED_NON_ST
-        return probeStGateway(endpoint, authorization, params, requestBody)
+        return probeStGateway(endpoint, authorization, params, requestBody).classification
     }
 
     private suspend fun probeStGateway(
@@ -689,19 +829,20 @@ class ChatCompletionsAPI(
         authorization: String,
         params: TextGenerationParams,
         requestBody: JsonObject,
-    ): StGatewayClassification {
+    ): StProbeOutcome {
         if (endpoint.host == "api.deepseek.com" || endpoint.host == "generativelanguage.googleapis.com" ||
             isXaiHost(endpoint.host)) {
-            return StGatewayClassification.CONFIRMED_NON_ST
+            return StProbeOutcome(StGatewayClassification.CONFIRMED_NON_ST)
         }
         if (endpoint.query != null || endpoint.fragment != null ||
             endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty()) {
-            return StGatewayClassification.UNCONFIRMED
+            return StProbeOutcome(StGatewayClassification.UNCONFIRMED)
         }
         val model = (requestBody["model"] as? JsonPrimitive)?.contentOrNull
             ?.takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
-            ?: return StGatewayClassification.UNCONFIRMED
+            ?: return StProbeOutcome(StGatewayClassification.UNCONFIRMED)
         val challenge = UUID.randomUUID().toString().replace("-", "")
+        val expectedThread = "orbis:${params.orbisConversationId ?: "probe"}"
         val probeUrl = endpoint.newBuilder()
             .encodedPath("/v1/turns/thread-status")
             .query(null)
@@ -710,9 +851,10 @@ class ChatCompletionsAPI(
         val probeReq = Request.Builder()
             .url(probeUrl)
             .header("Authorization", authorization)
-            .header("X-ST-Thread-ID", "orbis:${params.orbisConversationId ?: "probe"}")
+            .header("X-ST-Thread-ID", expectedThread)
             .header("X-ST-Client-ID", "orbis-dev")
             .header("Cache-Control", "no-store")
+            .header("Connection", "close")
             .post(
                 buildJsonObject {
                     put("model", model)
@@ -728,26 +870,33 @@ class ChatCompletionsAPI(
                 .newCall(probeReq)
                 .awaitAndUse { response ->
                     if (response.priorResponse != null || response.request.url != probeUrl ||
-                        response.request.headers.values("Authorization") != listOf(authorization)) {
-                        return@awaitAndUse StGatewayClassification.UNCONFIRMED
+                        response.request.headers.values("Authorization") != listOf(authorization) ||
+                        response.request.headers.values("X-ST-Thread-ID") != listOf(expectedThread)) {
+                        return@awaitAndUse StProbeOutcome(StGatewayClassification.UNCONFIRMED)
                     }
                     if (!response.isSuccessful) {
-                        // Only route/method absence (404/405/410/501) classifies non-ST; 401/403 (which ST itself can return) and transient errors (503/429/502/504/408) stay UNCONFIRMED without poisoning negative cache.
+                        // Only route/method absence (404/405/410/501) classifies non-ST when the peer was NOT
+                        // already positively verified as ST (e.g. a reverse proxy that forwards /v1/chat/completions
+                        // ST headers but not /v1/turns/thread-status). Transient/auth errors stay UNCONFIRMED.
                         return@awaitAndUse if (response.code in setOf(404, 405, 410, 501)) {
-                            StGatewayPeers.recordNonSt(endpoint, authorization)
-                            StGatewayClassification.CONFIRMED_NON_ST
+                            if (StGatewayPeers.known(endpoint, authorization)) {
+                                StProbeOutcome(StGatewayClassification.UNCONFIRMED)
+                            } else {
+                                StGatewayPeers.recordNonSt(endpoint, authorization)
+                                StProbeOutcome(StGatewayClassification.CONFIRMED_NON_ST)
+                            }
                         } else {
-                            StGatewayClassification.UNCONFIRMED
+                            StProbeOutcome(StGatewayClassification.UNCONFIRMED)
                         }
                     }
                     if (!response.cacheControl.noStore) {
                         StGatewayPeers.recordNonSt(endpoint, authorization)
-                        return@awaitAndUse StGatewayClassification.CONFIRMED_NON_ST
+                        return@awaitAndUse StProbeOutcome(StGatewayClassification.CONFIRMED_NON_ST)
                     }
                     val source = response.body.source()
                     if (response.body.contentLength() > 16_384 || source.request(16_385)) {
                         StGatewayPeers.recordNonSt(endpoint, authorization)
-                        return@awaitAndUse StGatewayClassification.CONFIRMED_NON_ST
+                        return@awaitAndUse StProbeOutcome(StGatewayClassification.CONFIRMED_NON_ST)
                     }
                     val raw = source.buffer.readByteArray().decodeToString(throwOnInvalidSequence = true)
                     rejectDuplicateControlKeys(raw)
@@ -756,16 +905,27 @@ class ChatCompletionsAPI(
                         (payload["challenge"] as? JsonPrimitive)?.contentOrNull == challenge
                     if (matched) {
                         StGatewayPeers.recordVerified(endpoint, authorization)
-                        StGatewayClassification.CONFIRMED_ST
+                        // Thread recovery alone NEVER proves non-system attachment-data projection.
+                        // Require matching model + thread_id AND single-value response header
+                        // `X-ST-Attachment-Data-Projection: non-system-v1` (preserving exact recovery JSON keys).
+                        val payloadModel = (payload["model"] as? JsonPrimitive)?.contentOrNull
+                        val payloadThread = (payload["thread_id"] as? JsonPrimitive)?.contentOrNull
+                        val projectionHeaders = response.headers.values("X-ST-Attachment-Data-Projection")
+                        val nonSystemHostData = payloadModel == model &&
+                            payloadThread == expectedThread &&
+                            projectionHeaders.size == 1 &&
+                            projectionHeaders.single().trim() == "non-system-v1"
+                        StGatewayPeers.recordNonSystemHostData(endpoint, authorization, model, nonSystemHostData)
+                        StProbeOutcome(StGatewayClassification.CONFIRMED_ST, nonSystemHostData)
                     } else {
                         StGatewayPeers.recordNonSt(endpoint, authorization)
-                        StGatewayClassification.CONFIRMED_NON_ST
+                        StProbeOutcome(StGatewayClassification.CONFIRMED_NON_ST)
                     }
                 }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            StGatewayClassification.UNCONFIRMED
+            StProbeOutcome(StGatewayClassification.UNCONFIRMED)
         }
     }
 
@@ -835,7 +995,23 @@ class ChatCompletionsAPI(
             }
         }
 
-        filteredMessages.forEach { message ->
+        val lastRealHumanUserIndex = filteredMessages.indexOfLast { msg ->
+            msg.role == MessageRole.USER &&
+                msg.orbisEvent == null &&
+                !msg.isSynthetic &&
+                !msg.orbisRecalled &&
+                !msg.isRequestHostDataMessage()
+        }
+        val eligibleStVideoIndex = if (
+            lastRealHumanUserIndex >= 0 &&
+            filteredMessages.drop(lastRealHumanUserIndex + 1).all { it.isRequestHostDataMessage() }
+        ) {
+            lastRealHumanUserIndex
+        } else {
+            -1
+        }
+
+        filteredMessages.forEachIndexed { idx, message ->
             if (message.role == MessageRole.ASSISTANT) {
                 addAssistantMessages(
                     message = message,
@@ -844,7 +1020,11 @@ class ChatCompletionsAPI(
                     supportInputModalities = supportInputModalities,
                 )
             } else {
-                addNonAssistantMessage(message, supportAudioInput = supportAudioInput)
+                addNonAssistantMessage(
+                    message = message,
+                    supportAudioInput = supportAudioInput,
+                    allowStVideo = idx == eligibleStVideoIndex,
+                )
             }
         }
     }
@@ -1017,14 +1197,52 @@ class ChatCompletionsAPI(
     private fun JsonArrayBuilder.addNonAssistantMessage(
         message: UIMessage,
         supportAudioInput: Boolean = false,
+        allowStVideo: Boolean = false,
     ) {
         add(buildJsonObject {
             if (message.isRequestHostDataMessage()) put("name", "orbis_host_data_v1")
             put("role", JsonPrimitive(message.role.name.lowercase()))
 
-            val canSendAudio = message.role == MessageRole.USER && supportAudioInput
-            if (message.parts.isOnlyTextPart(includeAudio = canSendAudio)) {
-                put("content", message.parts.filterIsInstance<UIMessagePart.Text>().first().text)
+            val stVideoParts = if (message.role == MessageRole.USER) {
+                message.parts.filterIsInstance<UIMessagePart.Video>().filter { it.isStVideoWirePart() }
+            } else {
+                emptyList()
+            }
+            var encodedStVideoBlock: JsonObject? = null
+            if (allowStVideo && stVideoParts.isNotEmpty()) {
+                val candidate = stVideoParts.first()
+                val expectedMime = candidate.stVideoWireMimeType()
+                val encoded = candidate.encodeWireVideo(maxBytes = candidate.stVideoWireMaxBytes())
+                    .getOrElse { failure ->
+                        Log.w(TAG, "st_video encoding failed, error=${failure.javaClass.simpleName}")
+                        throw IllegalStateException(
+                            "视频编码失败，已中止发送以免仅传 [视频]，请返回预览重新选择或改用本地抽帧。",
+                            failure,
+                        )
+                    }
+                if (expectedMime != null && !encoded.mimeType.equals(expectedMime, ignoreCase = true)) {
+                    Log.w(TAG, "st_video mime mismatch, expected=$expectedMime actual=${encoded.mimeType}")
+                    throw IllegalStateException(
+                        "视频封装格式校验不一致（实际 ${encoded.mimeType}），已中止发送以免仅传 [视频]，请返回预览改用本地抽帧。",
+                    )
+                }
+                encodedStVideoBlock = buildJsonObject {
+                    put("type", "st_video")
+                    put("st_video", buildJsonObject {
+                        put("mime_type", encoded.mimeType)
+                        put("data", encoded.base64)
+                    })
+                }
+            }
+
+            // Never mix independent input_audio with st_video in the same user message.
+            val canSendAudio = message.role == MessageRole.USER && supportAudioInput && encodedStVideoBlock == null
+            if (encodedStVideoBlock == null && message.parts.isOnlyTextPart(includeAudio = canSendAudio)) {
+                val onlyText = message.parts.filterIsInstance<UIMessagePart.Text>().first().text
+                put(
+                    "content",
+                    if (stVideoParts.isNotEmpty() && onlyText.isBlank()) ORBIS_ST_VIDEO_FALLBACK_CAPTION else onlyText,
+                )
             } else {
                 val blocks = buildList<JsonObject> {
                     message.parts.forEach { part ->
@@ -1052,7 +1270,7 @@ class ChatCompletionsAPI(
                             }
 
                             is UIMessagePart.Audio -> {
-                                if (message.role == MessageRole.USER && supportAudioInput) {
+                                if (canSendAudio) {
                                     part.encodeWireAudio().onSuccess { encodedAudio ->
                                         if (encodedAudio.format in setOf("mp3", "wav")) {
                                             add(buildJsonObject {
@@ -1073,8 +1291,30 @@ class ChatCompletionsAPI(
                             else -> {}
                         }
                     }
-                }
-                if (blocks.isEmpty() && message.parts.any { it is UIMessagePart.Audio }) {
+                }.toMutableList()
+
+                if (encodedStVideoBlock != null) {
+                    val hasNonBlankText = blocks.any { block ->
+                        block["type"] == JsonPrimitive("text") &&
+                            (block["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true
+                    }
+                    if (!hasNonBlankText) {
+                        blocks.removeAll { it["type"] == JsonPrimitive("text") }
+                        blocks.add(
+                            0,
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", ORBIS_ST_VIDEO_FALLBACK_CAPTION)
+                            },
+                        )
+                    }
+                    blocks.add(encodedStVideoBlock)
+                    putJsonArray("content") {
+                        blocks.forEach { add(it) }
+                    }
+                } else if (blocks.isEmpty() && stVideoParts.isNotEmpty()) {
+                    put("content", ORBIS_ST_VIDEO_FALLBACK_CAPTION)
+                } else if (blocks.isEmpty() && message.parts.any { it is UIMessagePart.Audio }) {
                     put("content", "[音频附件：原始音频未随本轮发送]")
                 } else {
                     putJsonArray("content") {

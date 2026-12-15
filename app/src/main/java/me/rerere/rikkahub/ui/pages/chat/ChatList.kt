@@ -358,6 +358,33 @@ private fun ChatListNormal(
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { pruningState = null }
     }
+    val segmentArchiveRepository = remember(conversation.id, conversation.assistantId) {
+        me.rerere.rikkahub.data.ai.segmentarchive.AndroidSegmentArchive.open(
+            pruningContext, conversation.assistantId, conversation.id)
+    }
+    var segmentArchiveState by remember(segmentArchiveRepository) {
+        mutableStateOf<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveState?>(null)
+    }
+    LaunchedEffect(segmentArchiveRepository) {
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { segmentArchiveRepository.snapshot() }
+            segmentArchiveRepository.states.collect { segmentArchiveState = it }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { segmentArchiveState = null }
+    }
+    val activeSegmentEndByMessageId = remember(conversation.messageNodes, segmentArchiveState) {
+        val state = segmentArchiveState ?: return@remember emptyMap()
+        val liveMessages = conversation.currentMessages
+        buildMap {
+            for (archive in state.archives) {
+                if (!archive.restored &&
+                    me.rerere.rikkahub.data.ai.segmentarchive.segmentArchiveMatchRange(liveMessages, archive) != null
+                ) {
+                    archive.sourceMessageIds.lastOrNull()?.let { endId -> put(endId, archive) }
+                }
+            }
+        }
+    }
     val lastMessageIndex = conversation.messageNodes.lastIndex
     val gameArchives=remember(pruningContext) {me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(pruningContext)}
     var gameIndexes by remember(conversation.id,conversation.assistantId) {mutableStateOf(emptyList<me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveIndex>())}
@@ -405,6 +432,14 @@ private fun ChatListNormal(
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { android.widget.Toast.makeText(pruningContext,
                             "恢复未完成，原记录没有删除。请稍后重试。", android.widget.Toast.LENGTH_LONG).show() }
+                    } },
+                    segmentArchive = activeSegmentEndByMessageId[node.currentMessage.id.toString()],
+                    onRestoreSegmentArchive = { archiveId -> scope.launch {
+                        try {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { segmentArchiveRepository.restore(archiveId) }
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { android.widget.Toast.makeText(pruningContext,
+                            "恢复局部归档失败，聊天原文没有丢失，请稍后重试。", android.widget.Toast.LENGTH_LONG).show() }
                     } },
                     model = node.currentMessage.modelId?.let(modelById::get),
                     assistant = assistant,
@@ -518,7 +553,10 @@ private fun ChatListNormal(
                 }
             }
 
-            itemsIndexed(notifications, key = { _, event -> "sentinel-notice-${event.id}" }) { _, event ->
+            itemsIndexed(
+                notifications.filterNot { me.rerere.rikkahub.data.orbis.isHumanPatEventSource(it.source) },
+                key = { _, event -> "sentinel-notice-${event.id}" },
+            ) { _, event ->
                 OrbisPendingNotificationCard(event, onDismiss = { onDismissNotification(event) })
             }
 

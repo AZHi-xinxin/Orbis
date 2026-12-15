@@ -14,6 +14,7 @@ import me.rerere.rikkahub.data.orbis.OrbisKaomojiRepository
 internal fun createOrbisKaomojiTools(open: suspend () -> OrbisKaomojiRepository): List<Tool> = listOf(
     Tool(
         name = "orbis_kaomoji_list",
+        concurrencySafe = true,
         description = "只读本机人类与AI共用的文字颜文字库。可按query搜索标签、名称或正文，分页返回id和revision。",
         parameters = { InputSchema.Obj(buildJsonObject {
             put("query", buildJsonObject { put("type", "string"); put("maxLength", 100) })

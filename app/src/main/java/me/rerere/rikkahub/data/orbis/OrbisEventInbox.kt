@@ -39,7 +39,10 @@ fun isVoiceWakeEventSource(source: String): Boolean = source.startsWith("voice_w
 fun isBodyDriveEventSource(source: String): Boolean = source.startsWith("body_drive.") && runCatching {
     UUID.fromString(source.removePrefix("body_drive.")).toString() == source.removePrefix("body_drive.")
 }.getOrDefault(false)
-private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
+fun isHumanPatEventSource(source: String): Boolean = source.startsWith("human_pat.") && runCatching {
+    UUID.fromString(source.removePrefix("human_pat.")).toString() == source.removePrefix("human_pat.")
+}.getOrDefault(false)
+private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isHumanPatEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
 
 @Serializable
 data class OrbisEventBinding(val assistantId: String, val conversationId: String, val enabled: Boolean = true)

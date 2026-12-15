@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import me.rerere.rikkahub.testutil.createShellComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -180,7 +181,10 @@ class OrbisLcDashboardTest {
 
     @Test fun companionCopyNamesTheHostWithoutHidingTheConnectionBoundary() {
         show()
-        compose.onNodeWithText("内嵌陪伴功能已分组收纳", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("bridge-dashboard-help").performClick()
+        compose.onNodeWithText("手机与陪伴说明").assertIsDisplayed()
+        compose.onNodeWithText("按需开启，不会偷偷运行", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("知道了").performClick()
         open(BridgeSection.CONNECTION)
         compose.onNodeWithText("内嵌陪伴功能 · Orbis 独立配置与授权", substring = true).assertIsDisplayed()
         compose.onNodeWithText("兼容 MCP 地址（仅供外部客户端；Orbis 原生无需填写）：")

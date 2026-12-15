@@ -64,16 +64,24 @@ class OrbisCompanionSpacesStore internal constructor(
 
     private fun validate(value: CompanionSpaceSnapshot) {
         require(value.version == 1 && value.revision >= 0) { "space_index_invalid" }
-        require(value.stories.size <= CompanionSpaceLimits.ITEMS && value.posts.size <= CompanionSpaceLimits.ITEMS && value.photos.size <= CompanionSpaceLimits.ITEMS && value.media.size <= 5_000 && value.videoReceipts.size <= 50_000)
+        require(value.stories.size <= CompanionSpaceLimits.ITEMS && value.posts.size <= CompanionSpaceLimits.ITEMS && value.photos.size <= CompanionSpaceLimits.ITEMS && value.media.size <= 5_000 && value.videoReceipts.size <= 50_000 && value.albums.size <= CompanionSpaceLimits.ALBUMS)
         require(value.wallStyle in CompanionSpaceLimits.walls)
         fun ids(ids: List<String>) { require(ids.distinct().size == ids.size && ids.all(CompanionSpaceLimits::id)) }
-        ids(value.stories.map { it.id }); ids(value.posts.map { it.id }); ids(value.photos.map { it.id }); ids(value.media.map { it.id })
+        ids(value.stories.map { it.id }); ids(value.posts.map { it.id }); ids(value.photos.map { it.id }); ids(value.media.map { it.id }); ids(value.albums.map { it.id })
         value.stories.forEach { require(it.revision > 0 && it.paper in CompanionSpaceLimits.papers); CompanionSpaceLimits.text(it.title, 120); CompanionSpaceLimits.text(it.prompt, CompanionSpaceLimits.STORY_CHARS); CompanionSpaceLimits.text(it.body, CompanionSpaceLimits.STORY_CHARS) }
         val mediaIds = value.media.map { it.id }.toSet()
+        val albumIds = value.albums.map { it.id }.toSet()
         require(value.coverMediaId == null || value.coverMediaId in mediaIds)
         require(value.media.sumOf { it.bytes.toLong() } <= CompanionSpaceLimits.TOTAL_MEDIA_BYTES)
         value.media.forEach { require(it.filename == "${it.id}.image" && it.mime in setOf("image/jpeg", "image/png", "image/webp") && it.bytes in 1..CompanionSpaceLimits.MEDIA_BYTES && it.sha256.matches(Regex("[0-9a-f]{64}"))) }
-        value.photos.forEach { require(it.mediaId in mediaIds && it.revision > 0); CompanionSpaceLimits.text(it.note, 10_000) }
+        value.albums.forEach { album ->
+            require(album.name.isNotBlank() && album.name.length <= 60 && album.name.none(Char::isISOControl))
+            CompanionSpaceLimits.text(album.description, 300)
+            require(album.coverMediaId == null || album.coverMediaId in mediaIds)
+            require(album.wallStyle == null || album.wallStyle in CompanionSpaceLimits.walls)
+            require(album.tone in CompanionSpaceLimits.albumTones)
+        }
+        value.photos.forEach { require(it.mediaId in mediaIds && it.revision > 0 && (it.albumId == null || it.albumId in albumIds)); CompanionSpaceLimits.text(it.note, 10_000) }
         value.posts.forEach { post ->
             require(post.actor in ACTORS && post.likes.all { it in ACTORS } && post.imageIds.size <= 9 && post.imageIds.all { it in mediaIds })
             CompanionSpaceLimits.text(post.text, CompanionSpaceLimits.POST_CHARS)
@@ -229,24 +237,172 @@ class OrbisCompanionSpacesStore internal constructor(
 
     internal fun validateSnapshot(value: CompanionSpaceSnapshot) = validate(value)
 
-    fun addPhoto(mediaId: String, note: String = ""): SpacePhoto = synchronized(lock) {
+    fun addPhoto(mediaId: String, note: String = "", albumId: String? = null): SpacePhoto = synchronized(lock) {
         val state = read(); require(state.media.any { it.id == mediaId }) { "space_not_found" }
-        val photo = SpacePhoto(uuid(), mediaId, note, createdAt = now())
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
+        val photo = SpacePhoto(uuid(), mediaId, note, createdAt = now(), albumId = resolvedAlbumId)
         commit(state.copy(photos = state.photos + photo)); photo
     }
 
     /** Store an independent copy. Replaying the same selection never adds another photo or overwrites its note. */
-    internal fun importChatPhoto(bytes: ByteArray, imageCode: String, note: String): Pair<SpacePhoto, Boolean> = synchronized(lock) {
+    internal fun importChatPhoto(bytes: ByteArray, imageCode: String, note: String, albumId: String? = null): Pair<SpacePhoto, Boolean> = synchronized(lock) {
         require(imageCode.matches(Regex("orbisimg_[0-9a-f]{64}"))) { "space_arguments_invalid" }
         CompanionSpaceLimits.text(note, 10_000)
         val state = read()
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
         state.photos.firstOrNull { it.sourceImageCode == imageCode }?.let { return@synchronized it to true }
         require(state.photos.size < CompanionSpaceLimits.ITEMS) { "space_media_full" }
         val media = addMedia(bytes, spaceImageMime(bytes) ?: error("space_image_invalid"))
-        val photo = SpacePhoto(uuid(), media.id, note, createdAt = now(), sourceImageCode = imageCode)
+        val photo = SpacePhoto(uuid(), media.id, note, createdAt = now(), sourceImageCode = imageCode, albumId = resolvedAlbumId)
         val current = read()
         commit(current.copy(photos = current.photos + photo))
         photo to false
+    }
+
+    /** Import an image from the local Orbis sticker library into a photo wall album without duplicating. */
+    internal fun importStickerPhoto(bytes: ByteArray, stickerId: String, note: String = "", albumId: String? = null): Pair<SpacePhoto, Boolean> = synchronized(lock) {
+        require(stickerId.isNotBlank() && stickerId.length <= 120 && '\u0000' !in stickerId) { "space_arguments_invalid" }
+        CompanionSpaceLimits.text(note, 10_000)
+        val state = read()
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
+        state.photos.firstOrNull { it.sourceStickerId == stickerId }?.let { return@synchronized it to true }
+        require(state.photos.size < CompanionSpaceLimits.ITEMS) { "space_media_full" }
+        val media = addMedia(bytes, spaceImageMime(bytes) ?: error("space_image_invalid"))
+        val photo = SpacePhoto(uuid(), media.id, note, createdAt = now(), albumId = resolvedAlbumId, sourceStickerId = stickerId)
+        val current = read()
+        commit(current.copy(photos = current.photos + photo))
+        photo to false
+    }
+
+    fun createAlbum(
+        name: String,
+        description: String = "",
+        tone: String = "linen",
+        wallStyle: String? = null,
+        pinned: Boolean = false,
+    ): SpaceAlbum = synchronized(lock) {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty() && cleanName.length <= 60 && cleanName.none(Char::isISOControl)) { "space_album_name_invalid" }
+        val cleanDesc = description.trim()
+        CompanionSpaceLimits.text(cleanDesc, 300)
+        require(tone in CompanionSpaceLimits.albumTones) { "space_arguments_invalid" }
+        require(wallStyle == null || wallStyle in CompanionSpaceLimits.walls) { "space_style_invalid" }
+        val state = read()
+        require(state.albums.size < CompanionSpaceLimits.ALBUMS) { "space_catalog_full" }
+        val ts = now()
+        val album = SpaceAlbum(
+            id = uuid(),
+            name = cleanName,
+            description = cleanDesc,
+            coverMediaId = null,
+            wallStyle = wallStyle,
+            tone = tone,
+            pinned = pinned,
+            createdAt = ts,
+            updatedAt = ts,
+        )
+        commit(state.copy(albums = state.albums + album))
+        album
+    }
+
+    fun updateAlbum(
+        id: String,
+        name: String? = null,
+        description: String? = null,
+        coverMediaId: String? = null,
+        clearCover: Boolean = false,
+        wallStyle: String? = null,
+        clearWallStyle: Boolean = false,
+        tone: String? = null,
+        pinned: Boolean? = null,
+    ): SpaceAlbum = synchronized(lock) {
+        val state = read()
+        val old = state.albums.firstOrNull { it.id == id } ?: error("space_album_not_found")
+        val nextName = name?.trim()?.also {
+            require(it.isNotEmpty() && it.length <= 60 && it.none(Char::isISOControl)) { "space_album_name_invalid" }
+        } ?: old.name
+        val nextDesc = description?.trim()?.also { CompanionSpaceLimits.text(it, 300) } ?: old.description
+        val nextCover = when {
+            clearCover -> null
+            coverMediaId != null -> coverMediaId.also { cid -> require(state.media.any { it.id == cid }) { "space_not_found" } }
+            else -> old.coverMediaId
+        }
+        val nextStyle = when {
+            clearWallStyle -> null
+            wallStyle != null -> wallStyle.also { require(it in CompanionSpaceLimits.walls) { "space_style_invalid" } }
+            else -> old.wallStyle
+        }
+        val nextTone = tone?.also { require(it in CompanionSpaceLimits.albumTones) { "space_arguments_invalid" } } ?: old.tone
+        val nextPinned = pinned ?: old.pinned
+        val updated = old.copy(
+            name = nextName,
+            description = nextDesc,
+            coverMediaId = nextCover,
+            wallStyle = nextStyle,
+            tone = nextTone,
+            pinned = nextPinned,
+            updatedAt = now(),
+        )
+        commit(state.copy(albums = state.albums.map { if (it.id == id) updated else it }))
+        if (old.coverMediaId != null && old.coverMediaId != nextCover) {
+            pruneUnusedMedia(listOf(old.coverMediaId))
+        }
+        updated
+    }
+
+    /** Deleting an album safely moves its photos back to the default album unless deletePhotos=true. */
+    fun deleteAlbum(id: String, deletePhotos: Boolean = false) = synchronized(lock) {
+        val state = read()
+        val old = state.albums.firstOrNull { it.id == id } ?: error("space_album_not_found")
+        val nextAlbums = state.albums.filterNot { it.id == id }
+        val detachedMedia = mutableListOf<String>()
+        old.coverMediaId?.let(detachedMedia::add)
+        val nextPhotos = if (deletePhotos) {
+            state.photos.filter { it.albumId == id }.forEach { detachedMedia += it.mediaId }
+            state.photos.filterNot { it.albumId == id }
+        } else {
+            state.photos.map { if (it.albumId == id) it.copy(albumId = null) else it }
+        }
+        commit(state.copy(albums = nextAlbums, photos = nextPhotos))
+        if (detachedMedia.isNotEmpty()) pruneUnusedMedia(detachedMedia)
+    }
+
+    fun setPhotoAlbum(photoId: String, albumId: String?): SpacePhoto = synchronized(lock) {
+        val state = read()
+        val old = state.photos.firstOrNull { it.id == photoId } ?: error("space_not_found")
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
+        val updated = old.copy(albumId = resolvedAlbumId)
+        val nextAlbums = state.albums.map { album ->
+            if (album.id == resolvedAlbumId || album.id == old.albumId) album.copy(updatedAt = now()) else album
+        }
+        commit(state.copy(photos = state.photos.map { if (it.id == photoId) updated else it }, albums = nextAlbums))
+        updated
+    }
+
+    fun movePhotosToAlbum(photoIds: Collection<String>, albumId: String?): Int = synchronized(lock) {
+        val targets = photoIds.toSet()
+        if (targets.isEmpty()) return@synchronized 0
+        val state = read()
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
+        var moved = 0
+        val nextPhotos = state.photos.map { photo ->
+            if (photo.id in targets && photo.albumId != resolvedAlbumId) {
+                moved++
+                photo.copy(albumId = resolvedAlbumId)
+            } else photo
+        }
+        if (moved > 0) {
+            val nextAlbums = state.albums.map { album ->
+                if (album.id == resolvedAlbumId) album.copy(updatedAt = now()) else album
+            }
+            commit(state.copy(photos = nextPhotos, albums = nextAlbums))
+        }
+        moved
     }
 
     fun setPhotoNote(id: String, note: String, expectedRevision: Int): SpacePhoto = synchronized(lock) {
@@ -278,7 +434,10 @@ class OrbisCompanionSpacesStore internal constructor(
     /** Remove only explicitly detached assets, after the catalogue no longer references them. */
     private fun pruneUnusedMedia(candidates: List<String>) {
         val state = read()
-        val used = state.photos.map { it.mediaId }.toSet() + state.posts.flatMap { it.imageIds } + listOfNotNull(state.coverMediaId)
+        val used = state.photos.map { it.mediaId }.toSet() +
+            state.posts.flatMap { it.imageIds } +
+            listOfNotNull(state.coverMediaId) +
+            state.albums.mapNotNull { it.coverMediaId }
         val removed = state.media.filter { it.id in candidates && it.id !in used }
         if (removed.isEmpty()) return
         // Reclaiming media is best-effort. A cleanup failure never makes the completed deletion a failure.
@@ -376,6 +535,9 @@ fun companionSpaceError(failure: Exception): String = me.rerere.rikkahub.data.or
     "space_chat_image_local_required" -> "这张原图未保存在本机或已经失效，暂时无法收藏；可请人类重新发送图片。"
     "space_revision_changed" -> "内容刚刚发生了更新，请重新打开后再保存；你的编辑没有覆盖新内容。"
     "space_not_found", "space_reply_not_found" -> "这条内容已不存在，或不属于当前助手。请刷新后重试。"
+    "space_album_not_found" -> "目标相册不存在或已被移除，请刷新相册列表。"
+    "space_album_name_invalid" -> "相册名称不能为空，且最多 60 个字符。"
+    "space_sticker_not_found" -> "本机表情包库中找不到该编号，请先用 orbis_stickers 查询。"
     "space_video_ten_photo_limit" -> "本次通话已经保留 10 张照片，删除照片不会重置此额度。"
     "space_video_photo_already_deleted" -> "该抽帧曾经保存后被删除，不会重复导入。"
     "space_storage_full", "space_media_full", "space_catalog_full" -> "存储空间或当前空间容量不足，本次没有覆盖原内容。"

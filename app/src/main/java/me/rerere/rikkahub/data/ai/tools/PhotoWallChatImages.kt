@@ -39,7 +39,7 @@ internal class PhotoWallChatImages private constructor(
         val allowed = when (action) {
             "chat_images" -> setOf("action", "offset")
             "read_chat" -> setOf("action", "image_code")
-            "save_chat" -> setOf("action", "image_code", "text")
+            "save_chat" -> setOf("action", "image_code", "text", "album_id")
             else -> error("space_arguments_invalid")
         }
         require(args.keys.all { it in allowed }) { "space_arguments_invalid" }
@@ -70,12 +70,14 @@ internal class PhotoWallChatImages private constructor(
                 }
                 "save_chat" -> {
                     val code = text("image_code"); val note = if ("text" in args) text("text") else ""
+                    val albumId = if ("album_id" in args) text("album_id").takeIf { it.isNotBlank() && it != "default" } else null
                     CompanionSpaceLimits.text(note, 10_000)
                     val bytes = load(resolve(code))
                     resolve(code) // Copy only after checking the still-live source, before any storage mutation.
-                    val (photo, alreadySaved) = store.importChatPhoto(bytes, code, note)
+                    val (photo, alreadySaved) = store.importChatPhoto(bytes, code, note, albumId)
                     put("saved", true); put("already_saved", alreadySaved)
                     put("id", photo.id); put("image_id", photo.mediaId); put("note", photo.note); put("revision", photo.revision)
+                    put("album_id", photo.albumId?.let(::JsonPrimitive) ?: JsonNull)
                     put("message", if (alreadySaved) "这张聊天图片已在照片墙，未重复添加或覆盖备注。" else "已存入当前助手的照片墙，原聊天图片不变。")
                 }
             }

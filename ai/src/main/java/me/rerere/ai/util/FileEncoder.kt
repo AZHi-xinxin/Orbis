@@ -49,12 +49,31 @@ internal fun mapExifOrientationToTransform(orientation: Int): ExifTransformType 
     else -> ExifTransformType.NONE
 }
 
+/**
+ * Resolves a local `file:` URI (supporting both canonical RFC 8089 `file:///...` and JVM
+ * `File.toURI()`'s single-slash `file:/...`) while rejecting non-empty authorities.
+ */
+fun resolveLocalFileFromUri(url: String): File? {
+    if (!url.startsWith("file:", ignoreCase = true)) return null
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("file", ignoreCase = true) || !uri.authority.isNullOrEmpty()) return null
+    val path = uri.path?.takeIf { it.isNotEmpty() } ?: return null
+    return File(path)
+}
+
+/**
+ * Produces a canonical RFC 8089 `file:///...` URI (three slashes, empty authority) rather than
+ * `File.toURI()`'s single-slash `file:/...`, ensuring compatibility with both `file://` prefix
+ * checks and standard URI parsers on Android and JVM.
+ */
+fun File.toCanonicalFileUriString(): String =
+    java.net.URI("file", "", absoluteFile.path, null).toASCIIString()
+
 fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<EncodedImage> = runCatching {
     when {
-        this.url.startsWith("file://") -> {
-            val filePath =
-                this.url.toUri().path ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
-            val file = File(filePath)
+        this.url.startsWith("file:", ignoreCase = true) -> {
+            val file = resolveLocalFileFromUri(this.url)
+                ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
             if (!file.exists()) {
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
@@ -91,12 +110,19 @@ internal fun encodeImageDataUri(url: String, withPrefix: Boolean): EncodedImage 
     return EncodedImage(base64 = if (withPrefix) url else url.substring(comma + 1), mimeType = mimeType)
 }
 
+data class EncodedWireVideo(
+    val base64: String,
+    val mimeType: String,
+    val byteSize: Int,
+)
+
+const val ORBIS_DEFAULT_WIRE_VIDEO_MAX_BYTES: Long = 14L * 1024L * 1024L // 14 MiB raw (~18.7 MiB base64, safely under Gemini 20 MiB inlineData cap)
+
 fun UIMessagePart.Video.encodeBase64(withPrefix: Boolean = true): Result<String> = runCatching {
     when {
-        this.url.startsWith("file://") -> {
-            val filePath =
-                this.url.toUri().path ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
-            val file = File(filePath)
+        this.url.startsWith("file:", ignoreCase = true) -> {
+            val file = resolveLocalFileFromUri(this.url)
+                ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
             if (!file.exists()) {
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
@@ -105,6 +131,89 @@ fun UIMessagePart.Video.encodeBase64(withPrefix: Boolean = true): Result<String>
         }
 
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
+    }
+}
+
+/**
+ * Pure-JVM bounded wire encoder for native video passthrough (e.g. Gemini inlineData).
+ * Sniffs real container magic bytes first (fallback to extension) and rejects empty or oversized files.
+ */
+fun UIMessagePart.Video.encodeWireVideo(
+    maxBytes: Long? = ORBIS_DEFAULT_WIRE_VIDEO_MAX_BYTES,
+): Result<EncodedWireVideo> = runCatching {
+    val uri = java.net.URI(url)
+    require(uri.scheme.equals("file", ignoreCase = true) && uri.authority.isNullOrEmpty()) {
+        "Unsupported video URL scheme: $url"
+    }
+    val filePath = uri.path ?: throw IllegalArgumentException("Invalid file URI: $url")
+    val file = File(filePath)
+    require(file.isFile) { "Video file does not exist: $url" }
+    val size = file.length()
+    require(size > 0L) { "Video file is empty: $url" }
+    if (maxBytes != null) {
+        require(size <= maxBytes) { "Video file exceeds wire limit ($size > $maxBytes bytes)" }
+    }
+    val bytes = file.readBytes()
+    val mimeType = detectVideoMimeFromBytes(bytes, file.name)
+        ?: throw IllegalArgumentException("Unsupported or unrecognized video format: ${file.name}")
+    val encoded = java.util.Base64.getEncoder().encodeToString(bytes)
+    EncodedWireVideo(
+        base64 = encoded,
+        mimeType = mimeType,
+        byteSize = bytes.size,
+    )
+}
+
+fun detectVideoMimeFromBytes(bytes: ByteArray, fileName: String = ""): String? {
+    if (bytes.size >= 12 &&
+        bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+        bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
+    ) {
+        val brand = String(bytes, 8, 4, Charsets.US_ASCII)
+        return when {
+            brand.startsWith("qt") -> "video/quicktime"
+            brand.startsWith("3g") -> "video/3gpp"
+            else -> "video/mp4"
+        }
+    }
+    if (bytes.size >= 4 &&
+        (bytes[0].toInt() and 0xFF) == 0x1A &&
+        (bytes[1].toInt() and 0xFF) == 0x45 &&
+        (bytes[2].toInt() and 0xFF) == 0xDF &&
+        (bytes[3].toInt() and 0xFF) == 0xA3
+    ) {
+        val lower = fileName.lowercase()
+        return if (lower.endsWith(".mkv")) "video/x-matroska" else "video/webm"
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'A'.code.toByte() && bytes[9] == 'V'.code.toByte() &&
+        bytes[10] == 'I'.code.toByte() && bytes[11] == ' '.code.toByte()
+    ) {
+        return "video/x-msvideo"
+    }
+    if (bytes.size >= 4 &&
+        bytes[0] == 'F'.code.toByte() && bytes[1] == 'L'.code.toByte() &&
+        bytes[2] == 'V'.code.toByte() && bytes[3].toInt() == 1
+    ) {
+        return "video/x-flv"
+    }
+    if (bytes.size >= 4 &&
+        bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() &&
+        bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()
+    ) {
+        return "video/ogg"
+    }
+    return when (fileName.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "3gp", "3gpp" -> "video/3gpp"
+        "avi" -> "video/x-msvideo"
+        "mpeg", "mpg" -> "video/mpeg"
+        else -> null
     }
 }
 
@@ -119,10 +228,9 @@ const val ORBIS_DEFAULT_WIRE_AUDIO_MAX_BYTES: Long = 1_258_291L // 1.2 MiB exact
 
 fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String> = runCatching {
     when {
-        this.url.startsWith("file://") -> {
-            val filePath =
-                this.url.toUri().path ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
-            val file = File(filePath)
+        this.url.startsWith("file:", ignoreCase = true) -> {
+            val file = resolveLocalFileFromUri(this.url)
+                ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
             if (!file.exists()) {
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }

@@ -102,6 +102,11 @@ class WorkspaceRepository(
         manager.readNativeAudio(workspace.root, path)
     }
 
+    suspend fun readNativePdf(id: String, path: String, maxBytes: Int = 64 * 1024 * 1024): ByteArray = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: error("workspace_missing")
+        manager.readNativePdf(workspace.root, path, maxBytes)
+    }
+
     suspend fun copyNativeSubmission(id:String,path:String,output:java.io.OutputStream)=withContext(Dispatchers.IO) {
         val workspace=dao.getById(id) ?: error("workspace_missing")
         manager.copyNativeSubmission(workspace.root,path,output)

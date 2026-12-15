@@ -10,7 +10,7 @@ val SENTINEL_PROBABILITIES = setOf(10, 30, 50, 70, 90, 100)
 val SENTINEL_SYSTEM_TYPES = setOf(OrbisSentinelType.SCREEN_OBSERVATION, OrbisSentinelType.NIGHT_USAGE,
     OrbisSentinelType.SCREEN_ON, OrbisSentinelType.LOW_BATTERY, OrbisSentinelType.GEOFENCE)
 val SENTINEL_PERIODIC_TYPES = setOf(OrbisSentinelType.INTERVAL, OrbisSentinelType.RITUAL,
-    OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_OBSERVATION, OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH)
+    OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.SCREEN_OBSERVATION, OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH)
 
 fun sentinelZone(timezone: String?): ZoneId = timezone?.let(ZoneId::of) ?: ZoneId.systemDefault()
 
@@ -43,14 +43,17 @@ fun validateNativeConfiguration(rule: OrbisSentinelRule) {
         val start = sentinelMinute(rule.dailyAtLocal)
         rule.dailyWindowEndLocal?.let { require(sentinelMinute(it, true) != start) { "invalid_sentinel_time_window" } }
     } else require(rule.dailyAtLocal == null && rule.dailyWindowEndLocal == null) { "sentinel_daily_fields_not_applicable" }
-    require(rule.type == OrbisSentinelType.AGREEMENT || rule.topicReminder || rule.quietStartLocal == null) { "sentinel_quiet_fields_not_applicable" }
+    require(rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK) || rule.topicReminder || rule.quietStartLocal == null) { "sentinel_quiet_fields_not_applicable" }
     require(rule.type == OrbisSentinelType.NIGHT_USAGE || rule.windowStartLocal == null) { "sentinel_window_fields_not_applicable" }
     require(rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.LOW_BATTERY) || rule.probabilityPercent == 100) { "sentinel_probability_not_applicable" }
     when (rule.type) {
         OrbisSentinelType.AGREEMENT -> require(rule.thresholdMs != null && rule.thresholdMs in 600_000L..86_400_000L) { "invalid_sentinel_agreement_interval" }
+        OrbisSentinelType.SCREEN_UNLOCK -> require(rule.thresholdMs != null && rule.thresholdMs in 60_000L..86_400_000L) { "invalid_sentinel_screen_unlock_duration" }
         OrbisSentinelType.SCREEN_OBSERVATION -> require(rule.intervalMs != null && rule.intervalMs in 1_800_000L..10_800_000L && rule.intervalMs % 1_800_000L == 0L) { "invalid_sentinel_observation_interval" }
         else -> Unit
     }
+    require(rule.refusalConfig == null || rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK)) { "sentinel_refusal_config_not_applicable" }
+    validateSentinelRefusalConfig(rule.refusalConfig)
     require((rule.escalationAfter == null) == (rule.escalationPrompt == null)) { "invalid_sentinel_escalation" }
     if (rule.escalationAfter != null) require(rule.type == OrbisSentinelType.AGREEMENT && rule.escalationAfter >= 1 &&
         rule.escalationPrompt!!.isNotBlank() && rule.escalationPrompt.toByteArray(Charsets.UTF_8).size <= 32 * 1024) { "invalid_sentinel_escalation" }
@@ -118,6 +121,7 @@ fun sentinelWakeText(rule: OrbisSentinelRule, systemFacts: String? = null,
     val label = when (rule.type) {
         OrbisSentinelType.RITUAL -> rule.name.ifBlank { "仪式" }.removeSuffix("唤醒")
         OrbisSentinelType.AGREEMENT -> "第${ordinal}次约定"
+        OrbisSentinelType.SCREEN_UNLOCK -> "刚解锁"
         OrbisSentinelType.SCREEN_OBSERVATION -> "屏幕观察"
         OrbisSentinelType.NIGHT_USAGE -> "夜间"
         OrbisSentinelType.SCREEN_ON -> "亮屏提醒"

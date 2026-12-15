@@ -21,6 +21,7 @@ enum class OrbisSentinelType {
     @SerialName("low_battery") LOW_BATTERY,
     @SerialName("geofence") GEOFENCE,
     @SerialName("touch") TOUCH,
+    @SerialName("screen_unlock") SCREEN_UNLOCK,
 }
 
 @Serializable
@@ -108,6 +109,14 @@ data class OrbisSentinelRule(
     val lastDiagnostic: OrbisSentinelDiagnostic? = null,
     /** Null follows the human global preference; a rule override takes precedence. */
     val customAddress: String? = null,
+    /** Optional AI-authored refusable mode, forced-wake deadlines, conflict protection & stale alert (14581). */
+    val refusalConfig: SentinelRefusalConfig? = null,
+    /** Delayed relaxation waiting out conflict-protection window; AI may cancel before effectiveAtMs. */
+    val pendingRelaxation: PendingSentinelRelaxation? = null,
+    /** Wall-clock timestamp when rule became disabled (for self-check stale detection). */
+    val disabledSinceMs: Long? = null,
+    /** Wall-clock timestamp when rule became unarmed (for self-check stale detection). */
+    val unarmedSinceMs: Long? = null,
 ) {
     val binding: OrbisSentinelBinding get() = OrbisSentinelBinding(assistantId, conversationId)
 }
@@ -125,6 +134,8 @@ data class OrbisSentinelPolicyState(
     val pendingOrdinal: Int? = null,
     val pendingScheduledAtMs: Long? = null,
     val intervalConsumedThroughMs: Long? = null,
+    /** Local date key when daytime-window forced-deadline wake last fired (prevents duplicate daily fires). */
+    val lastForcedDeadlineDate: String? = null,
 )
 
 @Serializable

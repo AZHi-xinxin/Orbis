@@ -31,6 +31,7 @@ import java.time.LocalDate
     val context=LocalContext.current
     val repo=remember(context){openHealth(context)}
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        OrbisFullScreenDialogBars()
         OrbisPageSurface { HealthPageContent(repo,onClose,deviceSync={HealthSyncEntry()},importScreenshot={date,done->
             val scope=rememberCoroutineScope()
             var busy by remember{mutableStateOf(false)}
@@ -109,6 +110,7 @@ internal fun healthSource(source:String)=when(source){"manual"->"手动";"screen
     var error by remember{mutableStateOf<String?>(null)}
     val stale=edit.proposal?.expectedRevision?.let{it!=edit.day.revision}==true
     Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize(),color=OrbisTheme.colors.page){Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()){
             Text("${edit.day.date} · ${if(edit.imported!=null||edit.proposal!=null)"检查后保存"else"填写记录"}",style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(18.dp))
             LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){

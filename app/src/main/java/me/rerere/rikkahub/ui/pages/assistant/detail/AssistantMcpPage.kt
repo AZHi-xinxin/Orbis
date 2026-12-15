@@ -40,10 +40,12 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.ui.components.ai.McpPicker
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.pages.orbis.OrbisToolFoldingManagerDialog
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsAssistant
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsLabel
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithDeferredToolsEnabled
 import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithMcpSelection
+import me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithToolFolding
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.compose.koinInject
 
@@ -87,6 +89,33 @@ fun AssistantMcpPage(id: String) {
             }
             val boundEnabledTools = boundEnabledServers.sumOf { srv ->
                 srv.commonOptions.tools.count { it.enable }
+            }
+            var showFoldingManager by remember { mutableStateOf(false) }
+            if (showFoldingManager) {
+                OrbisToolFoldingManagerDialog(
+                    assistant = assistant,
+                    settings = settings,
+                    busy = saving,
+                    onSave = { nextEnabled, nextConfig ->
+                        if (!saving) {
+                            saving = true
+                            scope.launch {
+                                try {
+                                    store.update { current ->
+                                        orbisSettingsWithToolFolding(current, id, nextEnabled, nextConfig)
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    toaster.show("工具折叠配置未能保存，请重试。", type = ToastType.Error)
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        }
+                    },
+                    onDismiss = { showFoldingManager = false },
+                )
             }
             McpPicker(
                 modifier = Modifier.fillMaxSize(),
@@ -150,10 +179,17 @@ fun AssistantMcpPage(id: String) {
                                     )
                                 }
                                 Text(
-                                    text = "开启后无需关闭任何 MCP 或云端工具：高频核心工具与 StillerBrain 仍直接直出，其余工具收纳到统一按需入口（orbis_tool_discover + orbis_tool_call），固定目录不破缓存、显著降低每轮输入 Token。",
+                                    text = "开启后无需关闭任何 MCP 或云端工具：可按需勾选单个工具折叠/直出，或开启「全部精简」（未折叠工具仅发名称与一句话定义）；AI 也可用 orbis_tool_folding 做相同调整，固定目录不破缓存。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                androidx.compose.material3.OutlinedButton(
+                                    enabled = !saving,
+                                    onClick = { showFoldingManager = true },
+                                ) {
+                                    val compactTag = if (assistant.orbisToolFolding.compactDirectDescriptions) " · 全部精简已开" else ""
+                                    Text("自定义折叠与精简列表$compactTag")
+                                }
                             }
                         }
                         Spacer(Modifier.height(4.dp))

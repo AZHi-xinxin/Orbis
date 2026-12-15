@@ -28,6 +28,7 @@ fun createConversationTools(
 ): List<Tool> = listOf(
     Tool(
         name = "recent_chats",
+        concurrencySafe = true,
         description = """列出与你的近期会话，返回标题与最后活动日期，先按置顶、再按更新时间排序。需要正文时，可用conversation_search检索。""".trimIndent(),
         parameters = {
             InputSchema.Obj(
@@ -66,6 +67,7 @@ fun createConversationTools(
     ),
     Tool(
         name = "conversation_search",
+        concurrencySafe = true,
         description = """全文搜索既往聊天。使用具体关键词，返回会话标题、带[匹配词]的片段和日期；可换关键词继续检索。""".trimIndent() + if (allAssistants) " 当前可搜索所有助手的普通聊天；查询命中后用 conversation_read 按页读原文。" else
             " 当前仅可搜索本助手的聊天，可跨窗口；用 conversation_read 按页读原文。",
         parameters = {

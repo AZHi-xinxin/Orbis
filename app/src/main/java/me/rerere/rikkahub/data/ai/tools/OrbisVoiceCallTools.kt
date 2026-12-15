@@ -17,7 +17,7 @@ import me.rerere.rikkahub.utils.takeAtCodePointBoundary
 
 /** The caller's assistant, not a model-provided ID, determines archive access. */
 internal fun createOrbisVoiceCallTools(repository: OrbisVoiceCallRepository, assistantId: String): List<Tool> = listOf(
-    Tool(name = "orbis_call_records", description = "查询当前AI的本地语音通话与语音唤醒记录（可跨聊天窗口）。可按query检索。返回简短摘要与记录ID；要全文请再调用orbis_call_read。",
+    Tool(name = "orbis_call_records", concurrencySafe = true, description = "查询当前AI的本地语音通话与语音唤醒记录（可跨聊天窗口）。可按query检索。返回简短摘要与记录ID；要全文请再调用orbis_call_read。",
         parameters = { InputSchema.Obj(properties = buildJsonObject {
             put("query", buildJsonObject { put("type", "string") })
             put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0) })
@@ -35,7 +35,7 @@ internal fun createOrbisVoiceCallTools(repository: OrbisVoiceCallRepository, ass
                 put("note", "只有实际读取的摘要/正文进入本次工具上下文。")
             }.toString()))
         }),
-    Tool(name = "orbis_call_read", description = "按记录ID读取当前AI的一次通话或语音唤醒交流。section=summary（摘要）/transcript（整理后的文字记录，来源见archive_author）/source（真实逐条转写与回复）。支持offset/limit分页；source_digest绑定原文版本，未归档时读完原文后可用orbis_call_archive_submit本人补写。archive_status=NOT_NEEDED 表示无语音原文。",
+    Tool(name = "orbis_call_read", concurrencySafe = true, description = "按记录ID读取当前AI的一次通话或语音唤醒交流。section=summary（摘要）/transcript（整理后的文字记录，来源见archive_author）/source（真实逐条转写与回复）。支持offset/limit分页；source_digest绑定原文版本，未归档时读完原文后可用orbis_call_archive_submit本人补写。archive_status=NOT_NEEDED 表示无语音原文。",
         parameters = { InputSchema.Obj(properties = buildJsonObject {
             put("call_id", buildJsonObject { put("type", "string") })
             put("section", buildJsonObject { put("type", "string"); put("enum", buildJsonArray { add("summary"); add("transcript"); add("source") }) })

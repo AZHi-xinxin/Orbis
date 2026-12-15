@@ -181,6 +181,12 @@ class WorkspaceManager(
         return nativeFiles.readBytes(nativePath(root, path), 32 * 1024 * 1024)
     }
 
+    /** Bounded read of a PDF under `/workspace/` or `/upload/` for native MuPDF inspection. */
+    fun readNativePdf(root: String, path: String, maxBytes: Int = 64 * 1024 * 1024): ByteArray {
+        require(path.startsWith("/workspace/") || path.startsWith("/upload/")) { "workspace_pdf_path_denied" }
+        return nativeFiles.readBytes(nativePath(root, path), maxBytes)
+    }
+
     fun copyNativeSubmission(root:String,path:String,output:java.io.OutputStream) {
         require(path.startsWith("/workspace/") && path.endsWith(".zip",ignoreCase=true)) { "workspace_submission_path_denied" }
         nativeFiles.copyBounded(nativePath(root,path),output,128L*1024*1024)

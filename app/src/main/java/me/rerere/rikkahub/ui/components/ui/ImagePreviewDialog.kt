@@ -43,9 +43,11 @@ fun ImagePreviewDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
         )
     ) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = false)
         Box {
             ImagePager(
                 modifier = Modifier.fillMaxSize(),

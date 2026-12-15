@@ -19,9 +19,12 @@ import kotlinx.serialization.Serializable
     val description: String = "",
 )
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class BodyInjectionConfig(
     val enabled: Boolean = false,
     val rules: List<BodyInjectionRule> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val visibleToHuman: Boolean = false,
 )
 
 /** Presentation has its own versions; changing it never republishes physical rules. */

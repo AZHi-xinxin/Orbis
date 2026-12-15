@@ -33,7 +33,7 @@ class BridgeLegacyAutomationHostPolicyTest {
         val main = source(bridgeRoot + "MainActivity.kt")
         assertTrue(page.contains("legacyAutomationReadOnly = true"))
         assertTrue(main.contains("BridgeDashboard(legacyAutomationReadOnly = isOrbisLegacyAutomationHost(packageName))"))
-        assertTrue(dashboard.contains("MainScreen(Modifier.weight(1f), selected, legacyAutomationReadOnly = legacyAutomationReadOnly)"))
+        assertTrue(dashboard.contains("MainScreen(Modifier.fillMaxSize(), selected, legacyAutomationReadOnly = legacyAutomationReadOnly)"))
         assertTrue(main.contains("BridgeSentinelSection(legacyAutomationReadOnly = legacyAutomationReadOnly)"))
     }
 

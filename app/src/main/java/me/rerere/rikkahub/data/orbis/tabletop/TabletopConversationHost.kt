@@ -209,6 +209,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
         val event=inboxState?.let { tabletopPreferredEndingEvent(it,assistant,room,record) }
             ?: chat?.orbisEvents?.inbox?.get(record)?.takeIf { it.assistantId==assistant }
         val resolvedRecord=event?.id ?: record
+        var sourceMissing=false
         if(event!=null && event.assistantId==assistant && tabletopSourceMatchesWindow(event.source,assistant,event.conversationId)) {
             val existing=withContext(Dispatchers.IO) {
                 store.indexes(assistant).firstOrNull { it.id==store.archiveId(assistant,event.conversationId,room) }
@@ -231,7 +232,15 @@ internal class TabletopConversationHost private constructor(context:Context) {
                 return true
             }
             if(chat!=null && (event.state=="replied" || event.state=="unknown")) {
-                val saved=withContext(Dispatchers.IO) {
+                val present = try {
+                    chat.tabletopWindowExists(Uuid.parse(event.conversationId))
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    null // Keep the receipt for retry without reading a stale session.
+                }
+                sourceMissing = present == false
+                val saved = present == true && withContext(Dispatchers.IO) {
                     val conversation=runCatching { chat.readConversationForArchive(Uuid.parse(event.conversationId)) }.getOrNull()
                     conversation?.assistantId?.toString()==assistant &&
                         store.save(assistant,event.conversationId,room,game,conversation.currentMessages,event.id)
@@ -262,7 +271,8 @@ internal class TabletopConversationHost private constructor(context:Context) {
                 else -> "尚未确认原助手完成本局总结（${eventState ?: "回执未找到"}）；原文保留，可在星夜桌游→对局记录中手动恢复总结并归档，或让助手补写总结。"
             })
         }
-        return writePendingIfIncomplete(assistant,room,pending)
+        // Retain the receipt for a restored window, but stop polling this absent source.
+        return writePendingIfIncomplete(assistant,room,pending) || sourceMissing
     }
     fun onEventCompleted(chat:ChatService,event:OrbisInboxEvent) {
         if(!event.source.startsWith("tabletop.") || ":ended:" !in event.eventId)return
@@ -278,6 +288,16 @@ internal class TabletopConversationHost private constructor(context:Context) {
             catch(_:Exception){ /* Durable pending stays intact for retry or manual recovery. */ }
         }
     }
+    private suspend fun missingPendingSource(
+        repo: ConversationRepository,
+        assistant: String,
+        room: String,
+        pending: JsonObject?,
+        inbox: me.rerere.rikkahub.data.orbis.OrbisInboxState,
+    ) = pending != null && !isActivePlayingRoomLocked(assistant,room) &&
+        !prefs.getBoolean("archive-complete:$assistant:$room",false) &&
+        tabletopWindowMissing(assistant, room, pending, inbox, saved(assistant,room), repo::existsConversationById)
+
     suspend fun recoverPendingArchive(chat:ChatService,repo:ConversationRepository,assistant:String,room:String):JsonObject {
         require(assistant.isNotBlank() && room.isNotBlank()) { "缺少待恢复对局的房间标识。" }
         val lock=recoveryLocks.computeIfAbsent("$assistant:$room") { Mutex() }
@@ -292,6 +312,8 @@ internal class TabletopConversationHost private constructor(context:Context) {
             check(hasRequest || hasInboxEnding) { "未找到这局待恢复的归档记录。" }
             val game=pendingObj?.ms("game")?.takeIf { it.isNotBlank() }
                 ?: prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop"
+            if (missingPendingSource(repo,assistant,room,pendingObj,inboxState))
+                return@withLock tabletopSourceUnavailable()
             val outcome=recoverPendingTabletopArchive(
                 assistant=assistant,
                 room=room,
@@ -346,7 +368,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
                         put("message","已完成旧局总结恢复与归档；后续请求将排除本局详细轮次，原文保留可查。")
                     }
                 }
-                is TabletopArchiveRecoveryOutcome.Failed -> error(outcome.message)
+                is TabletopArchiveRecoveryOutcome.Failed -> tabletopArchiveFailure(outcome.code, outcome.message)
             }
         }
     }
@@ -376,6 +398,8 @@ internal class TabletopConversationHost private constructor(context:Context) {
         val game=pendingObj?.ms("game")?.takeIf { it.isNotBlank() }
             ?: existingByRoom?.game?.takeIf { it.isNotBlank() }
             ?: prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop"
+        if (existingByRoom == null && missingPendingSource(repo,assistant,room,pendingObj,inboxState))
+            return tabletopSourceUnavailable()
         return readPendingTabletopSource(
             assistant=assistant,
             room=room,
@@ -417,6 +441,8 @@ internal class TabletopConversationHost private constructor(context:Context) {
             val game=pendingObj?.ms("game")?.takeIf { it.isNotBlank() }
                 ?: existingByRoom?.game?.takeIf { it.isNotBlank() }
                 ?: prefs.getString("game:$assistant:$room","tabletop") ?: "tabletop"
+            if (existingByRoom == null && missingPendingSource(repo,assistant,room,pendingObj,inboxState))
+                return@withLock tabletopSourceUnavailable()
             val outcome=submitAssistantTabletopArchive(
                 assistant=assistant,
                 room=room,
@@ -479,7 +505,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
                         put("message","原结束轮的总结已存在，已直接复用原总结完成归档；未重复生成摘要，原文保留可查。")
                     }
                 }
-                is TabletopAssistantArchiveSubmitOutcome.Failed -> error(outcome.message)
+                is TabletopAssistantArchiveSubmitOutcome.Failed -> tabletopArchiveFailure(outcome.code, outcome.message)
             }
         }
     }
@@ -493,11 +519,14 @@ internal class TabletopConversationHost private constructor(context:Context) {
         val fallbackDays=store.expiredFallbackDays()
         if(fallbackDays<=0) return 0
         var archivedCount=0
-        for((key,value) in prefs.all.filterKeys { it.startsWith("archive-pending:") }.entries.take(24)) {
+        var checked=0
+        for((key,value) in prefs.all) {
+            if(checked>=24) break
+            if(!key.startsWith("archive-pending:")) continue
             val p=runCatching { Json.parseToJsonElement(value as String).jsonObject }.getOrNull() ?: continue
             val assistant=p.ms("assistant")
             val room=p.ms("room")
-            if(assistant.isBlank() || room.isBlank()) continue
+            if(assistant.isBlank() || room.isBlank() || key!="archive-pending:$assistant:$room") continue
             if(prefs.getBoolean("archive-complete:$assistant:$room",false)) {
                 prefs.edit().remove(key).apply();continue
             }
@@ -511,6 +540,8 @@ internal class TabletopConversationHost private constructor(context:Context) {
                         prefs.edit().remove(key).apply();return@withLock
                     }
                     if(!store.enabled() || store.expiredFallbackDays()<=0) return@withLock
+                    if(missingPendingSource(repo,assistant,room,p,chat.orbisEvents.inbox.state.value)) return@withLock
+                    checked++
                     val outcome=archiveExpiredPendingTabletop(
                         assistant=assistant,
                         room=room,

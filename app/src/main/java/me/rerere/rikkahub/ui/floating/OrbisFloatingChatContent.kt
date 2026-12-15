@@ -105,6 +105,7 @@ data class OrbisFloatingChatUiState(
     val title: String,
     val assistantName: String,
     val assistantAvatar: Avatar,
+    val bubbleAvatar: Avatar = assistantAvatar,
     val generating: Boolean,
     val processingStatus: String?,
     val phase: OrbisFloatingGenerationPhase,
@@ -165,6 +166,14 @@ internal fun UIMessage.orbisGenerationPhase(): OrbisFloatingGenerationPhase {
     }
 }
 
+internal fun resolveFloatingBubbleAvatar(
+    assistantAvatar: Avatar,
+    customBubbleAvatarUri: String?,
+): Avatar {
+    val trimmed = customBubbleAvatarUri?.trim().orEmpty()
+    return if (trimmed.isNotEmpty()) Avatar.Image(trimmed) else assistantAvatar
+}
+
 internal fun buildOrbisFloatingChatUiState(
     conversation: Conversation,
     assistant: Assistant?,
@@ -172,6 +181,7 @@ internal fun buildOrbisFloatingChatUiState(
     processingStatus: String?,
     queue: MessageQueueState,
     error: ChatError?,
+    customBubbleAvatarUri: String? = null,
 ): OrbisFloatingChatUiState {
     val messages = conversation.currentMessages
     val lastUserIndex = messages.indexOfLast { it.role == MessageRole.USER }
@@ -189,11 +199,13 @@ internal fun buildOrbisFloatingChatUiState(
     val pendingTools = messages.flatMap { it.getTools() }.filter { it.isPending }
     val queuedCount = queue.messages.count { it.recoveryHeldReason == null }
 
+    val resolvedAssistantAvatar = assistant?.avatar ?: Avatar.Dummy
     return OrbisFloatingChatUiState(
         conversationId = conversation.id,
         title = conversation.title,
         assistantName = assistant?.name?.trim().orEmpty(),
-        assistantAvatar = assistant?.avatar ?: Avatar.Dummy,
+        assistantAvatar = resolvedAssistantAvatar,
+        bubbleAvatar = resolveFloatingBubbleAvatar(resolvedAssistantAvatar, customBubbleAvatarUri),
         generating = generating,
         processingStatus = processingStatus,
         phase = reply?.orbisGenerationPhase() ?: OrbisFloatingGenerationPhase.Waiting,
@@ -248,7 +260,7 @@ fun OrbisFloatingBubble(state: OrbisFloatingChatUiState) {
             contentAlignment = Alignment.Center,
         ) {
             OrbisAssistantOrBrandAvatar(
-                avatar = state.assistantAvatar,
+                avatar = state.bubbleAvatar,
                 assistantName = state.assistantName,
                 emojiFontSizeSp = 24,
             )

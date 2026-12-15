@@ -1,20 +1,30 @@
 package me.rerere.rikkahub.ui.pages.setting
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsTopBar as LargeFlexibleTopAppBar
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsScaffold as Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -31,25 +41,33 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import me.rerere.common.android.appTempFolder
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
+import me.rerere.hugeicons.stroke.Image02
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.orbis.contact.OrbisContactPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import me.rerere.rikkahub.ui.components.ai.useCropLauncher
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionManager
@@ -59,6 +77,7 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import me.rerere.rikkahub.utils.toLocalDateTime
 import org.koin.androidx.compose.koinViewModel
+import java.io.File
 import java.time.Instant
 
 private val UPDATE_PAUSE_DAY_OPTIONS = listOf(7, 14, 21)
@@ -71,7 +90,9 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     var showUpdatePauseDialog by remember { mutableStateOf(false) }
     var selectedUpdatePauseDays by remember { mutableStateOf(UPDATE_PAUSE_DAY_OPTIONS.first()) }
     val settingsStore = koinInject<SettingsStore>()
+    val filesManager = koinInject<FilesManager>()
     val context = LocalContext.current
+    var bubbleAvatarTempFile by remember { mutableStateOf<File?>(null) }
     var canDrawOverlays by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         canDrawOverlays = Settings.canDrawOverlays(context)
@@ -101,6 +122,49 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     fun updateDisplaySetting(setting: DisplaySetting) {
         displaySetting = setting
         vm.updateSettings(settings.copy(displaySetting = setting))
+    }
+
+    fun updateFloatingBubbleAvatar(newUri: String?) {
+        val previous = displaySetting.floatingChatBubbleAvatarUri?.trim().orEmpty()
+        val normalized = newUri?.trim()?.takeIf { it.isNotEmpty() }
+        updateDisplaySetting(displaySetting.copy(floatingChatBubbleAvatarUri = normalized))
+        if (previous.isNotEmpty() && previous != normalized) {
+            runCatching { filesManager.deleteChatFiles(listOf(previous.toUri())) }
+        }
+    }
+
+    val (_, launchBubbleAvatarCrop) = useCropLauncher(
+        onCroppedImageReady = { croppedUri ->
+            val saved = filesManager.createChatFilesByContents(listOf(croppedUri)).firstOrNull()
+            if (saved != null) {
+                updateFloatingBubbleAvatar(saved.toString())
+            }
+        },
+        onCleanup = {
+            bubbleAvatarTempFile?.delete()
+            bubbleAvatarTempFile = null
+        },
+        aspectRatio = 1f to 1f,
+        freeStyleCropEnabled = false,
+    )
+
+    val bubbleAvatarPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        uri?.let { selectedUri ->
+            val tempFile = File(context.appTempFolder, "floating_bubble_pick_${System.currentTimeMillis()}.jpg")
+            runCatching {
+                context.contentResolver.openInputStream(selectedUri)?.use { input ->
+                    tempFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("Failed to open input stream for $selectedUri")
+                bubbleAvatarTempFile?.delete()
+                bubbleAvatarTempFile = tempFile
+                launchBubbleAvatarCrop(tempFile.toUri())
+            }.onFailure {
+                tempFile.delete()
+                launchBubbleAvatarCrop(selectedUri)
+            }
+        }
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -228,6 +292,64 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
                             },
                         )
                     }
+                    val customBubbleAvatar = displaySetting.floatingChatBubbleAvatarUri?.trim()?.takeIf { it.isNotEmpty() }
+                    item(
+                        onClick = { bubbleAvatarPickerLauncher.launch("image/*") },
+                        headlineContent = { Text("后台悬浮球头像") },
+                        supportingContent = {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    if (customBubbleAvatar != null) {
+                                        "已设置单独悬浮球图片；切到后台时悬浮球固定显示此图，展开面板仍显示当前助手头像。"
+                                    } else {
+                                        "默认跟随当前窗口 AI 助手头像；点此可单独挑选一张图片作为后台悬浮球头像。"
+                                    }
+                                )
+                                if (customBubbleAvatar != null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = { bubbleAvatarPickerLauncher.launch("image/*") },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("更换图片")
+                                        }
+                                        TextButton(
+                                            onClick = { updateFloatingBubbleAvatar(null) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("恢复使用 AI 头像")
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        trailingContent = {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (customBubbleAvatar != null) {
+                                    AsyncImage(
+                                        model = customBubbleAvatar,
+                                        contentDescription = "后台悬浮球自定义头像预览",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = HugeIcons.Image02,
+                                        contentDescription = "选择悬浮球头像",
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        },
+                    )
                 }
             }
             item {

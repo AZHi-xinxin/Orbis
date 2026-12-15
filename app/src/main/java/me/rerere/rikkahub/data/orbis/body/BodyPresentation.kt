@@ -21,6 +21,12 @@ object BodyPresentation {
         return state.injectionConfig().rules.filter { rule -> rule.conditions.all { it.dimension in allowed } }
     }
 
+    /** Human panel only exposes conditional sentences when the AI explicitly sets visibleToHuman = true. */
+    fun humanVisibleInjectionRules(state: BodyState, conversation: String?, privateVisible: Boolean): List<BodyInjectionRule> {
+        if (!state.injectionConfig().visibleToHuman) return emptyList()
+        return injectionRules(state, conversation, privateVisible)
+    }
+
     fun metrics(state: BodyState, conversation: String, privateVisible: Boolean): List<BodyMetricPresentation> {
         val version = state.versions.lastOrNull() ?: return emptyList()
         val session = state.snapshot.sessions[conversation]?.takeIf { it.visible } ?: return emptyList()

@@ -4,6 +4,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.rikkahub.data.orbis.audioanalysis.AUDIO_OBSERVATION_KEY
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -124,6 +127,30 @@ class OrbisNativeAudioProjectionTest {
         // Only model enabled, assistant off -> false.
         val modelOnlySettings = baseSettings.copy(providers = listOf(bothOnProvider))
         assertFalse(canPickAudioAttachment(bothOnProvider, modelOnlySettings, defaultAssistant))
+    }
+
+    @Test
+    fun switchingToNativeAfterAnAnalysisDoesNotResendTheRecording() = runBlocking {
+        val audio = voiceNote(writeSyntheticToneWav("already-observed.wav"), "第一条")
+        for (status in listOf("completed", "failed", "unconfirmed")) {
+            val observed = audio.copy(metadata = buildJsonObject {
+                audio.metadata?.forEach { (key, value) -> put(key, value) }
+                put(AUDIO_OBSERVATION_KEY, buildJsonObject {
+                    put("schema", 1)
+                    put("status", status)
+                    put("observation", "语速较慢")
+                })
+            })
+            val message = UIMessage(role = MessageRole.USER, parts = listOf(observed))
+            val result = projectOrbisNativeAudioForRequest(listOf(message), nativeAudioEnabled = true) {
+                error("second audio dispatch")
+            }.single().withVoiceNoteTranscripts()
+            assertTrue(result.parts.all { it is UIMessagePart.Text })
+            val text = result.parts.filterIsInstance<UIMessagePart.Text>().joinToString { it.text }
+            assertTrue(text.contains("第一条"))
+            assertEquals(status == "completed", text.contains("语速较慢"))
+            assertSame(observed, message.parts.single())
+        }
     }
 
     @Test

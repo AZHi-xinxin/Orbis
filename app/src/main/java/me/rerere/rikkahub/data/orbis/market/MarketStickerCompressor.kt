@@ -7,15 +7,21 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import me.rerere.rikkahub.data.orbis.OrbisStickerImages
+import me.rerere.rikkahub.data.orbis.gif.OrbisGifCodec
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal object MarketStickerLimits {
     const val MAX_UPLOAD_BYTES = 80 * 1024
+    const val MAX_GIF_UPLOAD_BYTES = 512 * 1024
+    const val MAX_GIF_FRAMES = 300
     const val MAX_SOURCE_READ_BYTES = 16 * 1024 * 1024
     const val MAX_DIMENSION = 320
     const val MAX_SOURCE_DIMENSION = 8192
+
+    fun maxBytesForFormat(format: String): Int =
+        if (format.equals("gif", ignoreCase = true)) MAX_GIF_UPLOAD_BYTES else MAX_UPLOAD_BYTES
 }
 
 internal data class CompressedMarketSticker(
@@ -24,7 +30,67 @@ internal data class CompressedMarketSticker(
     val format: String,
     val width: Int,
     val height: Int,
-)
+    val animated: Boolean = false,
+    val frameCount: Int = 1,
+    val originalBytes: Int = bytes.size,
+) {
+    val marketLimitBytes: Int get() = MarketStickerLimits.maxBytesForFormat(format)
+}
+
+/**
+ * Pure byte-level market sticker guard (JVM unit-testable).
+ * Supports static PNG/JPG/WebP and GIF (static or animated); still rejects APNG and animated WebP.
+ */
+internal fun assertSupportedMarketStickerBytes(bytes: ByteArray) {
+    require(bytes.isNotEmpty()) { "图片内容为空" }
+    if (OrbisGifCodec.isGifHeader(bytes)) return
+    assertStaticStickerBytes(bytes)
+}
+
+/**
+ * Pure-JVM GIF market compressor entry point (also called by [compressStickerForMarket]).
+ */
+internal fun compressGifStickerForMarket(
+    rawBytes: ByteArray,
+    maxGifBytes: Int = MarketStickerLimits.MAX_GIF_UPLOAD_BYTES,
+    maxEdge: Int = MarketStickerLimits.MAX_DIMENSION,
+    maxFrames: Int = MarketStickerLimits.MAX_GIF_FRAMES,
+): CompressedMarketSticker {
+    val limitBytes = maxGifBytes.coerceIn(16 * 1024, MarketStickerLimits.MAX_GIF_UPLOAD_BYTES)
+    val res = OrbisGifCodec.compressAnimatedGif(rawBytes, maxBytes = limitBytes, maxEdge = maxEdge, maxFrames = maxFrames)
+    val info = OrbisStickerImages.inspect(res.bytes)
+    require(info.format == "gif" && info.width <= maxEdge && info.height <= maxEdge) {
+        "GIF 动图压缩结果校验未通过，请换一张动图重试"
+    }
+    return CompressedMarketSticker(
+        bytes = res.bytes,
+        base64 = java.util.Base64.getEncoder().encodeToString(res.bytes),
+        format = "gif",
+        width = info.width,
+        height = info.height,
+        animated = res.frameCount > 1,
+        frameCount = res.frameCount,
+        originalBytes = rawBytes.size,
+    )
+}
+
+/**
+ * Unified market sticker compressor:
+ * - GIF (animated or static) -> preserves animation and compresses to <= 512 KB, <= 320px.
+ * - Static PNG/JPG/WebP -> compresses to <= 80 KB, <= 320px.
+ */
+internal fun compressStickerForMarket(
+    rawBytes: ByteArray,
+    maxStaticBytes: Int = MarketStickerLimits.MAX_UPLOAD_BYTES,
+    maxGifBytes: Int = MarketStickerLimits.MAX_GIF_UPLOAD_BYTES,
+    maxEdge: Int = MarketStickerLimits.MAX_DIMENSION,
+): CompressedMarketSticker {
+    assertSupportedMarketStickerBytes(rawBytes)
+    if (OrbisGifCodec.isGifHeader(rawBytes)) {
+        return compressGifStickerForMarket(rawBytes, maxGifBytes = maxGifBytes, maxEdge = maxEdge)
+    }
+    return compressStaticStickerForMarket(rawBytes, maxStaticBytes = maxStaticBytes, maxEdge = maxEdge)
+}
 
 /**
  * Pure byte-level static-image guard (JVM unit-testable).
@@ -120,8 +186,14 @@ internal fun readMarketStickerSource(context: Context, uri: Uri): ByteArray {
     }
 }
 
-internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMarketSticker {
+internal fun compressStaticStickerForMarket(
+    rawBytes: ByteArray,
+    maxStaticBytes: Int = MarketStickerLimits.MAX_UPLOAD_BYTES,
+    maxEdge: Int = MarketStickerLimits.MAX_DIMENSION,
+): CompressedMarketSticker {
     assertStaticStickerBytes(rawBytes)
+    val effectiveLimitBytes = maxStaticBytes.coerceIn(16 * 1024, MarketStickerLimits.MAX_UPLOAD_BYTES)
+    val effectiveMaxEdge = maxEdge.coerceIn(64, MarketStickerLimits.MAX_DIMENSION)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
     require(bounds.outWidth in 1..MarketStickerLimits.MAX_SOURCE_DIMENSION &&
@@ -129,7 +201,7 @@ internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMark
         "图片格式不受支持或分辨率过高"
     }
     var sample = 1
-    while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MarketStickerLimits.MAX_DIMENSION) {
+    while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= effectiveMaxEdge) {
         sample *= 2
     }
     val decoded = BitmapFactory.decodeByteArray(
@@ -137,7 +209,7 @@ internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMark
         0,
         rawBytes.size,
         BitmapFactory.Options().apply { inSampleSize = sample },
-    ) ?: error("无法解码所选图片，仅支持静态 PNG / JPG / WebP")
+    ) ?: error("无法解码所选图片，仅支持静态 PNG / JPG / WebP 或 GIF 动图")
 
     val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         Bitmap.CompressFormat.WEBP_LOSSY
@@ -147,10 +219,10 @@ internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMark
     }
 
     try {
-        val edgeSteps = listOf(MarketStickerLimits.MAX_DIMENSION, 256, 200, 160)
+        val edgeSteps = listOf(effectiveMaxEdge, 256, 200, 160).filter { it <= effectiveMaxEdge }.distinct()
         val qualitySteps = listOf(80, 68, 56, 44, 34)
-        for (maxEdge in edgeSteps) {
-            val (targetW, targetH) = marketStickerScaledSize(decoded.width, decoded.height, maxEdge)
+        for (edge in edgeSteps) {
+            val (targetW, targetH) = marketStickerScaledSize(decoded.width, decoded.height, edge)
             val candidate = if (decoded.width == targetW && decoded.height == targetH) {
                 decoded
             } else {
@@ -163,11 +235,11 @@ internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMark
                         val ok = candidate.compress(format, quality, out)
                         if (!ok) continue
                         val encoded = out.toByteArray()
-                        if (encoded.isNotEmpty() && encoded.size <= MarketStickerLimits.MAX_UPLOAD_BYTES) {
+                        if (encoded.isNotEmpty() && encoded.size <= effectiveLimitBytes) {
                             assertStaticStickerBytes(encoded)
                             val info = OrbisStickerImages.inspect(encoded)
-                            if (info.width <= MarketStickerLimits.MAX_DIMENSION &&
-                                info.height <= MarketStickerLimits.MAX_DIMENSION
+                            if (info.width <= effectiveMaxEdge &&
+                                info.height <= effectiveMaxEdge
                             ) {
                                 return CompressedMarketSticker(
                                     bytes = encoded,
@@ -175,6 +247,9 @@ internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMark
                                     format = info.format,
                                     width = info.width,
                                     height = info.height,
+                                    animated = false,
+                                    frameCount = 1,
+                                    originalBytes = rawBytes.size,
                                 )
                             }
                         }
@@ -184,7 +259,7 @@ internal fun compressStaticStickerForMarket(rawBytes: ByteArray): CompressedMark
                 if (candidate !== decoded) candidate.recycle()
             }
         }
-        error("图片压缩后仍超过 ${MarketStickerLimits.MAX_UPLOAD_BYTES / 1024} KB，请换一张更简洁的表情图")
+        error("静态表情超过市场大小限制（最大不得超过 ${effectiveLimitBytes / 1024} KB，自动压缩后仍超出），请裁剪或换一张更简洁的图片。")
     } finally {
         decoded.recycle()
     }

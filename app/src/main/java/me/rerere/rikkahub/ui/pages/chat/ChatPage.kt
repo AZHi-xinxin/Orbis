@@ -74,6 +74,7 @@ import me.rerere.rikkahub.data.orbis.theme.hasMaterial
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.datetime.toInstant
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
@@ -189,6 +190,13 @@ fun ChatPage(
             conversation.id.toString())
     }
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
+    val processingToaster = LocalToaster.current
+    LaunchedEffect(processingStatus) {
+        val status = processingStatus ?: return@LaunchedEffect
+        if (status.contains("已省略视频音轨字幕")) {
+            processingToaster.show(status, type = ToastType.Warning)
+        }
+    }
     val composerScope = conversationComposerScope(setting, conversation.assistantId)
     val currentChatModel = composerScope?.model
     val enableWebSearch = composerScope?.assistant?.enableWebSearch == true
@@ -567,7 +575,113 @@ private fun ChatPageContent(
         TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
     }
 
-    CompositionLocalProvider(me.rerere.rikkahub.ui.components.message.LocalBubbleBackdrop provides if (needsBubbleMaterial) bubbleBackdrop else null) {
+    val patEffectsEnabled = BuildConfig.ORBIS_ENABLED &&
+        setting.displaySetting.orbisPatEffectsEnabled &&
+        !conversation.isConsultation
+    val patReducedMotion = remember(screenShareContext) {
+        me.rerere.rikkahub.ui.pages.orbis.isSystemReducedMotionEnabled(screenShareContext)
+    }
+    var patCustomKeywords by remember(assistant.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(assistant.id, conversation.messageNodes.size) {
+        if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) {
+            patCustomKeywords = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(screenShareContext)
+                        .config(assistant.id.toString()).customKeywords
+                }.getOrDefault(emptyMap())
+            }
+        }
+    }
+    var activeEffectRequest by remember(conversation.id) {
+        mutableStateOf<me.rerere.rikkahub.ui.pages.orbis.OrbisEffectPlaybackRequest?>(null)
+    }
+    var patNoteDialogTarget by remember(conversation.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(conversation.id, conversation.messageNodes, loadingJob != null, patEffectsEnabled, patCustomKeywords) {
+        if (!BuildConfig.ORBIS_ENABLED || conversation.isConsultation) return@LaunchedEffect
+        val tz = kotlinx.datetime.TimeZone.currentSystemDefault()
+        val isGenerating = loadingJob != null
+        val nodes = conversation.messageNodes
+        val candidates = ArrayList<Pair<Long, String?>>(nodes.size)
+        nodes.forEachIndexed { idx, node ->
+            val msg = node.currentMessage
+            if (msg.orbisRecalled) return@forEachIndexed
+            val pat = msg.orbisPat
+            if (pat != null) {
+                candidates += pat.createdAtMs to pat.effectId
+                return@forEachIndexed
+            }
+            if (msg.orbisEvent != null) return@forEachIndexed
+            if (msg.role !in setOf(me.rerere.ai.core.MessageRole.USER, me.rerere.ai.core.MessageRole.ASSISTANT)) return@forEachIndexed
+            if (isGenerating && idx == nodes.lastIndex && msg.role == me.rerere.ai.core.MessageRole.ASSISTANT) return@forEachIndexed
+            val msgMs = (msg.finishedAt ?: msg.createdAt).toInstant(tz).toEpochMilliseconds()
+            val matched = me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.match(msg.toText(), patCustomKeywords)
+            candidates += msgMs to matched?.spec?.id
+        }
+        val convKey = conversation.id.toString()
+        val savedWatermark = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.get(screenShareContext, convKey)
+        val latestTime = candidates.maxOfOrNull { it.first }
+        if (savedWatermark == null) {
+            me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.set(screenShareContext, convKey, latestTime ?: System.currentTimeMillis())
+            return@LaunchedEffect
+        }
+        val newer = candidates.filter { it.first > savedWatermark }
+        if (newer.isNotEmpty()) {
+            val newMax = newer.maxOf { it.first }
+            me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.set(screenShareContext, convKey, newMax)
+            if (patEffectsEnabled && !patReducedMotion) {
+                val latestEffect = newer.lastOrNull { it.second != null }?.second
+                if (latestEffect != null) {
+                    activeEffectRequest = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectPlaybackRequest(
+                        playId = System.nanoTime(),
+                        effectId = latestEffect,
+                    )
+                }
+            }
+        }
+    }
+
+    val patInteraction = remember(
+        conversation.id,
+        assistant.id,
+        patEffectsEnabled,
+        patReducedMotion,
+        patCustomKeywords,
+    ) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisPatInteractionCallbacks(
+            onPatAvatar = { target, openDialog ->
+                if (!conversation.isConsultation) {
+                    if (openDialog) {
+                        patNoteDialogTarget = target
+                    } else {
+                        scope.launch {
+                            vm.humanPat(target, null).onSuccess {
+                                bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                            }.onFailure { err ->
+                                toaster.show(err.message ?: "拍一拍失败", type = ToastType.Error)
+                            }
+                        }
+                    }
+                }
+            },
+            onReplayEffect = { effectId ->
+                if (patEffectsEnabled && !patReducedMotion) {
+                    activeEffectRequest = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectPlaybackRequest(
+                        playId = System.nanoTime(),
+                        effectId = effectId,
+                    )
+                }
+            },
+            customKeywords = patCustomKeywords,
+            effectsEnabled = patEffectsEnabled,
+            reducedMotion = patReducedMotion,
+        )
+    }
+
+    CompositionLocalProvider(
+        me.rerere.rikkahub.ui.components.message.LocalBubbleBackdrop provides if (needsBubbleMaterial) bubbleBackdrop else null,
+        me.rerere.rikkahub.ui.pages.orbis.LocalOrbisPatInteraction provides patInteraction,
+    ) {
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize().then(if (onStartupReady != null)
@@ -727,6 +841,24 @@ private fun ChatPageContent(
                             if (accepted) bottomFollowState.followForSend(chatListState.isScrollInProgress)
                         }
                     },
+                    onOrbisSendVoiceNote = { audio ->
+                        if (currentChatModel == null) {
+                            navController.navigate(Screen.SettingProvider)
+                            false
+                        } else if (inputState.isEditing()) {
+                            false
+                        } else {
+                            val accepted = vm.handleMessageSend(
+                                content = listOf(audio),
+                                orbisQuote = inputState.orbisQuote,
+                            )
+                            if (accepted) {
+                                inputState.orbisQuote = null
+                                bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                            }
+                            accepted
+                        }
+                    },
                     onClearWindowToolRecords = {
                         showWindowHistoryCleanupDialog = true
                         windowHistoryCleanupStats = null
@@ -763,6 +895,10 @@ private fun ChatPageContent(
                             action = action,
                             takePicture = attachmentPickerActions.onTakePicture,
                             pickImage = attachmentPickerActions.onPickImage,
+                            pickVideo = attachmentPickerActions.onPickVideo,
+                            pickAlbum = attachmentPickerActions.onPickAlbum,
+                            shoot = attachmentPickerActions.onShoot,
+                            pickLocation = attachmentPickerActions.onPickLocation,
                             pickFile = attachmentPickerActions.onPickFile,
                             openMcpSettings = {
                                 navController.navigate(Screen.OrbisConversationMcpSettings(
@@ -946,6 +1082,14 @@ private fun ChatPageContent(
             )
             if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene(
                 "viewport", "front", Modifier.fillMaxSize().emotionViewportClip(innerPadding))
+            if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) {
+                me.rerere.rikkahub.ui.pages.orbis.OrbisFullscreenEffectOverlay(
+                    request = activeEffectRequest,
+                    reducedMotion = patReducedMotion,
+                    onDismiss = { activeEffectRequest = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) me.rerere.rikkahub.ui.pages.orbis.music.MusicOverlay(
                 ownerName = setting.assistants.firstOrNull { it.id == conversation.assistantId }?.name ?: "AI",
                 modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 8.dp))
@@ -987,6 +1131,31 @@ private fun ChatPageContent(
                 )
             }
             }
+        }
+
+        patNoteDialogTarget?.let { target ->
+            me.rerere.rikkahub.ui.pages.orbis.OrbisPatNoteDialog(
+                targetLabel = if (target == "human") "自己" else assistant.name.ifBlank { "AI" },
+                humanSuffix = setting.displaySetting.orbisHumanPatSuffix,
+                onSaveHumanSuffix = { newSuffix ->
+                    vm.updateHumanPatSuffix(newSuffix)
+                    toaster.show(
+                        if (newSuffix.isBlank()) "已清空我的被拍后缀" else "已保存被拍后缀：$newSuffix",
+                        type = ToastType.Success,
+                    )
+                },
+                onConfirm = { note ->
+                    patNoteDialogTarget = null
+                    scope.launch {
+                        vm.humanPat(target, note).onSuccess {
+                            bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                        }.onFailure { err ->
+                            toaster.show(err.message ?: "拍一拍失败", type = ToastType.Error)
+                        }
+                    }
+                },
+                onDismiss = { patNoteDialogTarget = null },
+            )
         }
 
         if (BuildConfig.ORBIS_ENABLED && showOrbisPrompt) {
@@ -1385,6 +1554,32 @@ private fun TopBar(
                     })
                     add(OrbisChatHeaderAction("music") { me.rerere.rikkahub.ui.pages.orbis.music.MusicEntry() })
                     add(OrbisChatHeaderAction("budget") {
+                        val budgetContext = LocalContext.current
+                        val budgetScope = rememberCoroutineScope()
+                        val budgetSegRepo = remember(conversation.id, conversation.assistantId) {
+                            me.rerere.rikkahub.data.ai.segmentarchive.AndroidSegmentArchive.open(
+                                budgetContext, conversation.assistantId, conversation.id
+                            )
+                        }
+                        var budgetSegState by remember(budgetSegRepo) {
+                            mutableStateOf<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveState?>(null)
+                        }
+                        LaunchedEffect(budgetSegRepo) {
+                            try {
+                                withContext(Dispatchers.IO) { budgetSegRepo.snapshot() }
+                                budgetSegRepo.states.collect { budgetSegState = it }
+                            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                budgetSegState = null
+                            }
+                        }
+                        val budgetSegItems = remember(budgetSegState, conversation.messageNodes) {
+                            val live = conversation.currentMessages
+                            budgetSegState?.archives.orEmpty().reversed().map { record ->
+                                record to me.rerere.rikkahub.data.ai.segmentarchive.segmentArchiveProjectionStatus(live, record)
+                            }
+                        }
                         OrbisHeaderControlSurface(headerOpacity, shape = CircleShape) {
                             OrbisContextBudgetButton(
                                 budget = budget,
@@ -1403,6 +1598,14 @@ private fun TopBar(
                                 onOpen = onOpenCompaction,
                                 onManualContext = onManualContext.takeIf { conversation.messageNodes.isNotEmpty() },
                                 onOriginalArchives = { originalArchivesOpen = true },
+                                segmentArchiveRecords = budgetSegItems,
+                                onRestoreSegmentArchive = { archiveId ->
+                                    budgetScope.launch {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) { budgetSegRepo.restore(archiveId) }
+                                        }
+                                    }
+                                },
                             )
                         }
                     })

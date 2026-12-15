@@ -1,18 +1,19 @@
 package me.rerere.rikkahub.data.orbis.agentwork
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
+import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
 
 /**
  * Zero-capability-loss tool schema optimizer ("Deferred Tool Proxy").
@@ -24,11 +25,21 @@ import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
  * boundary, and replay-safety checks enforced by `GenerationLoop`.
  */
 internal const val DEFERRED_CALL_TOOL = "orbis_tool_call"
+internal const val TOOL_FOLDING_TOOL = "orbis_tool_folding"
 
-private val CORE_DIRECT_TOOL_NAMES = setOf(
-    // Discovery, proxy, tasks, self-check & help
+private val SYSTEM_REQUIRED_DIRECT_TOOL_NAMES = setOf(
     DISCOVERY_TOOL,
     DEFERRED_CALL_TOOL,
+    TOOL_FOLDING_TOOL,
+    me.rerere.rikkahub.data.ai.compaction.COMPACT_TOOL_NAME,
+    "orbis_pat",
+)
+
+private val CORE_DIRECT_TOOL_NAMES = setOf(
+    // Discovery, proxy, folding, tasks, self-check & help
+    DISCOVERY_TOOL,
+    DEFERRED_CALL_TOOL,
+    TOOL_FOLDING_TOOL,
     TASK_TOOL,
     "orbis_help",
     "orbis_self_check",
@@ -41,6 +52,7 @@ private val CORE_DIRECT_TOOL_NAMES = setOf(
     "context_compaction_status",
     "context_compaction_history",
     "orbis_context_prune",
+    "orbis_segment_archive",
     "orbis_memory",
     "orbis_list_current_images",
     "orbis_recall_message",
@@ -49,16 +61,20 @@ private val CORE_DIRECT_TOOL_NAMES = setOf(
     "conversation_search",
     "conversation_read",
     // Daily companion interaction, search, time & core sentinels
+    "orbis_pat",
     "orbis_body",
     "orbis_desire",
     "orbis_photo_wall",
+    "orbis_avatar",
     "orbis_stickers",
+    "orbis_sticker_compress",
     "orbis_voice_note",
     "orbis_music",
     "search_web",
     "scrape_web",
     "get_time_info",
     "orbis_sentinel_list",
+    "orbis_sentinel_read",
     "orbis_sentinel_create",
     "orbis_sentinel_update",
     "orbis_sentinel_rebind",
@@ -71,17 +87,157 @@ private val CORE_DIRECT_TOOL_NAMES = setOf(
     "start_video_call",
     "orbis_screen_peek_now",
     "orbis_video_frame_now",
+    "orbis_video_inspect",
+    "orbis_pdf_read",
     "orbis_model_timeline",
 )
 
-internal fun isCoreDirectTool(tool: Tool, pendingToolNames: Set<String> = emptySet()): Boolean {
-    if (tool.name in CORE_DIRECT_TOOL_NAMES) return true
-    if (me.rerere.rikkahub.data.orbis.privateroom.isPrivateRoomToolName(tool.name)) return true
+internal fun isSystemRequiredDirectToolName(toolName: String): Boolean =
+    toolName in SYSTEM_REQUIRED_DIRECT_TOOL_NAMES ||
+        me.rerere.rikkahub.data.orbis.privateroom.isPrivateRoomToolName(toolName)
+
+// ST binds the outer call to the advertised tool schema before it reaches Orbis.
+internal fun hasStExecutionBinding(schema: InputSchema?, remoteName: String): Boolean {
+    val marker = (schema as? InputSchema.Obj)?.properties?.get("execution_ref") as? JsonObject ?: return false
+    return remoteName.isNotBlank() &&
+        marker["x-stbrain-execution-contract"] == JsonPrimitive("st-execution/1") &&
+        marker["x-stbrain-execution-tool"] == JsonPrimitive(remoteName)
+}
+
+internal fun Tool.requiresStDirectCall(): Boolean {
+    val id = hostApproval?.stableId ?: return false
+    if (!id.startsWith("mcp:")) return false
+    val remoteName = id.removePrefix("mcp:").substringAfter(':', "")
+    return hasStExecutionBinding(parameters(), remoteName)
+}
+
+internal fun isSystemRequiredDirectTool(tool: Tool, pendingToolNames: Set<String> = emptySet()): Boolean {
+    if (isSystemRequiredDirectToolName(tool.name) || tool.requiresStDirectCall()) return true
     if (pendingToolNames.any { tool.matchesMcpModelName(it) || tool.name == it }) return true
-    // Always keep StillerBrain gateway/MCP memory tools directly advertised so ST stays 1-hop fast.
-    if (tool.name.startsWith("mcp__StillerBrain__", ignoreCase = true)) return true
-    if (tool.hostApproval?.label?.startsWith("MCP StillerBrain", ignoreCase = true) == true) return true
     return false
+}
+
+internal fun isDefaultCoreDirectToolName(toolName: String, approvalLabel: String? = null): Boolean {
+    if (toolName in CORE_DIRECT_TOOL_NAMES) return true
+    if (me.rerere.rikkahub.data.orbis.privateroom.isPrivateRoomToolName(toolName)) return true
+    if (toolName.startsWith("mcp__StillerBrain__", ignoreCase = true)) return true
+    if (approvalLabel?.startsWith("MCP StillerBrain", ignoreCase = true) == true) return true
+    return false
+}
+
+internal fun isCoreDirectTool(tool: Tool, pendingToolNames: Set<String> = emptySet()): Boolean {
+    if (isDefaultCoreDirectToolName(tool.name, tool.hostApproval?.label) || tool.requiresStDirectCall()) return true
+    if (pendingToolNames.any { tool.matchesMcpModelName(it) || tool.name == it }) return true
+    return false
+}
+
+internal fun isToolNameFolded(
+    toolName: String,
+    config: OrbisToolFoldingConfig,
+    originalMcpName: String? = null,
+    approvalLabel: String? = null,
+): Boolean {
+    if (isSystemRequiredDirectToolName(toolName)) return false
+    fun matches(set: Set<String>) = toolName in set || (originalMcpName != null && originalMcpName in set)
+    if (matches(config.pinnedDirectTools)) return false
+    if (matches(config.foldedTools)) return true
+    return if (config.useDefaultPreset) !isDefaultCoreDirectToolName(toolName, approvalLabel) else false
+}
+
+internal fun isToolFolded(
+    tool: Tool,
+    config: OrbisToolFoldingConfig,
+    pendingToolNames: Set<String> = emptySet(),
+): Boolean {
+    if (isSystemRequiredDirectTool(tool, pendingToolNames)) return false
+    return isToolNameFolded(tool.name, config, tool.originalMcpName, tool.hostApproval?.label)
+}
+
+internal fun toggleToolFoldingInConfig(
+    config: OrbisToolFoldingConfig,
+    toolName: String,
+    fold: Boolean,
+): OrbisToolFoldingConfig {
+    if (isSystemRequiredDirectToolName(toolName)) return config
+    return if (fold) {
+        config.copy(
+            foldedTools = config.foldedTools + toolName,
+            pinnedDirectTools = config.pinnedDirectTools - toolName,
+        )
+    } else {
+        config.copy(
+            foldedTools = config.foldedTools - toolName,
+            pinnedDirectTools = if (config.useDefaultPreset) config.pinnedDirectTools + toolName else config.pinnedDirectTools - toolName,
+        )
+    }
+}
+
+private fun compactOneLineDescription(tool: Tool): String {
+    orbisLocalToolRemark(tool.name)?.let { remark ->
+        return "${remark}。"
+    }
+    val raw = tool.description.trim().replace(Regex("\\s+"), " ")
+    if (raw.isEmpty()) return tool.name
+    val sentenceEnd = raw.indexOfAny(charArrayOf('。', '！', '!', '\n'))
+    val first = if (sentenceEnd in 1..64) raw.substring(0, sentenceEnd + 1)
+    else {
+        val dot = raw.indexOf(". ")
+        if (dot in 1..64) raw.substring(0, dot + 1) else raw.take(64).trimEnd()
+    }
+    return first
+}
+
+private fun compactSchemaNode(node: JsonObject): JsonObject = buildJsonObject {
+    for ((key, value) in node) {
+        if (key in setOf("description", "title", "examples", "\$comment")) continue
+        when {
+            key == "properties" && value is JsonObject -> put(key, buildJsonObject {
+                for ((propName, propSchema) in value) {
+                    put(propName, if (propSchema is JsonObject) compactSchemaNode(propSchema) else propSchema)
+                }
+            })
+            key == "\$defs" && value is JsonObject -> put(key, buildJsonObject {
+                for ((defName, defSchema) in value) {
+                    put(defName, if (defSchema is JsonObject) compactSchemaNode(defSchema) else defSchema)
+                }
+            })
+            (key == "items" || key == "additionalProperties") && value is JsonObject ->
+                put(key, compactSchemaNode(value))
+            (key == "anyOf" || key == "oneOf" || key == "allOf") && value is JsonArray ->
+                put(key, JsonArray(value.map { if (it is JsonObject) compactSchemaNode(it) else it }))
+            else -> put(key, value)
+        }
+    }
+}
+
+internal fun compactDirectToolForWire(tool: Tool): Tool {
+    if (tool.name == DEFERRED_CALL_TOOL || tool.name == DISCOVERY_TOOL) return tool
+    val compactDesc = compactOneLineDescription(tool)
+    val origParams = tool.parameters
+    return tool.copy(
+        description = compactDesc,
+        parameters = {
+            when (val schema = origParams()) {
+                is InputSchema.Obj -> InputSchema.Obj(
+                    properties = buildJsonObject {
+                        for ((propName, propSchema) in schema.properties) {
+                            put(propName, if (propSchema is JsonObject) compactSchemaNode(propSchema) else propSchema)
+                        }
+                    },
+                    required = schema.required,
+                    defs = schema.defs?.let { defs ->
+                        buildJsonObject {
+                            for ((defName, defSchema) in defs) {
+                                put(defName, if (defSchema is JsonObject) compactSchemaNode(defSchema) else defSchema)
+                            }
+                        }
+                    },
+                    schema = schema.schema,
+                )
+                else -> schema
+            }
+        },
+    )
 }
 
 /** Whether an unresolved `orbis_tool_call` part is already waiting in history (e.g. approval resume). */
@@ -103,73 +259,73 @@ internal fun pendingDirectToolNames(messages: List<UIMessage>): Set<String> = bu
     }
 }
 
-/**
- * Deterministic, compact directory of folded tool groups embedded inside `orbis_tool_call`'s description.
- * Strictly sorted so the wire tool schema stays byte-identical across turns (zero cache invalidation).
- */
+// Keep changing descriptions, defaults and examples out of the cached tool prefix.
+private const val INDEX_LIMIT = 16_000
+private val argumentKey = Regex("[\\p{L}\\p{N}_.-]{1,48}")
+
+private fun toolGroup(tool: Tool): String {
+    val name = tool.originalMcpName ?: tool.name
+    if (name.startsWith("mcp__")) {
+        val server = name.removePrefix("mcp__").substringBefore("__")
+            .filter { it.isLetterOrDigit() || it in "_.- " }.trim().take(48)
+        return "MCP $server".trimEnd()
+    }
+    return when {
+        name.startsWith("cloud_") -> "云端 " + name.removePrefix("cloud_").substringBefore('_')
+        name.startsWith("companion_") -> "陪伴"
+        name.startsWith("orbis_gallery_") -> "番外/格子"
+        name.startsWith("orbis_schedule_") -> "日程"
+        name.startsWith("orbis_sentinel_") -> "本机哨兵"
+        name.startsWith("workspace_") -> "工作区"
+        name.endsWith("_lobby") || name.startsWith("orbis_game") || name.startsWith("orbis_soup") -> "游戏"
+        else -> "内置与扩展"
+    }
+}
+
+private fun Tool.argumentHint(): String {
+    val schema = try {
+        parameters() as? InputSchema.Obj
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return ""
+    }
+    val keys = schema?.required.orEmpty()
+    return when {
+        keys.isEmpty() -> if (schema?.properties.isNullOrEmpty()) "()" else "(?)"
+        keys.size > 6 || keys.any { !argumentKey.matches(it) } -> ""
+        else -> "(${keys.sorted().joinToString(",")})"
+    }
+}
+
 internal fun buildDeferredCatalogIndex(deferred: List<Tool>): String {
     if (deferred.isEmpty()) return ""
-    val mcpGroups = sortedMapOf<String, Int>(String.CASE_INSENSITIVE_ORDER)
-    val cloudGroups = sortedMapOf<String, Int>(String.CASE_INSENSITIVE_ORDER)
-    var companionCount = 0
-    val builtinGroups = sortedMapOf<String, Int>()
-
-    for (tool in deferred) {
-        val label = tool.hostApproval?.label.orEmpty()
-        val rawName = tool.name
-        when {
-            label.startsWith("MCP ") && " · " in label -> {
-                val server = label.removePrefix("MCP ").substringBefore(" · ").trim().ifBlank { "MCP" }
-                mcpGroups[server] = (mcpGroups[server] ?: 0) + 1
-            }
-            rawName.startsWith("mcp__") -> {
-                val server = rawName.removePrefix("mcp__").substringBefore("__").ifBlank { "MCP" }
-                mcpGroups[server] = (mcpGroups[server] ?: 0) + 1
-            }
-            rawName.startsWith("cloud_") -> {
-                val parts = rawName.split("_")
-                val family = if (parts.size >= 2) "cloud_${parts[1]}" else "cloud"
-                cloudGroups[family] = (cloudGroups[family] ?: 0) + 1
-            }
-            rawName.startsWith("companion_") -> companionCount++
-            rawName.startsWith("orbis_gallery_") -> builtinGroups["番外/格子"] = (builtinGroups["番外/格子"] ?: 0) + 1
-            rawName.startsWith("orbis_private_room_") -> builtinGroups["隐私室"] = (builtinGroups["隐私室"] ?: 0) + 1
-            rawName.startsWith("orbis_schedule_") -> builtinGroups["日程"] = (builtinGroups["日程"] ?: 0) + 1
-            rawName.startsWith("orbis_sentinel_") -> builtinGroups["本机哨兵"] = (builtinGroups["本机哨兵"] ?: 0) + 1
-            rawName.startsWith("workspace_") -> builtinGroups["工作区"] = (builtinGroups["工作区"] ?: 0) + 1
-            rawName.endsWith("_lobby") || rawName.startsWith("orbis_game") || rawName.startsWith("orbis_soup") ->
-                builtinGroups["桌游与小游戏"] = (builtinGroups["桌游与小游戏"] ?: 0) + 1
-            else -> builtinGroups["其他内置与插件"] = (builtinGroups["其他内置与插件"] ?: 0) + 1
+    val groups = deferred.sortedBy { it.name }.groupBy(::toolGroup).toSortedMap()
+    fun render(format: (Tool) -> String) = groups.entries.joinToString("\n") { (label, tools) ->
+        "$label(${tools.size}) " + tools.joinToString(" ", transform = format)
+    }
+    // For very large catalogues preserve exact names before spending space on signatures.
+    val names = render { it.name }
+    if (names.length > INDEX_LIMIT) {
+        val end = names.lastIndexOfAny(charArrayOf(' ', '\n'), INDEX_LIMIT - 60)
+        return names.take(end.coerceAtLeast(0)) + "\n其余工具可用 $DISCOVERY_TOOL(query=用途) 查找。"
+    }
+    var remaining = INDEX_LIMIT - names.length
+    return render { tool ->
+        val hint = tool.argumentHint()
+        if (hint.length > remaining) tool.name else {
+            remaining -= hint.length
+            tool.name + hint
         }
     }
-
-    val sections = buildList {
-        if (mcpGroups.isNotEmpty()) {
-            add("MCP[" + mcpGroups.entries.joinToString(", ") { "${it.key}(${it.value})" } + "]")
-        }
-        if (cloudGroups.isNotEmpty()) {
-            add("云工具[" + cloudGroups.entries.joinToString(", ") { "${it.key}(${it.value})" } + "]")
-        }
-        if (companionCount > 0) {
-            add("陪伴桥接[companion($companionCount)]")
-        }
-        if (builtinGroups.isNotEmpty()) {
-            add("内置扩展[" + builtinGroups.entries.joinToString(", ") { "${it.key}(${it.value})" } + "]")
-        }
-    }
-    return "已按需收纳 ${deferred.size} 个可用工具（全部保持开启可用）：" + sections.joinToString("；")
 }
 
 internal fun buildDeferredCallTool(deferred: List<Tool>): Tool {
     val index = buildDeferredCatalogIndex(deferred)
     val description = buildString {
-        append("按名称调用已按需收纳的真实宿主/MCP/云端工具。")
-        append("使用步骤：1) 若不确定精确工具名或参数，先调用 $DISCOVERY_TOOL(query=关键词 或 name=工具名) 获取完整参数定义；")
-        append("2) 调用本工具传入 name 与 arguments 即可直接执行（同样支持审批与回执，无需请人类重新开启工具）。")
-        if (index.isNotEmpty()) {
-            append("\n")
-            append(index)
-        }
+        append("按目录调用工具。name 填完整工具名，arguments 填参数对象。已知用法可直接调用，沿用参数格式，按本次任务填值。")
+        append("括号内列通用必填项，() 无参，(?) 表示按需填参。用 $DISCOVERY_TOOL(name=工具名) 查具体操作的参数。")
+        if (index.isNotEmpty()) append("\n").append(index)
     }
     return Tool(
         name = DEFERRED_CALL_TOOL,
@@ -179,7 +335,7 @@ internal fun buildDeferredCallTool(deferred: List<Tool>): Tool {
                 properties = buildJsonObject {
                     put("name", buildJsonObject {
                         put("type", "string")
-                        put("description", "目标工具的精确名称（来自 $DISCOVERY_TOOL 返回的 name）。")
+                        put("description", "目录或查询结果中的完整工具名，取括号前的部分。")
                     })
                     put("arguments", buildJsonObject {
                         put("type", "object")
@@ -214,31 +370,52 @@ internal fun partitionDeferredTools(
     enabled: Boolean,
     pendingToolNames: Set<String> = emptySet(),
     forceIncludeProxy: Boolean = false,
+    foldingConfig: OrbisToolFoldingConfig = OrbisToolFoldingConfig(),
 ): DeferredToolPartition {
+    val compactDirect = foldingConfig.compactDirectDescriptions
+    fun finalizeDirect(base: List<Tool>, fullCatalog: List<Tool>, deferredNames: Set<String>): List<Tool> {
+        val withDiscovery = refreshDiscovery(
+            advertisedTools = base,
+            fullCatalog = fullCatalog,
+            deferredNames = deferredNames,
+        )
+        return if (compactDirect) withDiscovery.map(::compactDirectToolForWire) else withDiscovery
+    }
+
     if (!enabled) {
-        if (!forceIncludeProxy) {
+        if (!forceIncludeProxy && !compactDirect) {
             return DeferredToolPartition(
                 advertised = refreshDiscovery(allTools),
                 deferred = emptyList(),
                 fullCatalog = allTools,
             )
         }
-        val proxyTool = buildDeferredCallTool(emptyList())
         val advertisedBase = buildList {
             addAll(allTools.filterNot { it.name == DEFERRED_CALL_TOOL })
-            add(proxyTool)
+            if (compactDirect && none { it.name == DISCOVERY_TOOL }) {
+                add(discoveryTool(catalog = { allTools }, deferredNames = { emptySet() }))
+            }
+            if (forceIncludeProxy) {
+                add(buildDeferredCallTool(emptyList()))
+            }
         }
         return DeferredToolPartition(
-            advertised = refreshDiscovery(advertisedBase, allTools, emptySet()),
+            advertised = finalizeDirect(advertisedBase, allTools, emptySet()),
             deferred = emptyList(),
             fullCatalog = allTools,
         )
     }
     val selected = allTools.filter { it.isSelected() }
-    val (direct, deferred) = selected.partition { isCoreDirectTool(it, pendingToolNames) }
+    val (direct, deferred) = selected.partition { !isToolFolded(it, foldingConfig, pendingToolNames) }
     if (deferred.isEmpty() && !forceIncludeProxy) {
+        val advertisedBase = buildList {
+            addAll(allTools.filterNot { it.name == DEFERRED_CALL_TOOL })
+            if (compactDirect && none { it.name == DISCOVERY_TOOL }) {
+                add(discoveryTool(catalog = { allTools }, deferredNames = { emptySet() }))
+            }
+        }
         return DeferredToolPartition(
-            advertised = refreshDiscovery(allTools),
+            advertised = finalizeDirect(advertisedBase, allTools, emptySet()),
             deferred = emptyList(),
             fullCatalog = allTools,
         )
@@ -254,8 +431,8 @@ internal fun partitionDeferredTools(
         }
         add(proxyTool)
     }
-    val advertised = refreshDiscovery(
-        advertisedTools = advertisedBase,
+    val advertised = finalizeDirect(
+        base = advertisedBase,
         fullCatalog = fullCatalog,
         deferredNames = deferredNames,
     )
@@ -287,15 +464,41 @@ internal fun resolveEffectiveToolInvocation(
     fullCatalog: List<Tool>,
     json: Json,
 ): ResolvedToolInvocation {
-    val advertisedDef = advertisedTools.firstOrNull { it.matchesMcpModelName(toolCall.toolName) }
-        ?: return ResolvedToolInvocation.NotProvided
     val outerArgs = runCatching {
         json.parseToJsonElement(toolCall.input.ifBlank { "{}" })
     }.getOrNull()
+    val advertisedDef = advertisedTools.firstOrNull { it.matchesMcpModelName(toolCall.toolName) }
+    if (advertisedDef == null) {
+        // When deferred folding is active, models that see exact signatures in `orbis_tool_call`'s
+        // catalog may occasionally emit a direct tool call for an enabled folded tool. Resolve it
+        // transparently against the assistant's own selected fullCatalog so all host approval,
+        // boundary, and replay guardrails still run without returning a spurious tool_not_provided.
+        val deferredActive = advertisedTools.any { it.name == DEFERRED_CALL_TOOL }
+        val foldedDef = if (deferredActive && toolCall.toolName != DEFERRED_CALL_TOOL) {
+            fullCatalog.firstOrNull {
+                it.name != DEFERRED_CALL_TOOL && it.isSelected() &&
+                    (it.matchesMcpModelName(toolCall.toolName) || it.name == toolCall.toolName)
+            }
+        } else null
+        return if (foldedDef != null) {
+            ResolvedToolInvocation.Target(
+                definition = foldedDef,
+                arguments = outerArgs ?: toolCall.inputAsJson(),
+                isDeferredProxy = false,
+            )
+        } else {
+            ResolvedToolInvocation.NotProvided
+        }
+    }
 
     if (advertisedDef.name != DEFERRED_CALL_TOOL) {
+        // Resolve the unabridged definition from fullCatalog so wire compaction never changes
+        // approval fingerprints or strips schema metadata used by host execution checks.
+        val canonicalDef = fullCatalog.firstOrNull {
+            it.name != DEFERRED_CALL_TOOL && (it.matchesMcpModelName(advertisedDef.name) || it.name == advertisedDef.name)
+        } ?: advertisedDef
         return ResolvedToolInvocation.Target(
-            definition = advertisedDef,
+            definition = canonicalDef,
             arguments = outerArgs ?: toolCall.inputAsJson(),
             isDeferredProxy = false,
         )
@@ -344,6 +547,10 @@ internal fun resolveEffectiveToolInvocation(
         "deferred_tool_not_found",
         "未在当前助手目录中找到工具「$targetName」；请先调用 $DISCOVERY_TOOL(query=关键词) 核对准确工具名。",
     )
+
+    if (targetDef.requiresStDirectCall()) {
+        return proxyErr("deferred_direct_only", "请用原参数直接调用 ${targetDef.name}。")
+    }
 
     return ResolvedToolInvocation.Target(
         definition = targetDef,

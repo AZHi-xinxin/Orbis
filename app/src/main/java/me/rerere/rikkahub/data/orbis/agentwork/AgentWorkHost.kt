@@ -19,12 +19,28 @@ internal fun agentTasks(context: Context, owner: String): AgentTaskStore {
     require(owner.matches(Regex("[A-Za-z0-9_-]{1,80}")))
     return AgentTaskStore(File(context.filesDir.canonicalFile, "orbis-agent-tasks/$owner"))
 }
-@Serializable internal data class AgentCatalogReceipt(val at: Long, val conversation: String, val names: List<String>,
-    val scope: String = "本次生成准备的宿主函数目录；不证明服务商已接收或远端可用")
+@Serializable internal data class AgentCatalogReceipt(
+    val at: Long,
+    val conversation: String,
+    val names: List<String>,
+    val scope: String = "本次生成准备的宿主函数目录；不证明服务商已接收或远端可用",
+    val fullNames: List<String> = emptyList(),
+)
 internal fun catalogPrefs(context: Context) = context.getSharedPreferences("orbis_agent_catalog", Context.MODE_PRIVATE)
-internal fun recordAgentCatalog(context: Context, owner: String, conversation: String, tools: List<Tool>) {
-    catalogPrefs(context).edit().putString(owner, Json.encodeToString(AgentCatalogReceipt(System.currentTimeMillis(),
-        conversation, tools.map { it.name }.take(2000)))).apply()
+internal fun recordAgentCatalog(
+    context: Context,
+    owner: String,
+    conversation: String,
+    tools: List<Tool>,
+    fullCatalog: List<Tool> = tools,
+) {
+    val full = fullCatalog.filter { it.isSelected() }.map { it.name }.distinct().take(2000)
+    catalogPrefs(context).edit().putString(owner, Json.encodeToString(AgentCatalogReceipt(
+        at = System.currentTimeMillis(),
+        conversation = conversation,
+        names = tools.map { it.name }.take(2000),
+        fullNames = full,
+    ))).apply()
 }
 
 /** Device grants are intentionally not restored from a user backup. */

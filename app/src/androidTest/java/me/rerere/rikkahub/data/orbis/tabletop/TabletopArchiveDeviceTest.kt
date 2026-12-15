@@ -124,7 +124,7 @@ class TabletopArchiveDeviceTest {
             val restored = TabletopArchiveStore(ctx)
             val idx = restored.indexes("ai").single { it.game == game }
             assertEquals(3, idx.sourceDigests.size)
-            val report = gameArchiveContextReport(ctx, "ai", "chat", messages)
+            val report = gameArchiveContextReport(ctx, "ai", "chat", messages, null) { true }
             assertEquals(3, report["excluded_game_messages"]!!.jsonPrimitive.int)
             assertEquals(5, report["retained_chat_messages"]!!.jsonPrimitive.int)
             assertEquals(2, report["after_game_projection_messages"]!!.jsonPrimitive.int)
@@ -151,7 +151,7 @@ class TabletopArchiveDeviceTest {
         assertTrue(store.save("ai", "chat", "room", "tabletop", messages, "end"))
         val edited = messages.toMutableList().apply { set(1, reply("人类编辑过的行动").copy(id = messages[1].id)) }
         assertEquals(edited, gameArchiveProjection(ctx, "ai", "chat", edited))
-        val report = gameArchiveContextReport(ctx, "ai", "chat", edited)
+        val report = gameArchiveContextReport(ctx, "ai", "chat", edited, null) { true }
         assertEquals(0, report["excluded_game_messages"]!!.jsonPrimitive.int)
         assertEquals("source_changed", report["records"]!!.jsonArray.single().jsonObject["status"]!!.jsonPrimitive.content)
         val index = ctx.filesDir.walkTopDown().single { it.extension == "index" }
@@ -186,11 +186,11 @@ class TabletopArchiveDeviceTest {
         val generatingInbox = me.rerere.rikkahub.data.orbis.OrbisInboxState(events = listOf(
             me.rerere.rikkahub.data.orbis.OrbisInboxEvent(id = "end-0", eventId = "$room:ended:9:0", source = sourceTag, text = "", wake = true, assistantId = ai, conversationId = chat, receivedAt = 2000L, state = "generating")
         ))
-        assertFalse(store.pending(ai, generatingInbox).single().jsonObject["recoverable"]!!.jsonPrimitive.boolean)
+        assertFalse(store.pending(ai, generatingInbox) { true }.pending.single().jsonObject["recoverable"]!!.jsonPrimitive.boolean)
         val unknownInbox = me.rerere.rikkahub.data.orbis.OrbisInboxState(events = listOf(
             me.rerere.rikkahub.data.orbis.OrbisInboxEvent(id = "end-0", eventId = "$room:ended:9:0", source = sourceTag, text = "", wake = true, assistantId = ai, conversationId = chat, receivedAt = 2000L, state = "unknown")
         ))
-        val pendingBefore = store.pending(ai, unknownInbox)
+        val pendingBefore = store.pending(ai, unknownInbox) { true }.pending
         assertEquals(1, pendingBefore.size)
         assertTrue(pendingBefore.single().jsonObject["recoverable"]!!.jsonPrimitive.boolean)
         assertEquals("unknown", pendingBefore.single().jsonObject["event_state"]!!.jsonPrimitive.content)
@@ -216,7 +216,7 @@ class TabletopArchiveDeviceTest {
         assertFalse("Manual recovery must not flip global auto-summary toggle", store.enabled())
         assertEquals(1, store.indexes(ai).size)
         assertEquals("恢复总结：六人纯 AI 谁是卧底平民获胜。", store.indexes(ai).single().summaryText)
-        assertTrue("Pending list must clear once archived", store.pending(ai).isEmpty())
+        assertTrue("Pending list must clear once archived", store.pending(ai, null) { true }.pending.isEmpty())
 
         // Reload from disk and verify projection, context report, branch-edit protection, and AI/human queries
         val reloaded = TabletopArchiveStore(ctx)
@@ -243,7 +243,7 @@ class TabletopArchiveDeviceTest {
         // Switching back to original branch re-enables cleanly
         assertEquals("ready_to_exclude", archiveProjectionReason(messages, idx))
 
-        val report = gameArchiveContextReport(ctx, ai, chat, messages)
+        val report = gameArchiveContextReport(ctx, ai, chat, messages, null) { true }
         assertEquals(5, report["retained_chat_messages"]!!.jsonPrimitive.int)
         assertEquals(3, report["excluded_game_messages"]!!.jsonPrimitive.int)
         assertEquals(3, report["after_game_projection_messages"]!!.jsonPrimitive.int)
@@ -817,7 +817,7 @@ class TabletopArchiveDeviceTest {
             assertEquals("Listener must call finished()", 1, done)
             assertTrue("archive-pending must stay preserved on disk", prefs.contains("archive-pending:$ai:$roomDisabled"))
             assertFalse("archive-complete must NOT be marked when unarchived", prefs.getBoolean("archive-complete:$ai:$roomDisabled", false))
-            assertEquals(1, store.pending(ai).size)
+            assertEquals(1, store.pending(ai, null) { true }.pending.size)
         } finally {
             hostField.set(null, null)
         }
@@ -1204,6 +1204,39 @@ class TabletopArchiveDeviceTest {
             assertTrue(submitTool.needsApproval(buildJsonObject {}))
             assertNotNull(submitTool.hostApproval)
 
+            // A successful Room lookup distinguishes absence from a temporary read failure.
+            val savedWindow = checkNotNull(repository.getConversationById(convUuid))
+            repository.deleteConversation(savedWindow)
+            assertFalse(repository.existsConversationById(convUuid))
+            val inbox = service.orbisEvents.inbox.state.value
+            val absent = gameArchiveList(ctx, aiId, repository, inbox)
+            assertEquals(0, absent.getValue("pending").jsonArray.size)
+            assertEquals(3, absent.getValue("unavailable").jsonArray.size)
+            val report = gameArchiveContextReport(ctx, aiId, convId, emptyList(), inbox, repository::existsConversationById)
+            assertEquals(0, report.getValue("pending_archives").jsonArray.size)
+            assertEquals(3, report.getValue("unavailable_archives").jsonArray.size)
+            val readMissing = (recordTool.execute(buildJsonObject { put("room", room1) }).single() as UIMessagePart.Text).text
+            val submitMissing = (submitTool.execute(buildJsonObject {
+                put("room", room1); put("source_digest", ""); put("request_id", "missing-window")
+                put("summary", "本局结束")
+            }).single() as UIMessagePart.Text).text
+            for (failure in listOf(Json.parseToJsonElement(readMissing).jsonObject,
+                    Json.parseToJsonElement(submitMissing).jsonObject,
+                    host.recoverPendingArchive(service, repository, aiId, room1))) {
+                assertEquals("conversation_missing", failure.getValue("error").jsonPrimitive.content)
+                assertFalse(failure.getValue("recoverable").jsonPrimitive.boolean)
+                assertFalse(failure.containsKey("source_digest"))
+            }
+            assertEquals(0, host.sweepExpiredPendingArchives(service, repository, baseTime + 10 * TABLETOP_DAY_MS))
+            val reopened = TabletopArchiveStore(ctx)
+            assertEquals(3, reopened.pending(aiId, inbox, repository::existsConversationById).unavailable.size)
+            assertTrue(reopened.indexes(aiId).isEmpty())
+            assertTrue(prefs.contains("archive-pending:$aiId:$room1"))
+            assertFalse(prefs.getBoolean("archive-complete:$aiId:$room1", false))
+            repository.insertConversation(savedWindow)
+            assertTrue(repository.existsConversationById(convUuid))
+            assertTrue(reopened.pending(aiId, inbox, repository::existsConversationById).unavailable.isEmpty())
+
             val listedText = (recordTool.execute(buildJsonObject {}).single() as UIMessagePart.Text).text
             val listed = Json.parseToJsonElement(listedText).jsonObject
             assertEquals(3, listed["pending"]!!.jsonArray.size)
@@ -1239,7 +1272,7 @@ class TabletopArchiveDeviceTest {
             // Part 2: 7-day automatic no-summary fallback sweep!
             // At 6 days: 0 archived
             assertEquals(0, host.sweepExpiredPendingArchives(service, repository, nowMs = baseTime + 6 * TABLETOP_DAY_MS))
-            assertEquals(2, store.pending(aiId, service.orbisEvents.inbox.state.value).size)
+            assertEquals(2, store.pending(aiId, service.orbisEvents.inbox.state.value, repository::existsConversationById).pending.size)
 
             // Disable fallback for room3 test later -> first test default 7 days archives room2 & room3!
             // Actually mark room3 created_at = baseTime + 5 days so room2 expires at +7d while room3 does not yet!
@@ -1251,7 +1284,7 @@ class TabletopArchiveDeviceTest {
             // Both room2 and room3 have inbox receivedAt=baseTime, so at +7d both expire cleanly when fallbackDays=7.
             val sweptCount = host.sweepExpiredPendingArchives(service, repository, nowMs = baseTime + 7 * TABLETOP_DAY_MS)
             assertEquals(2, sweptCount)
-            assertEquals(0, store.pending(aiId, service.orbisEvents.inbox.state.value).size)
+            assertEquals(0, store.pending(aiId, service.orbisEvents.inbox.state.value, repository::existsConversationById).pending.size)
             val r2Idx = checkNotNull(store.findIndex(aiId, convId, room2))
             assertEquals(TABLETOP_ARCHIVE_KIND_EXPIRED_NO_SUMMARY, r2Idx.effectiveArchiveKind)
 

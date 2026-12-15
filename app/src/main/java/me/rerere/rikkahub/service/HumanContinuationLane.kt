@@ -428,10 +428,34 @@ internal class HumanContinuationLane(
         requestSave()
     }
 
+    /**
+     * Accepts a silent pat node (from `orbis_pat` mid-turn or human avatar pat) into the
+     * continuation lane's authoritative state and serializes persistence through the lane,
+     * avoiding Room write races and mid-stream snapshot overwrites.
+     */
+    @Synchronized fun acceptSilentPat(patNode: me.rerere.rikkahub.data.model.MessageNode): Boolean {
+        if (retired) return false
+        val pat = patNode.currentMessage.orbisPat ?: return false
+        val current = state.value
+        if (current.messageNodes.any {
+                it.currentMessage.id == patNode.currentMessage.id ||
+                    it.currentMessage.orbisPat?.patId == pat.patId
+            }
+        ) {
+            return true
+        }
+        state.value = current.copy(messageNodes = current.messageNodes + patNode)
+        revision++
+        requestSave()
+        return true
+    }
+
     @Synchronized fun publish(owner: Long, conversation: Conversation) {
         if (!isCurrent(owner)) return
         require(conversation.id == baseline.id && conversation.assistantId == baseline.assistantId)
-        state.value = me.rerere.rikkahub.data.model.withCommittedMessageRecalls(projectContext(conversation) ?: return, state.value)
+        val projected = projectContext(conversation) ?: return
+        val withRecalls = me.rerere.rikkahub.data.model.withCommittedMessageRecalls(projected, state.value)
+        state.value = me.rerere.rikkahub.data.model.withCommittedSilentPats(withRecalls, state.value)
         revision++
         requestCheckpoint()
     }

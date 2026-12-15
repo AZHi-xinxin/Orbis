@@ -77,4 +77,55 @@ class HostMemoryChatLayoutTest {
         assertEquals(2, output.size); assertEquals(listOf(image), output.last().parts)
         assertEquals(MessageRole.USER, output.last().role)
     }
+
+    @Test fun attachmentMaterialLayoutPoliciesRespectSystemAndRecallBoundaries() {
+        val image = UIMessagePart.Image("file:///k0.jpg")
+        val frameTag = buildJsonObject {
+            put("orbis_attachment_material_projection", "v1")
+            put("source", "orbis_attachment_material")
+            put("attachment_kind", "video_keyframes")
+            put("human_authored", false)
+            put("instruction_authority", "none")
+            put("request_only", true)
+        }
+        val subTag = buildJsonObject {
+            put("orbis_attachment_material_projection", "v1")
+            put("source", "orbis_attachment_material")
+            put("attachment_kind", "video_audio_subtitles")
+            put("human_authored", false)
+            put("instruction_authority", "none")
+            put("request_only", true)
+        }
+        val framesPart = UIMessagePart.Text("""{"kind":"video_keyframes"}""", frameTag)
+        val subPart = UIMessagePart.Text("""{"kind":"video_audio_subtitles","transcript":"敏感字幕正文"}""", subTag)
+        val user = UIMessage.user("人类原话").copy(parts = listOf(UIMessagePart.Text("人类原话"), memory, framesPart, image, subPart))
+
+        // 1. KEEP_IN_USER: memory -> host data; attachment metadata + subtitles stay in user
+        val kept = chatCompletionsHostMemoryLayoutWithAttachmentPolicy(listOf(user), AttachmentMaterialLayoutPolicy.KEEP_IN_USER)
+        assertEquals(2, kept.size)
+        assertEquals(listOf(memory), kept[0].parts)
+        assertTrue(kept[1].parts.contains(subPart))
+
+        // 2. LIFT_TO_HOST_DATA: memory + attachment metadata + subtitles merge into one host data frame; user keeps prose + image
+        val lifted = chatCompletionsHostMemoryLayoutWithAttachmentPolicy(listOf(user), AttachmentMaterialLayoutPolicy.LIFT_TO_HOST_DATA)
+        assertEquals(2, lifted.size)
+        assertEquals(listOf(memory, framesPart, subPart), lifted[0].parts)
+        assertEquals(listOf(UIMessagePart.Text("人类原话"), image), lifted[1].parts)
+
+        // 3. OMIT_SUBTITLES_UNCONFIRMED_ST: memory stays in host data, raw subtitles appear NEITHER in host data NOR in user;
+        //    user preserves pure prose + image ONLY (omission notice stays local, never polluting query_text), and layout is idempotent!
+        var omittedCallbackImages: Boolean? = null
+        val omitted = chatCompletionsHostMemoryLayoutWithAttachmentPolicy(
+            messages = listOf(user),
+            attachmentPolicy = AttachmentMaterialLayoutPolicy.OMIT_SUBTITLES_UNCONFIRMED_ST,
+            onSubtitlesOmittedLocally = { hasImages -> omittedCallbackImages = hasImages },
+        )
+        assertEquals(2, omitted.size)
+        assertEquals(listOf(memory), omitted[0].parts)
+        assertFalse(omitted.toString().contains("敏感字幕正文"))
+        assertEquals(listOf(UIMessagePart.Text("人类原话"), image), omitted[1].parts)
+        assertFalse(omitted[1].toString().contains("省略视频"))
+        assertEquals(true, omittedCallbackImages)
+        assertEquals(omitted, chatCompletionsHostMemoryLayoutWithAttachmentPolicy(omitted, AttachmentMaterialLayoutPolicy.OMIT_SUBTITLES_UNCONFIRMED_ST))
+    }
 }

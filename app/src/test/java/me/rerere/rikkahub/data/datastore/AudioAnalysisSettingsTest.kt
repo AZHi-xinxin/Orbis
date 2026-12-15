@@ -76,11 +76,14 @@ class AudioAnalysisSettingsTest {
         assertThrows(IllegalArgumentException::class.java) { settings.withAudioAnalysisModel(text.id) }
     }
 
-    @Test fun independentAudioSelectionNeverOpensVideoForNonGoogleChat() {
+    @Test fun videoAndAudioAttachmentCapabilitiesStayDecoupled() {
         val enabled = Assistant(orbisAudioAnalysisEnabled = true)
         val settings = Settings(providers = listOf(provider), orbisAudioAnalysisModelId = model.id)
+        // Video is now available for any enabled provider (keyframes/subtitles/native), while audio stays strictly gated.
+        assertTrue(canPickVideoAttachment(provider))
+        assertFalse(canPickVideoAttachment(provider.copy(enabled = false)))
+        assertFalse(canPickVideoAttachment(null))
         assertTrue(canPickAudioAttachment(provider, settings, enabled))
-        assertFalse(canPickVideoAttachment(provider))
         assertFalse(canPickAudioAttachment(provider, settings, enabled.copy(orbisAudioAnalysisEnabled = false)))
         assertFalse(canPickAudioAttachment(provider, settings.copy(orbisAudioAnalysisModelId = null), enabled))
         val google = ProviderSetting.Google()

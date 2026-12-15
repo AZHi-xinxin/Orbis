@@ -124,7 +124,8 @@ internal fun creationStatusLabel(status: String) = when (status) {
 }
 
 @Composable internal fun CreationDialog(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars(lightSystemBars = true)
         BackHandler(onBack = close)
         MarketLetterTheme {
             Box(Modifier.fillMaxSize()) {

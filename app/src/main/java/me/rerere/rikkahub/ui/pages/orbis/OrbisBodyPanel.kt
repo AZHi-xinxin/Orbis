@@ -149,7 +149,8 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
     onToggle: (Boolean) -> Unit, onClose: () -> Unit) {
     val p = bodyPalette()
     val display = rememberBodyDisplay(owner)
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        OrbisFullScreenDialogBars()
         Surface(Modifier.fillMaxSize(), color = p.background) {
             Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -334,32 +335,95 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
 @Composable private fun BodyInjectionRulesCard(state: BodyState, conversation: String?, privateVisible: Boolean) {
     val p = bodyPalette()
     val config = state.injectionConfig()
-    val rules = BodyPresentation.injectionRules(state, conversation, privateVisible)
+    val sharedToHuman = config.visibleToHuman
+    val rules = BodyPresentation.humanVisibleInjectionRules(state, conversation, privateVisible)
     val dimensions = state.versions.lastOrNull()?.definition?.dimensions.orEmpty().associateBy { it.id }
+    var showRulesDialog by remember(conversation, sharedToHuman) { mutableStateOf(false) }
     BodyCard(Modifier.fillMaxWidth()) {
-        Text("身体提示", fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.SemiBold)
-        Text(if (config.enabled) "条件句注入 · 已开启" else "条件句注入 · 已关闭，使用数值提示",
-            fontSize = 12.sp, lineHeight = 19.sp, color = p.muted)
-        if (config.enabled) Text("匹配条件时注入所写原句。", fontSize = 12.sp, lineHeight = 19.sp, color = p.muted)
-        if (conversation != null) {
-            if (rules.isEmpty()) Text("暂无可显示规则", fontSize = 12.sp, color = p.muted)
-            rules.forEach { rule ->
-                HorizontalDivider(color = p.line)
-                Text(rule.id, fontSize = 12.sp, color = p.muted)
-                Text(rule.conditions.joinToString("；且 ") { condition ->
-                    val label = dimensions[condition.dimension]?.label ?: condition.dimension
-                    fun number(value: Double?) = value?.let { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() }.orEmpty()
-                    when (condition.op) {
-                        "gte" -> "$label ≥ ${number(condition.value)}"
-                        "lte" -> "$label ≤ ${number(condition.value)}"
-                        "range" -> "${number(condition.min)} ≤ $label ≤ ${number(condition.max)}"
-                        "delta_gte" -> "$label 较本会话上次记录的输入变化 ≥ ${number(condition.value)}"
-                        "delta_lte" -> "$label 较本会话上次记录的输入变化 ≤ ${number(condition.value)}"
-                        else -> "$label · ${condition.op}"
-                    }
-                }, fontSize = 12.sp, lineHeight = 19.sp, color = p.muted)
-                Text(rule.text, fontSize = 14.sp, lineHeight = 22.sp, color = p.ink)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("身体提示", fontSize = 15.sp, color = p.ink, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (config.enabled) "条件句注入 · 已开启" else "条件句注入 · 已关闭，使用数值提示",
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = p.muted,
+                )
+            }
+            if (sharedToHuman && conversation != null) {
+                TextButton(
+                    onClick = { showRulesDialog = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("查看 (${rules.size})", fontSize = 12.sp, color = p.blue)
+                }
+            } else {
+                Surface(shape = RoundedCornerShape(999.dp), color = p.line.copy(alpha = 0.55f)) {
+                    Text(
+                        if (!sharedToHuman) "未公开" else "仅限会话内查看",
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 11.sp,
+                        color = p.muted,
+                    )
+                }
             }
         }
+        if (!sharedToHuman) {
+            Text(
+                "条件句由伙伴自行编写并保管，默认不对人类展开；只有伙伴主动公开后才可点击查看。",
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                color = p.muted,
+            )
+        }
+    }
+    if (showRulesDialog && sharedToHuman && conversation != null) {
+        AlertDialog(
+            onDismissRequest = { showRulesDialog = false },
+            title = { Text("身体提示（伙伴已公开）") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        if (config.enabled) "当前已开启条件句注入，匹配条件时注入所写原句。" else "当前已关闭条件句注入，以下为已保存规则。",
+                        fontSize = 12.sp,
+                        color = p.muted,
+                    )
+                    if (rules.isEmpty()) {
+                        Text("暂无可显示规则", fontSize = 13.sp, color = p.muted)
+                    } else {
+                        rules.forEach { rule ->
+                            HorizontalDivider(color = p.line)
+                            Text(rule.id, fontSize = 12.sp, color = p.muted)
+                            Text(
+                                rule.conditions.joinToString("；且 ") { condition ->
+                                    val label = dimensions[condition.dimension]?.label ?: condition.dimension
+                                    fun number(value: Double?) = value?.let { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() }.orEmpty()
+                                    when (condition.op) {
+                                        "gte" -> "$label ≥ ${number(condition.value)}"
+                                        "lte" -> "$label ≤ ${number(condition.value)}"
+                                        "range" -> "${number(condition.min)} ≤ $label ≤ ${number(condition.max)}"
+                                        "delta_gte" -> "$label 较本会话上次记录的输入变化 ≥ ${number(condition.value)}"
+                                        "delta_lte" -> "$label 较本会话上次记录的输入变化 ≤ ${number(condition.value)}"
+                                        else -> "$label · ${condition.op}"
+                                    }
+                                },
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = p.muted,
+                            )
+                            Text(rule.text, fontSize = 14.sp, lineHeight = 22.sp, color = p.ink)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showRulesDialog = false }) { Text("收起") } },
+        )
     }
 }

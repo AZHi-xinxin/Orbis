@@ -31,6 +31,12 @@ data class OrbisMiniGameState(
     val sessions: List<OrbisMiniGameSession> = emptyList(),
 )
 
+data class OrbisDeletedGameSummary(
+    val game: OrbisInstalledGame,
+    val removedFinishedSessions: Int,
+    val removedUnfinishedSessions: Int,
+)
+
 /** Source stays app-private. Installing does not execute HTML or grant network/native capabilities. */
 class OrbisMiniGameRepository(
     private val storage: OrbisGameStorage,
@@ -182,6 +188,38 @@ class OrbisMiniGameRepository(
     @Synchronized fun abandon(sessionId: String): OrbisMiniGameSession {
         val old = readSnapshot().sessions.find { it.id == sessionId } ?: error("game_session_not_found")
         return if (old.finishedAt != null) old else finish(sessionId, "abandoned", 0)
+    }
+
+    /**
+     * Deletes an installed HTML mini-game and all of its associated sessions atomically.
+     * - Human UI deletion omits [authorId] and [expectedSha256] (may delete any installed AI game; built-in Gomoku lives separately).
+     * - AI deletion must supply both [authorId] (strict ownership check) and [expectedSha256] (stale revision guard).
+     */
+    @Synchronized fun delete(
+        gameId: String,
+        authorId: String? = null,
+        expectedSha256: String? = null,
+    ): OrbisDeletedGameSummary {
+        val before = readSnapshot()
+        require(validId(gameId)) { "invalid_game_id" }
+        if (authorId != null) require(validId(authorId)) { "invalid_author" }
+        val target = before.games.find { it.id == gameId } ?: error("game_not_found")
+        if (authorId != null) require(target.authorId == authorId) { "game_belongs_to_another_author" }
+        if (expectedSha256 != null) require(expectedSha256 == target.sha256) { "game_revision_changed_query_library_first" }
+        val removedSessions = before.sessions.filter { it.gameId == target.id }
+        val finishedCount = removedSessions.count { it.finishedAt != null }
+        val unfinishedCount = removedSessions.size - finishedCount
+        val next = before.copy(
+            games = before.games.filterNot { it.id == target.id },
+            sessions = before.sessions.filterNot { it.gameId == target.id },
+        )
+        validate(next)
+        commit(next)
+        return OrbisDeletedGameSummary(
+            game = target,
+            removedFinishedSessions = finishedCount,
+            removedUnfinishedSessions = unfinishedCount,
+        )
     }
 
     companion object {

@@ -70,13 +70,13 @@ class OrbisSentinelPresentationTest {
         assertEquals("已暂停，未唤醒", orbisSentinelReceiptStateLabel("suppressed"))
     }
 
-    @Test fun sevenCategoriesAreUniqueAndCoverOnlyNewDesignTypes() {
-        assertEquals(7, orbisSentinelCategories.size)
+    @Test fun eightCategoriesAreUniqueAndCoverOnlyNewDesignTypes() {
+        assertEquals(8, orbisSentinelCategories.size)
         val included = orbisSentinelCategories.flatMap { it.types }
         assertEquals(included.size, included.toSet().size)
         assertEquals(setOf(OrbisSentinelType.RITUAL, OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_OBSERVATION,
             OrbisSentinelType.NIGHT_USAGE, OrbisSentinelType.LOW_BATTERY, OrbisSentinelType.SCREEN_ON,
-            OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH), included.toSet())
+            OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH), included.toSet())
     }
 
     @Test fun newTypesShowActualConditionsRatherThanClaimingAlreadyTriggered() {

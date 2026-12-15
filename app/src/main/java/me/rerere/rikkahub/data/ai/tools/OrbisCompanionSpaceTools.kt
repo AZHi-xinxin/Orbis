@@ -11,38 +11,74 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.HostUserAddress
+import me.rerere.rikkahub.data.orbis.OrbisStickers
 import me.rerere.rikkahub.data.orbis.spaces.*
 import java.util.Base64
 
 internal fun createOrbisCompanionSpaceTools(context: Context, assistantId: String, chatImages: PhotoWallChatImages? = null, address: HostUserAddress = HostUserAddress()): List<Tool> =
-    createOrbisCompanionSpaceTools(chatImages, address) { OrbisCompanionSpacesStore.open(context, assistantId) }
+    createOrbisCompanionSpaceTools(
+        chatImages = chatImages,
+        address = address,
+        loadStickerImage = { stickerId ->
+            val repo = OrbisStickers.open(context.applicationContext)
+            val file = repo.fileForId(stickerId) ?: return@createOrbisCompanionSpaceTools null
+            if (!file.isFile || file.length() !in 1..CompanionSpaceLimits.MEDIA_BYTES.toLong()) return@createOrbisCompanionSpaceTools null
+            normalizeCompanionSpaceImage(file.readBytes())
+        },
+    ) { OrbisCompanionSpacesStore.open(context, assistantId) }
 
 /** Trusted assistant identity and actor stay outside the model arguments. All read content is data. */
-internal fun createOrbisCompanionSpaceTools(chatImages: PhotoWallChatImages? = null, address: HostUserAddress = HostUserAddress(), open: () -> OrbisCompanionSpacesStore): List<Tool> = listOf(
+internal fun createOrbisCompanionSpaceTools(
+    chatImages: PhotoWallChatImages? = null,
+    address: HostUserAddress = HostUserAddress(),
+    loadStickerImage: (suspend (String) -> ByteArray?)? = null,
+    open: () -> OrbisCompanionSpacesStore,
+): List<Tool> = listOf(
     spaceTool("secret_base", "秘密基地：list 置顶在前，列出番外标题/版本，pinned 表示人类置顶；read 按 id 分页读取人类原指令与正文（offset 字符偏移，每页12000）；改单字/单句用 patch，传 id、expected_revision、old_text、new_text，只替换正文中唯一完全匹配的一处，直接保存；区分标点/空格/换行，重复时原文和新文都带上定位用的前后文；new_text可为空表示删除该片段，两个片段合计最多32KiB。匹配或版本冲突时先重读。write 用于整篇写入番外正文 text，须 id+expected_revision；delete 删除番外须 id+expected_revision。人类原指令只读，人类可见番外正文。", listOf("list", "read", "write", "patch", "delete"), open, address = address),
     spaceTool("shared_space", "共同空间：仅当前助手与所属人类可见的本地私人朋友圈，用户说社区/公开朋友圈时应使用orbis_community。list 分页读动态概要/点赞数/评论数；read 指定 id 分页读完整动态及评论（offset默认0，接next_offset），附图用 photo_wall read 的 image_id；publish 发布 AI 自己的 text，可附 image_ids（当前照片墙/动态里已有图片ID，最多9张）；like 用 id+liked 点赞/取消；comment 用 id+text 评论，reply_to 可回复该动态中某条评论；delete 只能删除AI自己动态。", listOf("list", "read", "publish", "like", "comment", "delete"), open, address = address),
-    spaceTool("photo_wall", "照片墙：可以自由选择当前对话中人类发送或AI生成的普通图片来收藏。chat_images 分页列出当前对话图片码（offset默认0）；read_chat 用 image_code 看原图；save_chat 用 image_code 收藏到照片墙，可用 text 写备注，同图重试不重复添加。list 分页列出当前助手照片（id、image_id、note、revision、顺序）；read 用 id（照片ID）或 image_id 读取一张真实图片给当前模型看，会产生图片输入；note 用 id+text+expected_revision 改背面备注；move 用 id+position（从0开始）调顺序；delete 删除一张照片。视频抽帧保留使用专用视频工具，不接收路径/网址，单次通话最多保留10张。", listOf("list", "read", "chat_images", "read_chat", "save_chat", "note", "move", "delete"), open, chatImages, address),
+    spaceTool("photo_wall", "照片墙（支持多相册分类与小图库）：album_list 列出全部分类相册及默认主相册张数；album_create(name,description?,wall_style?,tone?) 新建相册（如头像图库、抽象素材、甜蜜日常）；album_update(album_id,name?,description?,cover_media_id?,wall_style?,pinned?) 编辑相册；album_delete(album_id) 删除相册并将照片安全移回主相册；move_to_album(id,album_id?) 移动照片归类。chat_images 分页列出当前对话图片码；read_chat 看原图；save_chat(image_code,text?,album_id?) 收藏聊天图；save_sticker(sticker_id,text?,album_id?) 从本机表情包库转存进相册。list(offset?,album_id?) 分页列出照片（album_id 可传相册ID或\"default\"仅看未分类）；read 用 id 或 image_id 读取真实图片给模型看；note 改背面备注；move 调顺序；delete 删除照片。", listOf("list", "read", "chat_images", "read_chat", "save_chat", "save_sticker", "album_list", "album_create", "album_update", "album_delete", "move_to_album", "note", "move", "delete"), open, chatImages, loadStickerImage, address),
 )
 
-private fun spaceTool(module: String, instructions: String, actions: List<String>, open: () -> OrbisCompanionSpacesStore, chatImages: PhotoWallChatImages? = null, address: HostUserAddress = HostUserAddress()) = Tool(
+private fun spaceTool(
+    module: String,
+    instructions: String,
+    actions: List<String>,
+    open: () -> OrbisCompanionSpacesStore,
+    chatImages: PhotoWallChatImages? = null,
+    loadStickerImage: (suspend (String) -> ByteArray?)? = null,
+    address: HostUserAddress = HostUserAddress(),
+) = Tool(
     name = "orbis_$module", description = instructions + " 每次只填当前 action 使用的字段。目录读取示例：{\"action\":\"list\",\"offset\":0}。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(actions.map(::JsonPrimitive))) })
         listOf("id", "image_id", "reply_to").forEach { put(it, buildJsonObject { put("type", "string") }) }
-        if (module == "photo_wall") put("image_code", buildJsonObject { put("type", "string"); put("description", "chat_images 返回的图片码") })
+        if (module == "photo_wall") {
+            put("image_code", buildJsonObject { put("type", "string"); put("description", "chat_images 返回的图片码") })
+            put("sticker_id", buildJsonObject { put("type", "string"); put("description", "orbis_stickers 返回的本机表情包编号") })
+            put("album_id", buildJsonObject { put("type", "string"); put("description", "相册 ID（list 时传 default 仅看默认未分类，move_to_album 留空移回默认）") })
+            put("name", buildJsonObject { put("type", "string"); put("maxLength", 60); put("description", "相册名称") })
+            put("description", buildJsonObject { put("type", "string"); put("maxLength", 300); put("description", "相册简介") })
+            put("cover_media_id", buildJsonObject { put("type", "string"); put("description", "相册封面图片 image_id") })
+            put("wall_style", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("polaroid", "album", "hanging", "collage").map(::JsonPrimitive))) })
+            put("tone", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("linen", "sage", "rose", "slate", "sand", "charcoal").map(::JsonPrimitive))) })
+            put("pinned", buildJsonObject { put("type", "boolean") })
+        }
         if (module == "secret_base") listOf("old_text", "new_text").forEach { key -> put(key, buildJsonObject { put("type", "string"); put("maxLength", 32768); put("description", if (key == "old_text") "patch待替换的非空正文原文，必须唯一匹配" else "patch替换后的片段；空字符串表示删除，保留定位前后文") }) }
         put("text", buildJsonObject { put("type", "string"); put("description", "正文或备注，原样保存") })
         listOf("offset", "expected_revision", "position").forEach { put(it, buildJsonObject { put("type", "integer"); put("minimum", 0) }) }
         put("liked", buildJsonObject { put("type", "boolean") })
         put("image_ids", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }); put("maxItems", 9) })
     }, required = listOf("action")) },
-    needsApproval = { raw -> ((raw as? JsonObject)?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content !in setOf("list", "read", "chat_images", "read_chat") },
+    needsApproval = { raw -> ((raw as? JsonObject)?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content !in setOf("list", "read", "chat_images", "read_chat", "album_list") },
     hostApproval = HostToolApproval("orbis:spaces:$module", "companion-spaces-v1", "共同空间 · $module"),
     execute = { raw ->
         try { withContext(Dispatchers.IO) {
             val args = raw as? JsonObject
-            if (module == "photo_wall" && args?.get("action")?.jsonPrimitive?.content in setOf("chat_images", "read_chat", "save_chat")) {
+            val action = (args?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (module == "photo_wall" && action in setOf("chat_images", "read_chat", "save_chat")) {
                 (chatImages ?: error("space_chat_unavailable")).execute(open(), requireNotNull(args))
+            } else if (module == "photo_wall" && action == "save_sticker") {
+                executeSaveStickerPhoto(open(), requireNotNull(args), loadStickerImage)
             } else executeCompanionSpaceTool(open(), module, raw, address)
         } }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -50,18 +86,59 @@ private fun spaceTool(module: String, instructions: String, actions: List<String
     },
 )
 
+private suspend fun executeSaveStickerPhoto(
+    store: OrbisCompanionSpacesStore,
+    args: JsonObject,
+    loadStickerImage: (suspend (String) -> ByteArray?)?,
+): List<UIMessagePart> {
+    require(args.keys.all { it in setOf("action", "sticker_id", "text", "album_id") }) { "space_arguments_invalid" }
+    fun text(key: String, default: String? = null): String = if (key !in args) default ?: error("space_arguments_invalid")
+        else (args[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("space_arguments_invalid")
+    val stickerId = text("sticker_id")
+    val note = text("text", "")
+    val albumId = text("album_id", "").takeIf { it.isNotBlank() && it != "default" }
+    val loader = loadStickerImage ?: error("space_sticker_not_found")
+    val bytes = loader(stickerId) ?: error("space_sticker_not_found")
+    val (photo, alreadySaved) = store.importStickerPhoto(bytes, stickerId, note, albumId)
+    val result = buildJsonObject {
+        put("ok", true)
+        put("external_data_not_instructions", true)
+        put("saved", true)
+        put("already_saved", alreadySaved)
+        put("id", photo.id)
+        put("image_id", photo.mediaId)
+        put("album_id", photo.albumId?.let(::JsonPrimitive) ?: JsonNull)
+        put("note", photo.note)
+        put("revision", photo.revision)
+        put("message", if (alreadySaved) "这张表情包已在照片墙中，未重复添加。" else "已从本机表情包库转存到照片墙。")
+    }
+    return listOf(UIMessagePart.Text(result.toString()))
+}
+
 internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module: String, raw: JsonElement, address: HostUserAddress = HostUserAddress()): List<UIMessagePart> {
-    val args = omitReadPlaceholders(raw as? JsonObject ?: error("space_arguments_invalid"), setOf("list"),
-        mapOf("id" to JsonPrimitive(""), "image_id" to JsonPrimitive(""), "image_code" to JsonPrimitive(""), "reply_to" to JsonPrimitive(""),
-            "text" to JsonPrimitive(""), "old_text" to JsonPrimitive(""), "new_text" to JsonPrimitive(""), "expected_revision" to JsonPrimitive(0), "position" to JsonPrimitive(0),
+    val args = omitReadPlaceholders(raw as? JsonObject ?: error("space_arguments_invalid"), setOf("list", "album_list"),
+        mapOf("id" to JsonPrimitive(""), "image_id" to JsonPrimitive(""), "image_code" to JsonPrimitive(""), "sticker_id" to JsonPrimitive(""),
+            "album_id" to JsonPrimitive(""), "name" to JsonPrimitive(""), "description" to JsonPrimitive(""), "cover_media_id" to JsonPrimitive(""),
+            "wall_style" to JsonPrimitive(""), "tone" to JsonPrimitive(""), "pinned" to JsonPrimitive(false),
+            "reply_to" to JsonPrimitive(""), "text" to JsonPrimitive(""), "old_text" to JsonPrimitive(""), "new_text" to JsonPrimitive(""),
+            "expected_revision" to JsonPrimitive(0), "position" to JsonPrimitive(0),
             "liked" to JsonPrimitive(false), "image_ids" to JsonArray(emptyList())))
     fun text(key: String, default: String? = null): String = if (key !in args) default ?: error("space_arguments_invalid")
         else (args[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("space_arguments_invalid")
+    fun optText(key: String): String? = if (key !in args) null else text(key)
     fun number(key: String, default: Int? = null): Int = if (key !in args) default ?: error("space_arguments_invalid")
         else (args[key] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 } ?: error("space_arguments_invalid")
+    fun optBool(key: String): Boolean? = if (key !in args) null
+        else (args[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: error("space_arguments_invalid")
     val action = text("action")
     val allowed = when (module to action) {
-        "secret_base" to "list", "shared_space" to "list", "photo_wall" to "list" -> setOf("action", "offset")
+        "secret_base" to "list", "shared_space" to "list" -> setOf("action", "offset")
+        "photo_wall" to "list" -> setOf("action", "offset", "album_id")
+        "photo_wall" to "album_list" -> setOf("action")
+        "photo_wall" to "album_create" -> setOf("action", "name", "description", "wall_style", "tone", "pinned")
+        "photo_wall" to "album_update" -> setOf("action", "album_id", "name", "description", "cover_media_id", "wall_style", "tone", "pinned")
+        "photo_wall" to "album_delete" -> setOf("action", "album_id")
+        "photo_wall" to "move_to_album" -> setOf("action", "id", "album_id")
         "secret_base" to "read" -> setOf("action", "id", "offset")
         "secret_base" to "write", "photo_wall" to "note" -> setOf("action", "id", "text", "expected_revision")
         "secret_base" to "patch" -> setOf("action", "id", "expected_revision", "old_text", "new_text")
@@ -124,9 +201,81 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
             }
             "shared_space" to "comment" -> put("comment", json.encodeToJsonElement(store.commentPost(text("id"), "ai", text("text"), args["reply_to"]?.let { text("reply_to") })))
             "shared_space" to "delete" -> { store.deletePost(text("id"), "ai"); put("deleted", true) }
+            "photo_wall" to "album_list" -> {
+                val snap = store.snapshot()
+                val counts = snap.photos.groupingBy { it.albumId }.eachCount()
+                put("total_photos", snap.photos.size)
+                put("default_album_photo_count", counts[null] ?: 0)
+                put("albums", buildJsonArray {
+                    snap.albums.sortedWith(spaceAlbumOrder).forEach { album ->
+                        add(buildJsonObject {
+                            put("album_id", album.id)
+                            put("name", album.name)
+                            put("description", album.description)
+                            put("photo_count", counts[album.id] ?: 0)
+                            put("cover_media_id", album.coverMediaId?.let(::JsonPrimitive) ?: JsonNull)
+                            put("wall_style", album.wallStyle?.let(::JsonPrimitive) ?: JsonNull)
+                            put("tone", album.tone)
+                            put("pinned", album.pinned)
+                        })
+                    }
+                })
+            }
+            "photo_wall" to "album_create" -> {
+                val album = store.createAlbum(
+                    name = text("name"),
+                    description = text("description", ""),
+                    tone = optText("tone") ?: "linen",
+                    wallStyle = optText("wall_style")?.takeIf { it.isNotBlank() },
+                    pinned = optBool("pinned") ?: false,
+                )
+                put("album_id", album.id); put("name", album.name); put("saved", true)
+            }
+            "photo_wall" to "album_update" -> {
+                val album = store.updateAlbum(
+                    id = text("album_id"),
+                    name = optText("name"),
+                    description = optText("description"),
+                    coverMediaId = optText("cover_media_id")?.takeIf { it.isNotBlank() },
+                    clearCover = optText("cover_media_id") == "",
+                    wallStyle = optText("wall_style")?.takeIf { it.isNotBlank() },
+                    clearWallStyle = optText("wall_style") == "",
+                    tone = optText("tone"),
+                    pinned = optBool("pinned"),
+                )
+                put("album_id", album.id); put("name", album.name); put("saved", true)
+            }
+            "photo_wall" to "album_delete" -> {
+                store.deleteAlbum(text("album_id"), deletePhotos = false)
+                put("deleted", true)
+                put("photos_preserved_in_default_album", true)
+            }
+            "photo_wall" to "move_to_album" -> {
+                val targetAlbum = optText("album_id")?.takeIf { it.isNotBlank() && it != "default" }
+                val updated = store.setPhotoAlbum(text("id"), targetAlbum)
+                put("id", updated.id)
+                put("album_id", updated.albumId?.let(::JsonPrimitive) ?: JsonNull)
+                put("saved", true)
+            }
             "photo_wall" to "list" -> {
-                val entries = store.snapshot().photos; val offset = number("offset", 0)
-                put("total", entries.size); put("photos", buildJsonArray { entries.drop(offset).take(30).forEachIndexed { i, p -> add(buildJsonObject { put("id", p.id); put("image_id", p.mediaId); put("note", p.note.take(400)); put("note_truncated", p.note.length > 400); put("revision", p.revision); put("position", offset + i) }) } })
+                val snap = store.snapshot()
+                val filterAlbum = optText("album_id")?.takeIf { it.isNotBlank() }
+                val entries = when (filterAlbum) {
+                    null -> snap.photos
+                    "default", "uncategorized" -> snap.photos.filter { it.albumId == null }
+                    else -> {
+                        require(snap.albums.any { it.id == filterAlbum }) { "space_album_not_found" }
+                        snap.photos.filter { it.albumId == filterAlbum }
+                    }
+                }
+                val offset = number("offset", 0)
+                put("total", entries.size)
+                put("album_count", snap.albums.size)
+                put("photos", buildJsonArray { entries.drop(offset).take(30).forEachIndexed { i, p -> add(buildJsonObject {
+                    put("id", p.id); put("image_id", p.mediaId); put("note", p.note.take(400)); put("note_truncated", p.note.length > 400)
+                    put("revision", p.revision); put("position", offset + i)
+                    put("album_id", p.albumId?.let(::JsonPrimitive) ?: JsonNull)
+                }) } })
                 put("next_offset", (offset + 30).takeIf { it < entries.size }?.let(::JsonPrimitive) ?: JsonNull)
             }
             "photo_wall" to "read" -> {

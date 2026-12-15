@@ -24,6 +24,7 @@ internal fun discoveryTool(
     deferredNames: () -> Set<String>,
 ) = Tool(
     name = DISCOVERY_TOOL,
+    concurrencySafe = true,
     description = "查询本轮已选工具（含已按需收纳的工具）。query按名称或用途搜索，多个关键词以空白分隔，匹配任一个；offset分页。name精确查询已知工具名并返回完整参数。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("query", agentProperty("string", "用途关键词或名称，多个词用空白分隔、匹配任一个，最多80字；省略或空白列出当前目录"))
@@ -41,16 +42,21 @@ internal fun discoveryTool(
             val all = catalog().filter { it.isSelected() }.distinctBy { it.name }.sortedBy { it.name }
             val deferred = deferredNames()
             val terms = query.split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.distinct()
-            val found = all.filter { if (name.isNotEmpty()) (it.name == name || it.matchesMcpModelName(name)) else
-                terms.isEmpty() || terms.any { term ->
-                    it.name.contains(term, true) || it.description.contains(term, true) ||
-                        it.hostApproval?.label?.contains(term, true) == true
-                } }
-                .sortedByDescending { tool -> terms.count { term ->
-                    tool.name.contains(term, true) || tool.description.contains(term, true) ||
-                        tool.hostApproval?.label?.contains(term, true) == true
-                } }
-            val includeParametersInline = name.isNotEmpty() || (terms.isNotEmpty() && found.size <= 3)
+            val exactQuery = terms.singleOrNull()
+            val found = when {
+                name.isNotEmpty() -> all.filter { it.matchesMcpModelName(name) }
+                terms.isEmpty() -> all
+                else -> all.mapNotNull { tool ->
+                    val exact = exactQuery != null && tool.matchesMcpModelName(exactQuery)
+                    val score = if (exact) Int.MAX_VALUE else terms.count { term ->
+                        tool.name.contains(term, true) || tool.originalMcpName?.contains(term, true) == true ||
+                            tool.description.contains(term, true) ||
+                            tool.hostApproval?.label?.contains(term, true) == true
+                    }
+                    if (score == 0) null else tool to score
+                }.sortedByDescending { it.second }.map { it.first }
+            }
+            val narrow = name.isNotEmpty() || (terms.isNotEmpty() && found.size <= 3)
             agentReply(buildJsonObject {
                 val missingExactName = name.isNotEmpty() && found.isEmpty()
                 put("ok", !missingExactName); put("registered", all.size); put("matches", found.size)
@@ -59,22 +65,50 @@ internal fun discoveryTool(
                 put("match_mode", if (name.isNotEmpty()) "exact_name" else if (terms.isEmpty()) "all" else "any_keyword")
                 if (name.isNotEmpty()) put("name", name) else put("query_terms", JsonArray(terms.map(::JsonPrimitive)))
                 put("source", "current_host_function_catalog"); put("remote_health_checked", false)
-                put("tools", buildJsonArray { found.drop(offset).take(10).forEach { tool -> add(buildJsonObject {
-                    put("name", tool.name); put("description", tool.description.take(if (includeParametersInline) 8000 else 260))
-                    put("host_checks_current", tool.isApprovalCurrent())
-                    put("execution_approval", "evaluated_with_arguments_when_called")
-                    if (deferred.isNotEmpty()) {
-                        put("invoke_via", if (tool.name in deferred) DEFERRED_CALL_TOOL else "direct")
+                put("tools", buildJsonArray {
+                    for (tool in found.drop(offset).take(10)) {
+                        val detail = narrow || (exactQuery != null && tool.matchesMcpModelName(exactQuery))
+                        add(buildJsonObject {
+                            put("name", tool.name)
+                            put("description", tool.description.take(if (detail) 8000 else 260))
+                            put("host_checks_current", tool.isApprovalCurrent())
+                            put("execution_approval", "evaluated_with_arguments_when_called")
+                            if (deferred.isNotEmpty()) {
+                                put("invoke_via", if (tool.name in deferred) DEFERRED_CALL_TOOL else "direct")
+                            }
+                            if (detail || deferred.isNotEmpty()) putDiscoveryParameters(tool, detail)
+                        })
                     }
-                    if (includeParametersInline) tool.parameters()?.let { put("parameters", Json.encodeToJsonElement(InputSchema.serializer(), it)) }
-                }) } })
+                })
                 if (offset + 10 < found.size) put("next_offset", offset + 10)
-                put("if_missing", "本次搜索无匹配。可用name精确查询，或通过orbis_self_check检查助手工具、MCP连接、工作区与暂停状态。")
+                if (found.isEmpty()) put("if_missing", "可换用途关键词，或用 orbis_self_check 查看当前助手的工具和连接。")
             })
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { agentReply(buildJsonObject { put("ok", false); put("code", "discovery_query_invalid_or_tool_unavailable") }) }
     },
 )
+
+private fun JsonObjectBuilder.putDiscoveryParameters(tool: Tool, detail: Boolean) {
+    val schema = try {
+        tool.parameters()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        put("parameters_unavailable", true)
+        return
+    }
+    if (detail) {
+        schema?.let { put("parameters", Json.encodeToJsonElement(InputSchema.serializer(), it)) }
+        return
+    }
+    // Keep a page of broad results compact even for large external schemas.
+    val keys = (schema as? InputSchema.Obj)?.required.orEmpty()
+    if (keys.size <= 16 && keys.sumOf { it.length } <= 256) {
+        put("required", JsonArray(keys.map(::JsonPrimitive)))
+    } else {
+        put("parameters_lookup", "按 name 查完整参数")
+    }
+}
 
 internal fun refreshDiscovery(tools: List<Tool>): List<Tool> =
     refreshDiscovery(advertisedTools = tools, fullCatalog = tools, deferredNames = emptySet())
@@ -85,7 +119,11 @@ internal fun refreshDiscovery(
     deferredNames: Set<String>,
 ): List<Tool> = advertisedTools.map { original ->
     if (original.name != DISCOVERY_TOOL) original
-    else original.copy(execute = discoveryTool(catalog = { fullCatalog }, deferredNames = { deferredNames }).execute)
+    else original.copy(
+        description = if (deferredNames.isEmpty()) original.description else
+            "按用途或名称查工具。query 填关键词，name 查完整参数。按 invoke_via 调用，direct 直接调用，$DEFERRED_CALL_TOOL 传 name 和 arguments。已知用法可直接复用。",
+        execute = discoveryTool(catalog = { fullCatalog }, deferredNames = { deferredNames }).execute,
+    )
 }
 
 internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -> Boolean) =

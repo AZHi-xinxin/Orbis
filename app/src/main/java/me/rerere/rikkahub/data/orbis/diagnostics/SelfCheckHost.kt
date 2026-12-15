@@ -58,6 +58,56 @@ internal class SelfCheckHost(private val context: Context, private val settings:
                 }
             }
         }
+        if (focus in setOf("overview", "tools")) section("wakeup_and_pat") {
+            val patCfg = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context).config(owner)
+            val patBoundaryBlocked = !boundary.permits("tool", "orbis_pat")
+            val patGroupStopped = "pat" in a.stoppedToolGroups
+            if (patBoundaryBlocked || patGroupStopped) {
+                add(
+                    "pat_tool_unavailable",
+                    "拍一拍工具不可用",
+                    "blocked",
+                    "orbis_pat 当前${if (patBoundaryBlocked) "被 AI 自主边界停用" else "被人类工具分组停用"}，隐藏判断中的 PAT 选项将无法执行。",
+                    "检查边界恢复（orbis_boundary_recovery）或工具分组开关，恢复 orbis_pat 后再使用 PAT 选项。",
+                    "ai_with_existing_tools",
+                )
+            }
+            val nowMs = System.currentTimeMillis()
+            val staleItems = mutableListOf<String>()
+            val sentinelState = runCatching { me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context).rules.refresh() }.getOrNull()
+            sentinelState?.rules?.filter { it.assistantId == owner }?.forEach { rule ->
+                val limitHours = rule.refusalConfig?.staleAlertHours ?: patCfg.staleAlertHours ?: return@forEach
+                val limitMs = (limitHours * 3_600_000.0).toLong()
+                val disabledAt = rule.disabledSinceMs?.takeIf { !rule.enabled }
+                val unarmedAt = rule.unarmedSinceMs?.takeIf { rule.enabled && !rule.armed }
+                if (disabledAt != null && nowMs - disabledAt >= limitMs) {
+                    staleItems += "哨兵「${rule.name.ifBlank { rule.type.name.lowercase() }}」已停用 ${(nowMs - disabledAt) / 3_600_000L} 小时"
+                } else if (unarmedAt != null && nowMs - unarmedAt >= limitMs) {
+                    staleItems += "哨兵「${rule.name.ifBlank { rule.type.name.lowercase() }}」未武装已达 ${(nowMs - unarmedAt) / 3_600_000L} 小时"
+                }
+            }
+            val bodyStaleHours = patCfg.staleAlertHours
+            if (bodyStaleHours != null && a.orbisBodyEnabled) {
+                val limitMs = (bodyStaleHours * 3_600_000.0).toLong()
+                val driveRules = runCatching { me.rerere.rikkahub.data.orbis.body.BodyDriveHost.get(context).store.snapshot().rules }.getOrDefault(emptyList())
+                driveRules.filter { it.assistantId == owner }.forEach { dr ->
+                    val since = dr.lastFiredAt ?: return@forEach
+                    if (!dr.armed && nowMs - since >= limitMs) {
+                        staleItems += "身体驱动「${dr.dimension}」处于未武装状态已达 ${(nowMs - since) / 3_600_000L} 小时"
+                    }
+                }
+            }
+            if (staleItems.isNotEmpty()) {
+                add(
+                    "wakeup_rule_stale",
+                    "唤醒规则长期停用或未武装",
+                    "blocked",
+                    staleItems.take(8).joinToString("；"),
+                    "调用 orbis_sentinel_list 或 orbis_body(action=\"drive_rules\") 检查规则状态，确认是否需要恢复或重新武装。",
+                    "ai_with_existing_tools",
+                )
+            }
+        }
         if (focus in setOf("overview", "tools") &&
             me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.CompanionDevice in a.localTools) section("weather") {
             val configured = !context.getSharedPreferences("lc_config", Context.MODE_PRIVATE)

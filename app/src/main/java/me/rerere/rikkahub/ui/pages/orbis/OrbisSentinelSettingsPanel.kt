@@ -1,9 +1,28 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore
+import me.rerere.rikkahub.data.orbis.pat.WakeupWeeklySummary
+import me.rerere.rikkahub.data.orbis.sentinel.OrbisWakeupRefusalMode
+import me.rerere.rikkahub.data.orbis.sentinel.wakeupRefusalModeLabel
 import me.rerere.rikkahub.ui.context.LocalNavController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +97,29 @@ internal fun OrbisSentinelSettingsPanel() {
         }
     }
     ExternalWakeDisplayPanel()
+    OrbisWakeupRefusalPolicyCard(
+        assistants = settings.assistants,
+        currentAssistantId = settings.assistantId,
+        loadWeeklySummary = { assistantId ->
+            withContext(Dispatchers.IO) {
+                runCatching { OrbisWakeupDecisionStore.open(context).weeklySummary(assistantId) }
+                    .getOrDefault(WakeupWeeklySummary(0, 0, 0))
+            }
+        },
+        onSelectMode = { assistantId, mode ->
+            scope.launch {
+                runCatching {
+                    withContext(NonCancellable) {
+                        settingsStore.update { latest ->
+                            latest.copy(assistants = latest.assistants.map { a ->
+                                if (a.id == assistantId) a.copy(wakeupRefusalMode = mode) else a
+                            })
+                        }
+                    }
+                }
+            }
+        },
+    )
     OrbisSentinelPanel(
         state = state,
         addressSaving = addressSaving,
@@ -146,4 +188,131 @@ internal fun OrbisSentinelSettingsPanel() {
     )
     TextButton(onClick = { navigator.navigate(Screen.SettingWeb) }) { Text("StackChan 设备接入与接收状态") }
     OrbisSentinelHistoryPanel(state, inbox, sentinels, chat)
+}
+
+/**
+ * Per-assistant human 3-tier wakeup refusal selector & 3-column weekly summary (14581 §4, 14586 §7, 14588 §2).
+ * Human sees ONLY aggregated weekly counts (spoke / pat / quiet), never individual private decisions.
+ */
+@Composable
+private fun OrbisWakeupRefusalPolicyCard(
+    assistants: List<me.rerere.rikkahub.data.model.Assistant>,
+    currentAssistantId: Uuid,
+    loadWeeklySummary: suspend (String) -> WakeupWeeklySummary,
+    onSelectMode: (Uuid, OrbisWakeupRefusalMode) -> Unit,
+) {
+    if (assistants.isEmpty()) return
+    var selectedId by remember(assistants, currentAssistantId) {
+        mutableStateOf(assistants.firstOrNull { it.id == currentAssistantId }?.id ?: assistants.first().id)
+    }
+    val selected = assistants.firstOrNull { it.id == selectedId } ?: assistants.first()
+    var weekly by remember(selected.id) { mutableStateOf(WakeupWeeklySummary(0, 0, 0)) }
+    LaunchedEffect(selected.id) {
+        weekly = loadWeeklySummary(selected.id.toString())
+    }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("wakeup-refusal-policy-card"),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("唤醒后可拒绝（按助手设置）", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "作用于约定唤醒、刚解锁与你拍一拍 AI；身体驱动维持原有自主机制。此设置仅由人类调整，AI 可读不可改。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (assistants.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    assistants.take(6).forEach { a ->
+                        FilterChip(
+                            selected = a.id == selected.id,
+                            onClick = { selectedId = a.id },
+                            label = { Text(a.name.ifBlank { "未命名 AI" }, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val options = listOf(
+                    Triple(
+                        OrbisWakeupRefusalMode.MUST_REPLY,
+                        "必须回复（默认）",
+                        "唤醒后一律正常行动，没有隐藏判断，与原行为完全一致。",
+                    ),
+                    Triple(
+                        OrbisWakeupRefusalMode.PAT_OR_REPLY,
+                        "可以只拍一拍",
+                        "进入隐藏判断，可在正常说话或静默拍一拍中二选一，不能直接安静忽略。",
+                    ),
+                    Triple(
+                        OrbisWakeupRefusalMode.CAN_REFUSE,
+                        "可以拒绝",
+                        "AI 可能选择不回复，每周汇总里能看到次数；AI 自设的强制底线仅在此档生效。",
+                    ),
+                )
+                options.forEach { (mode, title, desc) ->
+                    val chosen = selected.wakeupRefusalMode == mode
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (chosen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                            .testTag("wakeup-mode-${mode.name.lowercase()}")
+                            .clickable { onSelectMode(selected.id, mode) },
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (chosen) "● $title" else "○ $title",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            // Weekly 3-column summary (spoke / pat / quiet)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().testTag("wakeup-weekly-summary"),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "${selected.name.ifBlank { "当前 AI" }} · 近 7 天唤醒汇总（当前档位：${wakeupRefusalModeLabel(selected.wakeupRefusalMode)}）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${weekly.spokeCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("说了几次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${weekly.patCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("拍了几次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${weekly.quietCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("安静了几次", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

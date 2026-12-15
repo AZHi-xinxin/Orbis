@@ -110,6 +110,7 @@ import java.util.Locale
     val detailScroll=key(opened) { rememberLazyListState() }
     fun back() { if(opened!=null) { opened=null; showCode=false } else close() }
     Dialog(onDismissRequest=::back,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars()
         BackHandler(onBack=::back)
         OrbisInterfaceTheme {
             OrbisPageSurface {
@@ -138,16 +139,73 @@ import java.util.Locale
                                         }
                                     }
                                 }
-                                item("market") { OutlinedButton(onClick={showMarket=true},enabled=!busy,
-                                    modifier=Modifier.fillMaxWidth().testTag("plugin-browse-market")) {Text("去市场找插件")} }
-                                item("import") { OutlinedButton(onClick={importer.launch(arrayOf("application/json","application/octet-stream","text/plain"))},enabled=!busy,modifier=Modifier.fillMaxWidth()) {Text("导入插件文件")} }
-                                item("sort") {
-                                    Text("${data?.entries?.size ?: 0} 个插件 · ${data?.entries?.count { it.enabled && it.id in approved } ?: 0} 个已启用",color=colors.mutedInk,fontSize=13.sp)
-                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                        FilterChip(order==PluginOrder.FREQUENCY,{order=PluginOrder.FREQUENCY},label={Text("按使用频率")},modifier=Modifier.weight(1f))
-                                        FilterChip(order==PluginOrder.UPDATED,{order=PluginOrder.UPDATED},label={Text("按更新时间")},modifier=Modifier.weight(1f))
+                                item("actions") {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        FilledTonalButton(
+                                            onClick = { showMarket = true },
+                                            enabled = !busy,
+                                            modifier = Modifier.weight(1f).testTag("plugin-browse-market"),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = colors.panel,
+                                                contentColor = colors.ink,
+                                            ),
+                                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                        ) { Text("去市场找插件", maxLines = 1) }
+                                        FilledTonalButton(
+                                            onClick = { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                                            enabled = !busy,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = colors.panel,
+                                                contentColor = colors.ink,
+                                            ),
+                                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                        ) { Text("导入插件文件", maxLines = 1) }
                                     }
-                                    Text(if(order==PluginOrder.FREQUENCY) "近 30 天成功使用次数" else "插件内容最近更新",color=colors.mutedInk,fontSize=11.sp)
+                                }
+                                item("sort") {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = colors.panel,
+                                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+                                    ) {
+                                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text("${data?.entries?.size ?: 0} 个插件 · ${data?.entries?.count { it.enabled && it.id in approved } ?: 0} 个已启用", color = colors.ink, fontSize = 13.sp)
+                                                Text(if (order == PluginOrder.FREQUENCY) "近 30 天使用次数" else "按最近更新", color = colors.mutedInk, fontSize = 11.sp)
+                                            }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                FilterChip(
+                                                    selected = order == PluginOrder.FREQUENCY,
+                                                    onClick = { order = PluginOrder.FREQUENCY },
+                                                    label = { Text("按使用频率") },
+                                                    modifier = Modifier.weight(1f),
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        containerColor = colors.raisedPanel,
+                                                        labelColor = colors.ink,
+                                                        selectedContainerColor = colors.accent.copy(alpha = 0.18f),
+                                                        selectedLabelColor = colors.ink,
+                                                    ),
+                                                )
+                                                FilterChip(
+                                                    selected = order == PluginOrder.UPDATED,
+                                                    onClick = { order = PluginOrder.UPDATED },
+                                                    label = { Text("按更新时间") },
+                                                    modifier = Modifier.weight(1f),
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        containerColor = colors.raisedPanel,
+                                                        labelColor = colors.ink,
+                                                        selectedContainerColor = colors.accent.copy(alpha = 0.18f),
+                                                        selectedLabelColor = colors.ink,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 if(data==null) item { Text("正在读取插件…",color=colors.mutedInk) }
                                 else if(data!!.entries.isEmpty()) item {

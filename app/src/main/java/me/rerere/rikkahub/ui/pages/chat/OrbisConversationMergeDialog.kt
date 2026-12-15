@@ -172,6 +172,7 @@ internal fun OrbisConversationMergeDialog(
     initialPrimary: Conversation,
     initialSecondary: Conversation,
     inspectWindow: suspend (Conversation) -> MergeWindowInspection,
+    inspectSharedPrefixCount: suspend (Conversation, Conversation) -> Int = { _, _ -> 0 },
     merging: Boolean,
     errorMessage: String?,
     onClearError: () -> Unit,
@@ -180,6 +181,7 @@ internal fun OrbisConversationMergeDialog(
         secondary: Conversation,
         stopSecondarySentinels: Boolean,
         backupPrimaryHistoryOnly: Boolean,
+        onlyNewBranchMessages: Boolean,
     ) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -188,8 +190,10 @@ internal fun OrbisConversationMergeDialog(
     var secondary by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf(initialSecondary) }
     var primaryInfo by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf<MergeWindowInspection?>(null) }
     var secondaryInfo by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf<MergeWindowInspection?>(null) }
+    var sharedPrefixCount by remember(initialPrimary.id, initialSecondary.id) { mutableIntStateOf(0) }
     var loadingInfo by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf(true) }
 
+    var onlyNewBranchMessages by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf(false) }
     var stopSecondarySentinels by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf(false) }
     var backupPrimaryHistoryOnly by remember(initialPrimary.id, initialSecondary.id) { mutableStateOf(false) }
 
@@ -197,8 +201,11 @@ internal fun OrbisConversationMergeDialog(
         loadingInfo = true
         val pInfo = runCatching { inspectWindow(primary) }.getOrNull()
         val sInfo = runCatching { inspectWindow(secondary) }.getOrNull()
+        val shared = runCatching { inspectSharedPrefixCount(primary, secondary) }.getOrDefault(0)
         primaryInfo = pInfo
         secondaryInfo = sInfo
+        sharedPrefixCount = shared
+        onlyNewBranchMessages = shared > 0
         if ((sInfo?.enabledSentinelCount ?: 0) <= 0) {
             stopSecondarySentinels = false
         }
@@ -207,7 +214,11 @@ internal fun OrbisConversationMergeDialog(
 
     val secondarySentinelCount = secondaryInfo?.enabledSentinelCount ?: 0
     val hasSecondarySentinels = secondarySentinelCount > 0
-    val secondaryEmpty = secondaryInfo != null && secondaryInfo!!.messageNodeCount == 0
+    val secondaryTotalCount = secondaryInfo?.messageNodeCount ?: 0
+    val secondaryEmpty = secondaryInfo != null && secondaryTotalCount == 0
+    val hasSharedPrefix = sharedPrefixCount > 0
+    val newBranchNodeCount = (secondaryTotalCount - sharedPrefixCount).coerceAtLeast(0)
+    val noNewBranchMessagesToMerge = hasSharedPrefix && onlyNewBranchMessages && newBranchNodeCount == 0
 
     AlertDialog(
         onDismissRequest = { if (!merging) onDismiss() },
@@ -344,6 +355,44 @@ internal fun OrbisConversationMergeDialog(
 
                 HorizontalDivider(color = colors.border)
 
+                // Option 0: Only merge new branch messages (auto-checked when shared fork prefix detected)
+                if (hasSharedPrefix) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !merging && !loadingInfo) {
+                                onlyNewBranchMessages = !onlyNewBranchMessages
+                            }
+                            .padding(vertical = 2.dp)
+                            .testTag("merge-only-new-branch-row"),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = onlyNewBranchMessages,
+                            onCheckedChange = { if (!merging && !loadingInfo) onlyNewBranchMessages = it },
+                            enabled = !merging && !loadingInfo,
+                            modifier = Modifier.size(22.dp).testTag("merge-only-new-branch-checkbox"),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "仅合并分叉后的新增消息",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = if (newBranchNodeCount > 0) {
+                                    "检测到前 $sharedPrefixCount 条为共同分支前文；勾选后跳过共同前文，仅并入副窗新增的 $newBranchNodeCount 条记录，避免重复历史。"
+                                } else {
+                                    "被合并窗全部 $sharedPrefixCount 条消息均与主窗共享前文，分叉后暂无新增消息（可取消勾选按整窗合并，或点击上方“互换”）。"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (newBranchNodeCount > 0) colors.indigo else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+
                 // Option 1: Stop secondary's sentinels (greyed out / disabled if 0 sentinels)
                 Row(
                     modifier = Modifier
@@ -455,9 +504,10 @@ internal fun OrbisConversationMergeDialog(
                         secondary,
                         hasSecondarySentinels && stopSecondarySentinels,
                         backupPrimaryHistoryOnly,
+                        hasSharedPrefix && onlyNewBranchMessages,
                     )
                 },
-                enabled = !merging && !loadingInfo && !secondaryEmpty,
+                enabled = !merging && !loadingInfo && !secondaryEmpty && !noNewBranchMessagesToMerge,
                 modifier = Modifier.testTag("merge-confirm-button"),
             ) {
                 if (merging) {
