@@ -46,7 +46,18 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.text.Collator
+import java.util.Locale
 import kotlin.reflect.KClass
+import kotlin.uuid.Uuid
+
+internal enum class ModelConnectionSortOrder(val label: String) {
+    ENABLED_FIRST("已启用优先"),
+    NAME_ASC("按名称 A → Z"),
+    NAME_DESC("按名称 Z → A"),
+    MODEL_COUNT_DESC("按模型数多 → 少"),
+    REVERSE("翻转当前顺序"),
+}
 
 /** Presentation filter only: never delete or rewrite the saved provider list.
  * Every custom/unknown connection and every persistent change to a preset remains reachable.
@@ -58,6 +69,132 @@ fun orbisVisibleModelConnections(providers: List<ProviderSetting>): List<Provide
         preset == null || Json.encodeToJsonElement(ProviderSetting.serializer(), provider) !=
             Json.encodeToJsonElement(ProviderSetting.serializer(), preset)
     }
+
+/**
+ * Reorder visible model connections in [Settings.providers] while keeping every hidden preset
+ * untouched in its original slot and preserving all provider objects without dropping concurrent
+ * additions or reviving deleted entries.
+ */
+internal fun Settings.reorderVisibleModelConnections(orderedVisibleIds: List<Uuid>): Settings {
+    check(!init) { "Settings are not loaded" }
+    val visible = orbisVisibleModelConnections(providers)
+    if (visible.size <= 1) return this
+    val visibleById = visible.associateBy { it.id }
+    val visibleIdSet = visibleById.keys
+    val reorderedVisible = ArrayList<ProviderSetting>(visible.size)
+    val placed = HashSet<Uuid>(visible.size)
+    for (id in orderedVisibleIds) {
+        val provider = visibleById[id] ?: continue
+        if (placed.add(id)) {
+            reorderedVisible.add(provider)
+        }
+    }
+    for (provider in visible) {
+        if (placed.add(provider.id)) {
+            reorderedVisible.add(provider)
+        }
+    }
+    if (reorderedVisible.map { it.id } == visible.map { it.id }) return this
+    var nextVisibleIndex = 0
+    val updatedProviders = providers.map { provider ->
+        if (provider.id in visibleIdSet) {
+            reorderedVisible[nextVisibleIndex++]
+        } else {
+            provider
+        }
+    }
+    return copy(providers = updatedProviders)
+}
+
+internal fun Settings.moveVisibleModelConnectionToTop(providerId: Uuid): Settings {
+    check(!init) { "Settings are not loaded" }
+    val visibleIds = orbisVisibleModelConnections(providers).map { it.id }
+    val index = visibleIds.indexOf(providerId)
+    if (index <= 0) return this
+    val next = visibleIds.toMutableList().apply {
+        add(0, removeAt(index))
+    }
+    return reorderVisibleModelConnections(next)
+}
+
+internal fun Settings.moveVisibleModelConnectionToBottom(providerId: Uuid): Settings {
+    check(!init) { "Settings are not loaded" }
+    val visibleIds = orbisVisibleModelConnections(providers).map { it.id }
+    val index = visibleIds.indexOf(providerId)
+    if (index < 0 || index == visibleIds.lastIndex) return this
+    val next = visibleIds.toMutableList().apply {
+        add(removeAt(index))
+    }
+    return reorderVisibleModelConnections(next)
+}
+
+internal fun Settings.moveVisibleModelConnectionBy(providerId: Uuid, delta: Int): Settings {
+    check(!init) { "Settings are not loaded" }
+    if (delta == 0) return this
+    val visibleIds = orbisVisibleModelConnections(providers).map { it.id }
+    val index = visibleIds.indexOf(providerId)
+    if (index < 0) return this
+    val target = (index + delta).coerceIn(0, visibleIds.lastIndex)
+    if (target == index) return this
+    val next = visibleIds.toMutableList().apply {
+        add(target, removeAt(index))
+    }
+    return reorderVisibleModelConnections(next)
+}
+
+internal fun Settings.sortVisibleModelConnections(order: ModelConnectionSortOrder): Settings {
+    check(!init) { "Settings are not loaded" }
+    val visible = orbisVisibleModelConnections(providers)
+    if (visible.size <= 1) return this
+    val sorted = when (order) {
+        ModelConnectionSortOrder.ENABLED_FIRST -> visible.sortedByDescending { it.enabled }
+        ModelConnectionSortOrder.NAME_ASC -> {
+            val collator = Collator.getInstance(Locale.CHINA).apply { strength = Collator.PRIMARY }
+            visible.sortedWith(compareBy<ProviderSetting> { it.name.isBlank() }
+                .thenComparator { a, b ->
+                    val primary = collator.compare(a.name.trim(), b.name.trim())
+                    if (primary != 0) primary else a.name.trim().lowercase(Locale.ROOT)
+                        .compareTo(b.name.trim().lowercase(Locale.ROOT))
+                })
+        }
+        ModelConnectionSortOrder.NAME_DESC -> {
+            val collator = Collator.getInstance(Locale.CHINA).apply { strength = Collator.PRIMARY }
+            visible.sortedWith(compareBy<ProviderSetting> { it.name.isBlank() }
+                .thenComparator { a, b ->
+                    val primary = collator.compare(b.name.trim(), a.name.trim())
+                    if (primary != 0) primary else b.name.trim().lowercase(Locale.ROOT)
+                        .compareTo(a.name.trim().lowercase(Locale.ROOT))
+                })
+        }
+        ModelConnectionSortOrder.MODEL_COUNT_DESC -> visible.sortedByDescending { it.models.size }
+        ModelConnectionSortOrder.REVERSE -> visible.reversed()
+    }
+    return reorderVisibleModelConnections(sorted.map { it.id })
+}
+
+internal fun filterVisibleModelConnections(
+    visible: List<ProviderSetting>,
+    query: String,
+): List<ProviderSetting> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return visible
+    val needle = trimmed.lowercase(Locale.ROOT)
+    return visible.filter { provider ->
+        if (provider.name.lowercase(Locale.ROOT).contains(needle)) return@filter true
+        val protocol = provider::class.simpleName.orEmpty().lowercase(Locale.ROOT)
+        if (protocol.contains(needle)) return@filter true
+        val address = when (provider) {
+            is ProviderSetting.OpenAI -> provider.baseUrl
+            is ProviderSetting.Claude -> provider.baseUrl
+            is ProviderSetting.Google -> if (provider.vertexAI) "${provider.projectId} ${provider.location}" else provider.baseUrl
+        }
+        if (address.lowercase(Locale.ROOT).contains(needle)) return@filter true
+        provider.models.any { model ->
+            model.displayName.lowercase(Locale.ROOT).contains(needle) ||
+                model.modelId.lowercase(Locale.ROOT).contains(needle)
+        }
+    }
+}
 
 /** Transform the latest store value; never restore unrelated fields from a screen snapshot. */
 internal fun Settings.replaceModelConnection(edited: ProviderSetting): Settings {
@@ -586,6 +723,10 @@ private fun ProviderConfigureGoogle(
             label = { Text(stringResource(R.string.setting_provider_page_project_id)) },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+
+    if (BuildConfig.ORBIS_ENABLED) {
+        CacheDiagnosticsControls(provider.cacheDiagnostics) { onEdit(provider.copy(cacheDiagnostics = it)) }
     }
 }
 

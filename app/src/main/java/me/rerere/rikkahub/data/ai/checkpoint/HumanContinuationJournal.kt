@@ -3,6 +3,10 @@ package me.rerere.rikkahub.data.ai.checkpoint
 import me.rerere.rikkahub.data.model.withoutRecallFlags
 import me.rerere.rikkahub.data.model.containsRecallFlagsOf
 import me.rerere.rikkahub.data.model.preserveMessageRecalls
+import me.rerere.rikkahub.data.model.containsHistoricalReasoningEditsOf
+import me.rerere.rikkahub.data.model.hasHistoricalReasoningEditOverlay
+import me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits
+import me.rerere.rikkahub.data.model.withoutHistoricalReasoningEdits
 
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -172,7 +176,8 @@ class HumanContinuationJournal(private val store: GenerationCheckpointStore) {
             .indexOfFirst { (next, base) -> next.selectIndex != base.selectIndex }
         if (changedSelection >= 0) {
             check(snapshot.messageNodes.take(record.prefixCount).zip(baseline.messageNodes).all { (next, base) ->
-                next.copy(selectIndex = base.selectIndex).withoutRecallFlags() == base.withoutRecallFlags()
+                next.copy(selectIndex = base.selectIndex).withoutRecallFlags().withoutHistoricalReasoningEdits() ==
+                    base.withoutRecallFlags().withoutHistoricalReasoningEdits()
             })
             record = record.copy(prefixCount = changedSelection,
                 prefixHash = hashNodes(baseline.messageNodes.take(changedSelection)),
@@ -181,7 +186,7 @@ class HumanContinuationJournal(private val store: GenerationCheckpointStore) {
         // The lane cannot mutate protected history. Reference equality avoids hashing a long
         // immutable prefix on every chunk; restored/equal values still get an exact comparison.
         check(snapshot.messageNodes.take(record.prefixCount).zip(baseline.messageNodes).all { (a, b) ->
-            a == b || a.withoutRecallFlags() == b.withoutRecallFlags()
+            a == b || a.withoutRecallFlags().withoutHistoricalReasoningEdits() == b.withoutRecallFlags().withoutHistoricalReasoningEdits()
         })
         val tail = snapshot.messageNodes.drop(record.prefixCount)
         validateNodes(tail)
@@ -285,7 +290,9 @@ class HumanContinuationJournal(private val store: GenerationCheckpointStore) {
         Recovery(record.runId, baseline,
             persisted.copy(messageNodes = prefix + tail.map { node ->
                 val restored = node.copy(isFavorite = favorites[node.id] ?: false)
-                committed[node.id]?.let { preserveMessageRecalls(restored, it) } ?: restored
+                committed[node.id]?.let {
+                    preserveMessageRecalls(preserveHistoricalReasoningEdits(restored, it), it)
+                } ?: restored
             }), durable)
     }
 
@@ -318,13 +325,14 @@ class HumanContinuationJournal(private val store: GenerationCheckpointStore) {
     private fun contains(current: Conversation, record: Record, tail: List<MessageNode>): Boolean =
         current.messageNodes.size >= record.prefixCount + tail.size &&
             current.messageNodes.drop(record.prefixCount).take(tail.size).zip(tail).all { (a, b) ->
-                sameNode(a, b) && a.containsRecallFlagsOf(b)
+                sameNode(a, b) && a.containsRecallFlagsOf(b) && a.containsHistoricalReasoningEditsOf(b)
             }
 
     // Favorite is derived from a separate table, not serialized chat content.
     private fun sameNode(a: MessageNode, b: MessageNode) =
         a.id == b.id && a.selectIndex == b.selectIndex &&
-            a.withoutRecallFlags().messages == b.withoutRecallFlags().messages
+            a.withoutRecallFlags().withoutHistoricalReasoningEdits().messages ==
+                b.withoutRecallFlags().withoutHistoricalReasoningEdits().messages
 
     private fun settled(record: Record) = record.tail.map { node ->
         node.copy(messages = node.messages.map { message ->
@@ -381,17 +389,28 @@ class HumanContinuationJournal(private val store: GenerationCheckpointStore) {
     }
 
     private fun matchesNodesHash(nodes: List<MessageNode>, expectedHashes: Collection<String>): Boolean =
-        expectedHashes.isNotEmpty() && (hashNodes(nodes) in expectedHashes ||
-            hashNodes(nodes, legacyModelReceipt = true) in expectedHashes)
+        expectedHashes.isNotEmpty() && (
+            hashNodes(nodes) in expectedHashes ||
+            hashNodes(nodes, legacyModelReceipt = true) in expectedHashes ||
+            (nodes.any { it.hasHistoricalReasoningEditOverlay() } && (
+                hashNodes(nodes, normalizeHistoricalReasoningEdits = false) in expectedHashes ||
+                hashNodes(nodes, legacyModelReceipt = true, normalizeHistoricalReasoningEdits = false) in expectedHashes
+            ))
+        )
 
-    private fun hashNodes(nodes: List<MessageNode>, legacyModelReceipt: Boolean = false): String {
+    private fun hashNodes(
+        nodes: List<MessageNode>,
+        legacyModelReceipt: Boolean = false,
+        normalizeHistoricalReasoningEdits: Boolean = true,
+    ): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val sink = DigestOutputStream(object : OutputStream() {
             override fun write(value: Int) = Unit
             override fun write(bytes: ByteArray, offset: Int, length: Int) = Unit
         }, digest)
         nodes.forEach { original ->
-            val node = original.withoutRecallFlags()
+            val withoutRecalls = original.withoutRecallFlags()
+            val node = if (normalizeHistoricalReasoningEdits) withoutRecalls.withoutHistoricalReasoningEdits() else withoutRecalls
             if (legacyModelReceipt) json.encodeToStream(
                 CheckpointModelReceiptCompatibility.node(json.encodeToJsonElement(node)), sink)
             else json.encodeToStream(node, sink)

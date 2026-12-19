@@ -20,9 +20,11 @@ import me.rerere.rikkahub.data.ai.approval.awaitHostApproval
 import me.rerere.rikkahub.data.ai.approval.matchesHostApproval
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -263,6 +265,66 @@ class OrbisDeferredToolsTest {
         val resolved = resolveEffectiveToolInvocation(pendingProxy, partition.advertised, partition.fullCatalog, json)
         assertTrue(resolved is ResolvedToolInvocation.Target)
         assertEquals("mcp__AzhiVPS__exec", (resolved as ResolvedToolInvocation.Target).definition.name)
+    }
+
+    @Test
+    fun approvalResolutionUnwrapsFoldedProxyAndHonorsMatchesHostApproval() {
+        val themeTool = sampleTool("orbis_theme", label = "编辑与预览 AI 主题装扮", needsApproval = true)
+        val mcpTool = sampleTool("mcp__AzhiVPS__exec", label = "MCP AzhiVPS · exec", needsApproval = true)
+        val fullCatalog = listOf(themeTool, mcpTool)
+
+        // Folded proxy call awaiting approval (orbis_tool_call -> orbis_theme)
+        val pendingThemeProxy = UIMessagePart.Tool(
+            toolCallId = "call_theme",
+            toolName = DEFERRED_CALL_TOOL,
+            input = """{"name":"orbis_theme","arguments":{"action":"apply"}}""",
+        ).awaitHostApproval(themeTool)
+        val resolvedTheme = resolveToolDefinitionForApproval(
+            pending = pendingThemeProxy,
+            fullCatalog = fullCatalog,
+            deferLowFrequencyTools = true,
+            json = json,
+        )
+        assertNotNull(resolvedTheme)
+        assertEquals("orbis_theme", resolvedTheme!!.name)
+        assertTrue(pendingThemeProxy.matchesHostApproval(resolvedTheme))
+
+        // Survives even if the user toggled deferred folding off while the card was pending
+        val resolvedAfterToggleOff = resolveToolDefinitionForApproval(
+            pending = pendingThemeProxy,
+            fullCatalog = fullCatalog,
+            deferLowFrequencyTools = false,
+            json = json,
+        )
+        assertNotNull(resolvedAfterToggleOff)
+        assertEquals("orbis_theme", resolvedAfterToggleOff!!.name)
+        assertTrue(pendingThemeProxy.matchesHostApproval(resolvedAfterToggleOff))
+
+        // Custom user folding config folding a direct tool also unwraps cleanly
+        val customConfig = OrbisToolFoldingConfig(useDefaultPreset = false, foldedTools = setOf("mcp__AzhiVPS__exec"))
+        val pendingMcpProxy = UIMessagePart.Tool(
+            toolCallId = "call_mcp",
+            toolName = DEFERRED_CALL_TOOL,
+            input = """{"name":"mcp__AzhiVPS__exec","arguments":{"q":"ls"}}""",
+        ).awaitHostApproval(mcpTool)
+        val resolvedMcp = resolveToolDefinitionForApproval(
+            pending = pendingMcpProxy,
+            fullCatalog = fullCatalog,
+            deferLowFrequencyTools = true,
+            foldingConfig = customConfig,
+            json = json,
+        )
+        assertNotNull(resolvedMcp)
+        assertEquals("mcp__AzhiVPS__exec", resolvedMcp!!.name)
+        assertTrue(pendingMcpProxy.matchesHostApproval(resolvedMcp))
+
+        // Unknown target inside proxy still returns null so approval safely fails closed
+        val missingProxy = UIMessagePart.Tool(
+            toolCallId = "call_missing",
+            toolName = DEFERRED_CALL_TOOL,
+            input = """{"name":"removed_tool","arguments":{}}""",
+        )
+        assertNull(resolveToolDefinitionForApproval(missingProxy, fullCatalog, deferLowFrequencyTools = true, json = json))
     }
 
     @Test

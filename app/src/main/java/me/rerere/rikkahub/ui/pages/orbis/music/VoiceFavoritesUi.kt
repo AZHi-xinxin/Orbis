@@ -78,15 +78,35 @@ private const val UNGROUPED_VOICES = "ungrouped"
         }
     }
     Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Column(Modifier.weight(1f)) {
-                Text("我收藏的语音条", fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                Text("${voices.size} 条 · 长按语音或歌单可管理", color = MusicMuted, fontSize = 12.sp)
+                Text("我收藏的语音条", fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${shown.size} 条 · 长按语音或歌单可管理", color = MusicMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (shown.isNotEmpty()) {
+                Surface(
+                    onClick = { runtime.human { runtime.command("play", shown.map { it.id }) } },
+                    shape = CircleShape,
+                    color = MusicMint,
+                    contentColor = MusicNight,
+                ) {
+                    Text(
+                        "▶ 播放全部",
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
             }
             if (playlist != null) MusicButton("⋮", "${playlist.name}的歌单操作") { playlistMenu = playlist }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             VoiceGroupChip("全部", "voice-group-all", selectedGroup == null, { selectedGroup = null })
             VoiceGroupChip("未分类", "voice-group-ungrouped", selectedGroup == UNGROUPED_VOICES, { selectedGroup = UNGROUPED_VOICES })
             playlists.forEach { group ->
@@ -97,20 +117,16 @@ private const val UNGROUPED_VOICES = "ungrouped"
         if (shown.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("voice-favorites-empty")) {
                 GalaxySurface(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp)) {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(if (query.isNotBlank()) "没有找到这条语音" else if (voices.isEmpty()) "把喜欢的声音留在这里" else "这里还没有语音条", fontSize = 18.sp)
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (query.isNotBlank()) "没有找到这条语音" else if (voices.isEmpty()) "把喜欢的声音留在这里" else "这里还没有语音条", fontSize = 17.sp)
                         Text(if (query.isNotBlank()) "试试语音名称。" else "在聊天语音条的菜单中选择「收藏」。收藏后可播放，也可以移入自己创建的语音歌单。", color = MusicMuted, fontSize = 13.sp)
                         OutlinedButton(onClick = { creating = true }, enabled = !busy, modifier = Modifier.testTag("voice-favorites-empty-create")) { Text("新建语音歌单") }
                     }
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { runtime.human { runtime.command("play", shown.map { it.id }) } }, modifier = Modifier.weight(1f)) { Text("▶  播放全部") }
-                Text("${shown.size} 条", color = MusicMuted, fontSize = 12.sp)
-            }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("voice-favorites-list"), contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("voice-favorites-list"), contentPadding = PaddingValues(top = 2.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(shown, key = { it.id }) { voice ->
                     val current = playback.trackId == voice.id
                     val group = playlists.firstOrNull { voice.id in it.tracks }
@@ -118,14 +134,16 @@ private const val UNGROUPED_VOICES = "ungrouped"
                         .combinedClickable(role = Role.Button, onClickLabel = "播放${voice.title}", onLongClickLabel = "管理${voice.title}",
                             onClick = { runtime.human { runtime.command("play", shown.map { it.id }, shown.indexOf(voice)) } },
                             onLongClick = { voiceMenu = voice })
-                        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(Modifier.size(44.dp), shape = CircleShape, color = MusicMint.copy(alpha = .12f)) {
-                            Box(contentAlignment = Alignment.Center) { Text(if (current && playback.playing) "♫" else "▶", color = MusicMint, fontSize = 19.sp) }
+                        .padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(Modifier.size(36.dp), shape = CircleShape, color = MusicMint.copy(alpha = .12f)) {
+                            Box(contentAlignment = Alignment.Center) { Text(if (current && playback.playing) "♫" else "▶", color = MusicMint, fontSize = 15.sp) }
                         }
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(voice.title, maxLines = 2, overflow = TextOverflow.Ellipsis, color = if (current) MusicMint else MusicInk)
-                            Text("${voice.artist} · ${musicTime(voice.durationMs)}", color = MusicMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(group?.name ?: "未分类", color = MusicGold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(voice.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (current) MusicMint else MusicInk)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${voice.artist} · ${musicTime(voice.durationMs)}", color = MusicMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(group?.name ?: "未分类", modifier = Modifier.weight(1f, fill = false), color = MusicGold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         MusicButton("⋮", "${voice.title}的语音操作", Modifier.testTag("voice-menu-${voice.id}")) { voiceMenu = voice }
                     }
@@ -191,7 +209,7 @@ private const val UNGROUPED_VOICES = "ungrouped"
         border = BorderStroke(1.dp, if (selected) MusicMint.copy(alpha = .65f) else MusicMuted.copy(alpha = .25f)),
         modifier = Modifier.testTag(tag).semantics { this.selected = selected }.combinedClickable(role = Role.Tab,
             onClick = choose, onLongClickLabel = if (manage != null) "管理语音歌单$label" else null, onLongClick = manage)) {
-        Text(label, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = if (selected) MusicMint else MusicMuted, maxLines = 1)
+        Text(label, Modifier.padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 12.sp, color = if (selected) MusicMint else MusicMuted, maxLines = 1)
     }
 }
 

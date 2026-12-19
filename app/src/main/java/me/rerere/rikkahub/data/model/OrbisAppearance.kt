@@ -34,6 +34,10 @@ data class OrbisAppearance(
     /** Null preserves the pre-split value above, including an existing customized value. */
     val userBubbleOpacity: Float? = null,
     val assistantBubbleOpacity: Float? = null,
+    /** Visual style for thinking/tool compact strip & expanded card. */
+    val processCardStyle: OrbisProcessCardStyle = OrbisProcessCardStyle.MATCH_BUBBLE,
+    /** Optional manual backdrop opacity (0.0..1.0) for thinking/tool strip & card; null = smart adaptive. */
+    val processCardOpacity: Float? = null,
 ) {
     fun bubbleOpacityForRole(user: Boolean): Float {
         val legacy = bubbleOpacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .92f
@@ -51,7 +55,16 @@ data class OrbisAppearance(
         reasoningTextColor = reasoningTextColor?.or(0xFF000000.toInt()),
         reasoningTextAlpha = if (reasoningTextAlpha.isFinite()) reasoningTextAlpha.coerceIn(0.35f, 1f) else 0.72f,
         eventOpacity = if (eventOpacity.isFinite()) eventOpacity.coerceIn(0f, 1f) else .22f,
+        processCardOpacity = processCardOpacity?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
     )
+}
+
+@Serializable
+enum class OrbisProcessCardStyle {
+    @SerialName("match_bubble") MATCH_BUBBLE,
+    @SerialName("frosted") FROSTED,
+    @SerialName("minimal") MINIMAL,
+    @SerialName("borderless") BORDERLESS,
 }
 
 @Serializable

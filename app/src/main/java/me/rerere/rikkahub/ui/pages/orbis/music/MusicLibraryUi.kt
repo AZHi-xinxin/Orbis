@@ -113,8 +113,10 @@ import me.rerere.rikkahub.data.orbis.music.*
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             MusicButton("‹", "返回") { if(opened != null) { opened = null; query = "" } else close() }
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(if(playlist == null) "星河音乐" else "我的歌单", fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                                Text(if(playlist == null) "把喜欢的歌，留在星河里" else "${playlist.tracks.size} 首 · ${playlist.creatorName}创建", color = MusicMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if(playlist == null) "星河音乐" else "我的歌单", fontSize = if(showingVoices) 18.sp else 20.sp, fontWeight = FontWeight.Medium)
+                                if(!showingVoices) {
+                                    Text(if(playlist == null) "把喜欢的歌，留在星河里" else "${playlist.tracks.size} 首 · ${playlist.creatorName}创建", color = MusicMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                             if(playlist == null) MusicButton("+", if(showingVoices) "新建语音歌单" else "创建歌单",
                                 if(showingVoices) Modifier.testTag("voice-favorites-new-playlist") else Modifier) {
@@ -135,9 +137,9 @@ import me.rerere.rikkahub.data.orbis.music.*
                             .filter { (tab != "收藏" || playlist != null || it.favorite) && (query.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(query, true)) }
                         val playlists = library.playlists.filter { it.kind == MusicKind.MUSIC && (categories.isEmpty() || it.categories.any { c -> c in categories }) &&
                             (creator == "全部" || if(creator == "我创建") it.creatorId == "human" else it.creatorId.startsWith("ai:")) && it.name.contains(query, true) }
-                        if(showingVoices) Column(Modifier.weight(1f).padding(top = 10.dp)) {
-                            MusicSearch(query, { query = it }, "搜索收藏的语音")
-                            MusicLibraryTabs(tab, libraryTabScroll) { tab = it; query = "" }
+                        if(showingVoices) Column(Modifier.weight(1f).padding(top = 2.dp)) {
+                            MusicSearch(query, { query = it }, "搜索收藏的语音", compact = true)
+                            MusicLibraryTabs(tab, libraryTabScroll, compact = true) { tab = it; query = "" }
                             VoiceFavoritesPanel(runtime, query, creatingVoice, { creatingVoice = false }, Modifier.weight(1f))
                         } else LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -305,29 +307,29 @@ import me.rerere.rikkahub.data.orbis.music.*
     }
 }
 
-@Composable private fun MusicSearch(query: String, change: (String) -> Unit, hint: String) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape)
+@Composable private fun MusicSearch(query: String, change: (String) -> Unit, hint: String, compact: Boolean = false) {
+    Row(Modifier.fillMaxWidth().heightIn(min = if(compact) 38.dp else 48.dp).clip(CircleShape)
         .background(MusicMuted.copy(alpha = .07f)).border(1.dp, MusicMuted.copy(alpha = .25f), CircleShape)
-        .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("⌕", Modifier.padding(end = 10.dp), color = MusicMuted, fontSize = 22.sp)
+        .padding(horizontal = if(compact) 14.dp else 16.dp, vertical = if(compact) 6.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("⌕", Modifier.padding(end = 8.dp), color = MusicMuted, fontSize = if(compact) 18.sp else 22.sp)
         BasicTextField(query, change, Modifier.weight(1f), singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MusicInk), cursorBrush = SolidColor(MusicMint),
             decorationBox = { field -> Box { if(query.isEmpty()) Text(hint, color = MusicMuted, fontSize = 13.sp); field() } })
     }
 }
 
-@Composable private fun MusicLibraryTab(label: String, selected: Boolean, small: Boolean = false, select: () -> Unit) {
+@Composable private fun MusicLibraryTab(label: String, selected: Boolean, small: Boolean = false, compact: Boolean = false, select: () -> Unit) {
     Column(Modifier.then(if(label == VOICE_FAVORITES_TAB) Modifier.testTag("voice-favorites-tab") else Modifier)
-        .heightIn(min = 48.dp).clickable(onClick = select).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
-        Text(label, color = if(selected) MusicMint else MusicMuted, fontSize = if(small) 12.sp else 15.sp, fontWeight = if(selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
-        Box(Modifier.padding(top = 7.dp).width(if(small) 22.dp else 28.dp).height(2.dp).background(if(selected) MusicMint else Color.Transparent, CircleShape))
+        .heightIn(min = if(compact) 36.dp else 48.dp).clickable(onClick = select).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center) {
+        Text(label, color = if(selected) MusicMint else MusicMuted, fontSize = if(small) 12.sp else if(compact) 14.sp else 15.sp, fontWeight = if(selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+        Box(Modifier.padding(top = if(compact) 4.dp else 7.dp).width(if(small) 22.dp else 28.dp).height(2.dp).background(if(selected) MusicMint else Color.Transparent, CircleShape))
     }
 }
 
-@Composable internal fun MusicLibraryTabs(selected: String, scroll: ScrollState, select: (String) -> Unit) {
+@Composable internal fun MusicLibraryTabs(selected: String, scroll: ScrollState, compact: Boolean = false, select: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         listOf("歌单", "歌曲", "收藏", VOICE_FAVORITES_TAB).forEach { value ->
-            MusicLibraryTab(value, selected == value) { select(value) }
+            MusicLibraryTab(value, selected == value, compact = compact) { select(value) }
         }
     }
 }

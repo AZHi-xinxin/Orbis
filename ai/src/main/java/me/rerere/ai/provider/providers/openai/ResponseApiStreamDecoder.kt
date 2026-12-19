@@ -24,7 +24,9 @@ import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonObjectOrNull
 import java.net.URI
 
-internal class ResponseApiStreamDecoder : StreamChunkDecoder {
+internal class ResponseApiStreamDecoder(
+    private val onUsage: ((TokenUsage, JsonObject) -> Unit)? = null,
+) : StreamChunkDecoder {
     private val state = ResponseStreamState()
 
     override fun accept(event: SseEvent): DecodeResult {
@@ -208,7 +210,11 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                     "web_search_call" -> addAll(parseWebSearchSnapshot(item))
                 }
             }
-            parseUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
+            val rawUsage = response?.get("usage") as? JsonObject
+            parseUsage(rawUsage)?.let { usage ->
+                try { onUsage?.invoke(usage, requireNotNull(rawUsage)) } catch (_: Exception) { }
+                add(StreamChunk.Usage(usage))
+            }
             addAll(state.finish(
                 finishReason = finishReason,
                 responseId = response?.get("id")?.jsonPrimitive?.contentOrNull,
@@ -296,12 +302,14 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
     private fun parseUsage(usage: JsonObject?): TokenUsage? {
         if (usage == null) return null
+        val cachedRaw = usage["input_tokens_details"]?.jsonObjectOrNull
+            ?.get("cached_tokens")?.jsonPrimitive?.intOrNull
         return TokenUsage(
             promptTokens = usage["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             completionTokens = usage["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            cachedTokens = usage["input_tokens_details"]?.jsonObjectOrNull
-                ?.get("cached_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+            cachedTokens = cachedRaw ?: 0,
+            cachedTokensReported = cachedRaw != null,
         )
     }
 

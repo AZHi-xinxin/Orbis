@@ -42,6 +42,7 @@ enum class DeepSeekReasoningFilterMode {
 data class DeepSeekReasoningFilterConfig(
     val mode: DeepSeekReasoningFilterMode = DeepSeekReasoningFilterMode.OFF,
     val clearCompletedToolTurns: Boolean = true,
+    val clearSentinelAndWakeTurns: Boolean = false,
     val clearThirdPersonUser: Boolean = false,
     val clearDraftingCommands: Boolean = false,
     val clearMetaRoleChecks: Boolean = false,
@@ -51,6 +52,45 @@ data class DeepSeekReasoningFilterConfig(
 ) {
     val effectiveCustomKeywordMinHits: Int
         get() = customKeywordMinHits.coerceIn(1, 2)
+
+    /**
+     * One-switch "保持思考链优化" state:
+     * keeps tool turns & sentinel/wake turns out of outgoing historical reasoning,
+     * and pairs with enhanced natural compaction guidance on the app side.
+     * Users may freely customize the 4 extra anti-drift checkboxes without turning off the main switch.
+     */
+    val isSustainedOptimizationEnabled: Boolean
+        get() = mode == DeepSeekReasoningFilterMode.SELECTIVE &&
+            clearCompletedToolTurns &&
+            clearSentinelAndWakeTurns
+
+    /** True when all 6 recommended DeepSeek anti-drift checkboxes are active together. */
+    val isRecommendedPresetApplied: Boolean
+        get() = isSustainedOptimizationEnabled &&
+            clearThirdPersonUser &&
+            clearDraftingCommands &&
+            clearMetaRoleChecks &&
+            clearFragmentedLines
+
+    fun withSustainedOptimization(enabled: Boolean): DeepSeekReasoningFilterConfig =
+        if (enabled) {
+            copy(
+                mode = DeepSeekReasoningFilterMode.SELECTIVE,
+                clearCompletedToolTurns = true,
+                clearSentinelAndWakeTurns = true,
+                clearThirdPersonUser = true,
+                clearDraftingCommands = true,
+                clearMetaRoleChecks = true,
+                clearFragmentedLines = true,
+            )
+        } else {
+            copy(
+                mode = DeepSeekReasoningFilterMode.OFF,
+                clearSentinelAndWakeTurns = false,
+            )
+        }
+
+    fun withRecommendedPreset(): DeepSeekReasoningFilterConfig = withSustainedOptimization(true)
 }
 
 /** Persisted per-reasoning-part metadata flag for manual exclusion without altering stored reasoning text. */
@@ -89,6 +129,7 @@ data class HistoricalAssistantEvaluation(
     val manualExcluded: Boolean,
     val hasToolInTurn: Boolean,
     val reasoningPreview: String,
+    val isSentinelOrWakeTurn: Boolean = false,
 )
 
 data class HistoricalReasoningScrubReport(
@@ -517,10 +558,14 @@ fun evaluateAndProjectDeepSeekHistoryReasoning(
     }
 
     val toolTurns = mutableSetOf<Int>()
+    val sentinelOrWakeTurns = mutableSetOf<Int>()
     for (i in 0 until lastUserIndex) {
         val msg = messages[i]
         if (msg.role == MessageRole.ASSISTANT && !msg.hasCompactionPairMarker() && msg.hasToolPart()) {
             toolTurns.add(turnIdByIndex[i])
+        }
+        if (!msg.hasCompactionPairMarker() && isHistoricalSentinelOrWakeMessage(msg)) {
+            sentinelOrWakeTurns.add(turnIdByIndex[i])
         }
     }
 
@@ -574,6 +619,7 @@ fun evaluateAndProjectDeepSeekHistoryReasoning(
 
         val turnId = turnIdByIndex[i]
         val hasToolInTurn = turnId in toolTurns
+        val isSentinelTurn = turnId in sentinelOrWakeTurns
         val reasons = mutableListOf<String>()
 
         if (manualExcluded) {
@@ -589,6 +635,9 @@ fun evaluateAndProjectDeepSeekHistoryReasoning(
             DeepSeekReasoningFilterMode.SELECTIVE -> {
                 if (config.clearCompletedToolTurns && hasToolInTurn) {
                     reasons.add("已完成工具轮")
+                }
+                if (config.clearSentinelAndWakeTurns && isSentinelTurn) {
+                    reasons.add("哨兵/唤醒轮")
                 }
                 if (hasNonBlankReasoning) {
                     val reasoningTexts = nonCompactionReasoning
@@ -638,6 +687,7 @@ fun evaluateAndProjectDeepSeekHistoryReasoning(
                 manualExcluded = manualExcluded,
                 hasToolInTurn = hasToolInTurn,
                 reasoningPreview = preview,
+                isSentinelOrWakeTurn = isSentinelTurn,
             )
         )
 
@@ -674,6 +724,44 @@ private fun UIMessage.hasNonCompactionReasoning(): Boolean =
     role == MessageRole.ASSISTANT && !isProtectedCompactionMessage() && parts.any {
         it is UIMessagePart.Reasoning && !it.isAuthoredCompactionThought() && it.reasoning.isNotBlank()
     }
+
+private val NON_HUMAN_WAKE_SOURCES = setOf(
+    "sentinel",
+    "geofence",
+    "body_drive",
+    "event",
+    "hidden_decision",
+)
+
+private val LEGACY_SENTINEL_WAKE_HEADER_REGEX = Regex("^【[^】\\n]{1,32}唤醒】")
+
+/**
+ * Shared provenance classifier for sentinel / scheduled / geofence / voice-call-summary / body-drive
+ * turns. Matches host metadata first, with a narrow fallback for legacy merged/imported sentinel headers.
+ */
+fun isHistoricalSentinelOrWakeMessage(message: UIMessage): Boolean {
+    if (message.role == MessageRole.USER) {
+        if (message.orbisEvent != null || message.orbisVoiceCallId != null || message.orbisVoiceCallKind != null) {
+            return true
+        }
+        val firstNonBlankText = message.parts
+            .asSequence()
+            .filterIsInstance<UIMessagePart.Text>()
+            .map { it.text.trimStart() }
+            .firstOrNull { it.isNotEmpty() }
+            ?: return false
+        if (firstNonBlankText.startsWith("ORBIS_VOICE_CALL_V1 ")) return true
+        val firstLine = firstNonBlankText.lineSequence().firstOrNull().orEmpty()
+        if (LEGACY_SENTINEL_WAKE_HEADER_REGEX.containsMatchIn(firstLine)) return true
+        return false
+    }
+    if (message.role == MessageRole.ASSISTANT) {
+        if (message.orbisBodyDriveReply || message.orbisVoiceCallKind != null) return true
+        val wake = message.turnUsage?.wakeSource?.trim()
+        if (wake != null && wake in NON_HUMAN_WAKE_SOURCES) return true
+    }
+    return false
+}
 
 private fun UIMessage.hasToolPart(): Boolean = parts.any {
     @Suppress("DEPRECATION")

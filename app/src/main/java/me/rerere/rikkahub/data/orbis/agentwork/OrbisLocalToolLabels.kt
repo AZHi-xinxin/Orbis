@@ -24,6 +24,8 @@ internal val ORBIS_LOCAL_TOOL_REMARKS: Map<String, String> = linkedMapOf(
     "context_compaction_history" to "查看上下文压缩历史",
     "orbis_context_prune" to "清理旧工具与思考记录",
     "orbis_segment_archive" to "局部归档并自写片段摘要",
+    "orbis_history_reasoning" to "按需查看或改写历史思考链",
+    "orbis_reasoning_optimize" to "自主整理本窗口历史思考链",
     "orbis_memory" to "读写本机助手便签记忆",
     "recent_chats" to "列出最近聊天窗口",
     "conversation_search" to "搜索历史聊天原文",
@@ -34,6 +36,7 @@ internal val ORBIS_LOCAL_TOOL_REMARKS: Map<String, String> = linkedMapOf(
     "orbis_recall_message" to "撤回最近 AI 回复",
     "orbis_conversation_settings" to "修改本窗提示词与世界书",
     "orbis_list_current_images" to "列出当前对话图片编号",
+    "orbis_st_self_model_authorize" to "请求人类原生授权 ST 模块一",
     "orbis_model_timeline" to "查看本窗模型切换记录",
 
     // 本机哨兵与身体/欲望
@@ -84,6 +87,7 @@ internal val ORBIS_LOCAL_TOOL_REMARKS: Map<String, String> = linkedMapOf(
     "orbis_kaomoji_update" to "修改本机颜文字条目",
     "orbis_photo_wall" to "管理照片墙与收藏聊图",
     "orbis_avatar" to "查看构图与按需更换双方头像",
+    "orbis_atlas_snapshot" to "截取记忆星图画面给 AI 查看",
     "orbis_shared_space" to "读写共同空间本地动态",
     "orbis_secret_base" to "读写秘密基地番外故事",
     "orbis_music" to "控制星河音乐播放与歌单",

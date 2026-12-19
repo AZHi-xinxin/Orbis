@@ -25,6 +25,7 @@ internal data class OrbisContextBudget(
     val currentUsageSource: String? = null,
     val bodyUsageTokens: Long? = null,
     val requestPreparedAtMillis: Long? = null,
+    val breakdown: me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown? = null,
 ) {
     // Percentage is deliberately not clamped: an over-limit reference must not look safe.
     val percentLabel: String
@@ -59,6 +60,7 @@ internal fun deriveOrbisContextBudget(
     requirePreparedRequest: Boolean = false,
     bodyUsageTokens: Long? = null,
     requestPreparedAtMillis: Long? = null,
+    breakdown: me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown? = null,
 ): OrbisContextBudget {
     // Do not silently fall back to an older successful response if the latest one lacks usage.
     val last = currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isSynthetic }
@@ -109,6 +111,7 @@ internal fun deriveOrbisContextBudget(
         currentUsageTokens = tokens,
         bodyUsageTokens = bodyUsageTokens,
         requestPreparedAtMillis = requestPreparedAtMillis.takeIf { tokens != null },
+        breakdown = breakdown,
         currentUsageSource = if (estimate != null) currentUsageSource?.takeIf { it.isNotBlank() }
             ?: "当前上下文估算（不是供应商精确用量）"
             else if (tokens != null) "最近完成回复的供应商输入用量；新增内容可能尚未计入" else null,

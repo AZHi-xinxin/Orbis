@@ -164,6 +164,38 @@ class OrbisCompanionSpacesStore internal constructor(
         }
     }
 
+    /** Atomically imports new stories as fresh entries without overwriting or removing existing stories. */
+    fun importStories(candidates: List<SpaceStoryImportCandidate>): List<SpaceStory> = synchronized(lock) {
+        if (candidates.isEmpty()) return@synchronized emptyList()
+        val state = read()
+        require(state.stories.size + candidates.size <= CompanionSpaceLimits.ITEMS) { "space_catalog_full" }
+        val baseTime = now()
+        val created = candidates.mapIndexed { idx, candidate ->
+            val title = candidate.title.filterNot(Char::isISOControl).trim()
+            val prompt = candidate.prompt.replace("\u0000", "").trim()
+            val body = candidate.body.replace("\u0000", "")
+            val paper = candidate.paper.takeIf { it in CompanionSpaceLimits.papers } ?: "letter"
+            require(title.isNotBlank() && prompt.isNotBlank()) { "space_story_empty" }
+            CompanionSpaceLimits.text(title, 120)
+            CompanionSpaceLimits.text(prompt, CompanionSpaceLimits.STORY_CHARS)
+            CompanionSpaceLimits.text(body, CompanionSpaceLimits.STORY_CHARS)
+            val stamp = baseTime + idx
+            SpaceStory(
+                id = uuid(),
+                title = title,
+                prompt = prompt,
+                body = body,
+                paper = paper,
+                revision = 1,
+                createdAt = stamp,
+                updatedAt = stamp,
+                pinned = candidate.pinned,
+            )
+        }
+        commit(state.copy(stories = state.stories + created))
+        created
+    }
+
     private fun ownedStory(state: CompanionSpaceSnapshot, id: String, revision: Int?): SpaceStory {
         val item = state.stories.firstOrNull { it.id == id } ?: error("space_not_found")
         require(revision == item.revision) { "space_revision_changed" }; return item
@@ -545,5 +577,9 @@ fun companionSpaceError(failure: Exception): String = me.rerere.rikkahub.data.or
     "space_text_too_long" -> "内容超过长度限制，请分为多篇保存。"
     "space_arguments_invalid", "space_position_invalid" -> "参数不完整或不正确，请用 list 获取当前条目 ID、版本或顺序后再操作。"
     "space_image_invalid", "space_image_too_large" -> "图片无法读取或太大，请选择有效图片后重试。"
+    "space_export_empty" -> "秘密基地里还没有可导出的番外。"
+    "space_import_invalid" -> "无法读取这份番外文件，支持 .txt、.md、.json 或 .zip 压缩包。"
+    "space_import_too_large" -> "导入的番外文件或压缩包超过大小限制，请拆分后再试。"
+    "space_import_too_many" -> "压缩包内文件过多（最多 500 个），请拆分后再导入。"
     else -> "本次操作未完成，请检查文件、剩余空间或刷新后重试；原有内容不会被清空。"
 }

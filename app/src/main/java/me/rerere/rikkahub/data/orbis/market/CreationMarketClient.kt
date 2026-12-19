@@ -49,7 +49,7 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         owner(); return market.post(path, body, expectedOwner = account).also { owner() }
     }
     override suspend fun browse(kind: String, mode: String, search: String, page: Int, catalogRevision: String?): JsonObject {
-        require(kind in setOf("", "design", "sticker", "asset_pack", "theme", "plugin") &&
+        require(kind in setOf("", "design", "sticker", "avatar_frame", "asset_pack", "theme", "plugin") &&
             mode in setOf("feed", "favorites", "mine") && page >= 0 && search.length <= 80)
         require(catalogRevision == null || catalogRevision.matches(Regex("[a-f0-9]{64}")))
         val query = "kind=${enc(kind)}&mode=$mode&q=${enc(search)}&page=$page" +
@@ -73,12 +73,12 @@ internal class CreationMarketClient(context: Context, override val account: Stri
     override suspend fun downloadItem(detail: JsonObject, item: JsonObject): File {
         val id = detail.ms("id"); val version = detail.mi("version")
         val itemId = item.ms("id")
-        require(itemId.matches(Regex("(?:P0(?:0[1-9]|[1-8][0-9]|9[0-6])|theme|plugin)")))
+        require(itemId.matches(Regex("(?:P0(?:0[1-9]|[1-8][0-9]|9[0-6])|avatar_frame|theme|plugin)")))
         val path = "${ref(id, version)}/items/$itemId"
         require(item.ms("download_path") == path) { "作品资源不属于所选版本" }
         val maximum = when (item.ms("kind")) {
             "image" -> 10L * 1024 * 1024
-            "vector", "theme" -> 32768L
+            "vector", "avatar_frame", "theme" -> 32768L
             "plugin" -> 393216L
             else -> error("作品资源类型不支持")
         }
@@ -91,6 +91,7 @@ internal class CreationMarketClient(context: Context, override val account: Stri
             items.map { it.ms("id") }.distinct().size == items.size && selectedItemIds.all { id -> items.any { it.ms("id") == id } })
         val selected = when (detail.ms("kind")) {
             "theme" -> { require(selectedItemIds == setOf("theme") && items.size <= 9 && items.count { it.ms("kind") == "theme" } == 1 && items.all { it.ms("kind") in setOf("theme", "image") }); items }
+            "avatar_frame" -> { require(selectedItemIds == setOf("avatar_frame") && items.size <= 2 && items.count { it.ms("kind") == "avatar_frame" } == 1 && items.all { it.ms("kind") in setOf("avatar_frame", "image") } && items.filter { it.ms("kind") == "image" }.all { it.ms("id") == "P001" }); items }
             "plugin" -> { require(selectedItemIds == setOf("plugin") && items.size == 1 && items.single().ms("kind") == "plugin"); items }
             "sticker", "asset_pack" -> items.filter { it.ms("id") in selectedItemIds }
             else -> error("作品类型不支持")
@@ -108,7 +109,7 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         val result = linkedMapOf<String, ByteArray>()
         for (item in selected) {
             val path = item.ms("path")
-            require(path.matches(Regex("(?:assets/[a-f0-9]{64}\\.(?:png|jpg|webp)|vectors/P[0-9]{3}\\.json|theme\\.json|plugin\\.json)")))
+            require(path.matches(Regex("(?:assets/[a-f0-9]{64}\\.(?:png|jpg|webp)|vectors/P[0-9]{3}\\.json|avatar_frame\\.json|theme\\.json|plugin\\.json)")))
             require(path !in result)
             result[path] = downloadItem(detail, item).readBytes()
         }
@@ -211,7 +212,7 @@ internal class CreationSubmissionJournal(private val root: File, private val acc
         creationId: String?, expectedVersion: Int?): JsonObject = synchronized(lock) {
         check(pending() == null) { "已有投稿结果待核对，请先查询原回执" }
         require(hash.matches(Regex("[a-f0-9]{64}")) && source.length() in 1..67108864L && creationFileSha(source) == hash)
-        require(kind in setOf("sticker", "asset_pack", "theme", "plugin") && title.length in 1..80)
+        require(kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin") && title.length in 1..80)
         require(author == "human:$account" || author.matches(Regex("ai:[a-f0-9-]{36}")))
         require(creationId == null && expectedVersion == null || creationId != null && (expectedVersion ?: 0) > 0)
         creationId?.let(::creationUuid)

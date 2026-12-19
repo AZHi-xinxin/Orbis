@@ -300,6 +300,56 @@ internal fun AssistantBasicContent(
                     )
                 }
             )
+            if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED) {
+                HorizontalDivider()
+                FormItem(
+                    modifier = Modifier.padding(8.dp),
+                    label = {
+                        Text("后台静默判断 / 唤醒备用模型（可选）")
+                    },
+                    description = {
+                        Text("长对话主模型费用较高时，可指定更省费的模型处理后台静默判断是否回复与哨兵唤醒；真人正常聊天始终使用主聊天模型，未配置或不可用时自动跟随主模型。")
+                    },
+                    content = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ModelSelector(
+                                modelId = assistant.orbisBackgroundWakeModelId,
+                                providers = providers,
+                                type = ModelType.CHAT,
+                                onSelect = {
+                                    onUpdate(assistant.copy(orbisBackgroundWakeModelId = it.id))
+                                },
+                            )
+                            if (assistant.orbisBackgroundWakeModelId != null) {
+                                androidx.compose.foundation.layout.FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    androidx.compose.material3.FilterChip(
+                                        selected = assistant.orbisBackgroundWakeScope == me.rerere.rikkahub.data.model.OrbisBackgroundWakeScope.HIDDEN_ONLY,
+                                        onClick = {
+                                            onUpdate(assistant.copy(orbisBackgroundWakeScope = me.rerere.rikkahub.data.model.OrbisBackgroundWakeScope.HIDDEN_ONLY))
+                                        },
+                                        label = { Text("仅用于静默判断（推荐）") },
+                                    )
+                                    androidx.compose.material3.FilterChip(
+                                        selected = assistant.orbisBackgroundWakeScope == me.rerere.rikkahub.data.model.OrbisBackgroundWakeScope.HIDDEN_AND_WAKE,
+                                        onClick = {
+                                            onUpdate(assistant.copy(orbisBackgroundWakeScope = me.rerere.rikkahub.data.model.OrbisBackgroundWakeScope.HIDDEN_AND_WAKE))
+                                        },
+                                        label = { Text("静默判断 + 哨兵/围栏/身体唤醒") },
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    onUpdate(assistant.copy(orbisBackgroundWakeModelId = null))
+                                }) {
+                                    Text("清除备用模型（恢复跟随主聊天模型）")
+                                }
+                            }
+                        }
+                    },
+                )
+            }
             HorizontalDivider()
             FormItem(
                 modifier = Modifier.padding(8.dp),

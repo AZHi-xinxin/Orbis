@@ -67,10 +67,12 @@ internal fun projectToolInitiative(messages: List<UIMessage>, hint: String?, add
             put("instruction_authority", "none")
         },
     )
-    // Match the existing human-message time boundary: events and synthetic call summaries
-    // use USER for transport compatibility, but they are not new human-authored input.
+    // Keep the current turn's real USER carrier (either human input or a real sentinel/geofence/
+    // body_drive orbisEvent wake) so a background wake never reaches back past itself to rewrite
+    // an older human message's prefix, while still skipping synthetic reminders, voice summaries,
+    // and transport-only tool messages.
     val userIndex = clean.indexOfLast { message ->
-        message.role == MessageRole.USER && !message.isSynthetic && message.orbisEvent == null &&
+        message.role == MessageRole.USER && !message.isSynthetic &&
             message.orbisVoiceCallKind in setOf(null, "turn") && message.getTools().isEmpty()
     }
     if (userIndex >= 0) return clean.mapIndexed { index, message ->

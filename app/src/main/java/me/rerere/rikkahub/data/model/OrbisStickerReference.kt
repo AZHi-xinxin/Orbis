@@ -15,15 +15,18 @@ private val stickerLinePattern = Regex("\\(表情包:(st[0-9]{6})\\)")
 private const val TAG_PREFIX = "[表情标签] "
 
 /** A text-only snapshot: no image part, URI, base64, dynamic lookup or prompt-prefix injection. */
-fun stickerDraftText(id: String, tags: List<String>): String {
+fun stickerDraftText(id: String, tags: List<String>, aiNote: String = ""): String {
     require(validStickerReferenceId(id))
     require(validStickerTags(tags))
+    val cleanNote = aiNote.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').trim()
+    require(validStickerAiNote(cleanNote))
     // The existing input transformer expands {placeholders} even inside JSON string values.
     // Encode user-controlled braces and angle brackets so these tags remain literal data.
     fun literal(value: String) = JsonPrimitive(value).toString()
         .replace("{", "\\u007b").replace("}", "\\u007d")
         .replace("<", "\\u003c").replace(">", "\\u003e")
-    return "(表情包:$id)\n$TAG_PREFIX{\"id\":${literal(id)},\"tags\":[${tags.joinToString(",", transform = ::literal)}]}"
+    val noteSuffix = if (cleanNote.isNotEmpty()) ",\"note\":${literal(cleanNote)}" else ""
+    return "(表情包:$id)\n$TAG_PREFIX{\"id\":${literal(id)},\"tags\":[${tags.joinToString(",", transform = ::literal)}]$noteSuffix}"
 }
 
 fun validStickerReferenceId(id: String): Boolean = stickerIdPattern.matches(id) && id != "st000000"
@@ -31,6 +34,9 @@ fun validStickerReferenceId(id: String): Boolean = stickerIdPattern.matches(id) 
 private fun validStickerTags(tags: List<String>): Boolean = tags.size in 1..12 &&
     tags.all { it.isNotBlank() && it.length <= 40 && it.none { c -> c.isISOControl() } } &&
     tags.sumOf { it.length } <= 240
+
+private fun validStickerAiNote(note: String): Boolean =
+    note.length <= 160 && note.none { it.isISOControl() }
 
 sealed interface OrbisStickerTextSegment {
     data class Text(val value: String) : OrbisStickerTextSegment
@@ -96,7 +102,12 @@ private fun parseStickerTagSnapshot(line: String, id: String): List<String>? {
     if (!line.startsWith(TAG_PREFIX) || line.length > 4096) return null
     return runCatching {
         val obj = Json.parseToJsonElement(line.removePrefix(TAG_PREFIX)) as? JsonObject ?: return null
-        if (obj.keys != setOf("id", "tags") || (obj["id"] as? JsonPrimitive)?.contentOrNull != id) return null
+        val allowedKeys = obj.keys == setOf("id", "tags") || obj.keys == setOf("id", "tags", "note")
+        if (!allowedKeys || (obj["id"] as? JsonPrimitive)?.contentOrNull != id) return null
+        if ("note" in obj) {
+            val note = (obj["note"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return null
+            if (!validStickerAiNote(note)) return null
+        }
         val array = obj["tags"] as? JsonArray ?: return null
         val tags = array.map { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.contentOrNull ?: return null }
         tags.takeIf(::validStickerTags)

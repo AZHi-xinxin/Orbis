@@ -345,12 +345,15 @@ internal suspend fun runConcurrentReadBatchInGenerationLoop(
                 timingStart = outcome.timingStart
                 dispatchTiming = outcome.dispatchTiming
                 timingOutcome = if (timingStart == null) ToolTimingOutcome.NOT_EXECUTED else ToolTimingOutcome.COMPLETED
+                val finalizedOutput = me.rerere.rikkahub.ui.components.message.appendOrbisOrderCardHostHint(
+                    if (keepCompleteToolOutput(toolDef.name)) result
+                    else maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess)
+                )
                 val produced = tool.copy(
                     hostApproval = toolDef.hostApproval,
                     approvalInputFingerprint = approvalInputFingerprint(tool.input),
                 ).withGenerationToolOutput(
-                    output = if (keepCompleteToolOutput(toolDef.name)) result
-                    else maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess),
+                    output = finalizedOutput,
                 )
                 val previous = withCurrentToolResults()
                 admit(previous.dropLast(1) + previous.last().copy(parts = previous.last().parts.map {

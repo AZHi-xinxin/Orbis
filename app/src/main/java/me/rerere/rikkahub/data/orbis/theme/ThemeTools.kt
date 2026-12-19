@@ -84,8 +84,9 @@ internal fun themeTool(open: () -> ThemeRepository, enabled: () -> Boolean,
     name = "orbis_theme",
     description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_theme"),
     parameters = { InputSchema.Obj(properties = buildJsonObject {
-        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "read", "guide", "write", "patch", "publish", "apply", "revert", "delete", "import_asset", "assets", "assets_catalog", "assets_download", "delete_asset", "layout_read", "layout_restore", "express", "clear_expression", "body_follow_read", "body_follow_write", "native_list", "native_read", "native_write").map(::JsonPrimitive))) })
+        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "read", "guide", "write", "patch", "publish", "apply", "revert", "delete", "import_asset", "assets", "assets_catalog", "assets_download", "delete_asset", "layout_read", "layout_restore", "express", "clear_expression", "body_follow_read", "body_follow_write", "native_list", "native_read", "native_write", "avatar_frame").map(::JsonPrimitive))) })
         listOf("id", "body", "path", "asset", "scope", "asset_id", "catalog_version").forEach { key -> put(key, buildJsonObject { put("type", "string") }) }
+        put("target", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("assistant", "user", "both").map(::JsonPrimitive))); put("description", "avatar_frame使用：为AI头像(assistant)、人类头像(user)或双方(both)设置或清空独立头像框；body为空或null则移除") })
         put("topic", buildJsonObject { put("type", "string"); put("enum", JsonArray(themeAuthoringTopics.keys.map(::JsonPrimitive))); put("description", "guide可选专题；overview看入口，formats/palette/design/zip区分格式；省略保留原完整guide") })
         put("page", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "assets_catalog的编号概览页，0为第一页；用返回的next_page继续") })
         put("expected_revision", buildJsonObject { put("type", "integer"); put("description", "publish/patch/delete和修改已有草稿必填；body_follow_write使用body_follow_read中的独立revision；其他用最新read/write/patch返回的revision值") })
@@ -162,6 +163,8 @@ internal fun themeTool(open: () -> ThemeRepository, enabled: () -> Boolean,
                 "theme_draft_missing" -> "没有待发布草稿。先read核对已有发布版本；需要更改时先patch。"
                 "theme_liquid_requires_round_shape" -> "液态玻璃需要该侧shape=round、tail=none、drawing.outline=null；自定义轮廓可改用frosted毛玻璃。"
                 "theme_image_frame_invalid", "theme_image_frame_conflict", "theme_surface_invalid", "theme_texture_invalid", "theme_material_invalid", "theme_sticker_invalid", "theme_audio_response_invalid", "theme_sticker_source_invalid", "theme_sticker_drawing_empty", "theme_stickers_too_many" -> "材质、纹理或贴纸参数无效。用guide查看material/texture/stickers范围；贴纸asset与drawing二选一，drawing需要layers。"
+                "theme_avatar_frame_invalid" -> "头像框参数无效。asset（已导入图片名）与drawing（layers 1..12，不可带outline/顶层gradient/stroke）至少填一项，可叠加；scale=1..1.85、opacity=0..1、offsetX/Y=-20..20、shape=inherit|circle|rounded；target=assistant|user|both。用guide查看avatar_frames与示例。"
+                "theme_process_card_invalid" -> "折叠框processCard参数无效。bg/text/border为可选#RRGGBB，opacity=0..1，radius=6..28，style=match_bubble|frosted|solid|minimal|borderless。用guide查看process_card。"
                 "theme_asset_in_use" -> "这张图片仍被主题草稿或保留的历史版本使用，没有删除。用assets查看引用。"
                 "theme_asset_delete_failed" -> "图片未能删除，请用assets核对当前文件。"
                 "theme_store_full" -> "主题库容量已满，请在自定义美化里整理后再试。"
@@ -192,6 +195,7 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
         "write", "patch" -> setOf("action", "body", "id", "expected_revision")
         "publish", "delete" -> setOf("action", "id", "expected_revision")
         "apply" -> setOf("action", "id", "revision")
+        "avatar_frame" -> setOf("action", "target", "body")
         else -> throw ThemeParameterException("action", listOf("action"), "未知action；用guide查看支持的操作。")
     }
     fun invalid(key: String): Nothing = throw ThemeParameterException(key, allowed.toList(),
@@ -276,6 +280,9 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
                 put("ice_patch_example", """{"bubbles":{"assistant":{"bg":"#DDEFF9","material":{"type":"frosted","blur":16,"tintOpacity":0.3,"displacement":14,"refraction":0.85},"texture":{"type":"ice","color":"#F0FAFF","opacity":0.85,"density":0.8,"scale":1.2,"edgeFade":0.8,"seed":19}}}}""")
                 put("material_patch_example", """{"bubbles":{"assistant":{"shape":"round","tail":"none","drawing":{"outline":null},"material":{"type":"frosted","blur":20,"tintOpacity":0.45}},"user":{"shape":"round","tail":"none","drawing":{"outline":null},"material":{"type":"liquid","blur":5,"depth":0.2,"tintOpacity":0.18,"dispersion":0.4,"shimmer":true}}}}""")
                 put("typography", "fontFamily默认default，跟随${address.human}聊天字体。${address.human}‘字体跟随我的设置’默认开启时优先于主题字体，AI不能修改该开关。顶层typography为共同字体样式；bubbles.assistant.typography、bubbles.user.typography可分别覆盖。fontFamily为设备字体default/sans/serif/monospace/NotoSerifSC，fontSizeScale=0.85..1.4，lineHeight=1.2..2，weight=100..900，italic=true/false，letterSpacing=-0.05..0.2(em)。本版不导入外部字体文件。")
+                put("avatar_frames", "静态/动态头像框支持两种用法：① 独立佩戴：调用action=avatar_frame，传target=assistant|user|both，body为ThemeAvatarFrame的JSON字符串（留空或传null则摘下，恢复跟随主题）。按${address.human}的‘交给AI自由装扮’授权立即佩戴或进入外观DIY→头像框装扮等待预览确认；② 打包进整套主题：顶层可选avatarFrames:{assistant?:ThemeAvatarFrame,user?:ThemeAvatarFrame}（其中asset须列在theme.assets）。ThemeAvatarFrame字段：{asset?:已导入透明PNG/WebP图片名,drawing?:{layers:[1..12层path/fill/gradient/stroke/motion/audioResponse],不可填outline/顶层gradient/stroke},motion?:整框ThemeMotion,audioResponse?:ThemeAudioResponse,scale:1..1.85默认1.42,opacity:0..1默认1,shape:inherit|circle|rounded默认inherit,offsetX:-20..20默认0,offsetY:-20..20默认0}。asset与drawing至少填一项，也可叠加（渲染自下而上：头像→asset→drawing.layers；整框动画绕中心变换，不旋转头像本体）。也可先用orbis_market_creations(action=catalog/download/local_read,kind=avatar_frame)获取市场头像框再佩戴。")
+                put("avatar_frame_example", themeJson.encodeToJsonElement(ORBIS_BUILTIN_AVATAR_FRAME_PRESETS.first().frame))
+                put("process_card", "顶层可选processCard控制聊天中思考链与工具调用折叠条及展开卡外观：{bg?:#RRGGBB,text?:#RRGGBB,border?:#RRGGBB,opacity?:0..1,radius?:6..28,style:match_bubble|frosted|solid|minimal|borderless默认match_bubble}。默认同款助手气泡材质/底色，宿主会自动按有效背景对比度兜底文字清晰度，避免毛玻璃/液态玻璃或切换壁纸时看不清；${address.human}在外观DIY中的折叠框风格与透明度偏好优先生效。")
                 put("edit", "list→read原id→patch(id,expected_revision,body仅变更字段)→publish(id,新的expected_revision)→apply(id,revision)。未传字段原样保留；null移除可选字段，数组整组替换。改名字仍是同一套，不要write无id创建副本。保持近20个版本用于回退，当前使用/待确认版本保留。")
                 put("example_body", themeJson.encodeToJsonElement(themeDrawingExample()))
                 put("interface_voice_example", themeJson.encodeToJsonElement(themeInterfaceExample()))
@@ -299,6 +306,8 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
                 } }))
                 put("assets", JsonArray(store.assets().map(::JsonPrimitive)))
                 put("active", themeJson.encodeToJsonElement(state.active)); put("pending", themeJson.encodeToJsonElement(state.pending))
+                put("standalone_avatar_frames", themeJson.encodeToJsonElement(state.standaloneAvatarFrames))
+                put("pending_avatar_frames", themeJson.encodeToJsonElement(state.pendingAvatarFrames))
                 put("body_follow", themeJson.encodeToJsonElement(state.bodyFollow))
                 put("body_follow_paused_by_human", state.bodyFollowPaused)
                 put("expression_capability_version", 2)
@@ -318,6 +327,25 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
             "apply" -> { val applied = store.requestApply(ThemeRef(text("id"), number("revision"))); put("status", if (applied) "applied" else "awaiting_human_preview"); put("message", if (applied) "已按${address.human}的装扮授权更换外观。" else "请在侧栏“自定义美化”查看预览并确认。尚未更换外观。") }
             "revert" -> { store.revert(); put("status", "reverted") }
             "delete" -> { store.delete(text("id"), number("expected_revision")); put("status", "deleted") }
+            "avatar_frame" -> {
+                val target = text("target")
+                require(target in setOf("assistant", "user", "both")) { "theme_avatar_frame_invalid" }
+                val rawBody = if ("body" in args && args["body"] !is JsonNull) text("body").trim() else ""
+                val frame = if (rawBody.isEmpty() || rawBody == "null") null else parseAvatarFrame(rawBody)
+                val applied = store.requestAiAvatarFrame(target, frame)
+                put("target", target)
+                put("applied", applied)
+                put("status", when {
+                    !applied -> "awaiting_human_preview"
+                    frame == null -> "avatar_frame_cleared"
+                    else -> "avatar_frame_applied"
+                })
+                put("message", when {
+                    !applied -> "已在侧栏“自定义美化 → 头像框装扮”生成实时预览，请${address.human}确认后佩戴。"
+                    frame == null -> "已按${address.human}的装扮授权移除独立头像框，恢复跟随主题。"
+                    else -> "已按${address.human}的装扮授权直接佩戴新头像框。"
+                })
+            }
         }
     }
 }

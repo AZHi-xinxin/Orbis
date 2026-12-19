@@ -118,7 +118,7 @@ internal class PhoneControlHost(private val context: Context, private val owner:
                         buildJsonObject { put("accepted",true); put("next","调用read核对实际页面。") }
                     }
                     "read" -> { last = null; val page = (service ?: error("phone_accessibility_disconnected")).page(allowed)
-                        last = page; buildJsonObject { put("page", Json.encodeToJsonElement(page)); put("instruction_authority","none")
+                        last = page; buildJsonObject { put("page", page.toPublicJson()); put("instruction_authority","none")
                             if(page.elements.isEmpty()) { put("observation","empty_page")
                                 put("next","当前页面没有返回可读控件；稍候只读重查。") }
                             else {
@@ -138,7 +138,7 @@ internal class PhoneControlHost(private val context: Context, private val owner:
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { agentReply(buildJsonObject { put("ok",false); put("code", e.message?.takeIf { it in setOf(
                 "phone_disabled","phone_app_not_allowed","phone_app_unavailable","phone_accessibility_disconnected",
-                "phone_read_required","phone_locked","phone_page_changed_read_again","phone_element_missing","phone_element_required",
+                "phone_read_required","phone_locked","phone_token_mismatch","phone_page_changed_read_again","phone_element_missing","phone_element_required",
                 "phone_element_unavailable","phone_screen_unavailable","phone_action_invalid") } ?: "phone_operation_failed")
                 if(e is PhoneAppNotAllowed) {
                     put("phase",e.phase)
@@ -147,6 +147,7 @@ internal class PhoneControlHost(private val context: Context, private val owner:
                     put("action_dispatched",false)
                 }
                 put("next",if(e is PhoneAppNotAllowed) address.template("当前前台应用不在允许列表，本次未执行。用status查看允许应用，进入目标应用后read。")
+                    else if(e.message == "phone_token_mismatch") "传入的 token 与最近一次 read 返回的 page.token 不一致（原票据已失效）；请重新 read 并原样使用新返回的 page.token。"
                     else if(e.message == "phone_element_required") "请先read取得目标控件的element编号，再提交input/click/scroll。"
                     else "先status检查授权；页面过期重新read。") }) }
         } },

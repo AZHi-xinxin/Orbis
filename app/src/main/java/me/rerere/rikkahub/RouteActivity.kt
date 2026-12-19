@@ -84,6 +84,7 @@ import kotlinx.serialization.Serializable
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.orbisChatUsesLightStatusIcons
 import me.rerere.rikkahub.data.model.orbisChatLightStatusBarOverride
+import me.rerere.rikkahub.ui.theme.LocalImmersiveFullscreen
 import me.rerere.rikkahub.ui.theme.LocalStatusBarAppearanceOverride
 import me.rerere.rikkahub.data.db.DatabaseMigrationTracker
 import me.rerere.rikkahub.data.db.MigrationState
@@ -425,13 +426,14 @@ class RouteActivity : ComponentActivity() {
         // One route owner, not one owner per composed NavDisplay entry: the home overlay
         // leaves ChatPage composed, and navigation transitions may retain older chats.
         val statusBarOverride = LocalStatusBarAppearanceOverride.current
+        val immersiveFullscreen = LocalImmersiveFullscreen.current?.value == true
         var orbisHomeLightStatusBars by remember { mutableStateOf<Boolean?>(null) }
         val lightChatStatusIcons = orbisChatUsesLightStatusIcons(
             settings.displaySetting.appearanceForStyle(LocalOrbisDeepSeekStyle.current), LocalDarkMode.current)
         val routeStatusBarOverride = orbisChatLightStatusBarOverride(BuildConfig.ORBIS_ENABLED,
             backStack.lastOrNull() is Screen.Chat, orbisVisible, lightChatStatusIcons,
             drawerVisible = (backStack.lastOrNull() as? Screen.Chat)?.let { chatDrawerVisibility[it] } == true)
-        SideEffect { statusBarOverride?.value = if (startup.visible) false
+        SideEffect { statusBarOverride?.value = if (immersiveFullscreen || startup.visible) false
             else if (orbisVisible) orbisHomeLightStatusBars else routeStatusBarOverride }
         DisposableEffect(statusBarOverride) {
             onDispose { statusBarOverride?.value = null }
@@ -537,6 +539,7 @@ class RouteActivity : ComponentActivity() {
                             isMainChatVisible = mainChatVisible,
                             isOnMainChatRoute = isOnMainChatRoute,
                             isAppReady = appReady,
+                            isImmersiveFullscreen = immersiveFullscreen,
                             onReturnToChat = returnToOrbisChat,
                             onOpenChatFullscreen = { targetConversationId ->
                                 returnToOrbisChat()
@@ -549,7 +552,7 @@ class RouteActivity : ComponentActivity() {
                             },
                         )
                     }
-                    if (BuildConfig.DEBUG) {
+                    if (BuildConfig.DEBUG && !immersiveFullscreen) {
                         Text(
                             text = "[开发模式]",
                             modifier = Modifier

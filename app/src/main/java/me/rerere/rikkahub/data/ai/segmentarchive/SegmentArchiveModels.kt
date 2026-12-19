@@ -34,6 +34,9 @@ data class SegmentArchiveRecord(
     val createdAtMs: Long,
     val restored: Boolean = false,
     val restoredAtMs: Long? = null,
+    /** Cold-archived segments remain fully visible & restorable locally while sending 0 tokens to API prefix. */
+    val coldArchived: Boolean = false,
+    val coldArchivedAtMs: Long? = null,
 ) {
     val authorLabel: String
         get() = if (archiveAuthor == "ASSISTANT") "本助手整理" else archiveAuthor

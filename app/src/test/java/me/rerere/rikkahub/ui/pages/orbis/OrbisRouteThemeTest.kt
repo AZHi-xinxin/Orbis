@@ -17,5 +17,23 @@ class OrbisRouteThemeTest {
         assertNull(orbisRouteThemeOwner(route, settings.copy(assistants = listOf(a))))
         assertNull(orbisRouteThemeOwner(Screen.Setting, settings.copy(init = true)))
         assertNull(orbisRouteThemeOwner(Screen.Setting, settings.copy(assistants = listOf(a,a))))
+
+        // All 10 assistant-scoped settings/detail routes resolve to their explicit assistant owner
+        val assistantScoped = listOf(
+            Screen.AssistantDetail(b.id.toString()),
+            Screen.OrbisAssistantProfile(b.id.toString()),
+            Screen.OrbisAssistantTools(b.id.toString(), "reading"),
+            Screen.AssistantBasic(b.id.toString()),
+            Screen.AssistantPrompt(b.id.toString()),
+            Screen.AssistantMemory(b.id.toString()),
+            Screen.AssistantRequest(b.id.toString()),
+            Screen.AssistantMcp(b.id.toString()),
+            Screen.AssistantLocalTool(b.id.toString()),
+            Screen.AssistantInjections(b.id.toString()),
+        )
+        for (scoped in assistantScoped) {
+            assertEquals(b.id.toString(), orbisRouteThemeOwner(scoped, settings))
+            assertNull(orbisRouteThemeOwner(scoped, settings.copy(assistants = listOf(a))))
+        }
     }
 }

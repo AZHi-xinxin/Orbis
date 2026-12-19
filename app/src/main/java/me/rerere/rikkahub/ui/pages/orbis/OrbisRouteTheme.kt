@@ -8,6 +8,16 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 /** Explicit route ownership wins; a deleted owner never borrows another assistant's artwork. */
 internal fun orbisRouteThemeOwner(route: Screen, settings: Settings): String? {
     val owner = when (route) {
+        is Screen.AssistantDetail -> route.id
+        is Screen.OrbisAssistantProfile -> route.id
+        is Screen.OrbisAssistantTools -> route.id
+        is Screen.AssistantBasic -> route.id
+        is Screen.AssistantPrompt -> route.id
+        is Screen.AssistantMemory -> route.id
+        is Screen.AssistantRequest -> route.id
+        is Screen.AssistantMcp -> route.id
+        is Screen.AssistantLocalTool -> route.id
+        is Screen.AssistantInjections -> route.id
         is Screen.OrbisConversationTools -> route.assistantId
         is Screen.OrbisConversationMcpSettings -> route.assistantId
         is Screen.OrbisToolTarget -> route.assistantId ?: settings.assistantId.toString()

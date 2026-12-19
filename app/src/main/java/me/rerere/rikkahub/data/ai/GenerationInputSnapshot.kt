@@ -169,7 +169,7 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
                     metadata = result.metadata)
             } else part
         })
-        return completed
+        return normalizeToolContinuationResponseEnvelope(completed)
     }
 
     /** Prepare without mutation; the durable commit may still fail and must leave this input intact. */
@@ -266,3 +266,69 @@ internal fun UIMessagePart.Tool.withGenerationToolOutput(output: List<UIMessageP
         ))
     } else output,
 )
+
+/**
+ * Normalizes a single assistant tool-calling response envelope for the outbound continuation
+ * request so non-tool parts emitted after `tool_calls` in the same stream (e.g. `Tool` then `Text`
+ * or `Text -> Tool -> Text`) are placed before the tool batch: `A(content + tool_calls), T`
+ * instead of `A(tool_calls), T, A(content)`.
+ *
+ * Without this, ST and strict Chat/Tool APIs see a trailing `role="assistant"` after `role="tool"`,
+ * fail `_is_tool_continuation`, and reject the follow-up step with `HTTP 409 human_turn_in_progress`.
+ *
+ * Request-only: never reorders stored Room history or UI display bubbles. When [batchToolCallIds]
+ * is provided (approval-resume on a merged multi-step bubble), earlier completed steps before the
+ * resumed batch remain untouched.
+ */
+internal fun normalizeToolContinuationResponseEnvelope(
+    message: UIMessage,
+    batchToolCallIds: Set<String>? = null,
+): UIMessage {
+    if (message.role != MessageRole.ASSISTANT || message.parts.size < 2) return message
+    val parts = message.parts
+    val lastToolIndex = if (batchToolCallIds == null) {
+        parts.indexOfLast { it is UIMessagePart.Tool && it.isExecuted }
+    } else {
+        if (batchToolCallIds.isEmpty()) return message
+        parts.indexOfLast { it is UIMessagePart.Tool && it.isExecuted && it.toolCallId in batchToolCallIds }
+    }
+    // Already ends on an executed tool call (including valid interleaved A/T/A/T groups): no-op.
+    if (lastToolIndex < 0 || lastToolIndex == parts.lastIndex) return message
+
+    // Move only trailing non-tool parts emitted AFTER the final executed tool group to right before
+    // that contiguous tool group, so wire serialization ends with role="tool" instead of A -> T -> A.
+    var tailGroupStart = lastToolIndex
+    while (tailGroupStart > 0) {
+        val prev = parts[tailGroupStart - 1]
+        val inSameBatch = prev is UIMessagePart.Tool && prev.isExecuted &&
+            (batchToolCallIds == null || prev.toolCallId in batchToolCallIds)
+        if (!inSameBatch) break
+        tailGroupStart--
+    }
+
+    val prefix = parts.subList(0, tailGroupStart)
+    val finalToolGroup = parts.subList(tailGroupStart, lastToolIndex + 1)
+    val trailingNonTools = parts.subList(lastToolIndex + 1, parts.size)
+
+    val mergedPrefix = ArrayList<UIMessagePart>(prefix.size + trailingNonTools.size)
+    mergedPrefix.addAll(prefix)
+    for (part in trailingNonTools) {
+        val last = mergedPrefix.lastOrNull()
+        when {
+            last is UIMessagePart.Text && part is UIMessagePart.Text &&
+                last.metadata == null && part.metadata == null -> {
+                mergedPrefix[mergedPrefix.lastIndex] = last.copy(text = last.text + part.text)
+            }
+            last is UIMessagePart.Reasoning && part is UIMessagePart.Reasoning &&
+                last.metadata == null && part.metadata == null &&
+                last.reasoningType == part.reasoningType -> {
+                mergedPrefix[mergedPrefix.lastIndex] = last.copy(
+                    reasoning = last.reasoning + part.reasoning,
+                    finishedAt = part.finishedAt ?: last.finishedAt,
+                )
+            }
+            else -> mergedPrefix.add(part)
+        }
+    }
+    return message.copy(parts = mergedPrefix + finalToolGroup)
+}

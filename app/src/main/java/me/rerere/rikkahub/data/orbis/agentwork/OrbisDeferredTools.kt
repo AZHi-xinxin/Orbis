@@ -53,8 +53,11 @@ private val CORE_DIRECT_TOOL_NAMES = setOf(
     "context_compaction_history",
     "orbis_context_prune",
     "orbis_segment_archive",
+    "orbis_history_reasoning",
+    "orbis_reasoning_optimize",
     "orbis_memory",
     "orbis_list_current_images",
+    "orbis_st_self_model_authorize",
     "orbis_recall_message",
     "orbis_current_history",
     "recent_chats",
@@ -89,6 +92,7 @@ private val CORE_DIRECT_TOOL_NAMES = setOf(
     "orbis_video_frame_now",
     "orbis_video_inspect",
     "orbis_pdf_read",
+    "orbis_atlas_snapshot",
     "orbis_model_timeline",
 )
 
@@ -557,4 +561,32 @@ internal fun resolveEffectiveToolInvocation(
         arguments = targetArgs,
         isDeferredProxy = true,
     )
+}
+
+/**
+ * Resolves the authoritative tool definition for an explicit human approval decision.
+ * Mirrors GenerationLoop's deferred-proxy & MCP alias resolution so approving a folded
+ * `orbis_tool_call(...)` or MCP alias never degrades into `tool_approval_context_changed`.
+ */
+internal fun resolveToolDefinitionForApproval(
+    pending: UIMessagePart.Tool,
+    fullCatalog: List<Tool>,
+    deferLowFrequencyTools: Boolean,
+    foldingConfig: OrbisToolFoldingConfig = OrbisToolFoldingConfig(),
+    json: Json,
+): Tool? {
+    val partition = partitionDeferredTools(
+        allTools = fullCatalog,
+        enabled = deferLowFrequencyTools,
+        pendingToolNames = if (pending.toolName != DEFERRED_CALL_TOOL) setOf(pending.toolName) else emptySet(),
+        forceIncludeProxy = pending.toolName == DEFERRED_CALL_TOOL,
+        foldingConfig = foldingConfig,
+    )
+    val resolved = resolveEffectiveToolInvocation(
+        toolCall = pending,
+        advertisedTools = partition.advertised,
+        fullCatalog = partition.fullCatalog,
+        json = json,
+    )
+    return (resolved as? ResolvedToolInvocation.Target)?.definition
 }

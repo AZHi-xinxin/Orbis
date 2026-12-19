@@ -85,10 +85,14 @@ internal fun OrbisSettingsLink(title: String, description: String, onClick: (() 
 @Composable
 internal fun OrbisSettingsToggle(title: String, description: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     val colors = OrbisTheme.colors
-    Surface(
+    OrbisInterfaceSurface(
+        role = "card",
         modifier = Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .semantics(mergeDescendants = true) { stateDescription = if (checked) "已开启" else "已关闭" },
-        shape = RoundedCornerShape(18.dp), color = if (checked) colors.sand.copy(alpha = .3f) else colors.raisedPanel,
+        shape = RoundedCornerShape(18.dp),
+        radius = 18,
+        color = if (checked) colors.sand.copy(alpha = .3f) else colors.raisedPanel,
+        contentColor = colors.ink,
         border = BorderStroke(1.dp, colors.border.copy(alpha = .7f)),
     ) {
         Column(Modifier.fillMaxWidth().heightIn(min = 110.dp).padding(12.dp),

@@ -130,7 +130,7 @@ fun formatClearedToolBriefReceipt(briefs: List<OrbisClearedToolBrief>): String? 
         if (count > 1) "${brief.toolName}(${brief.outcome})×$count" else "${brief.toolName}(${brief.outcome})"
     }
     val suffix = if (collapsed.size > MAX_CLEARED_TOOL_SUMMARY_ITEMS) "等共${briefs.size}次调用" else ""
-    return "[已清理工具调用简记（仅移除了具体参数与回传内容，以下调用当时已执行，请勿当作未调用而重复执行）：${rendered.joinToString("、")}$suffix]"
+    return "[宿主工具简记（仅供回顾、勿在回复中仿写）：${rendered.joinToString("、")}$suffix]"
 }
 
 fun createClearedToolSummaryPart(

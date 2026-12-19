@@ -110,6 +110,7 @@ internal val diagnosticCodes = localCapacityCodes.associateWith {
     "sticker_import_invalid" to "图片来源不可用。请从系统图片选择器重新选择本机图片。",
     "sticker_storage_unavailable" to "本机表情库读写失败。检查剩余空间；重开表情库核对保存结果后再决定是否重试。",
     "sticker_invalid_tags" to "表情标签不符合要求：最多12个，每个最多40字，合计最多240字。",
+    "sticker_invalid_ai_note" to "给 AI 的表情备注最多160字，不能包含控制字符。",
     "sticker_library_full" to "表情库达到数量或容量限制。先整理不需要的表情再导入。",
     "sticker_storage_invalid" to "表情库数据无法完整读取。保留原数据和错误码反馈。",
     "sticker_storage_error" to "表情库保存失败。检查剩余空间，重开表情库核对；不需要另开AI工具权限。",

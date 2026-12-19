@@ -51,6 +51,7 @@ fun OrbisCloudToolCredentialsPage() {
         OrbisSettingsTopBar(title = { Text("原生云端工具授权") }, navigationIcon = { BackButton() },
             subtitle = { Text("藏书阁共读 · Orbis工具 · 海龟汤共用") })
     }) { padding ->
+        me.rerere.rikkahub.ui.pages.orbis.OrbisSettingsBodyContainer(padding) {
         OrbisCloudToolCredentialForm(
             baseUrl = baseUrl, token = token, configured = state.configured,
             enabled = state.loaded && state.canEdit && !saving, saving = saving,
@@ -75,8 +76,9 @@ fun OrbisCloudToolCredentialsPage() {
                     }
                 }
             },
-            onClear = { confirmClear = true }, modifier = Modifier.padding(padding),
+            onClear = { confirmClear = true }, modifier = Modifier.fillMaxSize(),
         )
+        }
     }
     if (confirmClear) AlertDialog(
         onDismissRequest = { if (!saving) confirmClear = false }, title = { Text("移除本机云端授权？") },

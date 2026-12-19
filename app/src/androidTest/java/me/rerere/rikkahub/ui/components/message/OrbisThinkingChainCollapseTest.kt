@@ -93,6 +93,7 @@ class OrbisThinkingChainCollapseTest {
             enableMessageGenerationHapticEffect = false,
             showThinkingContent = true,
             autoCloseThinking = true,
+            compactThinkingAndTools = false,
             orbisAppearance = OrbisAppearance(chatFlow = OrbisChatFlowSettings(enabled = segmented)),
         ))
         compose.setContent {

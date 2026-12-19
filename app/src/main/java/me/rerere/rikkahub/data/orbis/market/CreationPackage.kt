@@ -40,7 +40,7 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
     fun metadata() = CreationMetadata(title, summary, license, attribution, provenance, tags)
     fun json(): JsonObject = creationJson.encodeToJsonElement(this).jsonObject
     fun validate() {
-        require(format == "orbis-creation" && schemaVersion == 1 && kind in setOf("sticker", "asset_pack", "theme", "plugin")) { "creation_format_invalid" }
+        require(format == "orbis-creation" && schemaVersion == 1 && kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin")) { "creation_format_invalid" }
         metadata().validate()
         require(items.size in 1..96 && items.map { it.id }.distinct().size == items.size && items.map { it.path.lowercase() }.distinct().size == items.size) { "creation_items_invalid" }
         items.forEach { item ->
@@ -54,6 +54,7 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
                     require(item.path == "assets/${item.sha256}.$ext" && item.bytes <= CREATION_IMAGE_BYTES) { "creation_image_invalid" }
                 }
                 "vector" -> require(item.id.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])")) && item.path == "vectors/${item.id}.json" && item.mediaType == "application/json" && item.bytes <= 32 * 1024) { "creation_vector_invalid" }
+                "avatar_frame" -> require(item.id == "avatar_frame" && item.path == "avatar_frame.json" && item.mediaType == "application/json" && item.bytes <= 32 * 1024) { "creation_avatar_frame_invalid" }
                 "theme" -> require(item.id == "theme" && item.path == "theme.json" && item.mediaType == "application/json" && item.bytes <= 32 * 1024) { "creation_theme_invalid" }
                 "plugin" -> require(item.id == "plugin" && item.path == "plugin.json" && item.mediaType == "application/json" && item.bytes <= PLUGIN_PACKAGE_BYTES) { "creation_plugin_invalid" }
                 else -> error("creation_item_kind_invalid")
@@ -62,6 +63,7 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
         when (kind) {
             "sticker" -> require(items.size == 1 && items.single().kind in setOf("image", "vector"))
             "asset_pack" -> require(items.all { it.kind in setOf("image", "vector") })
+            "avatar_frame" -> require(items.count { it.kind == "avatar_frame" } == 1 && items.count { it.kind == "image" } <= 1 && items.all { it.kind in setOf("avatar_frame", "image") } && items.filter { it.kind == "image" }.all { it.id == "P001" })
             "theme" -> require(items.count { it.kind == "theme" } == 1 && items.count { it.kind == "image" } <= 8 && items.all { it.kind in setOf("theme", "image") })
             "plugin" -> require(items.size == 1 && items.single().kind == "plugin")
         }
@@ -128,9 +130,10 @@ internal fun parseCreationManifest(raw: JsonObject): CreationManifest {
 }
 internal data class CreationArchive(val manifest: CreationManifest, val files: Map<String, ByteArray>) {
     val theme: ThemePackage? get() = files["theme.json"]?.let { parseTheme(it.toString(Charsets.UTF_8)) }
+    val avatarFrame: ThemeAvatarFrame? get() = files["avatar_frame.json"]?.let { parseAvatarFrame(it.toString(Charsets.UTF_8)) }
     val plugin: PluginManifest? get() = files["plugin.json"]?.let(::decodePluginPackage)
     val permissions: List<String> get() = plugin?.permissions.orEmpty()
-    val compatibility: String get() = when (manifest.kind) { "theme" -> "Orbis 原生主题 v1"; "plugin" -> "Orbis 插件包 v1；导入后仍需逐版本确认权限"; else -> "Orbis PNG/JPEG/WebP 或原生矢量贴纸" }
+    val compatibility: String get() = when (manifest.kind) { "theme" -> "Orbis 原生主题 v1"; "avatar_frame" -> "Orbis 静态/动态头像框 v1"; "plugin" -> "Orbis 插件包 v1；导入后仍需逐版本确认权限"; else -> "Orbis PNG/JPEG/WebP 或原生矢量贴纸" }
     fun validate(inspect: (ByteArray) -> CreationImageInfo = ::inspectCreationImage) {
         manifest.validate()
         require(files.keys == manifest.items.map { it.path }.toSet() + listOfNotNull(manifest.preview?.path)) { "creation_files_mismatch" }
@@ -143,11 +146,17 @@ internal data class CreationArchive(val manifest: CreationManifest, val files: M
                 "vector" -> creationJson.decodeFromJsonElement<ThemeSticker>(creationObject(bytes, 32 * 1024)).also {
                     it.validate(); require(it.asset == null && it.drawing != null) { "creation_vector_not_self_contained" }
                 }
+                "avatar_frame" -> { creationObject(bytes, 32 * 1024); parseAvatarFrame(bytes.toString(Charsets.UTF_8)) }
                 "theme" -> { creationObject(bytes, 32 * 1024); parseTheme(bytes.toString(Charsets.UTF_8)) }
                 "plugin" -> { creationObject(bytes, PLUGIN_PACKAGE_BYTES); decodePluginPackage(bytes) }
             }
         }
         theme?.let { body -> require(body.assets.toSet() == manifest.items.filter { it.kind == "image" }.map { it.path.removePrefix("assets/") }.toSet()) { "creation_theme_assets_mismatch" } }
+        avatarFrame?.let { frame ->
+            val declaredImages = manifest.items.filter { it.kind == "image" }.map { it.path.removePrefix("assets/") }.toSet()
+            val expectedImages = listOfNotNull(frame.asset).toSet()
+            require(declaredImages == expectedImages) { "creation_avatar_frame_assets_mismatch" }
+        }
         manifest.preview?.let { p ->
             val bytes = files.getValue(p.path); require(bytes.size == p.bytes && creationSha(bytes) == p.sha256) { "creation_preview_hash_mismatch" }
             validateCreationImage(bytes, p.mediaType, inspect)
@@ -238,4 +247,5 @@ internal data class CreationPreparedPackage(
     val compatibility: String get() = archive.compatibility
     val previewBytes: ByteArray? get() = archive.files["preview.png"] ?: items.singleOrNull()?.takeIf { it.kind == "image" }?.let { archive.files[it.path] }
     val theme: ThemePackage? get() = archive.theme
+    val avatarFrame: ThemeAvatarFrame? get() = archive.avatarFrame
 }

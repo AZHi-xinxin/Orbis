@@ -122,7 +122,7 @@ internal fun createOrbisScheduleTools(executeRequest: suspend (OrbisScheduleRequ
         Tool(
             name = "orbis_schedule_$action",
             description = when (action) {
-                "list" -> "读取本机共享课表和日程的目录，空库返回空列表。可按date(YYYY-MM-DD)查当天及kind(weekly/date)筛选；含标题、时间、重要标记和重复规则，不含备注。每页最多20条，继续分页带expected_revision。人类界面与AI使用同一库。"
+                "list" -> "读取本机课表和日程目录，空库返回空列表。可按date(YYYY-MM-DD)与kind(weekly/date)筛选，不含备注。每页最多20条，翻页传offset即可，expected_revision可选。"
                 "read" -> "按目录返回的id读取一条本机课表/日程的完整字段和备注，返回revision供修改或删除。"
                 "create" -> "在本机共享课表/日程新增一条entry。kind=weekly时weekdays为周一1至周日7，可选valid_from/valid_until含边界，留空表示无起止限制；kind=date时填写date。非全天需HH:mm的start_time/end_time且同日结束晚于开始。使用最新revision作expected_revision，important=true标红。"
                 "update" -> "修改指定id的一条本机课表/日程，支持局部更新或提交完整entry。先list/read确认id和最新revision，在entry中仅填写需要修改的字段即可（未提供的字段保留原值；清空valid_from/valid_until/start_time/end_time/date可传空字符串或null；read返回的no_end_date等只读字段会自动忽略）。改每周课表会影响全部匹配日期。"
@@ -135,7 +135,7 @@ internal fun createOrbisScheduleTools(executeRequest: suspend (OrbisScheduleRequ
                         put("kind", scheduleKindSchema())
                         put("offset", scheduleIntegerSchema(0, ORBIS_SCHEDULE_MAX_ENTRIES, "分页偏移"))
                         put("limit", scheduleIntegerSchema(1, 20, "单页最多20条"))
-                        put("expected_revision", scheduleIntegerSchema(0, Int.MAX_VALUE, "首次list省略；offset>0时填写上一页返回的revision。"))
+                        put("expected_revision", scheduleIntegerSchema(0, Int.MAX_VALUE, "可选；填上页revision可校验库未变化，省略则按最新库分页。"))
                     }
                     "read" -> put("id", scheduleStringSchema("目录中的稳定id", 80))
                     else -> {
@@ -307,7 +307,7 @@ internal fun parseOrbisScheduleRequest(action: String, raw: JsonElement): OrbisS
             if (it < 0) fail(code = "schedule_invalid_revision", field = "expected_revision", detail = "expected_revision 须为非负整数")
         }
     } else null
-    if (offset > 0 || action in setOf("create", "update", "delete")) {
+    if (action in setOf("create", "update", "delete")) {
         if (revision == null) {
             fail(code = "schedule_invalid_revision", field = "expected_revision", detail = "缺少必填整数 expected_revision")
         }
@@ -450,7 +450,7 @@ private val SCHEDULE_SAFE_ERRORS = setOf("schedule_invalid_parameters", "schedul
     "schedule_invalid_storage", "schedule_storage_disappeared", "schedule_write_unverified")
 
 fun orbisScheduleErrorText(code: String?): String = when (code) {
-    "schedule_revision_changed" -> "提供的版本与当前日程不一致。首次 list 请省略 expected_revision；后续翻页和写入须使用刚读取的真实 revision。"
+    "schedule_revision_changed" -> "提供的版本与当前日程不一致。只读 list 翻页可省略 expected_revision；写入或显式校验版本时须使用刚读取的真实 revision。"
     "schedule_not_found" -> "这条日程已不存在，请刷新列表。"
     "schedule_invalid_time", "schedule_time_order" -> "请填写同一天内的有效时间，如08:00至09:00；跨午夜事项请分成两条。"
     "schedule_invalid_date", "schedule_date_order" -> "请使用有效日期（YYYY-MM-DD），截止日不能早于开始日。"

@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -136,8 +138,9 @@ private class ReasoningState(
     val scrollState: ScrollState,
     initialDuration: Duration,
     private val collapseWhileLoading: Boolean = false,
+    initialExpanded: Boolean = false,
 ) {
-    var expandState by mutableStateOf(ReasoningCardState.Collapsed)
+    var expandState by mutableStateOf(if (initialExpanded) ReasoningCardState.Expanded else ReasoningCardState.Collapsed)
     var duration by mutableStateOf(initialDuration)
 
     fun onExpandedChange(nextExpanded: Boolean, loading: Boolean) {
@@ -150,17 +153,22 @@ private class ReasoningState(
 }
 
 @Composable
-private fun rememberReasoningState(reasoning: UIMessagePart.Reasoning, generating: Boolean): Pair<ReasoningState, Boolean> {
+private fun rememberReasoningState(
+    reasoning: UIMessagePart.Reasoning,
+    generating: Boolean,
+    initiallyExpanded: Boolean = false,
+): Pair<ReasoningState, Boolean> {
     val settings = LocalSettings.current
     val collapseByDefault = LocalOrbisDeepSeekStyle.current && settings.displaySetting.deepSeekCollapseThinking
     val loading = generating && reasoning.finishedAt == null
     val scrollState = rememberScrollState()
 
-    val state = remember(reasoning.createdAt, collapseByDefault) {
+    val state = remember(reasoning.createdAt, collapseByDefault, initiallyExpanded) {
         ReasoningState(
             scrollState = scrollState,
             collapseWhileLoading = collapseByDefault,
-            initialDuration = reasoningDuration(reasoning, loading, Clock.System.now()) ?: Duration.ZERO
+            initialDuration = reasoningDuration(reasoning, loading, Clock.System.now()) ?: Duration.ZERO,
+            initialExpanded = initiallyExpanded,
         )
     }
 
@@ -169,7 +177,7 @@ private fun rememberReasoningState(reasoning: UIMessagePart.Reasoning, generatin
             if (!state.expandState.expanded && settings.displaySetting.showThinkingContent && !collapseByDefault)
                 state.expandState = ReasoningCardState.Preview
             scrollState.animateScrollTo(scrollState.maxValue)
-        } else {
+        } else if (!initiallyExpanded) {
             if (state.expandState.expanded) {
                 state.expandState = if (settings.displaySetting.autoCloseThinking)
                     ReasoningCardState.Collapsed
@@ -287,6 +295,8 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     generating: Boolean = false,
     fadeHeight: Float = 64f,
     collapsedAdaptiveWidth: Boolean = false,
+    initiallyExpanded: Boolean = false,
+    onCollapsed: (() -> Unit)? = null,
 ) {
     val display = LocalSettings.current.displaySetting
     val bodyFontSizeSp = LocalTextStyle.current.fontSize.takeIf { it.isSp }?.value
@@ -313,7 +323,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
         )
         return
     }
-    val (state, loading) = rememberReasoningState(reasoning, generating)
+    val (state, loading) = rememberReasoningState(reasoning, generating, initiallyExpanded = initiallyExpanded)
     val translation = rememberReasoningTranslationState(
         source = reasoning.reasoning, complete = !loading, expanded = state.expandState.expanded,
         owner = assistant?.id?.toString(),
@@ -327,11 +337,20 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     if (BuildConfig.ORBIS_ENABLED) {
         val expanded = state.expandState == ReasoningCardState.Expanded
         val ink = orbisReasoningInk
+        val compactHeader = !expanded && !loading && collapsedAdaptiveWidth && !translation.busy && !translation.translated
+        val showTranslationAction = expanded || loading || translation.busy || translation.translated
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable { state.onExpandedChange(!expanded, loading) }
+                modifier = Modifier
+                    .then(if (compactHeader) Modifier else Modifier.fillMaxWidth())
+                    .heightIn(min = if (compactHeader) 28.dp else 36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        val next = !expanded
+                        state.onExpandedChange(next, loading)
+                        if (!next) onCollapsed?.invoke()
+                    }
+                    .padding(horizontal = if (compactHeader) 2.dp else 4.dp, vertical = 2.dp)
                     .semantics {
                         stateDescription = when (state.expandState) {
                             ReasoningCardState.Collapsed -> "已折叠"
@@ -340,9 +359,9 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                         }
                     },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 5.dp else 6.dp),
             ) {
-                Icon(HugeIcons.Idea01, null, modifier = Modifier.size(16.dp), tint = ink)
+                Icon(HugeIcons.Idea01, null, modifier = Modifier.size(if (compactHeader) 14.dp else 15.dp), tint = ink)
                 Text(
                     text = if (showThinkingTitle) thinkingTitle!! else if (unknownDuration) "思考记录" else stringResource(
                         R.string.deep_thinking_seconds,
@@ -351,13 +370,15 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFamily = chatFontFamily,
                         fontSize = typography.headerSp.sp,
-                        lineHeight = (typography.headerSp * 1.4f).sp,
+                        lineHeight = (typography.headerSp * 1.35f).sp,
                         fontWeight = FontWeight.Medium,
                     ),
                     color = ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).shimmer(isLoading = loading),
+                    modifier = Modifier
+                        .then(if (compactHeader) Modifier else Modifier.weight(1f))
+                        .shimmer(isLoading = loading),
                 )
                 if (showThinkingTitle && state.duration > 0.seconds) {
                     Text(
@@ -370,13 +391,20 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                         color = ink,
                     )
                 }
-                ReasoningTranslationAction(translation) { state.onExpandedChange(true, loading) }
+                if (showTranslationAction) {
+                    ReasoningTranslationAction(translation) { state.onExpandedChange(true, loading) }
+                }
                 Icon(
                     if (expanded) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
-                    null, modifier = Modifier.size(16.dp), tint = ink,
+                    null, modifier = Modifier.size(if (compactHeader) 14.dp else 15.dp), tint = ink,
                 )
             }
             if (state.expandState != ReasoningCardState.Collapsed) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+                    thickness = 0.5.dp,
+                    color = ink.copy(alpha = 0.12f),
+                )
                 ReasoningContent(
                     reasoning = reasoning,
                     assistant = assistant,

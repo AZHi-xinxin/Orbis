@@ -109,6 +109,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
     val store = connections[OrbisIntegration.ST_ATLAS]
     val bootstrap by connections.atlasBootstrap.state.collectAsStateWithLifecycle()
     val connection by store.state.collectAsStateWithLifecycle()
+    val summaryState by connections.atlasSummary.state.collectAsStateWithLifecycle()
     val canRead = connection.available && bootstrap.readAllowed
     val client = remember { OrbisAtlasClient() }
     var source by rememberSaveable { mutableStateOf(OrbisAtlasSource.LOCAL) }
@@ -184,6 +185,40 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
         catch (_: Exception) { localError = "本机元信息暂未读完；原记忆未改动。" }
         finally { localLoading = false }
     }
+    val spectrumRevision = connection.revision
+    val spectrum = snapshot.takeIf {
+        source == OrbisAtlasSource.ST && knownOwner && resumed && hostVisible &&
+            canRead && !loading && error == null && connection.error == null
+    }
+    val summaryActive = canRead && summaryState.loaded && summaryState.enabled &&
+        !summaryState.unreadable && !summaryState.busy && resumed && hostVisible
+    var roaming by remember(owner, spectrumRevision, bootstrap.phase, source, hostVisible, resumed, canRead, knownOwner) {
+        mutableStateOf(false)
+    }
+    if (roaming && spectrum != null) {
+        OrbisSpectrumView(
+            snapshot = spectrum,
+            authorized = {
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    store.state.value.let { it.available && it.revision == spectrumRevision && it.error == null } &&
+                    connections.atlasBootstrap.state.value.readAllowed
+            },
+            summaryAuthorized = {
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    store.state.value.let { it.available && it.revision == spectrumRevision && it.error == null } &&
+                    connections.atlasBootstrap.state.value.readAllowed &&
+                    connections.atlasSummary.state.value.let { it.loaded && it.enabled && !it.unreadable && !it.busy }
+            },
+            summaryEnabled = summaryActive,
+            loadSummary = { starId -> connections.atlasSummary.fetchSummary(spectrumRevision, starId) },
+            loadOrbit = { starIds -> connections.atlasSummary.fetchOrbit(spectrumRevision, starIds) },
+            onSummaryNotice = { message ->
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+            },
+            close = { roaming = false },
+        )
+        return
+    }
     fun camera() = Atlas.Camera(yaw, pitch, zoom)
     fun updateCamera(value: Atlas.Camera) { yaw = value.yaw; pitch = value.pitch; zoom = value.zoom }
     fun reset() { updateCamera(Atlas.Camera()); selected = null }
@@ -217,6 +252,14 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                     avatar = { Text("✦", fontSize = 21.sp) }, navigationIcon = {
                         if (onNavigateBack == null) BackButton()
                         else TextButton(onClick = onNavigateBack) { Text("返回", color = atlasInk()) }
+                    },
+                    actions = {
+                        if (source == OrbisAtlasSource.ST) {
+                            TextButton(
+                                enabled = spectrum != null,
+                                onClick = { selected = null; roaming = true }
+                            ) { Text("星海漫游", maxLines = 1) }
+                        }
                     },
                     modifier = Modifier.background(OrbisTheme.colors.page).statusBarsPadding())
             },

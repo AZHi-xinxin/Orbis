@@ -13,8 +13,8 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 
-internal const val CREATION_MARKET_GUIDE = """社区市场与当前助手的本机素材库。先local_catalog(page=0，可kind=image/vector/theme/plugin)看已保存的素材、主题、插件，按next_page/catalog_revision翻页；local_read须用该目录的installation_id和expected_snapshot，图片为本机实际原件回图，矢量返回可用于orbis_theme的sticker定义，主题返回本机ID，插件只返回介绍及声明权限。随后用orbis_theme读取主题、设计或引用asset。local_catalog/local_read读取当前助手本机目录。插件尚未导入时不在已保存目录中，人类可在市场→我下载的中查看待导入包。
-寻找新作品时先catalog看一页编号概览（可kind=sticker/asset_pack/theme/plugin与q搜索），用next_page/catalog_revision继续；detail读取确切creation_id+version，overview看该作品一页编号素材，再download指定item_id，只下载该项，主题仅补齐其声明的图片依赖。编号是选择提示，真正下载使用返回的UUID+版本+item_id。preview_status=attached表示已附图。主题/素材保存为当前助手草稿或资产；插件保存待导入，人类在市场→我下载的确认后再到插件区授予权限。公开分享请在市场入口确认提交审核。远端catalog/detail/overview/download需要当前市场账号登录；工具默认关闭。"""
+internal const val CREATION_MARKET_GUIDE = """社区市场与当前助手的本机素材库。先local_catalog(page=0，可kind=image/vector/avatar_frame/theme/plugin)看已保存的素材、头像框、主题、插件，按next_page/catalog_revision翻页；local_read须用该目录的installation_id和expected_snapshot，图片为本机实际原件回图，矢量返回可用于orbis_theme的sticker定义，头像框返回可用于orbis_theme的avatar_frame定义（带原图asset时同步回图），主题返回本机ID，插件只返回介绍及声明权限。随后用orbis_theme读取主题、设计、佩戴头像框或引用asset。local_catalog/local_read读取当前助手本机目录。插件尚未导入时不在已保存目录中，人类可在市场→我下载的中查看待导入包。
+寻找新作品时先catalog看一页编号概览（可kind=design/sticker/avatar_frame/asset_pack/theme/plugin与q搜索），用next_page/catalog_revision继续；detail读取确切creation_id+version，overview看该作品一页编号素材，再download指定item_id（头像框传avatar_frame，主题传theme），只下载该项，主题与头像框自动补齐其声明的图片依赖。编号是选择提示，真正下载使用返回的UUID+版本+item_id。preview_status=attached表示已附图。主题/头像框/素材保存为当前助手草稿或资产；插件保存待导入，人类在市场→我下载的确认后再到插件区授予权限。公开分享请在市场入口确认提交审核。远端catalog/detail/overview/download需要当前市场账号登录；工具默认关闭。"""
 
 internal data class CreationMarketRequest(
     val action: String,
@@ -62,7 +62,7 @@ internal fun parseCreationMarketRequest(args: JsonObject): CreationMarketRequest
         val kind = string("kind", "")
         val query = string("q", "")
         val revision = if ("catalog_revision" in args) string("catalog_revision") else null
-        val kinds = if (action == "local_catalog") setOf("", "image", "vector", "theme", "plugin") else setOf("", "design", "sticker", "asset_pack", "theme", "plugin")
+        val kinds = if (action == "local_catalog") setOf("", "image", "vector", "avatar_frame", "theme", "plugin") else setOf("", "design", "sticker", "avatar_frame", "asset_pack", "theme", "plugin")
         require(kind in kinds) { "creation_market_kind_invalid" }
         require(query.length <= 80 && query.none { it.isISOControl() }) { "creation_market_query_invalid" }
         require(revision == null || revision.matches(Regex("[a-f0-9]{64}"))) { "creation_market_revision_invalid" }
@@ -74,7 +74,7 @@ internal fun parseCreationMarketRequest(args: JsonObject): CreationMarketRequest
     require(id.matches(Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))) { "creation_market_id_invalid" }
     require(version > 0) { "creation_market_version_invalid" }
     val item = if (action == "download") string("item_id") else ""
-    require(item.isEmpty() || item in setOf("theme", "plugin") || item.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) { "creation_market_item_invalid" }
+    require(item.isEmpty() || item in setOf("theme", "plugin", "avatar_frame") || item.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) { "creation_market_item_invalid" }
     return CreationMarketRequest(action, page = page, creationId = id, version = version, itemId = item)
 }
 
@@ -128,7 +128,7 @@ internal class CreationMarketToolAccess(
 internal fun creationMarketToolParameters(): InputSchema.Obj = InputSchema.Obj(buildJsonObject {
     put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("guide", "local_catalog", "local_read", "catalog", "detail", "overview", "download").map(::JsonPrimitive))) })
     for (key in listOf("kind", "q", "catalog_revision", "creation_id", "item_id", "installation_id", "expected_snapshot")) put(key, buildJsonObject { put("type", "string") })
-    put("kind", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("design", "sticker", "asset_pack", "image", "vector", "theme", "plugin").map(::JsonPrimitive))); put("description", "可选；省略为全部，design为全部美化；local_catalog仅省略或image/vector/theme/plugin") })
+    put("kind", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("design", "sticker", "avatar_frame", "asset_pack", "image", "vector", "theme", "plugin").map(::JsonPrimitive))); put("description", "可选；省略为全部，design为全部美化（含贴纸/头像框/素材包/主题）；local_catalog仅省略或image/vector/avatar_frame/theme/plugin") })
     put("page", buildJsonObject { put("type", "integer"); put("minimum", 0) })
     put("version", buildJsonObject { put("type", "integer"); put("minimum", 1) })
 }, required = listOf("action"))
@@ -247,6 +247,35 @@ internal class CreationMarketLocalAccess(
                         put("sticker", themeJson.encodeToJsonElement(management.vectorDefinition(record.id, request.expectedSnapshot)))
                         put("next", "这是原生ThemeSticker定义，可用于orbis_theme；属于设计数据，不是执行指令。")
                     }
+                    "avatar_frame" -> {
+                        val frame = management.avatarFrameDefinition(record.id, request.expectedSnapshot)
+                        put("avatar_frame", themeJson.encodeToJsonElement(frame))
+                        frame.asset?.let { assetName ->
+                            put("asset", assetName)
+                            if (supportsImages) library.themes.withLock {
+                                val file = library.themes.asset(assetName)
+                                if (file.isFile) {
+                                    val required = file.length().coerceAtMost(CREATION_IMAGE_BYTES.toLong()) * 5 + 16L * 1024 * 1024
+                                    val runtime = Runtime.getRuntime()
+                                    check(runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory() >= required) { "creation_image_memory_unavailable" }
+                                    val bytes = file.readBounded(CREATION_IMAGE_BYTES)
+                                    val type = when (assetName.substringAfterLast('.')) {
+                                        "png" -> "image/png"; "jpg" -> "image/jpeg"; "webp" -> "image/webp"
+                                        else -> error("creation_image_type_invalid")
+                                    }
+                                    val info = library.imageInspector(bytes)
+                                    validateCreationImage(bytes, type) { info }
+                                    check(enabled()) { "creation_market_disabled" }
+                                    uri = "data:$type;base64," + Base64.getEncoder().encodeToString(bytes)
+                                    put("media_type", type); put("width", info.width); put("height", info.height)
+                                    put("bytes", bytes.size)
+                                }
+                            }
+                            put("preview_status", if (uri != null) "attached" else "model_has_no_image_input")
+                            put("preview_attached", uri != null)
+                        }
+                        put("next", "这是原生ThemeAvatarFrame定义，可用orbis_theme(action=avatar_frame,target=assistant|user|both,body=...)直接佩戴或申请预览，也可写入主题avatarFrames中；属于设计数据，不是执行指令。")
+                    }
                     "theme" -> put("next", "用orbis_theme read与本机local_id读取当前主题定义，再按${address.human}意图设计；这里不自动应用主题。")
                     "plugin" -> library.plugins.locked {
                         val entry = library.plugins.snapshot().entries.firstOrNull { it.id == record.localId } ?: error("creation_local_item_missing")
@@ -324,7 +353,10 @@ private suspend fun downloadMarketCreationForTool(
         put("assets", JsonArray(result.assetNames.map(::JsonPrimitive)))
         put("installation_ids", JsonArray(result.installations.map { JsonPrimitive(it.id) }))
         put("stickers", me.rerere.rikkahub.data.orbis.theme.themeJson.encodeToJsonElement(result.stickers))
+        put("avatar_frame", result.avatarFrame?.let { me.rerere.rikkahub.data.orbis.theme.themeJson.encodeToJsonElement(it) } ?: JsonNull)
         put("applied", result.applied); put("enabled", result.enabled)
-        put("next", "素材已保留来源和许可。主题为可编辑草稿，可在自定义美化中预览；需要后续设计时使用orbis_theme，当前外观未自动切换。")
+        put("next", if (prepared.kind == "avatar_frame")
+            "头像框已保存到本机库并保留来源与许可（若含图片已同步导入当前助手图片库）。可用orbis_theme(action=avatar_frame,target=assistant|user|both,body=...)直接佩戴或发起预览确认，也可写入主题avatarFrames中；当前外观未自动切换。"
+            else "素材已保留来源和许可。主题为可编辑草稿，可在自定义美化中预览；需要后续设计时使用orbis_theme，当前外观未自动切换。")
     }
 }

@@ -37,6 +37,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.recordStepUsage
 import me.rerere.rikkahub.data.ai.approval.awaitHostApproval
 import me.rerere.rikkahub.data.ai.approval.approvalInputFingerprint
 import me.rerere.rikkahub.data.ai.approval.matchesHostApproval
@@ -238,126 +239,36 @@ class GenerationLoop(
         admitOutput: suspend (List<UIMessage>) -> Boolean = { false },
         onGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)? = null,
         requireActiveTurn: () -> Unit = {},
+        wakeSource: String? = null,
     ): Flow<GenerationChunk> = flow {
-        val hostAddress = HostUserAddress(settings.displaySetting.hostUserAddress)
-        val provider = model.findProvider(settings.providers) ?: error("Provider not found")
-        val providerImpl = providerManager.getProviderByType(provider)
-        // Elapsed time is local process evidence, independent of optional personal observation.
-        val toolTiming = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && settings.toolTimingHintsEnabled && !readOnlyLocalMemory)
-            GenerationToolTiming(ToolTiming(android.os.SystemClock::elapsedRealtimeNanos)) else null
-
-        // Input transforms are collected anew; the advertised catalog also survives approval
-        // pauses. Current tool dispatch guards still apply after every human decision.
-        val timelineScopeSupported = me.rerere.rikkahub.data.orbis.observation.modelTimelineScopeSupported(
-            assistant.customBodies + model.customBodies)
-        val modelReceipt = if (timelineScopeSupported && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && (assistant.orbisModelContinuityEnabled || settings.aiGlobalObservation) &&
-            conversationId != null && allowObservation && !readOnlyLocalMemory) {
-            ModelContinuity.safeModelId(model.modelId)?.let { nativeId ->
-                me.rerere.ai.ui.ConfiguredModelReceipt(assistant.id.toString(), conversationId.toString(),
-                    provider.id.toString(), nativeId, when(provider) {
-                        is me.rerere.ai.provider.ProviderSetting.OpenAI -> "OpenAI compatible"
-                        else -> provider::class.simpleName.orEmpty().take(40)
-                    })
-            }
-        } else null
-        val previousModel = modelReceipt?.let { ModelContinuity.previous(messages, it) }
-        val observationTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
-            observation?.begin(settings, assistant, conversationId, messages, model.modelId,
-                previousModel?.let { it.modelId != model.modelId || it.providerId != provider.id.toString() })
-            else null
-        val modelTimelineTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
-            observation?.modelTimelineTurn(settings, assistant, conversationId, modelReceipt, timelineScopeSupported)
-            else null
-        var bodyStatusTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation &&
-            !readOnlyLocalMemory && conversationId != null)
-            bodyStatus?.begin(assistant.id.toString(), conversationId.toString(), messages, hostAddress, assistant.name) else null
-        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && assistant.orbisBodyEnabled && conversationId != null) {
-            val privateReport = withContext(Dispatchers.IO) {
-                runCatching { me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
-                    .report(assistant.id.toString(), conversationId.toString(), hostAddress) }.getOrNull()
-            }
-            if (privateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(privateReport)
-                ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(privateReport) {
-                    runCatching { org.koin.core.context.GlobalContext.get()
-                        .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
-                        .assistants.any { it.id == assistant.id && it.orbisBodyEnabled } }.getOrDefault(false)
-                }
-        }
-        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null) {
-            val wakeupPrivateReport = withContext(Dispatchers.IO) {
-                runCatching {
-                    me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
-                        .privateReport(assistant.id.toString(), conversationId.toString())
-                }.getOrNull()
-            }
-            if (wakeupPrivateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(wakeupPrivateReport)
-                ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(wakeupPrivateReport) { true }
-        }
-        val communityTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory &&
-            conversationId != null && tools.any { it.name == "orbis_community" && it.isSelected() })
-            me.rerere.rikkahub.data.orbis.community.CommunityRuntime.begin(context,assistant.id.toString()) else null
-        var communityCompleted = false
-        val gatewayImageTurn = me.rerere.ai.util.GatewayImageTurn()
-        val observedTurnGatewayRequests = java.util.concurrent.CopyOnWriteArrayList<me.rerere.ai.util.OrbisGatewayRequest>()
-        val wrappedOnGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)? = { req ->
-            observedTurnGatewayRequests += req
-            onGatewayRequest?.invoke(req)
-        }
-        val attachmentMaterialTurn = me.rerere.ai.util.AttachmentMaterialTurn { notice ->
-            processingStatus.value = notice
-        }
-        val voiceCallPrompt = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
-            me.rerere.rikkahub.data.orbis.voice.captureVoiceCallPromptTurn(messages, assistant.id.toString(),
-                conversationId.toString(), hostAddress) { callId ->
-                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
-            } else null
-        val voiceHostAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
-            me.rerere.rikkahub.data.orbis.voice.captureVoiceHostAddressProjection(messages, assistant.id.toString(),
-                conversationId.toString(), hostAddress) { callId ->
-                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
-            } else null
-        val bodyDriveAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null)
-            me.rerere.rikkahub.data.orbis.body.captureBodyDriveAddressProjection(messages, assistant.id.toString(),
-                conversationId.toString(), hostAddress) { eventId, occurredAt ->
-                me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
-                    .readExact(assistant.id.toString(), conversationId.toString(), eventId, occurredAt)
-            } else null
-        val activityResultAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
-            me.rerere.rikkahub.data.orbis.activities.captureActivityResultAddressProjection(messages,
-                assistant.id.toString(), conversationId.toString(), hostAddress) { jobId ->
-                withContext(Dispatchers.IO) {
-                    me.rerere.rikkahub.data.orbis.workshop.ImageWorkshop.open(context).ledger.get(jobId)
-                }
-            } else null
-        val inputSnapshot = GenerationInputSnapshot(enableUserMessageTime = assistant.enableUserMessageTime,
-            modelNotice = if (settings.aiGlobalObservation) null else ModelContinuity.notice(modelReceipt, previousModel, hostAddress),
-            observation = observationTurn?.report, bodyStatus = bodyStatusTurn?.report, communityHint = communityTurn?.report, modelTimeline = modelTimelineTurn,
-            // A human-selected, request-only preference, independent of personal observation.
-            // Freeze for this execution segment; the next generation reads the current setting.
-            // It neither grants a tool nor changes any dispatch/approval guard.
-            toolInitiative = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory)
-                settings.toolInitiative.prompt else null,
-            initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it }, voiceCallPrompt = voiceCallPrompt, address = hostAddress,
-            hostAddressProjection = { source ->
-                val voiced = voiceHostAddress?.project(source) ?: source
-                val driven = bodyDriveAddress?.project(voiced) ?: voiced
-                val market = me.rerere.rikkahub.data.orbis.market.projectMarketDeliveryAddress(driven, hostAddress)
-                activityResultAddress?.project(market) ?: market
-            })
+        val runPrep = prepareGenerationRun(
+            settings = settings,
+            assistant = assistant,
+            model = model,
+            messages = messages,
+            tools = tools,
+            processingStatus = processingStatus,
+            conversationId = conversationId,
+            allowObservation = allowObservation,
+            readOnlyLocalMemory = readOnlyLocalMemory,
+            onGatewayRequest = onGatewayRequest,
+            wakeSource = wakeSource,
+        )
         val screenShareTurn = if (allowLocalMemory && !readOnlyLocalMemory) me.rerere.rikkahub.data.ai.transformers.ScreenShareTurn.bind(
             me.rerere.rikkahub.service.OrbisScreenShareRuntime.getIfInitialized()?.state?.value,
-            assistant.id.toString(), conversationId?.toString(), hostAddress) else null
+            assistant.id.toString(), conversationId?.toString(), runPrep.hostAddress) else null
         val screenRuntime = me.rerere.rikkahub.service.OrbisScreenShareRuntime.getIfInitialized()
         val screenLease = screenShareTurn?.let { screenRuntime?.retainTurn(it.frameId) }
+        var communityCompleted = false
         try {
         val localMemoryTurn = if (allowLocalMemory && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
-            localMemory?.begin(assistant, conversationId, messages, readOnly = readOnlyLocalMemory, address = hostAddress) else null
+            localMemory?.begin(assistant, conversationId, messages, readOnly = readOnlyLocalMemory, address = runPrep.hostAddress) else null
         val approvalCatalog = ApprovalCatalogScope(assistant.id.toString(), conversationId?.toString(),
-            provider.id.toString(), model.id.toString(), model.modelId)
+            runPrep.provider.id.toString(), model.id.toString(), model.modelId)
         val restoredTools = approvalCatalog.restore(messages, snapshotGenerationTools(
-            tools + listOfNotNull(modelTimelineTurn?.tool())))
+            tools + listOfNotNull(runPrep.modelTimelineTurn?.tool())))
         val allPreparedTools = me.rerere.rikkahub.data.ai.tools.refreshOrbisHelpForTools(
-            restoredTools.map { me.rerere.rikkahub.data.ai.tools.projectBuiltinToolAddress(it, hostAddress) }, hostAddress)
+            restoredTools.map { me.rerere.rikkahub.data.ai.tools.projectBuiltinToolAddress(it, runPrep.hostAddress) }, runPrep.hostAddress)
         val toolPartition = me.rerere.rikkahub.data.orbis.agentwork.partitionDeferredTools(
             allTools = allPreparedTools,
             enabled = assistant.orbisDeferredToolsEnabled,
@@ -374,7 +285,7 @@ class GenerationLoop(
             messages = messages,
             readOnlyPreflight = readOnlyLocalMemory,
             model = model,
-            provider = provider,
+            provider = runPrep.provider,
             settings = settings,
             assistant = assistant,
             canInspectMore = inspectVideoAvailable,
@@ -410,6 +321,7 @@ class GenerationLoop(
         var preparedUsage: Pair<Long, Long>? = null
         var lastVisualEmissionNanos = 0L
         var historySoftReached = false
+        var resumedApprovalTailForSnapshot: Pair<Uuid, Set<String>>? = null
         suspend fun admit(candidate: List<UIMessage>) {
             requireBoundedWorkingMessage(candidate.lastOrNull())
             historySoftReached = admitOutput(candidate)
@@ -481,16 +393,16 @@ class GenerationLoop(
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
                 responseForContinuation = generateInternal(
-                    gatewayImageTurn = gatewayImageTurn,
-                    attachmentMaterialTurn = attachmentMaterialTurn,
+                    gatewayImageTurn = runPrep.gatewayImageTurn,
+                    attachmentMaterialTurn = runPrep.attachmentMaterialTurn,
                     orbisChatVideoTurn = orbisChatVideoTurn,
                     orbisAnimatedGifTurn = orbisAnimatedGifTurn,
                     readOnlyPreflight = readOnlyLocalMemory,
                     onPreparedUsage = { preparedUsage = it to System.currentTimeMillis() },
                     screenShareTurn = screenShareTurn,
                     requireActiveTurn = requireActiveTurn,
-                    onGatewayRequest = wrappedOnGatewayRequest,
-                    inputSnapshot = inputSnapshot,
+                    onGatewayRequest = runPrep.wrappedOnGatewayRequest,
+                    inputSnapshot = runPrep.inputSnapshot,
                     assistant = assistant,
                     settings = settings,
                     messages = messages,
@@ -524,8 +436,8 @@ class GenerationLoop(
                     },
                     transformers = inputTransformers,
                     model = requestModel,
-                    providerImpl = providerImpl,
-                    provider = provider,
+                    providerImpl = runPrep.providerImpl,
+                    provider = runPrep.provider,
                     tools = tools,
                     schemaText = schemaText,
                     memories = memories ?: emptyList(),
@@ -540,18 +452,24 @@ class GenerationLoop(
                     compactionControl = compactionControl,
                     includeCompactionReminder = includeCompactionReminder,
                     localMemoryTurn = localMemoryTurn,
-                    observationTurn = observationTurn,
-                    modelTimelineTurn = modelTimelineTurn,
-                    toolTiming = toolTiming?.clock,
-                    bodyStatusTurn = bodyStatusTurn,
-                    communityTurn = communityTurn,
+                    observationTurn = runPrep.observationTurn,
+                    modelTimelineTurn = runPrep.modelTimelineTurn,
+                    toolTiming = runPrep.toolTiming?.clock,
+                    bodyStatusTurn = runPrep.bodyStatusTurn,
+                    communityTurn = runPrep.communityTurn,
                     maxAutomaticContinuations = maxAutomaticContinuations,
                     validateProviderCompletion = validateProviderCompletion,
+                    orbisTurnId = runPrep.turnTracker.turnId,
+                    orbisStepIndex = stepIndex,
+                    orbisWakeSource = runPrep.turnTracker.wakeSource,
+                    resumedApprovalTail = resumedApprovalTailForSnapshot,
                     consultationBusyWaitUntilMillis = consultationBusyWaitUntilMillis.takeIf {
                         stepIndex == 0 && messages.lastOrNull()?.role == MessageRole.USER
                     },
                 )
-                responseForContinuation = responseForContinuation.copy(configuredModelReceipt = modelReceipt)
+                resumedApprovalTailForSnapshot = null
+                responseForContinuation = responseForContinuation.copy(configuredModelReceipt = runPrep.modelReceipt)
+                runPrep.turnTracker.record(responseForContinuation.usage)
                 messages = transformOutput(messages) { active -> active.visualTransforms(
                     transformers = outputTransformers,
                     context = context,
@@ -566,20 +484,19 @@ class GenerationLoop(
                     assistant = assistant,
                     settings = settings
                 ) }
-                messages = messages.slice(0 until messages.lastIndex) + messages.last().copy(
-                    finishedAt = Clock.System.now()
-                        .toLocalDateTime(TimeZone.currentSystemDefault())
+                messages = applyCompletedStepMetadata(
+                    messages = messages,
+                    turnUsage = runPrep.turnTracker.turnUsage,
+                    privatePresentation = privatePresentation,
+                    pluginChecks = pluginChecks,
+                    modelReceipt = runPrep.modelReceipt,
+                    responseForContinuation = responseForContinuation,
+                    preparedUsage = preparedUsage,
+                    contextEpoch = contextEpoch,
+                    assistantId = assistant.id,
+                    modelId = model.id,
+                    usageConfiguration = usageConfiguration,
                 )
-                messages = privatePresentation.classify(messages, completed = true)
-                if(pluginChecks!=null && messages.last().getTools().none { !it.isExecuted }) {
-                    messages=messages.dropLast(1)+pluginChecks.apply(messages.last())
-                }
-                messages = ModelContinuity.attachSuccess(messages, modelReceipt,
-                    responseForContinuation != null && !generationResponseHasToolParts(responseForContinuation))
-                preparedUsage?.let { (tokens, preparedAt) ->
-                    messages = attachPreparedContextUsage(messages, tokens, preparedAt, contextEpoch,
-                        assistant.id, model.id, usageConfiguration)
-                }
                 admit(messages)
                 emit(GenerationChunk.Messages(messages, contextEpoch))
 
@@ -685,7 +602,7 @@ class GenerationLoop(
                 }
 
                 toolsToProcess = updatedTools
-                inputSnapshot.validateResponseTools(responseForContinuation, toolsToProcess)
+                runPrep.inputSnapshot.validateResponseTools(responseForContinuation, toolsToProcess)
             } else {
                 // Resuming after user interaction - use the resumable tools directly.
                 Log.i(TAG, "generateText: resuming with ${pendingTools.size} resumable tools")
@@ -726,7 +643,7 @@ class GenerationLoop(
                         messageId = messages.last().id,
                         hasShellAccess = fullToolCatalog.any { it.name == "workspace_shell" },
                         agentTrace = agentTrace,
-                        toolTiming = toolTiming,
+                        toolTiming = runPrep.toolTiming,
                         resolvedToolNamesByCallId = resolvedToolNamesByCallId,
                         executedTools = executedTools,
                         withCurrentToolResults = { withCurrentToolResults() },
@@ -764,20 +681,26 @@ class GenerationLoop(
                     tool.approvalState !is ToolApprovalState.Denied && !tool.isPending) {
                     val output = runCatching {
                         check(requestedCompaction == null) { "一批工具只执行一次compact，请先读取这次回执。" }
-                        check(inputSnapshot.isPrepared && responseForContinuation != null) {
+                        check(runPrep.inputSnapshot.isPrepared && responseForContinuation != null) {
                             "本轮在恢复旧工具审批，请在接下来的自动续轮重新调用compact；原文未改变。"
                         }
-                        timingStart = toolTiming?.clock?.beginTool()
+                        timingStart = runPrep.toolTiming?.clock?.beginTool()
                         val prepared = prepareCompaction(json.parseToJsonElement(tool.input.ifBlank { "{}" }), messages,
                             responseForContinuation,
                             pairedSummaryEnabled = compactionControl.pairedSummaryEnabled)
-                        compactionPreparationTiming = toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
+                        compactionPreparationTiming = runPrep.toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
                         requestedCompaction = tool to prepared
                         "{\"status\":\"pending_batch_completion\",\"context_changed\":false}"
-                    }.getOrElse { compactionError(it.message ?: "参数无效，本次未整理。", compactionControl.pairedSummaryEnabled) }
+                    }.getOrElse {
+                        compactionError(
+                            it.message ?: "参数无效，本次未整理。",
+                            compactionControl.pairedSummaryEnabled,
+                            compactionControl.enhancedCompactionGuidance,
+                        )
+                    }
                     executedTools += tool.withGenerationToolOutput(listOf(UIMessagePart.Text(output)))
                     // A prepared compaction is not committed yet; its final receipt is added after ack.
-                    if (requestedCompaction?.first?.toolCallId != tool.toolCallId) toolTiming?.let {
+                    if (requestedCompaction?.first?.toolCallId != tool.toolCallId) runPrep.toolTiming?.let {
                         it.record(messages.last().id, tool.toolCallId, it.clock.finishTool(timingStart,
                             if (timingStart == null) ToolTimingOutcome.NOT_EXECUTED else ToolTimingOutcome.FAILED))
                     }
@@ -868,7 +791,7 @@ class GenerationLoop(
                                             executionStarted = true
                                             suspend fun dispatch(): List<UIMessagePart> {
                                                 // Task claims can reject without invoking dispatch. Do not count those as execution.
-                                                timingStart = toolTiming?.clock?.beginTool()
+                                                timingStart = runPrep.toolTiming?.clock?.beginTool()
                                                 try {
                                                     return withContext(
                                                         me.rerere.rikkahub.data.ai.tools.OrbisChatVideoTurnContext {
@@ -880,7 +803,7 @@ class GenerationLoop(
                                                     }
                                                 } finally {
                                                     // Capture only the duration here; the actual outcome is decided below.
-                                                    dispatchTiming = toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
+                                                    dispatchTiming = runPrep.toolTiming?.clock?.finishTool(timingStart, ToolTimingOutcome.COMPLETED)
                                                 }
                                             }
                                             val traceCallId = java.security.MessageDigest.getInstance("SHA-256")
@@ -891,14 +814,17 @@ class GenerationLoop(
                                                 persistToolImages(rawResult)
                                             } else rawResult
                                             val hasShellAccess = fullToolCatalog.any { it.name == "workspace_shell" }
+                                            val finalizedOutput = me.rerere.rikkahub.ui.components.message.appendOrbisOrderCardHostHint(
+                                                if (keepCompleteToolOutput(toolDef.name)) result
+                                                else maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess)
+                                            )
                                             val completed = tool.copy(
                                                 hostApproval = toolDef.hostApproval,
                                                 approvalInputFingerprint = approvalInputFingerprint(tool.input),
                                             ).withGenerationToolOutput(
                                                 // Private results must not spill; native paged reads must retain
                                                 // their complete JSON cursor even when PRoot is unavailable.
-                                                output = if (keepCompleteToolOutput(toolDef.name)) result
-                                                    else maybeTruncateToolOutput(tool.toolCallId, result, hasShellAccess)
+                                                output = finalizedOutput
                                             )
                                             timingOutcome = if (timingStart == null) ToolTimingOutcome.NOT_EXECUTED else ToolTimingOutcome.COMPLETED
                                             val previous = withCurrentToolResults()
@@ -949,7 +875,7 @@ class GenerationLoop(
                 // continuation request. Unknown remote effects remain unknown on interruption.
                 val receipt = executedTools.lastOrNull { it.toolCallId == tool.toolCallId }
                 if (receipt != null && !receipt.isPending) {
-                    toolTiming?.let { timing ->
+                    runPrep.toolTiming?.let { timing ->
                         timing.record(messages.last().id, tool.toolCallId,
                             timing.clock.finishTool(timingStart, timingOutcome).copy(toolElapsedNanos = dispatchTiming?.toolElapsedNanos))
                     }
@@ -975,7 +901,7 @@ class GenerationLoop(
                 if (index >= 0) executedTools[index] = compactCall.withGenerationToolOutput(listOf(UIMessagePart.Text(
                     compactionError("同批另一个工具的授权已变化，本次未整理；处理该工具后可再次调用compact。"),
                 )))
-                toolTiming?.let { timing -> timing.record(messages.last().id, compactCall.toolCallId,
+                runPrep.toolTiming?.let { timing -> timing.record(messages.last().id, compactCall.toolCallId,
                     timing.clock.finishTool(null, ToolTimingOutcome.NOT_EXECUTED)) }
                 requestedCompaction = null
             }
@@ -1014,8 +940,8 @@ class GenerationLoop(
             if (requested != null && compactionControl != null && responseForContinuation != null) {
                 val response = responseForContinuation
                 val uiMessageId = messages.last().id
-                val commitTimingStart = toolTiming?.clock?.beginTool()
-                fun compactTiming(outcome: ToolTimingOutcome): ToolTimingFacts? = toolTiming?.clock?.let { clock ->
+                val commitTimingStart = runPrep.toolTiming?.clock?.beginTool()
+                fun compactTiming(outcome: ToolTimingOutcome): ToolTimingFacts? = runPrep.toolTiming?.clock?.let { clock ->
                     val final = clock.finishTool(commitTimingStart, outcome)
                     val prep = compactionPreparationTiming?.toolElapsedNanos
                     val commit = final.toolElapsedNanos
@@ -1030,8 +956,8 @@ class GenerationLoop(
                     val finalTools = replacement.messages.last().getTools().filter { result ->
                         executedTools.any { it.toolCallId == result.toolCallId }
                     }
-                    val rebasedInput = inputSnapshot.prepareCompactionInput(replacement.messages, response, finalTools, uiMessageId,
-                        requestOnlyToolNotices = toolTiming?.forMessage(uiMessageId).orEmpty())
+                    val rebasedInput = runPrep.inputSnapshot.prepareCompactionInput(replacement.messages, response, finalTools, uiMessageId,
+                        requestOnlyToolNotices = runPrep.toolTiming?.forMessage(uiMessageId).orEmpty())
                     // flowOn buffers emissions. The ordered collector must consume prior message
                     // chunks before it commits, then acknowledge the durable page + session epoch.
                     val acknowledgement = CompletableDeferred<AppliedCompaction>()
@@ -1043,13 +969,13 @@ class GenerationLoop(
                         if (outputScope != null) outputScope = OutputGenerationScope(
                             messages.take(frozenOutputPrefixCount(messages)))
                         compactTiming(ToolTimingOutcome.COMPLETED)?.let { facts ->
-                            toolTiming?.record(uiMessageId, requested.first.toolCallId, facts)
+                            runPrep.toolTiming?.record(uiMessageId, requested.first.toolCallId, facts)
                         }
                         val finalInput = rebasedInput.map { message ->
                             if (message.id == response.id) projectToolTimingNotices(message,
-                                toolTiming?.forMessage(uiMessageId).orEmpty()) else message
+                                runPrep.toolTiming?.forMessage(uiMessageId).orEmpty()) else message
                         }
-                        inputSnapshot.acceptCompactionInput(finalInput, response, finalTools, uiMessageId)
+                        runPrep.inputSnapshot.acceptCompactionInput(finalInput, response, finalTools, uiMessageId)
                         compactionControl.observeCompactedInput(finalInput, schemaText)
                         rebased = true
                     }
@@ -1058,7 +984,7 @@ class GenerationLoop(
                 } catch (error: Exception) {
                     if (error is GenerationDurabilityException) throw error
                     compactTiming(ToolTimingOutcome.FAILED)?.let { facts ->
-                        toolTiming?.record(uiMessageId, requested.first.toolCallId, facts)
+                        runPrep.toolTiming?.record(uiMessageId, requested.first.toolCallId, facts)
                     }
                     val failure = requested.first.withGenerationToolOutput(listOf(UIMessagePart.Text(
                         compactionError("整理未提交 [${error.javaClass.simpleName}]：${error.message.orEmpty().take(300)}"),
@@ -1072,9 +998,14 @@ class GenerationLoop(
                 admit(messages)
                 emit(GenerationChunk.Messages(messages, contextEpoch))
             }
-            if (!rebased) responseForContinuation?.let { response ->
-                inputSnapshot.appendCompletedResponse(response, executedTools, messages.last().id,
-                    requestOnlyToolNotices = toolTiming?.forMessage(messages.last().id).orEmpty())
+            if (!rebased) {
+                val response = responseForContinuation
+                if (response != null) {
+                    runPrep.inputSnapshot.appendCompletedResponse(response, executedTools, messages.last().id,
+                        requestOnlyToolNotices = runPrep.toolTiming?.forMessage(messages.last().id).orEmpty())
+                } else {
+                    resumedApprovalTailForSnapshot = messages.last().id to executedTools.map { it.toolCallId }.toSet()
+                }
             }
             val voiceNoteFinalized = maybeFinishVoiceNoteTurn(
                 messages = messages,
@@ -1087,7 +1018,7 @@ class GenerationLoop(
                 conversationId = conversationId,
                 allowObservation = allowObservation,
                 readOnlyLocalMemory = readOnlyLocalMemory,
-                provider = provider,
+                provider = runPrep.provider,
                 assistant = assistant,
                 model = model,
                 settings = settings,
@@ -1095,10 +1026,10 @@ class GenerationLoop(
                 outputScope = outputScope,
                 privatePresentation = privatePresentation,
                 pluginChecks = pluginChecks,
-                modelReceipt = modelReceipt,
-                observedGatewayRequests = observedTurnGatewayRequests,
-                gatewayImageTurn = gatewayImageTurn,
-                attachmentMaterialTurn = attachmentMaterialTurn,
+                modelReceipt = runPrep.modelReceipt,
+                observedGatewayRequests = runPrep.observedTurnGatewayRequests,
+                gatewayImageTurn = runPrep.gatewayImageTurn,
+                attachmentMaterialTurn = runPrep.attachmentMaterialTurn,
             )
             if (voiceNoteFinalized != null) {
                 messages = voiceNoteFinalized
@@ -1117,13 +1048,147 @@ class GenerationLoop(
 
         } finally {
             if (screenLease != null) screenRuntime?.releaseTurn(screenLease)
-            communityTurn?.finish(communityCompleted)
+            runPrep.communityTurn?.finish(communityCompleted)
         }
         if (communityCompleted && conversationId != null && allowObservation && !readOnlyLocalMemory &&
             tools.any { it.name == "orbis_community" && it.isSelected() })
             me.rerere.rikkahub.data.orbis.community.CommunityRuntime.afterTurn(context,assistant.id.toString(),conversationId.toString(),this@GenerationLoop)
     }.orderedGenerationFlow(Dispatchers.IO + (me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.getIfInitialized()
         ?.requestContext(assistant.id.toString(), conversationId?.toString(), boundaryRecoveryRevision, boundaryWakePermit) ?: kotlin.coroutines.EmptyCoroutineContext))
+
+    private suspend fun prepareGenerationRun(
+        settings: Settings,
+        assistant: Assistant,
+        model: Model,
+        messages: List<UIMessage>,
+        tools: List<Tool>,
+        processingStatus: MutableStateFlow<String?>,
+        conversationId: Uuid?,
+        allowObservation: Boolean,
+        readOnlyLocalMemory: Boolean,
+        onGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)?,
+        wakeSource: String?,
+    ): GenerationRunPrep {
+        val hostAddress = HostUserAddress(settings.displaySetting.hostUserAddress)
+        val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        val providerImpl = providerManager.getProviderByType(provider)
+        val toolTiming = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && settings.toolTimingHintsEnabled && !readOnlyLocalMemory)
+            GenerationToolTiming(ToolTiming(android.os.SystemClock::elapsedRealtimeNanos)) else null
+        val timelineScopeSupported = me.rerere.rikkahub.data.orbis.observation.modelTimelineScopeSupported(
+            assistant.customBodies + model.customBodies)
+        val modelReceipt = if (timelineScopeSupported && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && (assistant.orbisModelContinuityEnabled || settings.aiGlobalObservation) &&
+            conversationId != null && allowObservation && !readOnlyLocalMemory) {
+            ModelContinuity.safeModelId(model.modelId)?.let { nativeId ->
+                me.rerere.ai.ui.ConfiguredModelReceipt(assistant.id.toString(), conversationId.toString(),
+                    provider.id.toString(), nativeId, when(provider) {
+                        is me.rerere.ai.provider.ProviderSetting.OpenAI -> "OpenAI compatible"
+                        else -> provider::class.simpleName.orEmpty().take(40)
+                    })
+            }
+        } else null
+        val previousModel = modelReceipt?.let { ModelContinuity.previous(messages, it) }
+        val observationTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
+            observation?.begin(settings, assistant, conversationId, messages, model.modelId,
+                previousModel?.let { it.modelId != model.modelId || it.providerId != provider.id.toString() })
+            else null
+        val modelTimelineTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
+            observation?.modelTimelineTurn(settings, assistant, conversationId, modelReceipt, timelineScopeSupported)
+            else null
+        var bodyStatusTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation &&
+            !readOnlyLocalMemory && conversationId != null)
+            bodyStatus?.begin(assistant.id.toString(), conversationId.toString(), messages, hostAddress, assistant.name) else null
+        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && assistant.orbisBodyEnabled && conversationId != null) {
+            val privateReport = withContext(Dispatchers.IO) {
+                runCatching { me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
+                    .report(assistant.id.toString(), conversationId.toString(), hostAddress) }.getOrNull()
+            }
+            if (privateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(privateReport)
+                ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(privateReport) {
+                    runCatching { org.koin.core.context.GlobalContext.get()
+                        .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+                        .assistants.any { it.id == assistant.id && it.orbisBodyEnabled } }.getOrDefault(false)
+                }
+        }
+        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null) {
+            val wakeupPrivateReport = withContext(Dispatchers.IO) {
+                runCatching {
+                    me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
+                        .privateReport(assistant.id.toString(), conversationId.toString())
+                }.getOrNull()
+            }
+            if (wakeupPrivateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(wakeupPrivateReport)
+                ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(wakeupPrivateReport) { true }
+        }
+        val communityTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory &&
+            conversationId != null && tools.any { it.name == "orbis_community" && it.isSelected() })
+            me.rerere.rikkahub.data.orbis.community.CommunityRuntime.begin(context,assistant.id.toString()) else null
+        val gatewayImageTurn = me.rerere.ai.util.GatewayImageTurn()
+        val observedTurnGatewayRequests = java.util.concurrent.CopyOnWriteArrayList<me.rerere.ai.util.OrbisGatewayRequest>()
+        val wrappedOnGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)? = { req ->
+            observedTurnGatewayRequests += req
+            onGatewayRequest?.invoke(req)
+        }
+        val attachmentMaterialTurn = me.rerere.ai.util.AttachmentMaterialTurn { notice ->
+            processingStatus.value = notice
+        }
+        val voiceCallPrompt = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
+            me.rerere.rikkahub.data.orbis.voice.captureVoiceCallPromptTurn(messages, assistant.id.toString(),
+                conversationId.toString(), hostAddress) { callId ->
+                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
+            } else null
+        val voiceHostAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
+            me.rerere.rikkahub.data.orbis.voice.captureVoiceHostAddressProjection(messages, assistant.id.toString(),
+                conversationId.toString(), hostAddress) { callId ->
+                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
+            } else null
+        val bodyDriveAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null)
+            me.rerere.rikkahub.data.orbis.body.captureBodyDriveAddressProjection(messages, assistant.id.toString(),
+                conversationId.toString(), hostAddress) { eventId, occurredAt ->
+                me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
+                    .readExact(assistant.id.toString(), conversationId.toString(), eventId, occurredAt)
+            } else null
+        val activityResultAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
+            me.rerere.rikkahub.data.orbis.activities.captureActivityResultAddressProjection(messages,
+                assistant.id.toString(), conversationId.toString(), hostAddress) { jobId ->
+                withContext(Dispatchers.IO) {
+                    me.rerere.rikkahub.data.orbis.workshop.ImageWorkshop.open(context).ledger.get(jobId)
+                }
+            } else null
+        val inputSnapshot = GenerationInputSnapshot(enableUserMessageTime = assistant.enableUserMessageTime,
+            modelNotice = if (settings.aiGlobalObservation) null else ModelContinuity.notice(modelReceipt, previousModel, hostAddress),
+            observation = observationTurn?.report, bodyStatus = bodyStatusTurn?.report, communityHint = communityTurn?.report, modelTimeline = modelTimelineTurn,
+            toolInitiative = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory)
+                settings.toolInitiative.prompt else null,
+            initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it }, voiceCallPrompt = voiceCallPrompt, address = hostAddress,
+            hostAddressProjection = { source ->
+                val voiced = voiceHostAddress?.project(source) ?: source
+                val driven = bodyDriveAddress?.project(voiced) ?: voiced
+                val market = me.rerere.rikkahub.data.orbis.market.projectMarketDeliveryAddress(driven, hostAddress)
+                activityResultAddress?.project(market) ?: market
+            })
+        val turnTracker = GenerationTurnTracker(
+            turnId = Uuid.random().toString(),
+            wakeSource = resolveOrbisWakeSource(messages, wakeSource, readOnlyLocalMemory),
+            turnUsage = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.turnUsage,
+        )
+        return GenerationRunPrep(
+            hostAddress = hostAddress,
+            provider = provider,
+            providerImpl = providerImpl,
+            toolTiming = toolTiming,
+            modelReceipt = modelReceipt,
+            observationTurn = observationTurn,
+            modelTimelineTurn = modelTimelineTurn,
+            bodyStatusTurn = bodyStatusTurn,
+            communityTurn = communityTurn,
+            gatewayImageTurn = gatewayImageTurn,
+            observedTurnGatewayRequests = observedTurnGatewayRequests,
+            wrappedOnGatewayRequest = wrappedOnGatewayRequest,
+            attachmentMaterialTurn = attachmentMaterialTurn,
+            inputSnapshot = inputSnapshot,
+            turnTracker = turnTracker,
+        )
+    }
 
     private suspend fun generateInternal(
         gatewayImageTurn: me.rerere.ai.util.GatewayImageTurn,
@@ -1166,6 +1231,10 @@ class GenerationLoop(
         onPreparedUsage: (Long) -> Unit = {},
         readOnlyPreflight: Boolean = false,
         validateProviderCompletion: ((String?) -> Unit)? = null,
+        orbisTurnId: String? = null,
+        orbisStepIndex: Int? = null,
+        orbisWakeSource: String? = null,
+        resumedApprovalTail: Pair<Uuid, Set<String>>? = null,
     ): UIMessage {
         val hostAddress = HostUserAddress(settings.displaySetting.hostUserAddress)
         val recalled = if (conversationId != null) readRecallState?.invoke(assistant.id, conversationId).orEmpty()
@@ -1240,7 +1309,12 @@ class GenerationLoop(
             ).projectHumanThoughts(hostAddress).let { projected ->
                 me.rerere.rikkahub.data.orbis.readreceipt.projectHumanReadReceipts(
                     projected, readReceipts, orbisPrompt.humanReadReceipts, selection.requestMessages(), hostAddress)
-            }.let { projected -> localMemoryTurn?.project(projected) ?: projected }.also { projected ->
+            }.let { projected -> localMemoryTurn?.project(projected) ?: projected }.let { projected ->
+                val tail = resumedApprovalTail
+                if (tail != null && projected.lastOrNull()?.id == tail.first) {
+                    projected.dropLast(1) + normalizeToolContinuationResponseEnvelope(projected.last(), tail.second)
+                } else projected
+            }.also { projected ->
                 // A reversible local pruning projection must not retain the old, larger usage
                 // anchor. The snapshot will estimate its actual bounded request plus tools.
                 if (shouldResetProjectedUsageEstimate(messages, projected)) initialEstimate = null
@@ -1314,9 +1388,20 @@ class GenerationLoop(
         }.map { projected ->
             projected.withoutDeletedToolRecordData()
         }.withVoiceNoteTranscripts(hostAddress).let { projected ->
+            val modelIdMap = settings.providers.flatMap { it.models }.associate { it.id to it.modelId }
+            val providerHint = when (provider) {
+                is ProviderSetting.Google -> "google"
+                is ProviderSetting.Claude -> "claude"
+                else -> "openai"
+            }
             projectHistoryReasoningIntoContext(
                 messages = projected,
                 enabled = assistant.injectHistoryReasoningIntoContext,
+                targetModelId = model.modelId,
+                targetModelUuid = model.id,
+                targetProviderHint = providerHint,
+                modelIdLookup = modelIdMap::get,
+                deepSeekReasoningFilter = assistant.deepSeekReasoningFilter,
             )
         }
         modelTimelineTurn?.observe(internalMessages)
@@ -1372,11 +1457,16 @@ class GenerationLoop(
             },
             sessionId = conversationId?.toString(),
             orbisConversationId = conversationId?.toString(),
+            orbisTurnId = orbisTurnId,
+            orbisStepIndex = orbisStepIndex,
+            orbisWakeSource = orbisWakeSource,
+            modelIdByUuid = settings.providers.flatMap { it.models }.associate { it.id to it.modelId },
             maxAutomaticContinuations = maxAutomaticContinuations,
             onGatewayRequest = onGatewayRequest,
             onPrefixObservation = if ((me.rerere.rikkahub.BuildConfig.DEBUG ||
                 (provider as? ProviderSetting.OpenAI)?.cacheDiagnostics == true ||
-                (provider as? ProviderSetting.Claude)?.cacheDiagnostics == true) && !readOnlyPreflight) ({ evidence ->
+                (provider as? ProviderSetting.Claude)?.cacheDiagnostics == true ||
+                (provider as? ProviderSetting.Google)?.cacheDiagnostics == true) && !readOnlyPreflight) ({ evidence ->
                 LocalPrefixDiagnostics.record(context, evidence)
             }) else null,
             deepSeekReasoningFilter = assistant.deepSeekReasoningFilter,
@@ -1888,4 +1978,105 @@ internal fun isStGatewayRouteForVoiceNoteEarlyFinish(
         return true
     }
     return !me.rerere.ai.util.isKnownDirectNonStProviderHost(endpoint.host)
+}
+
+private class GenerationRunPrep(
+    val hostAddress: HostUserAddress,
+    val provider: ProviderSetting,
+    val providerImpl: Provider<ProviderSetting>,
+    val toolTiming: GenerationToolTiming?,
+    val modelReceipt: me.rerere.ai.ui.ConfiguredModelReceipt?,
+    val observationTurn: me.rerere.rikkahub.data.orbis.observation.AiObservationTurn?,
+    val modelTimelineTurn: me.rerere.rikkahub.data.orbis.observation.ModelTimelineTurn?,
+    val bodyStatusTurn: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn?,
+    val communityTurn: me.rerere.rikkahub.data.orbis.community.CommunityRuntime.CommunityHintTurn?,
+    val gatewayImageTurn: me.rerere.ai.util.GatewayImageTurn,
+    val observedTurnGatewayRequests: java.util.concurrent.CopyOnWriteArrayList<me.rerere.ai.util.OrbisGatewayRequest>,
+    val wrappedOnGatewayRequest: ((me.rerere.ai.util.OrbisGatewayRequest) -> Unit)?,
+    val attachmentMaterialTurn: me.rerere.ai.util.AttachmentMaterialTurn,
+    val inputSnapshot: GenerationInputSnapshot,
+    val turnTracker: GenerationTurnTracker,
+)
+
+private class GenerationTurnTracker(
+    val turnId: String,
+    val wakeSource: String,
+    var turnUsage: me.rerere.ai.core.TurnTokenUsage?,
+) {
+    fun record(stepUsage: me.rerere.ai.core.TokenUsage?) {
+        turnUsage = turnUsage.recordStepUsage(stepUsage, wakeSource)
+    }
+}
+
+private suspend fun applyCompletedStepMetadata(
+    messages: List<UIMessage>,
+    turnUsage: me.rerere.ai.core.TurnTokenUsage?,
+    privatePresentation: PrivateRoomGenerationPresentation,
+    pluginChecks: me.rerere.rikkahub.data.orbis.plugins.PluginResponseChecks?,
+    modelReceipt: me.rerere.ai.ui.ConfiguredModelReceipt?,
+    responseForContinuation: UIMessage?,
+    preparedUsage: Pair<Long, Long>?,
+    contextEpoch: Long,
+    assistantId: Uuid,
+    modelId: Uuid,
+    usageConfiguration: String,
+): List<UIMessage> {
+    var updated = messages.slice(0 until messages.lastIndex) + messages.last().copy(
+        finishedAt = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()),
+        turnUsage = turnUsage,
+    )
+    updated = privatePresentation.classify(updated, completed = true)
+    if (pluginChecks != null && updated.last().getTools().none { !it.isExecuted }) {
+        updated = updated.dropLast(1) + pluginChecks.apply(updated.last())
+    }
+    updated = ModelContinuity.attachSuccess(
+        updated,
+        modelReceipt,
+        responseForContinuation != null && !generationResponseHasToolParts(responseForContinuation),
+    )
+    preparedUsage?.let { (tokens, preparedAt) ->
+        updated = attachPreparedContextUsage(
+            updated,
+            tokens,
+            preparedAt,
+            contextEpoch,
+            assistantId,
+            modelId,
+            usageConfiguration,
+        )
+    }
+    return updated
+}
+
+internal fun resolveOrbisWakeSource(
+    messages: List<UIMessage>,
+    explicitWakeSource: String?,
+    readOnlyLocalMemory: Boolean = false,
+): String {
+    val valid = setOf("human", "sentinel", "geofence", "body_drive", "event", "voice", "hidden_decision")
+    explicitWakeSource?.trim()?.takeIf { it in valid }?.let { return it }
+    if (readOnlyLocalMemory) return "hidden_decision"
+    val latestUser = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }
+        ?: messages.lastOrNull { it.role == MessageRole.USER }
+    if (latestUser != null) {
+        if (latestUser.orbisVoiceCallId != null || latestUser.orbisVoiceCallKind != null) return "voice"
+        val ev = latestUser.orbisEvent
+        if (ev != null) {
+            val src = ev.source.lowercase()
+            return when {
+                src.startsWith("body_drive.") -> "body_drive"
+                src.startsWith("voice_archive.") -> "voice"
+                src.startsWith("native_sentinel.") -> {
+                    val bodyText = latestUser.toText()
+                    if (bodyText.contains("位置播报") || bodyText.contains("位置围栏") || bodyText.contains("geofence", ignoreCase = true)) {
+                        "geofence"
+                    } else {
+                        "sentinel"
+                    }
+                }
+                else -> "event"
+            }
+        }
+    }
+    return "human"
 }

@@ -31,6 +31,10 @@ data class UIMessage(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val orbisApprovalToolCatalog: ApprovalToolCatalog? = null,
     val usage: TokenUsage? = null,
+    /** Cumulative multi-step turn usage + wake source; omitted by default to preserve legacy JSON checksums. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val turnUsage: me.rerere.ai.core.TurnTokenUsage? = null,
     /** Historical usage remains visible after a manual history edit, but is not a current budget anchor. */
     val usageContextInvalidated: Boolean = false,
     /** The latest prepared input's estimate. Validated against the selected branch before display. */

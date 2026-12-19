@@ -119,10 +119,11 @@ internal fun OrbisAssistantMemoryPage(id: String) {
         OrbisSettingsTopBar(title = { Text("本机助手记忆") }, navigationIcon = { BackButton() },
             subtitle = { Text(if (assistant?.orbisSharedMemory == true) "已开启跨助手记忆" else "同一 AI 跨会话延续") })
     }) { padding ->
+        me.rerere.rikkahub.ui.pages.orbis.OrbisSettingsBodyContainer(padding) {
         if (settings.init || assistant == null) {
             Text(if (settings.init) "正在读取 AI 配置…" else "此 AI 已不存在，未读取其他 AI 的记忆。",
-                Modifier.padding(padding).padding(20.dp))
-        } else Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.padding(20.dp))
+        } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             OrbisAssistantMemorySettingsContent(assistant.orbisMemoryMode, assistant.orbisMemoryAutoInject,
                 stats, enabled = !saving, onMode = { update(mode = it) },
@@ -193,6 +194,7 @@ internal fun OrbisAssistantMemoryPage(id: String) {
             Text("导出文件包含此 AI 的完整记忆与保留版本，请妥善保存；这里只提供保全，不展示内容。",
                 style = MaterialTheme.typography.bodySmall)
             notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
         }
     }
 }

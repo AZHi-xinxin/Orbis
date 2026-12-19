@@ -15,6 +15,7 @@ import org.tukaani.xz.XZInputStream
 class RootfsInstaller(
     private val manager: WorkspaceManager,
     private val patcher: RootfsPatcher = RootfsPatcher(),
+    private val nameserversProvider: () -> List<String> = { emptyList() },
 ) {
     fun install(
         root: String,
@@ -38,7 +39,7 @@ class RootfsInstaller(
             require(stagingDir.renameTo(linuxDir)) {
                 "Failed to move rootfs into workspace"
             }
-            patcher.patch(linuxDir)
+            patcher.patch(linuxDir, RootfsPatchOptions(nameservers = nameserversProvider()))
             onProgress(RootfsInstallProgress(stage = RootfsInstallStage.INSTALLED))
         } finally {
             archive.delete()

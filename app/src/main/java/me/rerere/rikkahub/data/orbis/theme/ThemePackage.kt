@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.orbis.theme
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
@@ -76,6 +78,12 @@ internal fun ThemeBubbles.roles() = mapOf("assistant" to assistant, "user" to us
     val chrome: ThemeChrome = ThemeChrome(),
     @SerialName("interface") val interfaceTheme: ThemeInterface? = null,
     val expression: ThemeExpression? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val avatarFrames: ThemeAvatarFrames? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val processCard: ThemeProcessCard? = null,
 ) {
     fun validate() {
         require(schemaVersion == 1 && basedOn == "builtin:default") { "theme_schema_unsupported" }
@@ -118,6 +126,8 @@ internal fun ThemeBubbles.roles() = mapOf("assistant" to assistant, "user" to us
             if (asset !in assets) throw ThemeAssetException(field, issue = "not_declared")
         }
         typography.validate(); expression?.validate(); chrome.contextFrame?.validateContextFrame(); chrome.contextMeter?.validate()
+        avatarFrames?.validate(assets)
+        processCard?.validate()
         listOfNotNull(chrome.surface,chrome.composerSurface,chrome.dockSurface,chrome.starSurface,chrome.headerSurface,chrome.sendSurface).forEach { it.validate() }
         background.validate("background", assets)
         interfaceTheme?.let { ui ->
@@ -161,6 +171,8 @@ internal fun ThemePackage.assetReferences(): Map<String, String> = buildMap {
             sticker.asset?.let { put("bubbles.$role.stickers[$index].asset", it) }
         }
     }
+    avatarFrames?.assistant?.asset?.let { put("avatarFrames.assistant.asset", it) }
+    avatarFrames?.user?.asset?.let { put("avatarFrames.user.asset", it) }
 }
 internal fun ThemeColors.validate() {
     listOf(background, surface, primary, onPrimary, text, textSecondary).forEach(::themeArgb)
@@ -203,6 +215,12 @@ internal fun parseTheme(text: String): ThemePackage {
     val bodyManualAnchor: ThemeBodyManualAnchor? = null,
     val launcher: ThemeLauncherLayout = ThemeLauncherLayout(),
     val materialTextColors: Map<String, MaterialTextColors> = emptyMap(),
-    val interfaceBackgroundStrength: Map<String, Float> = emptyMap()) {
+    val interfaceBackgroundStrength: Map<String, Float> = emptyMap(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val standaloneAvatarFrames: ThemeAvatarFrames? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pendingAvatarFrames: ThemeAvatarFrames? = null) {
     fun resolve(ref: ThemeRef? = active) = entries.firstOrNull { it.id == ref?.id }?.versions?.firstOrNull { it.revision == ref?.revision }?.body
 }

@@ -162,6 +162,9 @@ fun ChatList(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onToggleReasoningScrubExclusion: ((UIMessage) -> Unit)? = null,
+    onOptimizeMessageReasoning: ((UIMessage) -> Unit)? = null,
+    selectionState: ChatMessageSelectionState? = null,
+    onSelectionStateChange: ((ChatMessageSelectionState) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((OrbisMessageQuote) -> Unit)? = null,
@@ -218,6 +221,9 @@ fun ChatList(
                 onToolAnswer = onToolAnswer,
                 onToggleFavorite = onToggleFavorite,
                 onToggleReasoningScrubExclusion = onToggleReasoningScrubExclusion,
+                onOptimizeMessageReasoning = onOptimizeMessageReasoning,
+                selectionState = selectionState,
+                onSelectionStateChange = onSelectionStateChange,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
                 onQuote = onQuote,
                 onQuoteJump = onQuoteJump,
@@ -284,6 +290,9 @@ private fun ChatListNormal(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onToggleReasoningScrubExclusion: ((UIMessage) -> Unit)? = null,
+    onOptimizeMessageReasoning: ((UIMessage) -> Unit)? = null,
+    selectionState: ChatMessageSelectionState? = null,
+    onSelectionStateChange: ((ChatMessageSelectionState) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((OrbisMessageQuote) -> Unit)? = null,
@@ -297,10 +306,11 @@ private fun ChatListNormal(
     DisposableEffect(activity, bottomFollowState) {
         val listener: (Boolean) -> Boolean = { isVolumeUp ->
             if (settings.displaySetting.enableVolumeKeyScroll) {
-                val bottomPaddingPx = with(density) {
-                    (32.dp + innerPadding.calculateBottomPadding()).toPx()
+                val reservedVerticalPx = with(density) {
+                    (32.dp + innerPadding.calculateBottomPadding() +
+                        if (BuildConfig.ORBIS_ENABLED) innerPadding.calculateTopPadding() else 0.dp).toPx()
                 }
-                val scrollAmount = (state.layoutInfo.viewportSize.height - bottomPaddingPx) *
+                val scrollAmount = (state.layoutInfo.viewportSize.height - reservedVerticalPx) *
                     settings.displaySetting.volumeKeyScrollRatio
                 bottomFollowState.stopForNavigation()
                 scope.launch {
@@ -316,9 +326,14 @@ private fun ChatListNormal(
         }
     }
 
-    // 聊天选择
-    val selectedItems = remember { mutableStateListOf<Uuid>() }
-    var selecting by remember { mutableStateOf(false) }
+    // 聊天多选（优先使用宿主 ChatPage 托管状态，兼容独立调用时的内部状态）
+    var internalSelection by remember(conversation.id) { mutableStateOf(ChatMessageSelectionState()) }
+    val currentSelection = selectionState ?: internalSelection
+    val updateSelection: (ChatMessageSelectionState) -> Unit = { next ->
+        if (onSelectionStateChange != null) onSelectionStateChange(next)
+        else internalSelection = next
+    }
+    val selecting = currentSelection.active
     var showExportSheet by remember { mutableStateOf(false) }
 
     // 自动跟随键盘滚动
@@ -395,33 +410,59 @@ private fun ChatListNormal(
             }
         }
     }
-    val timeline = remember(conversation.messageNodes, selecting,gameIndexes) {
-        orbisGameArchiveTimeline(conversation.messageNodes,
+    val timeline = remember(conversation.messageNodes, selecting, gameIndexes, segmentArchiveState) {
+        val withGames = orbisGameArchiveTimeline(
+            conversation.messageNodes,
             orbisChatListTimeline(conversation.messageNodes, BuildConfig.ORBIS_ENABLED, selecting),
-            gameIndexes,BuildConfig.ORBIS_ENABLED && !selecting)
+            gameIndexes,
+            BuildConfig.ORBIS_ENABLED && !selecting,
+        )
+        orbisSegmentArchiveTimeline(
+            nodes = conversation.messageNodes,
+            entries = withGames,
+            state = segmentArchiveState,
+            enabled = BuildConfig.ORBIS_ENABLED && !selecting,
+        )
     }
     ObserveHumanReadReceipts(
         enabled = BuildConfig.ORBIS_ENABLED && conversation.orbisPrompt.humanReadReceipts &&
             readReceiptVisible && !selecting && !settings.init,
         assistant = conversation.assistantId, conversation = conversation.id, listState = state,
         messagesByRow = remember(timeline) {
-            timeline.filter { it.callId == null && it.gameArchive == null }
+            timeline.filter { it.callId == null && it.gameArchive == null && it.segmentArchive == null }
                 .associate { it.key to it.nodes.single().currentMessage }
         },
         unfinishedMessage = if (loading) conversation.messageNodes.lastOrNull()?.currentMessage?.id else null,
     )
+    val orderedNodeIds = remember(conversation.messageNodes) {
+        conversation.messageNodes.map { it.id }
+    }
+    val nodeIdByTimelineKey = remember(timeline) {
+        timeline
+            .filter { it.callId == null && it.gameArchive == null && it.segmentArchive == null }
+            .associate { it.key to it.nodes.first().id }
+    }
+    val selectHereCandidate by remember(state, orderedNodeIds, nodeIdByTimelineKey, currentSelection) {
+        derivedStateOf {
+            if (!currentSelection.active || currentSelection.anchorNodeId == null) return@derivedStateOf null
+            val visibleNodeIds = state.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                nodeIdByTimelineKey[info.key]
+            }
+            computeSelectHereCandidate(
+                orderedNodeIds = orderedNodeIds,
+                visibleNodeIds = visibleNodeIds,
+                state = currentSelection,
+            )
+        }
+    }
     // The same renderer is used for ordinary messages and a missing/unreadable call archive.
     // Never replace source nodes with an archive-only UI that cannot show imported chat history.
     val renderSourceMessage: @Composable (MessageNode, Int, Boolean) -> Unit = { node, index, emotionVisible ->
         Column {
-            ListSelectableItem(
-                key = node.id,
-                onSelectChange = {
-                    if (!selectedItems.contains(node.id)) selectedItems.add(node.id)
-                    else selectedItems.remove(node.id)
-                },
-                selectedKeys = selectedItems,
-                enabled = selecting,
+            OrbisSelectableMessageRow(
+                selected = node.id in currentSelection.selectedNodeIds,
+                selecting = selecting,
+                onToggle = { updateSelection(currentSelection.toggle(node.id)) },
             ) {
                 ChatMessage(
                     node = node,
@@ -450,9 +491,12 @@ private fun ChatListNormal(
                     onDelete = { onDelete(node.currentMessage) },
                     onRecall = onRecall?.let { action -> { action(node.currentMessage) } },
                     onShare = {
-                        selecting = true
-                        selectedItems.clear()
-                        selectedItems.addAll(conversation.messageNodes.take(index + 1).map { it.id })
+                        updateSelection(
+                            currentSelection.enterWithMultiple(
+                                nodeIds = conversation.messageNodes.take(index + 1).map { it.id },
+                                anchor = node.id,
+                            )
+                        )
                     },
                     onUpdate = onUpdateMessage,
                     onVoiceNotePlayed = onVoiceNotePlayed,
@@ -465,6 +509,12 @@ private fun ChatListNormal(
                     },
                     isFavorite = node.isFavorite,
                     onToggleFavorite = { onToggleFavorite?.invoke(node) },
+                    onOptimizeReasoning = onOptimizeMessageReasoning?.let { action ->
+                        { action(node.currentMessage) }
+                    },
+                    onEnterMultiSelect = {
+                        updateSelection(currentSelection.enter(node.id))
+                    },
                     onToggleReasoningScrubExclusion = onToggleReasoningScrubExclusion?.let { action ->
                         { action(node.currentMessage) }
                     },
@@ -512,13 +562,16 @@ private fun ChatListNormal(
             LazyColumn(
                 state = state,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp) +
-                    PaddingValues(bottom = (if (BuildConfig.ORBIS_ENABLED) 12.dp else 32.dp) + innerPadding.calculateBottomPadding()),
+                    PaddingValues(
+                        top = if (BuildConfig.ORBIS_ENABLED) innerPadding.calculateTopPadding() else 0.dp,
+                        bottom = (if (BuildConfig.ORBIS_ENABLED) 12.dp else 32.dp) + innerPadding.calculateBottomPadding(),
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (BuildConfig.ORBIS_ENABLED) 8.dp else 12.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(state = hazeState)
-                    .padding(top = innerPadding.calculateTopPadding()),
+                    .then(if (BuildConfig.ORBIS_ENABLED) Modifier else Modifier.padding(top = innerPadding.calculateTopPadding())),
             ) {
             itemsIndexed(
                 items = timeline,
@@ -541,12 +594,55 @@ private fun ChatListNormal(
                             it.currentMessage.id.toString() in entry.gameArchive.sourceDigests
                         })
                     }
+                } else if (entry.segmentArchive != null) {
+                    me.rerere.rikkahub.ui.components.message.OrbisSegmentArchiveTimelineCard(
+                        archive = entry.segmentArchive,
+                        sourceNodes = entry.nodes,
+                        sourceDetails = {
+                            me.rerere.rikkahub.ui.pages.orbis.OrbisCallSourceMessages(entry.nodes)
+                        },
+                        onRestore = { archiveId ->
+                            scope.launch {
+                                try {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        segmentArchiveRepository.restore(archiveId)
+                                    }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    android.widget.Toast.makeText(
+                                        pruningContext,
+                                        "恢复局部归档失败，聊天原文没有丢失，请稍后重试。",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        },
+                        onToggleColdArchive = { archiveId, cold ->
+                            scope.launch {
+                                try {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        segmentArchiveRepository.setColdArchived(archiveId, cold)
+                                    }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    android.widget.Toast.makeText(
+                                        pruningContext,
+                                        "更新冷归档状态失败，原记录未受影响，请稍后重试。",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        },
+                    )
                 } else {
+                    val coveredTop = with(density) { (if (BuildConfig.ORBIS_ENABLED) innerPadding.calculateTopPadding() else 0.dp).roundToPx() }
                     val coveredBottom = with(density) { innerPadding.calculateBottomPadding().roundToPx() }
-                    val emotionVisible by remember(state, entry.key, coveredBottom) { derivedStateOf {
+                    val emotionVisible by remember(state, entry.key, coveredTop, coveredBottom) { derivedStateOf {
                         val info = state.layoutInfo
                         info.visibleItemsInfo.any { it.key == entry.key &&
-                            it.offset + it.size > info.viewportStartOffset &&
+                            it.offset + it.size > info.viewportStartOffset + coveredTop &&
                             it.offset < info.viewportEndOffset - coveredBottom }
                     } }
                     renderSourceMessage(entry.nodes.first(), entry.firstSourceIndex, emotionVisible)
@@ -639,9 +735,27 @@ private fun ChatListNormal(
                     .zIndex(5f)
             )
 
-            // 完成选择
+            // 微信式悬浮「↓ 选择到这里 / ↑ 选择到这里」区间连选胶囊
+            OrbisSelectHerePill(
+                candidate = selectHereCandidate?.takeIf { it.direction == SelectHereDirection.DOWN },
+                onClick = { cand -> updateSelection(currentSelection.selectRangeTo(orderedNodeIds, cand.targetNodeId)) },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 10.dp, start = 14.dp)
+                    .zIndex(6f),
+            )
+            OrbisSelectHerePill(
+                candidate = selectHereCandidate?.takeIf { it.direction == SelectHereDirection.UP },
+                onClick = { cand -> updateSelection(currentSelection.selectRangeTo(orderedNodeIds, cand.targetNodeId)) },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = 14.dp, start = 14.dp)
+                    .zIndex(6f),
+            )
+
+            // 独立调用时的兜底工具栏（ChatPage 托管多选时由顶部/底部批量栏接管）
             AnimatedVisibility(
-                visible = selecting,
+                visible = selectionState == null && selecting,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset(y = -(48).dp),
@@ -662,8 +776,7 @@ private fun ChatListNormal(
                     ) {
                         IconButton(
                             onClick = {
-                                selecting = false
-                                selectedItems.clear()
+                                updateSelection(currentSelection.exit())
                             }
                         ) {
                             Icon(HugeIcons.Cancel01, null)
@@ -676,10 +789,10 @@ private fun ChatListNormal(
                     ) {
                         IconButton(
                             onClick = {
-                                if (selectedItems.isNotEmpty()) {
-                                    selectedItems.clear()
+                                if (currentSelection.selectedNodeIds.isNotEmpty()) {
+                                    updateSelection(currentSelection.clearSelection())
                                 } else {
-                                    selectedItems.addAll(conversation.messageNodes.map { it.id })
+                                    updateSelection(currentSelection.selectAll(orderedNodeIds))
                                 }
                             }
                         ) {
@@ -693,10 +806,12 @@ private fun ChatListNormal(
                     ) {
                         FilledIconButton(
                             onClick = {
-                                selecting = false
-                                val messages = conversation.messageNodes.filter { it.id in selectedItems }
-                                if (messages.isNotEmpty()) {
+                                val selectedIds = currentSelection.selectedNodeIds
+                                if (selectedIds.isNotEmpty()) {
+                                    updateSelection(currentSelection.copy(active = false))
                                     showExportSheet = true
+                                } else {
+                                    updateSelection(currentSelection.exit())
                                 }
                             }
                         ) {
@@ -706,17 +821,19 @@ private fun ChatListNormal(
                 }
             }
 
-            // 导出对话框
-            ChatExportSheet(
-                visible = showExportSheet,
-                onDismissRequest = {
-                    showExportSheet = false
-                    selectedItems.clear()
-                },
-                conversation = conversation,
-                selectedMessages = conversation.messageNodes.filter { it.id in selectedItems }
-                    .map { it.currentMessage }
-            )
+            // 独立调用时的导出对话框
+            if (selectionState == null) {
+                ChatExportSheet(
+                    visible = showExportSheet,
+                    onDismissRequest = {
+                        showExportSheet = false
+                        updateSelection(currentSelection.exit())
+                    },
+                    conversation = conversation,
+                    selectedMessages = conversation.messageNodes.filter { it.id in currentSelection.selectedNodeIds }
+                        .map { it.currentMessage }
+                )
+            }
 
             val captureProgress = LocalScrollCaptureInProgress.current
 

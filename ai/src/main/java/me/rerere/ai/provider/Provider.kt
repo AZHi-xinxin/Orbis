@@ -76,6 +76,13 @@ data class TextGenerationParams(
     val sessionId: String? = null,
     // Set only by the interactive conversation pipeline, never titles/suggestions or other helpers.
     val orbisConversationId: String? = null,
+    // Optional non-body routing metadata for ST/diagnostic reconciliation across tool continuations.
+    @kotlinx.serialization.Transient
+    val orbisTurnId: String? = null,
+    @kotlinx.serialization.Transient
+    val orbisStepIndex: Int? = null,
+    @kotlinx.serialization.Transient
+    val orbisWakeSource: String? = null,
     // Normal chat retains the existing server pause-turn continuation budget;
     // isolated metered tasks can explicitly require exactly one provider request.
     val maxAutomaticContinuations: Int = 5,
@@ -102,6 +109,9 @@ data class TextGenerationParams(
     // (covers custom ST aliases without "gemini" in their name while keeping filtering for other models).
     @kotlinx.serialization.Transient
     val preserveGoogleToolSignaturesForEffectiveRoute: Boolean = false,
+    // Configured model UUID -> wire modelId lookup for cross-model historical reasoning isolation.
+    @kotlinx.serialization.Transient
+    val modelIdByUuid: Map<kotlin.uuid.Uuid, String> = emptyMap(),
 ) {
     init { require(maxAutomaticContinuations in 0..5) { "invalid_automatic_continuation_limit" } }
 }

@@ -89,4 +89,113 @@ class ProviderConnectionVisibilityTest {
             Settings(init = true, providers = listOf(edited)).replaceModelConnection(edited)
         }
     }
+
+    @Test fun reorderPreservesHiddenPresetsInOriginalSlotsAndHandlesConcurrentEdits() {
+        val a = ProviderSetting.OpenAI(name = "Alpha", baseUrl = "https://a.example.invalid/v1")
+        val b = ProviderSetting.Claude(name = "Beta", baseUrl = "https://b.example.invalid/v1")
+        val c = ProviderSetting.OpenAI(name = "Gamma", baseUrl = "https://c.example.invalid/v1")
+        val preset0 = DEFAULT_PROVIDERS[0]
+        val preset1 = DEFAULT_PROVIDERS[1]
+        val deletedId = Uuid.random()
+        val settings = Settings(providers = listOf(a, preset0, b, preset1, c))
+
+        // Deleted id is ignored, omitted concurrent addition (c) is kept at the tail, hidden presets stay pinned in place.
+        val updated = settings.reorderVisibleModelConnections(listOf(deletedId, b.id, b.id, a.id))
+        assertEquals(listOf(b, preset0, a, preset1, c), updated.providers)
+        assertSame(preset0, updated.providers[1])
+        assertSame(preset1, updated.providers[3])
+        assertEquals(listOf(b, a, c), orbisVisibleModelConnections(updated.providers))
+    }
+
+    @Test fun moveToTopBottomAndRelativeShiftWorkCleanly() {
+        val a = ProviderSetting.OpenAI(name = "A")
+        val b = ProviderSetting.OpenAI(name = "B")
+        val c = ProviderSetting.OpenAI(name = "C")
+        val preset = DEFAULT_PROVIDERS.first()
+        val settings = Settings(providers = listOf(a, preset, b, c))
+
+        val pinned = settings.moveVisibleModelConnectionToTop(c.id)
+        assertEquals(listOf(c, preset, a, b), pinned.providers)
+        assertSame(pinned, pinned.moveVisibleModelConnectionToTop(c.id))
+
+        val sentBottom = pinned.moveVisibleModelConnectionToBottom(c.id)
+        assertEquals(listOf(a, preset, b, c), sentBottom.providers)
+        assertSame(sentBottom, sentBottom.moveVisibleModelConnectionToBottom(c.id))
+
+        val shiftedUp = sentBottom.moveVisibleModelConnectionBy(b.id, -1)
+        assertEquals(listOf(b, preset, a, c), shiftedUp.providers)
+
+        val shiftedDown = shiftedUp.moveVisibleModelConnectionBy(b.id, 1)
+        assertEquals(listOf(a, preset, b, c), shiftedDown.providers)
+    }
+
+    @Test fun sortOrdersWorkAndKeepHiddenPresetsUntouched() {
+        val disabledRich = ProviderSetting.OpenAI(
+            name = "Zeta",
+            enabled = false,
+            models = listOf(Model(modelId = "m1"), Model(modelId = "m2"), Model(modelId = "m3")),
+        )
+        val enabledSmall = ProviderSetting.Claude(
+            name = "alpha",
+            enabled = true,
+            models = listOf(Model(modelId = "m1")),
+        )
+        val enabledMid = ProviderSetting.OpenAI(
+            name = "橘子",
+            enabled = true,
+            models = listOf(Model(modelId = "m1"), Model(modelId = "m2")),
+        )
+        val preset = DEFAULT_PROVIDERS.first()
+        val settings = Settings(providers = listOf(disabledRich, preset, enabledSmall, enabledMid))
+
+        val enabledFirst = settings.sortVisibleModelConnections(ModelConnectionSortOrder.ENABLED_FIRST)
+        assertEquals(listOf(enabledSmall, enabledMid, disabledRich), orbisVisibleModelConnections(enabledFirst.providers))
+        assertSame(preset, enabledFirst.providers[1])
+
+        val byModels = settings.sortVisibleModelConnections(ModelConnectionSortOrder.MODEL_COUNT_DESC)
+        assertEquals(listOf(disabledRich, enabledMid, enabledSmall), orbisVisibleModelConnections(byModels.providers))
+
+        val byNameAsc = settings.sortVisibleModelConnections(ModelConnectionSortOrder.NAME_ASC)
+        assertEquals(listOf(enabledSmall, disabledRich, enabledMid), orbisVisibleModelConnections(byNameAsc.providers))
+
+        val byNameDesc = settings.sortVisibleModelConnections(ModelConnectionSortOrder.NAME_DESC)
+        assertEquals(listOf(enabledMid, disabledRich, enabledSmall), orbisVisibleModelConnections(byNameDesc.providers))
+
+        val reversed = settings.sortVisibleModelConnections(ModelConnectionSortOrder.REVERSE)
+        assertEquals(listOf(enabledMid, enabledSmall, disabledRich), orbisVisibleModelConnections(reversed.providers))
+    }
+
+    @Test fun reorderAndSortRejectUnloadedSettings() {
+        val a = ProviderSetting.OpenAI(name = "A")
+        val b = ProviderSetting.OpenAI(name = "B")
+        val unloaded = Settings(init = true, providers = listOf(a, b))
+        assertThrows(IllegalStateException::class.java) { unloaded.reorderVisibleModelConnections(listOf(b.id, a.id)) }
+        assertThrows(IllegalStateException::class.java) { unloaded.moveVisibleModelConnectionToTop(b.id) }
+        assertThrows(IllegalStateException::class.java) { unloaded.sortVisibleModelConnections(ModelConnectionSortOrder.NAME_ASC) }
+    }
+
+    @Test fun filterMatchesNameProtocolAddressAndModelWithoutMatchingSecrets() {
+        val openHub = ProviderSetting.OpenAI(
+            name = "alpha-gateway",
+            apiKey = "synthetic-secret-never-match-999",
+            baseUrl = "https://open.example.invalid/v1",
+            models = listOf(Model(modelId = "gpt-5.4", displayName = "GPT 5.4")),
+        )
+        val claudeHub = ProviderSetting.Claude(
+            name = "星辰Claude",
+            apiKey = "synthetic-secret-claude-888",
+            baseUrl = "https://star.example.invalid/v1",
+            models = listOf(Model(modelId = "claude-sonnet-4-6", displayName = "Sonnet 4.6")),
+        )
+        val list = listOf(openHub, claudeHub)
+
+        assertEquals(list, filterVisibleModelConnections(list, "  "))
+        assertEquals(listOf(openHub), filterVisibleModelConnections(list, "ALPHA"))
+        assertEquals(listOf(claudeHub), filterVisibleModelConnections(list, "星辰"))
+        assertEquals(listOf(claudeHub), filterVisibleModelConnections(list, "claude"))
+        assertEquals(listOf(claudeHub), filterVisibleModelConnections(list, "star.example"))
+        assertEquals(listOf(claudeHub), filterVisibleModelConnections(list, "sonnet"))
+        assertEquals(listOf(openHub), filterVisibleModelConnections(list, "5.4"))
+        assertTrue(filterVisibleModelConnections(list, "synthetic-secret").isEmpty())
+    }
 }

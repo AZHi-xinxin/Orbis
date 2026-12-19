@@ -19,7 +19,11 @@ import me.rerere.ai.core.TokenUsage
     val protocol:String = "chat_completions",
     val previousChangedSources:List<String> = emptyList(), val previousChangedMessageBytes:Int? = null,
     val usageSnapshots:List<PrefixUsageSnapshot> = emptyList(),
-    val nativeCache:me.rerere.ai.provider.providers.claude.NativeCacheEvidence? = null)
+    val nativeCache:me.rerere.ai.provider.providers.claude.NativeCacheEvidence? = null,
+    val turnId:String? = null,
+    val stepIndex:Int? = null,
+    val wakeSource:String? = null,
+    val stUsageId:String? = null)
 
 /** Only allowlisted numeric usage fields leave the process; no response body or provider IDs. */
 @Serializable data class PrefixUsageSnapshot(
@@ -35,21 +39,45 @@ internal fun prefixUsageSnapshot(usage:JsonObject, native:Boolean = false):Prefi
     }
     ((usage["prompt_tokens_details"] as? JsonObject)?.get("cached_tokens") as? JsonPrimitive)
         ?.intOrNull?.let { fields["prompt_tokens_details.cached_tokens"]=it }
+    ((usage["input_tokens_details"] as? JsonObject)?.get("cached_tokens") as? JsonPrimitive)
+        ?.intOrNull?.let { fields["input_tokens_details.cached_tokens"]=it }
     for(key in listOf("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")) {
         ((usage["cache_creation"] as? JsonObject)?.get(key) as? JsonPrimitive)?.intOrNull
             ?.let { fields["cache_creation.$key"]=it }
     }
     val candidates=if(native) listOf("cache_read_input_tokens") else
-        listOf("prompt_tokens_details.cached_tokens","cached_tokens","prompt_cache_hit_tokens")
+        listOf("prompt_tokens_details.cached_tokens","input_tokens_details.cached_tokens","cached_tokens","prompt_cache_hit_tokens")
     return PrefixUsageSnapshot(fields,candidates.firstOrNull { it in fields })
 }
 
+internal fun googleUsageSnapshot(usage:JsonObject):PrefixUsageSnapshot {
+    val fields=linkedMapOf<String,Int>()
+    for(key in listOf("promptTokenCount","candidatesTokenCount","thoughtsTokenCount","totalTokenCount","cachedContentTokenCount")) {
+        (usage[key] as? JsonPrimitive)?.intOrNull?.let { fields[key]=it }
+    }
+    val source = if ("cachedContentTokenCount" in fields) "cachedContentTokenCount" else null
+    return PrefixUsageSnapshot(fields, source)
+}
+
+internal fun PrefixObservation.withTurnContext(
+    params: me.rerere.ai.provider.TextGenerationParams,
+): PrefixObservation = copy(
+    turnId = params.orbisTurnId?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) },
+    stepIndex = params.orbisStepIndex?.takeIf { it >= 0 },
+    wakeSource = params.orbisWakeSource?.trim()?.takeIf { it in me.rerere.ai.util.VALID_ORBIS_WAKE_SOURCES },
+)
+
+internal fun PrefixObservation.withStUsageId(stUsageId: String?): PrefixObservation =
+    if (stUsageId.isNullOrBlank() || this.stUsageId == stUsageId) this else copy(stUsageId = stUsageId)
+
 internal fun PrefixObservation.withUsage(usage: TokenUsage,
-    snapshots: List<PrefixUsageSnapshot> = emptyList()): PrefixObservation = copy(
+    snapshots: List<PrefixUsageSnapshot> = emptyList(),
+    stUsageId: String? = null): PrefixObservation = copy(
     phase = "usage", usageAtMillis = System.currentTimeMillis(),
     promptTokens = usage.promptTokens, completionTokens = usage.completionTokens,
     cachedTokens = usage.cachedTokens.takeIf { usage.cachedTokensReported },
     usageSnapshots = snapshots.toList(),
+    stUsageId = stUsageId ?: this.stUsageId,
 )
 
 internal class DeepSeekPrefixProbe {

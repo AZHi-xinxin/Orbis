@@ -27,12 +27,17 @@ sealed interface OrbisVoiceNoteDisplayItem {
  */
 fun List<UIMessagePart>.orbisVoiceNoteDisplay(): List<OrbisVoiceNoteDisplayItem>? {
     fun UIMessagePart.isVoice() = when (this) {
-        is UIMessagePart.Audio -> isOrbisVoiceNote()
+        is UIMessagePart.Audio -> isOrbisVoiceNote() && !isHiddenAudioObservation()
         is UIMessagePart.Tool -> successfulOrbisVoiceNotes().isNotEmpty()
         else -> false
     }
     if (none { it.isVoice() }) return null
-    val voiceOnly = all { it.isVoice() || it is UIMessagePart.Reasoning || (it is UIMessagePart.Text && it.text.isBlank()) }
+    val voiceOnly = all {
+        it.isVoice() ||
+            it is UIMessagePart.Reasoning ||
+            it.isHiddenAudioObservation() ||
+            (it is UIMessagePart.Text && it.text.isBlank())
+    }
     val hiddenReasoning = if (voiceOnly) filterIsInstance<UIMessagePart.Reasoning>() else emptyList()
     val result = mutableListOf<OrbisVoiceNoteDisplayItem>()
     val pending = mutableListOf<UIMessagePart>()
@@ -43,6 +48,7 @@ fun List<UIMessagePart>.orbisVoiceNoteDisplay(): List<OrbisVoiceNoteDisplayItem>
     }
     forEachIndexed { index, part ->
         when {
+            part.isHiddenAudioObservation() -> Unit
             part is UIMessagePart.Text && part.text.isBlank() -> Unit
             voiceOnly && part is UIMessagePart.Reasoning -> Unit
             part.isVoice() -> {

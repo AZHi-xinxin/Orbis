@@ -10,7 +10,10 @@ import me.rerere.rikkahub.data.ai.HostToolFailure
 import me.rerere.rikkahub.data.ai.withHostToolFailure
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.hasHistoricalReasoningEditOverlay
 import me.rerere.rikkahub.data.model.preserveEventPresentation
+import me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits
+import me.rerere.rikkahub.data.model.withoutHistoricalReasoningEdits
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.security.DigestOutputStream
@@ -215,7 +218,12 @@ class GenerationCheckpointJournal(private val store: GenerationCheckpointStore) 
         val committed = storedTail.associateBy { it.id }
         val restoredWithFavorites = restoredTail.map { node ->
             val restored = favorites[node.id]?.let { node.copy(isFavorite = it) } ?: node
-            committed[node.id]?.let { me.rerere.rikkahub.data.model.preserveMessageRecalls(preserveEventPresentation(restored, it), it) } ?: restored
+            committed[node.id]?.let {
+                me.rerere.rikkahub.data.model.preserveMessageRecalls(
+                    preserveEventPresentation(preserveHistoricalReasoningEdits(restored, it), it),
+                    it,
+                )
+            } ?: restored
         }
         GenerationCheckpointRecovery(record.handle(),
             if (changed) persisted.copy(messageNodes = persisted.messageNodes.take(record.prefixCount) +
@@ -573,17 +581,24 @@ class GenerationCheckpointJournal(private val store: GenerationCheckpointStore) 
 
     private fun matchesProtectedNodesHash(nodes: List<MessageNode>, version: Int, expectedHash: String,
         standardHash: String = protectedNodesHash(nodes, version)): Boolean =
-        standardHash == expectedHash || nodesHash(nodes, normalizeEventPresentation = version >= 2,
-            legacyModelReceipt = true) == expectedHash
+        standardHash == expectedHash ||
+            nodesHash(nodes, normalizeEventPresentation = version >= 2, legacyModelReceipt = true) == expectedHash ||
+            (nodes.any { it.hasHistoricalReasoningEditOverlay() } && (
+                nodesHash(nodes, normalizeEventPresentation = version >= 2, normalizeHistoricalReasoningEdits = false) == expectedHash ||
+                nodesHash(nodes, normalizeEventPresentation = version >= 2, legacyModelReceipt = true, normalizeHistoricalReasoningEdits = false) == expectedHash
+            ))
 
     private fun nodesHash(nodes: List<MessageNode>, normalizeEventPresentation: Boolean = false,
-        legacyModelReceipt: Boolean = false): String {
+        legacyModelReceipt: Boolean = false, normalizeHistoricalReasoningEdits: Boolean = true): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val out = DigestOutputStream(NullOutput, digest)
         nodes.forEach { original ->
-            // Recall changes visibility only. Payload, tool receipts and branch identity remain protected.
-            val node = if (original.messages.none { it.orbisRecalled || it.orbisQuoteRecalled }) original
+            // Recall changes visibility only; authorized historical reasoning edits retain their
+            // original pre-edit text & metadata in the overlay. Payload, tool receipts and branch
+            // identity remain protected.
+            val withoutRecalls = if (original.messages.none { it.orbisRecalled || it.orbisQuoteRecalled }) original
                 else original.copy(messages = original.messages.map { it.copy(orbisRecalled = false, orbisQuoteRecalled = false) })
+            val node = if (normalizeHistoricalReasoningEdits) withoutRecalls.withoutHistoricalReasoningEdits() else withoutRecalls
             val protectedNode = if (!normalizeEventPresentation || node.messages.none { it.orbisEvent != null }) node
             else node.copy(messages = node.messages.map { message ->
                 message.orbisEvent?.let { event -> message.copy(orbisEvent = event.copy(read = false, collapsed = true)) }

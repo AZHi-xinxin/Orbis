@@ -37,11 +37,31 @@ class OrbisAtlasBootstrapStore internal constructor(private val persistence: Orb
     private val mutableState = MutableStateFlow(OrbisAtlasBootstrapState())
     val state = mutableState.asStateFlow()
     private var intent: AtlasBootstrapIntent? = null
+    internal var onGrantInvalidated: (suspend () -> Unit)? = null
+    internal var onStateChanged: (suspend () -> Unit)? = null
     private val json = Json { encodeDefaults = true }
     private val random = SecureRandom()
     init { scope.launch { reload() } }
 
-    suspend fun reload() = mutex.withLock { loadLocked() }
+    suspend fun reload() {
+        mutex.withLock { loadLocked() }
+        onStateChanged?.invoke()
+    }
+
+    internal suspend fun activeSummaryBinding(): OrbisAtlasSummaryBinding? = mutex.withLock {
+        if (!state.value.loaded) loadLocked()
+        if (!state.value.readAllowed) return@withLock null
+        val credential = atlas.readCredential() ?: return@withLock null
+        if (!isAtlasDeviceToken(credential.token)) return@withLock null
+        val saved = intent
+        if (saved != null) {
+            if (saved.phase != OrbisAtlasBootstrapPhase.ACTIVE) return@withLock null
+            if (saved.root != credential.baseUrl || saved.token != credential.token) return@withLock null
+            OrbisAtlasSummaryBinding(saved.root, saved.deviceId, saved.token, credential.revision)
+        } else {
+            OrbisAtlasSummaryBinding(credential.baseUrl, "manual", credential.token, credential.revision)
+        }
+    }
 
     suspend fun connect(providerId: String, providers: () -> List<ProviderSetting>) = operation {
         if (state.value.managed) throw AtlasBootstrapException("managed")
@@ -49,6 +69,7 @@ class OrbisAtlasBootstrapStore internal constructor(private val persistence: Orb
         val expected = atlas.configurationFingerprint()
         transport.capability(source.root)
         sameSource(source.providerId, source.fingerprint, providers)
+        onGrantInvalidated?.invoke()
         val next = AtlasBootstrapIntent(phase = OrbisAtlasBootstrapPhase.PENDING,
             providerId = source.providerId, root = source.root, sourceFingerprint = source.fingerprint,
             targetFingerprint = expected, requestId = randomHex(), deviceId = randomHex(),
@@ -88,6 +109,7 @@ class OrbisAtlasBootstrapStore internal constructor(private val persistence: Orb
     /** Revoke does not depend on the old higher-privilege provider still existing. */
     suspend fun revoke() = operation {
         val saved = intent ?: throw AtlasBootstrapException("managed")
+        onGrantInvalidated?.invoke()
         if (saved.phase == OrbisAtlasBootstrapPhase.REVOKED) {
             atlas.clearBootstrapIfOwned(saved.root, saved.token)
             return@operation
@@ -98,6 +120,7 @@ class OrbisAtlasBootstrapStore internal constructor(private val persistence: Orb
         transport.revoke(revoking.root, revoking.token, checkNotNull(revoking.revokeRequestId))
         persist(revoking.copy(phase = OrbisAtlasBootstrapPhase.REVOKED))
         atlas.clearBootstrapIfOwned(revoking.root, revoking.token)
+        onGrantInvalidated?.invoke()
     }
 
     suspend fun setEnabled(enabled: Boolean) = operation {
@@ -107,43 +130,56 @@ class OrbisAtlasBootstrapStore internal constructor(private val persistence: Orb
     }
 
     /** UI must explicitly warn: forgetting is local only, NOT evidence of server revocation. */
-    suspend fun forgetLocal() = mutex.withLock {
-        withContext(NonCancellable) {
-            try {
-                if (!state.value.loaded) loadLocked()
-                intent?.let { atlas.clearBootstrapIfOwned(it.root, it.token) }
-                persistence.write(null)
-                intent = null
-                publish()
-            } catch (_: Exception) {
-                mutableState.value = state.value.copy(busy = false, error = AtlasBootstrapException("storage").message)
+    suspend fun forgetLocal() {
+        mutex.withLock {
+            withContext(NonCancellable) {
+                try {
+                    if (!state.value.loaded) loadLocked()
+                    onGrantInvalidated?.invoke()
+                    intent?.let { atlas.clearBootstrapIfOwned(it.root, it.token) }
+                    persistence.write(null)
+                    intent = null
+                    publish()
+                } catch (_: Exception) {
+                    mutableState.value = state.value.copy(busy = false, error = AtlasBootstrapException("storage").message)
+                }
             }
         }
+        onStateChanged?.invoke()
     }
 
     suspend fun saveManual(root: String, token: String, enabled: Boolean) = operation {
         if (state.value.managed) throw AtlasBootstrapException("managed")
+        val normalized = normalizeOrbisIntegrationUrl(root)
+        val previous = atlas.readCredential()
+        val credentialChanged = previous == null || previous.baseUrl != normalized || token.isNotBlank()
         atlas.save(root, token, enabled)
+        if (credentialChanged) onGrantInvalidated?.invoke()
     }
 
     suspend fun clearManual() = operation {
         if (state.value.managed) throw AtlasBootstrapException("managed")
+        onGrantInvalidated?.invoke()
         atlas.clear()
     }
 
-    private suspend fun operation(action: suspend () -> Unit): Boolean = mutex.withLock {
-        if (!state.value.loaded) loadLocked()
-        if (state.value.phase == OrbisAtlasBootstrapPhase.UNREADABLE) return@withLock false
-        mutableState.value = state.value.copy(busy = true, error = null)
-        try { action(); publish(); true }
-        catch (cancelled: CancellationException) {
-            publish(unknownFailureMessage())
-            throw cancelled
-        } catch (error: OrbisConnectionInputException) {
-            publish(AtlasBootstrapException(error.code).message); false
-        } catch (error: AtlasBootstrapException) {
-            publish(if (error.code == "unknown") unknownFailureMessage() else error.message); false
-        } catch (_: Exception) { publish(AtlasBootstrapException("storage").message); false }
+    private suspend fun operation(action: suspend () -> Unit): Boolean {
+        val ok = mutex.withLock {
+            if (!state.value.loaded) loadLocked()
+            if (state.value.phase == OrbisAtlasBootstrapPhase.UNREADABLE) return@withLock false
+            mutableState.value = state.value.copy(busy = true, error = null)
+            try { action(); publish(); true }
+            catch (cancelled: CancellationException) {
+                publish(unknownFailureMessage())
+                throw cancelled
+            } catch (error: OrbisConnectionInputException) {
+                publish(AtlasBootstrapException(error.code).message); false
+            } catch (error: AtlasBootstrapException) {
+                publish(if (error.code == "unknown") unknownFailureMessage() else error.message); false
+            } catch (_: Exception) { publish(AtlasBootstrapException("storage").message); false }
+        }
+        onStateChanged?.invoke()
+        return ok
     }
 
     /** Capability GET happens before durable enrollment; only a saved intent can be retried. */

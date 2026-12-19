@@ -214,6 +214,7 @@ fun ChatInput(
     onSetOrbisNavigationHidden: ((Boolean) -> Unit)? = null,
     onClearWindowToolRecords: (() -> Unit)? = null,
     onClearStuckQueueAndTools: (() -> Unit)? = null,
+    embeddedInFloatingWindow: Boolean = false,
 ) {
     val toaster = LocalToaster.current
     if (assistant == null) {
@@ -707,8 +708,7 @@ fun ChatInput(
     ) {
         Column(
             modifier = modifier
-                .imePadding()
-                .navigationBarsPadding()
+                .then(if (!embeddedInFloatingWindow) Modifier.imePadding().navigationBarsPadding() else Modifier)
                 .padding(horizontal = if (orbis) 12.dp else 8.dp)
                 .padding(bottom = if (orbis) 2.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)

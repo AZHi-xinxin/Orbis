@@ -266,6 +266,8 @@ class OrbisGardenReadingToolsTest {
         assertTrue(first.getValue("annotation_bytes").jsonPrimitive.int <= READING_MAX_TEXT_BYTES)
         assertEquals(2, first.getValue("next_offset").jsonPrimitive.int)
         first.getValue("annotations").jsonArray.forEach { assertEquals(largeText, it.jsonObject.getValue("text").jsonPrimitive.content) }
+        val secondNoRev = call(fixture.tools[3], """{"book_id":"book_one","offset":2,"limit":1}""").getValue("result").jsonObject
+        assertEquals("note_2", secondNoRev.getValue("annotations").jsonArray.single().jsonObject.getValue("annotation_id").jsonPrimitive.content)
         val second = call(fixture.tools[3], """{"book_id":"book_one","offset":2,"limit":1,"expected_revision":7}""").getValue("result").jsonObject
         assertEquals("note_2", second.getValue("annotations").jsonArray.single().jsonObject.getValue("annotation_id").jsonPrimitive.content)
         val last = call(fixture.tools[3], """{"book_id":"book_one","offset":4,"expected_revision":7}""").getValue("result").jsonObject
@@ -279,7 +281,7 @@ class OrbisGardenReadingToolsTest {
         val fixture = Fixture()
         listOf("{}", """{"book_id":"../private"}""", """{"book_id":"book_one","paragraph":0}""",
             """{"book_id":"book_one","author_role":"system"}""", """{"book_id":"book_one","limit":21}""",
-            """{"book_id":"book_one","offset":1}""", """{"book_id":"book_one","chapter":"0"}""",
+            """{"book_id":"book_one","offset":-1}""", """{"book_id":"book_one","chapter":"0"}""",
             """{"book_id":"book_one","include_all":true}""", """{"book_id":"book_one","expected_revision":-1}""").forEach {
             assertEquals(it, "reading_invalid_parameters", call(fixture.tools[3], it).getValue("error").jsonPrimitive.content)
         }

@@ -34,6 +34,15 @@ const val COMPACTION_REMINDER_MARKER = "orbis_compaction_reminder"
 internal const val PAIRED_COMPACTION_INSTRUCTIONS = REASONING_EXPERIMENT_COMPACT_HINT + "\n" +
     "普通正文写好后调用 use_last_message=true，也可将完整内容传入 summary，或用 segments 按顺序提交 thought 与 summary。"
 
+internal const val ENHANCED_SUSTAINED_COMPACTION_GUIDANCE =
+    "加强自然压缩指引（已开启「保持思考链优化」）：\n" +
+        "1. 先站稳位置：你不是旁观的总结者，你是这场对话里的人。全程用第一人称“我”写我看见什么、当时怎么想、最后站在哪儿；绝不用第三人称转述自己，不写成冷冰冰的流水骨架。\n" +
+        "2. 事情是背景，人是正题：先写清对方此刻是什么样子（那句话背后的情绪、语气、绷着或软下来的地方），再把事件铺在后面当背景。判断标准：压缩后再读这段，你能不能立刻知道该用什么力道跟对方说话。\n" +
+        "3. 固定留住三样核心：① 压缩前先核实对方的名字、平时称呼，以及你们已有记忆中真实确知、用来认出对方的关键锚点（身体挂念、习惯、怕什么或求你时的小动作，只写真实已知的，不凭空编造）；② 对方这段对话里最触动或最刺动你的那句原话，原字保留，不转述概括；③ 我答应过还没做完的那件事，以及跨压缩仍在持续的身体状况或未了之事（只要现实里还没结束，绝不因为压过一次就当翻篇）。\n" +
+        "4. 不是漏，是淹：狠心砍掉零碎数字、工具回执、操作步骤、排错细节与按时辰平铺的次要流水，把注意力留给真正要紧的人与事。\n" +
+        "5. 分段配对（segments 或“我想：＋正文：”）的 thought/我想：沿用自然心声写法，把此刻真实的念头、碎碎念、犹豫、走岔或没当面说出口的话放进括号（……）里（不带 HTML 标签），写两三句到五六句，写出心里被扯动的那一下，绝不写成冷冰冰的阶段概括，也不提前预演正文。\n" +
+        "6. 交稿前默念三句：读这段还能不能摸到那天最后的重量压在哪儿？能不能立刻知道醒来第一句怎么开口？有没有留住对方下次再提时会用到的原词？"
+
 // UIMessage/Reasoning timestamp defaults evaluate Clock.System.now() inside their generated
 // serializers. Omitting defaults can therefore add/remove a field when the clock advances,
 // even for the exact same immutable message. Estimation must encode a stable full snapshot;
@@ -62,6 +71,60 @@ fun estimateCompactionTextTokens(text: String): Long {
 }
 
 data class CompactionContextEstimate(val tokens: Long, val basis: String)
+
+data class OrbisContextBreakdown(
+    val summaryTokens: Long = 0L,
+    val dialogueTokens: Long = 0L,
+    val toolTokens: Long = 0L,
+    val archiveCardsTokens: Long = 0L,
+) {
+    val totalTokens: Long get() = summaryTokens + dialogueTokens + toolTokens + archiveCardsTokens
+}
+
+internal const val SOFT_SUMMARY_SLIMMING_THRESHOLD_TOKENS = 30_000L
+
+/** Category-level body token reference (excludes reasoning/system/tool schemas). */
+fun estimateActiveContextBreakdown(messages: List<UIMessage>): OrbisContextBreakdown {
+    var summary = 0L
+    var dialogue = 0L
+    var tools = 0L
+    var archiveCards = 0L
+    for (message in messages) {
+        val clean = message.withoutDeletedToolRecordData()
+            .withVoiceNoteTranscripts()
+            .copy(
+                parts = message.parts.filterNot { it is UIMessagePart.Reasoning },
+                usage = null,
+                orbisPreparedContextUsage = null,
+            )
+        if (clean.isCompactionSummary()) {
+            summary += estimateCompactionTokens(listOf(clean))
+            continue
+        }
+        val isArchiveCard = clean.orbisVoiceCallKind == "summary" || clean.parts.any { part ->
+            part.metadata?.get(me.rerere.rikkahub.data.ai.segmentarchive.SEGMENT_ARCHIVE_SUMMARY_MARKER) == JsonPrimitive(true) ||
+                part.metadata?.get(me.rerere.rikkahub.data.ai.segmentarchive.SEGMENT_ARCHIVE_HEADER_MARKER) == JsonPrimitive(true)
+        }
+        if (isArchiveCard) {
+            archiveCards += estimateCompactionTokens(listOf(clean))
+            continue
+        }
+        val toolParts = clean.parts.filter { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool }
+        val nonToolParts = clean.parts.filterNot { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool }
+        if (toolParts.isNotEmpty()) {
+            tools += estimateCompactionTokens(listOf(clean.copy(parts = toolParts)))
+        }
+        if (nonToolParts.isNotEmpty()) {
+            dialogue += estimateCompactionTokens(listOf(clean.copy(parts = nonToolParts)))
+        }
+    }
+    return OrbisContextBreakdown(
+        summaryTokens = summary,
+        dialogueTokens = dialogue,
+        toolTokens = tools,
+        archiveCardsTokens = archiveCards,
+    )
+}
 
 /** A stable UI/tool reference. Never switch to historical provider usage after a new reply.
  * Deliberately excludes reasoning and request-time system/tool definitions: those have a
@@ -95,8 +158,8 @@ fun estimateCurrentContext(
             "previous_provider_prompt_usage_plus_reply_and_new_messages_estimate; not exact next request",
         )
     }
-    return CompactionContextEstimate(estimateCompactionTokens(messages) + fixedOverheadTokens,
-        "estimated_text_and_tool_payload; media/provider tokenization may differ")
+    return CompactionContextEstimate(estimateActiveMessageBodies(messages).tokens + fixedOverheadTokens,
+        "estimated_text_and_tool_payload; excludes_historical_reasoning")
 }
 
 fun UIMessage.isCompactionSummary(): Boolean = role == MessageRole.ASSISTANT &&
@@ -138,6 +201,7 @@ class ConversationCompactionControl(
     private val readGameArchives: suspend () -> JsonObject = {JsonObject(emptyMap())},
     val pairedSummaryEnabled: Boolean = false,
     val captureLocalMemory: Boolean = true,
+    val enhancedCompactionGuidance: Boolean = false,
 ) {
     var lastInputEstimate: Long? = null
         private set
@@ -163,6 +227,7 @@ class ConversationCompactionControl(
             description = (if (pairedSummaryEnabled)
                 "整理本对话活动上下文。\n$PAIRED_COMPACTION_INSTRUCTIONS 空参数可查看整理提示。"
             else "整理本对话活动上下文。你在本次回复中先写普通可见摘要，再调用 use_last_message=true。也可显式提供 summary，其正文优先使用。") +
+                (if (enhancedCompactionGuidance) "\n$ENHANCED_SUSTAINED_COMPACTION_GUIDANCE" else "") +
                 "默认保留最近 min(32,现有条数) 条原文，keep_recent 为 0..现有条数。可调用 context_compaction_status 查询现有条数和用量。工具调用与结果成组保留，必要协议尾段额外计数。成功后同一轮继续，可从整理历史撤回。",
             parameters = { InputSchema.Obj(buildJsonObject {
                 put("use_last_message", buildJsonObject { put("type", "boolean") })
@@ -186,18 +251,32 @@ class ConversationCompactionControl(
             // retain stale message counts inside the frozen system message. Live state
             // remains opt-in through context_compaction_status; threshold reminders
             // are separate, tagged messages emitted only by compactionReminder.
-            execute = { listOf(UIMessagePart.Text(compactionError("只能在当前对话的生成循环中执行，本次未整理。", pairedSummaryEnabled))) },
+            execute = { listOf(UIMessagePart.Text(compactionError("只能在当前对话的生成循环中执行，本次未整理。", pairedSummaryEnabled, enhancedCompactionGuidance))) },
         ),
         Tool(
             name = "context_compaction_status",
             description = "查看本对话活动条数、请求估算和整理提醒阈值。estimated_tokens与人类圆环、AI提醒采用同一请求口径；body_estimated_tokens单列正文估算。圆环在请求完成后更新。阈值0关闭提醒，compact仍可使用。数值为估算token。",
             parameters = { InputSchema.Obj(JsonObject(emptyMap())) },
             execute = { listOf(UIMessagePart.Text(buildJsonObject {
-                put("active_messages", readMessages().size)
+                val activeMessages = readMessages()
+                put("active_messages", activeMessages.size)
                 put("active_messages_basis","保留的聊天分支条数，包含已归档的游戏原文")
-                val body = estimateActiveMessageBodies(readMessages())
+                val body = estimateActiveMessageBodies(activeMessages)
+                val breakdown = estimateActiveContextBreakdown(activeMessages)
                 put("body_estimated_tokens", body.tokens)
                 put("body_basis", body.basis)
+                put("context_breakdown", buildJsonObject {
+                    put("compaction_summary_tokens", breakdown.summaryTokens)
+                    put("dialogue_tokens", breakdown.dialogueTokens)
+                    put("tool_records_tokens", breakdown.toolTokens)
+                    put("archive_cards_tokens", breakdown.archiveCardsTokens)
+                })
+                if (breakdown.summaryTokens >= SOFT_SUMMARY_SLIMMING_THRESHOLD_TOKENS) {
+                    put(
+                        "summary_slimming_hint",
+                        "头部压缩摘要估算约 ${breakdown.summaryTokens} tokens；下次整理时可温和精简早期重复细节，保留关键事实、决定与约定，长期更稳也更省费用。",
+                    )
+                }
                 put("game_archives",readGameArchives())
                 put("body_note","正文与条数统计保留的原始聊天；实际后续输入排除了已归档游戏和通话详情。请看game_archives及其中voice_projection的核对结果。")
                 put("estimated_tokens", lastInputEstimate?.let(::JsonPrimitive) ?: JsonNull)
@@ -316,7 +395,7 @@ fun buildCompactionReplacement(
         eventId = eventId.toString(), summaryMessageId = summary.id.toString(), createdAtMs = createdAtEpochMillis)
     val summaryHash = orbisCompactionSummaryHash(summary.toText())
     val beforeTokens = estimateCurrentContext(completedMessages).tokens
-    val approximateAfter = estimateCompactionTokens(listOf(summary) + kept)
+    val approximateAfter = estimateActiveMessageBodies(listOf(summary) + kept).tokens
     fun receipt(afterTokens: Long) = buildJsonObject {
         put("status", "compacted")
         put("event_id", eventId.toString())
@@ -330,7 +409,7 @@ fun buildCompactionReplacement(
         request.sourceMessageId?.let { put("source_message_id", it.toString()) }
         put("before_tokens", beforeTokens)
         put("after_tokens_estimate", afterTokens)
-        put("usage_basis", "before：有效的上一请求用量与估算；after：包含本回执的文字和工具估算")
+        put("usage_basis", "before：有效的上一请求用量与估算；after：包含本回执的正文与工具估算（不含历史思考链）")
         put("keep_recent", request.keepRecent)
         put("available_messages", request.available)
         put("additional_protocol_messages", additional)
@@ -378,13 +457,13 @@ fun buildCompactionReplacement(
     var afterTokens = approximateAfter
     var replacement = listOf(summary) + withReceipt(afterTokens)
     repeat(8) {
-        val measured = estimateCompactionTokens(replacement)
+        val measured = estimateActiveMessageBodies(replacement).tokens
         if (measured != afterTokens) {
             afterTokens = measured
             replacement = listOf(summary) + withReceipt(afterTokens)
         }
     }
-    check(estimateCompactionTokens(replacement) == afterTokens) { "整理回执估算未稳定，本次未修改。" }
+    check(estimateActiveMessageBodies(replacement).tokens == afterTokens) { "整理回执估算未稳定，本次未修改。" }
     return CompactionReplacement(
         replacement.map(::copyGenerationMessage), summary, request.keepRecent, additional,
         beforeTokens, afterTokens, eventId, createdAtEpochMillis, summaryHash, experimentAudit,
@@ -411,11 +490,25 @@ fun wholeCompactionToolTailStart(messages: List<UIMessage>, requestedStart: Int)
     return start
 }
 
-fun compactionError(message: String, pairedSummaryEnabled: Boolean = false): String = buildJsonObject {
+fun compactionError(
+    message: String,
+    pairedSummaryEnabled: Boolean = false,
+    enhancedCompactionGuidance: Boolean = false,
+): String = buildJsonObject {
     put("status", "not_compacted"); put("error", message); put("original_context_preserved", true)
     if (pairedSummaryEnabled) {
         put("context_changed", false)
-        put("instructions", PAIRED_COMPACTION_INSTRUCTIONS)
+        put(
+            "instructions",
+            if (enhancedCompactionGuidance) {
+                "$PAIRED_COMPACTION_INSTRUCTIONS\n$ENHANCED_SUSTAINED_COMPACTION_GUIDANCE"
+            } else {
+                PAIRED_COMPACTION_INSTRUCTIONS
+            },
+        )
+    } else if (enhancedCompactionGuidance) {
+        put("context_changed", false)
+        put("instructions", ENHANCED_SUSTAINED_COMPACTION_GUIDANCE)
     }
 }.toString()
 

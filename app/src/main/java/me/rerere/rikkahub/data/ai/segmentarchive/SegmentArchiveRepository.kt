@@ -176,10 +176,66 @@ class SegmentArchiveRepository(
             mutable.value = state
             return@locked target
         }
-        val updated = target.copy(restored = true, restoredAtMs = nowMs)
+        val updated = target.copy(
+            restored = true,
+            restoredAtMs = nowMs,
+            coldArchived = false,
+            coldArchivedAtMs = null,
+        )
         val next = state.copy(archives = state.archives.map { if (it.id == cleanId) updated else it })
         commit(next)
         updated
+    }
+
+    /** Moves one active segment archive into or out of local-only cold archive (0 API tokens). */
+    fun setColdArchived(
+        archiveId: String,
+        coldArchived: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): SegmentArchiveRecord = storage.locked {
+        val cleanId = archiveId.trim()
+        val state = readState()
+        val target = state.archives.firstOrNull { it.id == cleanId }
+            ?: throw SegmentArchiveRejected("archive_not_found", "未找到归档记录 $cleanId。")
+        if (target.restored) {
+            throw SegmentArchiveRejected("archive_already_restored", "该归档已恢复进上下文，如需再冷归档请先重新归档。")
+        }
+        if (target.coldArchived == coldArchived) {
+            mutable.value = state
+            return@locked target
+        }
+        val updated = target.copy(
+            coldArchived = coldArchived,
+            coldArchivedAtMs = if (coldArchived) nowMs else null,
+        )
+        val next = state.copy(archives = state.archives.map { if (it.id == cleanId) updated else it })
+        commit(next)
+        updated
+    }
+
+    /** Stepped batch cold-archive: keeps the newest [keepRecentCount] warm active summaries and cold-archives older ones at once. */
+    fun coldArchiveKeepingRecent(
+        keepRecentCount: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<SegmentArchiveRecord> = storage.locked {
+        val keep = keepRecentCount.coerceAtLeast(0)
+        val state = readState()
+        val warmActive = state.archives.filter { !it.restored && !it.coldArchived }
+        if (warmActive.size <= keep) {
+            mutable.value = state
+            return@locked emptyList()
+        }
+        val toColdIds = warmActive.dropLast(keep).map { it.id }.toSet()
+        val changed = mutableListOf<SegmentArchiveRecord>()
+        val nextArchives = state.archives.map { record ->
+            if (record.id in toColdIds) {
+                val updated = record.copy(coldArchived = true, coldArchivedAtMs = nowMs)
+                changed += updated
+                updated
+            } else record
+        }
+        commit(state.copy(archives = nextArchives))
+        changed
     }
 
     fun find(archiveId: String): SegmentArchiveRecord? = storage.locked {

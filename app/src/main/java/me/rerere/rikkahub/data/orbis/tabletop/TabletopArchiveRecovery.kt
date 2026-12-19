@@ -554,8 +554,11 @@ internal suspend fun readPendingTabletopSource(
     require(assistant.isNotBlank() && room.isNotBlank()) { "缺少待读取对局的助手或房间标识。" }
     val inbox = loadInboxState()
     val endingEvents = tabletopEndingEventsForRoom(inbox, assistant, room, pendingRecordId)
-    check(endingEvents.none { it.state in TABLETOP_ACTIVE_EVENT_STATES }) {
-        "原助手仍在处理本局结束总结，请等待完成后再读取或核对。"
+    if (endingEvents.any { it.state in TABLETOP_ACTIVE_EVENT_STATES }) {
+        return tabletopArchiveFailure(
+            "summary_in_progress",
+            "当前正处于本局结束总结轮次，本局记录仍在当前上下文中，请直接完成本局总结；无需在此轮调用 orbis_game_record 补读，归档完成后可随时用 orbis_game_record 查询。"
+        )
     }
     val conversationId = if (endingEvents.isNotEmpty()) {
         endingEvents.firstOrNull { tabletopSourceMatchesWindow(it.source, assistant, it.conversationId) }?.conversationId
@@ -566,7 +569,10 @@ internal suspend fun readPendingTabletopSource(
     }
     val existing = findExistingArchive(conversationId)
     if (existing != null && existing.effectiveArchiveKind != TABLETOP_ARCHIVE_KIND_EXPIRED_NO_SUMMARY) {
-        error("本局已完成正式归档（id=${existing.id}），请直接用 orbis_game_record(id=\"${existing.id}\") 读取已归档原文。")
+        return tabletopArchiveFailure(
+            "already_archived",
+            "本局已完成正式归档（id=${existing.id}），请直接用 orbis_game_record(id=\"${existing.id}\") 读取已归档原文。"
+        )
     }
     val conversation = loadConversation(conversationId)
         ?: return tabletopArchiveFailure("conversation_missing", "")

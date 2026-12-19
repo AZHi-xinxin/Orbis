@@ -13,6 +13,7 @@ import me.rerere.rikkahub.data.repository.GenMediaRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.orbis.workspace.activeWorkspaceDnsServers
 import me.rerere.workspace.ProotShellRunner
 import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.WorkspaceBindMount
@@ -69,6 +70,7 @@ val repositoryModule = module {
             baseDir = File(context.filesDir, "workspaces"),
             shellRunner = ProotShellRunner(
                 nativeLibraryDir = File(context.applicationInfo.nativeLibraryDir),
+                nameserversProvider = { context.activeWorkspaceDnsServers() },
             ),
             // 同一份挂载表既用于 PRoot 的 -b 参数, 也用于文件工具的路径解析, 避免两处漂移
             bindMounts = listOf(
@@ -89,7 +91,11 @@ val repositoryModule = module {
     }
 
     single {
-        RootfsInstaller(get())
+        val context: Context = get()
+        RootfsInstaller(
+            manager = get(),
+            nameserversProvider = { context.activeWorkspaceDnsServers() },
+        )
     }
 
     single {

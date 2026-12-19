@@ -335,7 +335,9 @@ class DeepSeekReasoningFilterAppTest {
             OverrideCase(
                 name = "model_override_non_deepseek",
                 assistantBodies = emptyList(),
-                modelBodies = listOf(CustomBody("model", JsonPrimitive("gemini-test"))),
+                // Use a non-Gemini/Claude non-DeepSeek model here: Gemini intentionally isolates
+                // unattributed historical reasoning via ModelReasoningFamily even when the DS filter is off.
+                modelBodies = listOf(CustomBody("model", JsonPrimitive("qwen-test"))),
                 expectEligible = false,
                 expectNativeCompaction = false,
             ),

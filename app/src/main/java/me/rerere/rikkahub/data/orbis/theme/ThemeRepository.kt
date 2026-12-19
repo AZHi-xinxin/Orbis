@@ -38,6 +38,8 @@ internal class ThemeRepository(private val root: File, private val availableByte
                 colors.validate()
             }
             state.validateInterfaceBackgroundStrength()
+            state.standaloneAvatarFrames?.validate()
+            state.pendingAvatarFrames?.validate()
             state.entries.forEach { e ->
                 check(e.id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && e.authorRole in setOf("ai", "human") && e.versions.size <= 20 && e.revision >= 0) { "theme_store_invalid" }
                 e.draft?.validate(); e.versions.forEach { it.body.validate() }
@@ -200,6 +202,63 @@ internal class ThemeRepository(private val root: File, private val availableByte
         saveLauncher(state.launcher.copy(hidden = state.launcher.hidden - ids), state.launcher.revision)
     }
     fun dismissPending() = synchronized(lock) { save(snapshot().copy(pending = null)) }
+    /** Human direct equip/clear for standalone avatar frames (works with or without an active full theme). */
+    fun setStandaloneAvatarFrame(target: String, frame: ThemeAvatarFrame?) = synchronized(lock) {
+        require(target in setOf("assistant", "user", "both")) { "theme_avatar_frame_invalid" }
+        frame?.validate()
+        frame?.asset?.let { check(asset(it).isFile) { "theme_asset_missing" } }
+        val state = snapshot()
+        val cur = state.standaloneAvatarFrames ?: ThemeAvatarFrames()
+        val next = when (target) {
+            "assistant" -> cur.copy(assistant = frame)
+            "user" -> cur.copy(user = frame)
+            else -> ThemeAvatarFrames(assistant = frame, user = frame)
+        }.takeUnless { it.isEmpty() }
+        val nextPending = state.pendingAvatarFrames?.let { p ->
+            when (target) {
+                "assistant" -> p.copy(assistant = null)
+                "user" -> p.copy(user = null)
+                else -> null
+            }?.takeUnless { it.isEmpty() }
+        }
+        save(state.copy(standaloneAvatarFrames = next, pendingAvatarFrames = nextPending))
+    }
+    /** AI tool proposal/apply for standalone avatar frames; respects the same allowAiApply gate. */
+    fun requestAiAvatarFrame(target: String, frame: ThemeAvatarFrame?): Boolean = synchronized(lock) {
+        require(target in setOf("assistant", "user", "both")) { "theme_avatar_frame_invalid" }
+        frame?.validate()
+        frame?.asset?.let { check(asset(it).isFile) { "theme_asset_missing" } }
+        val state = snapshot()
+        if (state.allowAiApply) {
+            val cur = state.standaloneAvatarFrames ?: ThemeAvatarFrames()
+            val next = when (target) {
+                "assistant" -> cur.copy(assistant = frame)
+                "user" -> cur.copy(user = frame)
+                else -> ThemeAvatarFrames(assistant = frame, user = frame)
+            }.takeUnless { it.isEmpty() }
+            save(state.copy(standaloneAvatarFrames = next, pendingAvatarFrames = null))
+            true
+        } else {
+            val base = state.pendingAvatarFrames ?: state.standaloneAvatarFrames ?: ThemeAvatarFrames()
+            val nextPending = when (target) {
+                "assistant" -> base.copy(assistant = frame)
+                "user" -> base.copy(user = frame)
+                else -> ThemeAvatarFrames(assistant = frame, user = frame)
+            }.takeUnless { it.isEmpty() }
+            save(state.copy(pendingAvatarFrames = nextPending))
+            false
+        }
+    }
+    fun confirmPendingAvatarFrames() = synchronized(lock) {
+        val state = snapshot()
+        val pending = state.pendingAvatarFrames ?: return@synchronized
+        pending.validate()
+        pending.assetList().forEach { check(asset(it).isFile) { "theme_asset_missing" } }
+        save(state.copy(standaloneAvatarFrames = pending.takeUnless { it.isEmpty() }, pendingAvatarFrames = null))
+    }
+    fun dismissPendingAvatarFrames() = synchronized(lock) {
+        save(snapshot().copy(pendingAvatarFrames = null))
+    }
     /** Native human control only; never exposed as a tool action or accepted theme property. */
     fun followHumanFont(enabled: Boolean) = synchronized(lock) { save(snapshot().copy(followHumanFont = enabled)) }
     fun allowAiApply(allowed: Boolean) = synchronized(lock) {
@@ -320,6 +379,9 @@ internal class ThemeRepository(private val root: File, private val availableByte
                     if (entry.draft?.assets?.contains(name) == true) add("${entry.id}:draft")
                     entry.versions.filter { name in it.body.assets }.forEach { add("${entry.id}:${it.revision}") }
                 }
+            } + buildList {
+                if (name in state.standaloneAvatarFrames?.assetList().orEmpty()) add("standaloneAvatarFrames")
+                if (name in state.pendingAvatarFrames?.assetList().orEmpty()) add("pendingAvatarFrames")
             }
             put("in_use", references.isNotEmpty())
             put("references", JsonArray(references.map(::JsonPrimitive)))
@@ -329,7 +391,11 @@ internal class ThemeRepository(private val root: File, private val availableByte
     fun deleteAsset(name: String): Boolean = synchronized(lock) {
         val target = asset(name)
         val state = snapshot()
-        check(state.entries.none { name in it.draft?.assets.orEmpty() || it.versions.any { v -> name in v.body.assets } }) {
+        check(
+            state.entries.none { name in it.draft?.assets.orEmpty() || it.versions.any { v -> name in v.body.assets } } &&
+                name !in state.standaloneAvatarFrames?.assetList().orEmpty() &&
+                name !in state.pendingAvatarFrames?.assetList().orEmpty()
+        ) {
             "theme_asset_in_use"
         }
         if (!target.exists()) return@synchronized false

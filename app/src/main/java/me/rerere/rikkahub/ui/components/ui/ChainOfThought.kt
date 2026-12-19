@@ -17,7 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardColors
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -40,7 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastForEach
+import androidx.compose.ui.util.fastForEachIndexed
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowRight01
@@ -78,6 +80,8 @@ fun <T> ChainOfThought(
     collapsedVisibleCount: Int = 2,
     collapsedAdaptiveWidth: Boolean = false,
     retainWhenCollapsed: (T) -> Boolean = { false },
+    showTimelineLine: Boolean = true,
+    stepDividerColor: Color = Color.Unspecified,
     content: @Composable ChainOfThoughtScope.(T) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -90,6 +94,7 @@ fun <T> ChainOfThought(
     CompositionLocalProvider(
         LocalCardColor provides cardColors.containerColor
     ) {
+        val isTransparentCard = cardColors.containerColor == Color.Transparent
         Card(
             modifier = modifier,
             colors = cardColors,
@@ -97,7 +102,10 @@ fun <T> ChainOfThought(
         ) {
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(
+                        horizontal = if (isTransparentCard) 2.dp else 12.dp,
+                        vertical = if (isTransparentCard) 0.dp else 4.dp,
+                    )
                     .animateContentSize(
                         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
                     ),
@@ -156,21 +164,37 @@ fun <T> ChainOfThought(
                 }
 
                 val lineColor = MaterialTheme.colorScheme.outlineVariant
+                val dividerColor = if (stepDividerColor != Color.Unspecified) {
+                    stepDividerColor
+                } else {
+                    LocalContentColor.current.copy(alpha = 0.12f)
+                }
                 val scope = remember { ChainOfThoughtScopeImpl() }
                 Box(
-                    modifier = Modifier.drawBehind {
-                        val x = 12.dp.toPx()
-                        val offsetPx = 18.dp.toPx()
-                        drawLine(
-                            color = lineColor,
-                            start = Offset(x, offsetPx),
-                            end = Offset(x, size.height - offsetPx),
-                            strokeWidth = 1.dp.toPx()
-                        )
+                    modifier = if (showTimelineLine) {
+                        Modifier.drawBehind {
+                            val x = 12.dp.toPx()
+                            val offsetPx = 18.dp.toPx()
+                            drawLine(
+                                color = lineColor,
+                                start = Offset(x, offsetPx),
+                                end = Offset(x, size.height - offsetPx),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                    } else {
+                        Modifier
                     }
                 ) {
                     Column {
-                        visibleSteps.fastForEach { step ->
+                        visibleSteps.fastForEachIndexed { index, step ->
+                            if (!showTimelineLine && index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    thickness = 0.5.dp,
+                                    color = dividerColor,
+                                )
+                            }
                             scope.content(step)
                         }
                     }

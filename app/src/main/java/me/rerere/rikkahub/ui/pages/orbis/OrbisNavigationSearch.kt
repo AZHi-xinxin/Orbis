@@ -339,6 +339,9 @@ internal fun buildOrbisNavigationCatalog(
         breadcrumb = "美化与外观",
         keywords = listOf(
             "外观", "diy", "美化", "聊天背景", "背景图", "气泡", "气泡款式", "气泡透明度",
+            "长按气泡", "将气泡功能改为长按", "气泡长按", "隐藏气泡图标", "气泡菜单",
+            "思考收起", "工具收起", "精简思考", "将思考与工具收起为单行", "单行思考",
+            "折叠框", "折叠框透明度", "头像框", "动态头像框", "头像挂件",
             "字体", "星光", "动效", "头像", "昵称", "称呼", "系统注入称呼", "主题包",
             "输入框底色", "顶部导航底色", "深色模式", "夜间模式", "ds主题",
         ),
@@ -775,6 +778,17 @@ internal fun buildOrbisNavigationCatalog(
         keywords = listOf("助手详情", "助手设置", "当前ai配置", "assistant"),
         icon = OrbisNavigationIcon.BRAIN,
         destination = assistantRoute { Screen.AssistantDetail(it) },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_background_wake_model",
+        title = "后台唤醒备用模型",
+        subtitle = "为 $assistantLabel 的后台静默判断或自动哨兵唤醒单独选用省费模型",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 请求设置",
+        keywords = listOf("后台唤醒模型", "后台模型", "备用模型", "省费", "省钱", "预判断模型", "哨兵模型", "唤醒省费"),
+        icon = OrbisNavigationIcon.SPARKLES,
+        destination = assistantRoute { Screen.AssistantRequest(it) },
         unavailableReason = assistantUnavailable,
     )
     items += OrbisNavigationSearchItem(
@@ -1327,10 +1341,13 @@ internal fun OrbisNavigationSearchPanel(
         }
 
         if (results.isEmpty()) {
-            Surface(
+            OrbisInterfaceSurface(
+                role = "card",
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
+                radius = 16,
                 color = colors.raisedPanel.copy(alpha = 0.7f),
+                contentColor = colors.ink,
                 border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
             ) {
                 Column(
@@ -1372,9 +1389,12 @@ private fun OrbisNavigationSearchResultRow(
 ) {
     val colors = OrbisTheme.colors
     val enabled = item.destination != null
-    Surface(
+    OrbisInterfaceSurface(
+        role = "card",
         shape = RoundedCornerShape(16.dp),
+        radius = 16,
         color = colors.raisedPanel.copy(alpha = if (enabled) 0.88f else 0.55f),
+        contentColor = colors.ink,
         border = BorderStroke(1.dp, colors.border.copy(alpha = 0.75f)),
         modifier = Modifier
             .fillMaxWidth()

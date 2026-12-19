@@ -15,7 +15,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceSurface
 import me.rerere.rikkahub.ui.pages.orbis.OrbisPageSurface
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 import me.rerere.rikkahub.ui.pages.orbis.OrbisVisualTheme
@@ -80,22 +82,31 @@ internal fun OrbisSettingsTopBar(
         }
     }
     val palette = OrbisTheme.colors
-    Column(modifier.fillMaxWidth().background(palette.page.copy(alpha = .94f)).statusBarsPadding()
-        .drawBehind {
-            val stroke = 1.dp.toPx()
-            drawLine(palette.border.copy(alpha = .65f), Offset(0f, size.height - stroke / 2),
-                Offset(size.width, size.height - stroke / 2), strokeWidth = stroke)
-        }) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            navigationIcon()
-            Column(Modifier.weight(1f).semantics { heading() }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp,
-                    lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)) { title() }
-                if (subtitle != null) ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 11.sp, lineHeight = 16.sp, color = palette.mutedInk)) { subtitle() }
+    OrbisInterfaceSurface(
+        role = "header",
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(0.dp),
+        radius = 0,
+        color = palette.page.copy(alpha = .94f),
+        contentColor = palette.ink,
+    ) {
+        Column(Modifier.fillMaxWidth().statusBarsPadding()
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(palette.border.copy(alpha = .65f), Offset(0f, size.height - stroke / 2),
+                    Offset(size.width, size.height - stroke / 2), strokeWidth = stroke)
+            }) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                navigationIcon()
+                Column(Modifier.weight(1f).semantics { heading() }, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp,
+                        lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)) { title() }
+                    if (subtitle != null) ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.sp, lineHeight = 16.sp, color = palette.mutedInk)) { subtitle() }
+                }
+                actions()
             }
-            actions()
         }
     }
 }

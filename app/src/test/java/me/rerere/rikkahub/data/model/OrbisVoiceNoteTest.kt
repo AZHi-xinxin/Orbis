@@ -796,4 +796,49 @@ class OrbisVoiceNoteTest {
             )
         )
     }
+
+    @Test fun userDirectVoiceNotesExtractStandaloneRowsAndIgnoreHiddenAudioObservations() {
+        val userVoice = voice("我到学校门口了")
+        val hiddenObservation = UIMessagePart.Audio(
+            "file:///synthetic/upload/obs.wav",
+            buildJsonObject { put("orbis_audio_observation_only", true) },
+        )
+        // Pure user voice note (with hidden observation attached) -> single standalone Voice row
+        val pureRows = listOf(userVoice, hiddenObservation).orbisVoiceNoteDisplay()!!
+        assertEquals(1, pureRows.size)
+        val singleVoice = pureRows.single() as OrbisVoiceNoteDisplayItem.Voice
+        assertSame(userVoice, singleVoice.audio)
+        assertEquals(0, singleVoice.partIndex)
+        assertNull(singleVoice.outputIndex)
+
+        // User voice note + text -> standalone Voice row followed by prose Content row
+        val mixedRows = listOf(userVoice, UIMessagePart.Text("马上进去了")).orbisVoiceNoteDisplay()!!
+        assertEquals(2, mixedRows.size)
+        assertTrue(mixedRows[0] is OrbisVoiceNoteDisplayItem.Voice)
+        assertEquals(listOf(UIMessagePart.Text("马上进去了")), (mixedRows[1] as OrbisVoiceNoteDisplayItem.Content).parts)
+
+        // Hidden observation alone never becomes a voice row
+        assertNull(listOf(hiddenObservation).orbisVoiceNoteDisplay())
+    }
+
+    @Test fun mixedAssistantVoiceAndProseLiftsReasoningIntoCompactHeadersWithoutDuplicateProcessRows() {
+        val r1 = UIMessagePart.Reasoning("先回一条语音")
+        val v = tool(voice("听见了"))
+        val r2 = UIMessagePart.Reasoning("再补两句文字")
+        val prose = UIMessagePart.Text("你现在在学校门口吗？")
+
+        val rawRows = listOf(r1, v, r2, prose).orbisVoiceNoteDisplay()!!
+        assertEquals(3, rawRows.size)
+
+        val rendered = me.rerere.rikkahub.ui.components.message.buildOrbisVoiceRenderedRows(
+            rows = rawRows,
+            liftProcessHeaders = true,
+        )
+        assertEquals(2, rendered.size)
+        val voiceRow = rendered[0] as me.rerere.rikkahub.ui.components.message.OrbisVoiceRenderedRow.Voice
+        assertEquals(1, voiceRow.leadingSteps.size)
+        val proseRow = rendered[1] as me.rerere.rikkahub.ui.components.message.OrbisVoiceRenderedRow.Content
+        assertEquals(1, proseRow.leadingSteps.size)
+        assertEquals(listOf(prose), proseRow.bodyParts)
+    }
 }

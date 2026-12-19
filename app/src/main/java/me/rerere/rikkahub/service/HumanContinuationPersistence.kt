@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.withCommittedHistoricalReasoningEdits
 import me.rerere.rikkahub.data.model.withCommittedMessageRecalls
 
 /** A failed Room write must not become the next lane's supposedly durable baseline. */
@@ -37,7 +38,7 @@ internal suspend fun commitHumanContinuationSnapshot(
     // A transaction may have succeeded before its caller timed out receiving the result.
     if (sameDurableGenerationSnapshot(snapshot, stored)) return stored
     if (!sameDurableGenerationSnapshot(expected, stored) && !proveInFlightBaseline(stored, expected)) return null
-    val candidate = withCommittedMessageRecalls(snapshot, stored)
+    val candidate = withCommittedMessageRecalls(withCommittedHistoricalReasoningEdits(snapshot, stored), stored)
     beforeCommit?.invoke(stored, candidate)
     return commit(stored, candidate)?.takeIf { sameDurableGenerationSnapshot(candidate, it) }
 }

@@ -51,6 +51,8 @@ import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.openai.PrefixObservation
 import me.rerere.ai.provider.providers.openai.PrefixUsageSnapshot
 import me.rerere.ai.provider.providers.openai.prefixUsageSnapshot
+import me.rerere.ai.provider.providers.openai.withStUsageId
+import me.rerere.ai.provider.providers.openai.withTurnContext
 import me.rerere.ai.provider.providers.openai.withUsage
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.stream.SseEvent
@@ -72,6 +74,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
+import me.rerere.ai.util.orbisSourceHeaders
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.stringSafe
 import me.rerere.ai.util.toHeaders
@@ -296,8 +299,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): TextGenerationResult = withContext(Dispatchers.IO) {
+        var continuationOffset = 0
         generateClaudeWithPauseTurn(messages, params.model, params.maxAutomaticContinuations) { requestMessages ->
-            generateTextOnce(providerSetting, requestMessages, params)
+            val stepParams = params.orbisStepIndex?.let { base ->
+                params.copy(orbisStepIndex = base + continuationOffset)
+            } ?: params
+            continuationOffset++
+            generateTextOnce(providerSetting, requestMessages, stepParams)
         }
     }
 
@@ -310,7 +318,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val requestBody = buildMessageRequest(providerSetting, messages, params)
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/messages")
-            .headers(params.customHeaders.toHeaders())
+            .headers(params.orbisSourceHeaders())
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
             .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
             .addHeader("anthropic-version", ANTHROPIC_VERSION)
@@ -322,6 +330,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         Log.i(TAG, "generateText: sending request; messages=${messages.size}, tools=${params.tools.size}")
 
         val response = client.newCall(request).await()
+        val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
         if (!response.isSuccessful) {
             throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
         }
@@ -335,8 +344,12 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
         val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
         val usage = parseTokenUsage(bodyJson)
-        if (usage != null) reportPrefixUsage(params, observation, usage,
-            listOfNotNull(nativeUsageObject(bodyJson)?.let { prefixUsageSnapshot(it, native = true) }))
+        if (usage != null) {
+            reportPrefixUsage(params, observation, usage,
+                listOfNotNull(nativeUsageObject(bodyJson)?.let { prefixUsageSnapshot(it, native = true) }), stUsageId)
+        } else if (stUsageId != null && observation != null) {
+            try { params.onPrefixObservation?.invoke(observation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+        }
 
         return TextGenerationResult(
             id = id,
@@ -351,8 +364,15 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<StreamChunk> = streamClaudeWithPauseTurn(messages, params.model, params.maxAutomaticContinuations) { requestMessages ->
-        streamTextOnce(providerSetting, requestMessages, params)
+    ): Flow<StreamChunk> {
+        var continuationOffset = 0
+        return streamClaudeWithPauseTurn(messages, params.model, params.maxAutomaticContinuations) { requestMessages ->
+            val stepParams = params.orbisStepIndex?.let { base ->
+                params.copy(orbisStepIndex = base + continuationOffset)
+            } ?: params
+            continuationOffset++
+            streamTextOnce(providerSetting, requestMessages, stepParams)
+        }
     }
 
     private fun streamTextOnce(
@@ -364,7 +384,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/messages")
-            .headers(params.customHeaders.toHeaders())
+            .headers(params.orbisSourceHeaders())
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
             .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
             .addHeader("anthropic-version", ANTHROPIC_VERSION)
@@ -377,12 +397,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         val observation = observePrefix(providerSetting, params, requestBody, request, messages)
         var recordedUsage: TokenUsage? = null
+        var stUsageId: String? = null
         val snapshots = mutableListOf<PrefixUsageSnapshot>()
         val decoder = ClaudeStreamDecoder(onUsage = if (observation == null) null else { usage, raw ->
             recordedUsage = recordedUsage.merge(usage)
             if (snapshots.size == 8) snapshots.removeAt(1)
             snapshots.add(prefixUsageSnapshot(raw, native = true))
-            reportPrefixUsage(params, observation, requireNotNull(recordedUsage), snapshots)
+            reportPrefixUsage(params, observation, requireNotNull(recordedUsage), snapshots, stUsageId)
         })
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
@@ -394,6 +415,20 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         val listener = object : EventSourceListener() {
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                val parsed = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+                if (parsed != null) {
+                    stUsageId = parsed
+                    if (observation != null) {
+                        try {
+                            val updated = recordedUsage?.let { observation.withUsage(it, snapshots, parsed) }
+                                ?: observation.withStUsageId(parsed)
+                            params.onPrefixObservation?.invoke(updated)
+                        } catch (_: Exception) { }
+                    }
+                }
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -451,14 +486,14 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val session = params.orbisConversationId ?: return null
         return try {
             ClaudePrefixProbe.shared.observe("${provider.id}|$session|${body["model"]}", body, request, messages)
-                .also(callback)
+                .withTurnContext(params).also(callback)
         } catch (_: Exception) { null }
     }
 
     private fun reportPrefixUsage(params: TextGenerationParams, observation: PrefixObservation?,
-        usage: TokenUsage, snapshots: List<PrefixUsageSnapshot>) {
+        usage: TokenUsage, snapshots: List<PrefixUsageSnapshot>, stUsageId: String? = null) {
         if (observation == null) return
-        try { params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots)) }
+        try { params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots, stUsageId)) }
         catch (_: Exception) { /* Local diagnostics must not affect model requests. */ }
     }
 
@@ -474,7 +509,14 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             put("model", params.model.modelId)
             put(
                 "messages",
-                buildMessages(messages, providerSetting.promptCaching, providerSetting.promptCacheTtl)
+                buildMessages(
+                    messages = messages,
+                    promptCaching = providerSetting.promptCaching,
+                    promptCacheTtl = providerSetting.promptCacheTtl,
+                    targetModelId = params.model.modelId,
+                    targetModelUuid = params.model.id,
+                    modelIdByUuid = params.modelIdByUuid,
+                )
             )
             put("max_tokens", params.maxTokens ?: 64_000)
 
@@ -541,15 +583,20 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
             val toolDefinitions = buildList {
                 if (useFunctionTools) {
-                    params.tools.forEach { tool ->
+                    params.tools.sortedBy { it.name }.forEach { tool ->
                         add(buildJsonObject {
                             put("name", tool.name)
                             put("description", tool.description)
-                            put("input_schema", json.encodeToJsonElement(tool.parameters()).validateToolSchemaReferences(tool.name))
+                            put(
+                                "input_schema",
+                                me.rerere.ai.util.stableSchemaObjects(
+                                    json.encodeToJsonElement(tool.parameters()).validateToolSchemaReferences(tool.name)
+                                )
+                            )
                         })
                     }
                 }
-                params.model.tools.forEach { builtInTool ->
+                params.model.tools.sortedBy { it::class.simpleName ?: it.toString() }.forEach { builtInTool ->
                     when (builtInTool) {
                         BuiltInTools.Search -> add(buildJsonObject {
                             put("type", "web_search_20250305")
@@ -587,17 +634,46 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
     private fun buildMessages(
         messages: List<UIMessage>,
         promptCaching: Boolean,
-        promptCacheTtl: ClaudePromptCacheTtl
+        promptCacheTtl: ClaudePromptCacheTtl,
+    ) = buildMessages(
+        messages = messages,
+        promptCaching = promptCaching,
+        promptCacheTtl = promptCacheTtl,
+        targetModelId = null,
+        targetModelUuid = null,
+        modelIdByUuid = emptyMap(),
+    )
+
+    private fun buildMessages(
+        messages: List<UIMessage>,
+        promptCaching: Boolean,
+        promptCacheTtl: ClaudePromptCacheTtl,
+        targetModelId: String?,
+        targetModelUuid: kotlin.uuid.Uuid?,
+        modelIdByUuid: Map<kotlin.uuid.Uuid, String>,
     ) = buildJsonArray {
-        messages.projectCompactionPairsForProvider(native = false)
+        val filtered = messages.projectCompactionPairsForProvider(native = false)
             .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
-            .forEach { message ->
-                if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantMessage(message)
-                } else {
-                    addUserMessage(message)
-                }
+        val activeTurnUserIndex = me.rerere.ai.util.lastActiveTurnUserIndex(filtered)
+        filtered.forEachIndexed { idx, message ->
+            if (message.role == MessageRole.ASSISTANT) {
+                val isHistorical = idx < activeTurnUserIndex
+                val allowReasoning = !isHistorical || me.rerere.ai.util.shouldIncludeHistoricalReasoningForTarget(
+                    message = message,
+                    targetModelId = targetModelId,
+                    targetModelUuid = targetModelUuid,
+                    targetProviderHint = "claude",
+                    modelIdLookup = modelIdByUuid::get,
+                )
+                addAssistantMessage(
+                    message = message,
+                    includeReasoning = allowReasoning,
+                    requireThinkingSignature = isHistorical && targetModelId != null,
+                )
+            } else {
+                addUserMessage(message)
             }
+        }
     }.let { messagesArray ->
         if (!promptCaching) return@let messagesArray
         insertMessagesCacheControl(messagesArray, promptCacheTtl)
@@ -644,14 +720,26 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         })
     }
 
-    private fun JsonArrayBuilder.addAssistantMessage(message: UIMessage) {
+    private fun JsonArrayBuilder.addAssistantMessage(
+        message: UIMessage,
+        includeReasoning: Boolean = true,
+        requireThinkingSignature: Boolean = false,
+    ) {
         val groups = groupPartsByToolBoundary(message.parts)
         val contentBuffer = mutableListOf<JsonObject>()
 
         for (group in groups) {
             when (group) {
                 is PartGroup.Content -> {
-                    group.parts.toContentBlocks().forEach { contentBuffer.add(it) }
+                    group.parts
+                        .filter { part ->
+                            if (part !is UIMessagePart.Reasoning) return@filter true
+                            if (!includeReasoning) return@filter false
+                            if (!requireThinkingSignature) return@filter true
+                            !part.metadataAs<ClaudeReasoningMetadata>()?.signature.isNullOrBlank()
+                        }
+                        .toContentBlocks()
+                        .forEach { contentBuffer.add(it) }
                 }
 
                 is PartGroup.Tools -> {

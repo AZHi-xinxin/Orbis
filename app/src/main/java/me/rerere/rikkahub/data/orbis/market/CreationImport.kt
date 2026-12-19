@@ -13,6 +13,7 @@ internal data class CreationImportPlan(
 internal data class CreationImportResult(
     val status: String, val installations: List<CreationInstallation>, val themeId: String? = null,
     val pluginId: String? = null, val assetNames: List<String> = emptyList(), val stickers: List<ThemeSticker> = emptyList(),
+    val avatarFrame: ThemeAvatarFrame? = null,
     val applied: Boolean = false, val enabled: Boolean = false,
 )
 /** Native local import only. No activation, grant, public upload, body rule or theme-selection call. */
@@ -116,6 +117,17 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
                     if (file.exists()) require(creationSha(file.readBounded(32 * 1024)) == unit.sha256) { "creation_local_changed" }
                     else library.writeFile(name, raw)
                 }
+                "avatar_frame" -> library.themes.withLock {
+                    archive.manifest.items.filter { it.kind == "image" }.forEach { image ->
+                        val name = library.themes.importAsset(archive.files.getValue(image.path), creationImageExtension(image.mediaType))
+                        require(name == image.path.removePrefix("assets/")) { "creation_item_hash_mismatch" }
+                    }
+                    "${unit.sha256}.avatar_frame.json".also { name ->
+                        val file = library.file(name)
+                        if (file.exists()) require(creationSha(file.readBounded(32 * 1024)) == unit.sha256) { "creation_local_changed" }
+                        else library.writeFile(name, raw)
+                    }
+                }
                 else -> error("creation_item_kind_invalid")
             }
             require(fingerprint(unit.kind, localId) == targetHash) { "creation_import_verification_failed" }
@@ -123,7 +135,7 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
                 attribution = unit.attribution ?: archive.manifest.attribution, provenance = unit.provenance ?: archive.manifest.provenance)
             val record = CreationInstallation(target?.id ?: previous?.takeIf { exact(it, source, prepared.sha256, unit.id) }?.id ?: UUID.randomUUID().toString(),
                 unit.kind, localId, targetHash, prepared.sha256, unit.id, metadata, source,
-                assetCredits = if (unit.kind == "theme") archive.manifest.items.filter { it.kind == "image" }.associate { image ->
+                assetCredits = if (unit.kind in setOf("theme", "avatar_frame")) archive.manifest.items.filter { it.kind == "image" }.associate { image ->
                     image.path.removePrefix("assets/") to archive.manifest.metadata().copy(license = image.license ?: archive.manifest.license,
                         attribution = image.attribution ?: archive.manifest.attribution, provenance = image.provenance ?: archive.manifest.provenance)
                 } else emptyMap())
@@ -135,8 +147,9 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         return CreationImportResult(if (wrote) if (update) "update_pending_confirmation" else "imported_pending_confirmation" else "already_imported", imported,
             themeId = imported.firstOrNull { it.kind == "theme" }?.localId,
             pluginId = imported.firstOrNull { it.kind == "plugin" }?.localId,
-            assetNames = imported.filter { it.kind == "image" }.map { it.localId },
-            stickers = imported.filter { it.kind == "vector" }.map { creationJson.decodeFromString<ThemeSticker>(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) })
+            assetNames = (imported.filter { it.kind == "image" }.map { it.localId } + imported.filter { it.kind == "avatar_frame" }.flatMap { it.assetCredits.keys }).distinct(),
+            stickers = imported.filter { it.kind == "vector" }.map { creationJson.decodeFromString<ThemeSticker>(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) },
+            avatarFrame = imported.firstOrNull { it.kind == "avatar_frame" }?.let { parseAvatarFrame(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) })
     }
     /** A persisted intent can only resume an unambiguous matching write; never repeat an unknown one. */
     private fun recover(intent: CreationImportIntent, resuming: Boolean): String? {
@@ -151,7 +164,7 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         if (exact.size == 1 && created.size == 1) return exact.single()
         require(created.isEmpty()) { "creation_import_recovery_required" }; return null
     }
-    private fun units(prepared: CreationPreparedPackage) = prepared.items.filter { prepared.kind !in setOf("theme", "plugin") || it.kind == prepared.kind }
+    private fun units(prepared: CreationPreparedPackage) = prepared.items.filter { prepared.kind !in setOf("theme", "plugin", "avatar_frame") || it.kind == prepared.kind }
     private fun previous(records: List<CreationInstallation>, source: CreationSourceRef?, packageHash: String, itemId: String): CreationInstallation? =
         if (source == null) records.lastOrNull { it.source == null && it.packageSha256 == packageHash && it.itemId == itemId }
         else records.filter { it.source?.creationId == source.creationId && it.source.itemId == source.itemId }.maxByOrNull { it.source!!.version }
@@ -175,6 +188,7 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         "plugin" -> library.plugins.snapshot().entries.firstOrNull { it.id == id }?.latest()?.body?.hash()
         "image" -> library.themes.asset(id).takeIf { it.isFile }?.readBounded(CREATION_IMAGE_BYTES)?.let(::creationSha)
         "vector" -> library.file(id).takeIf { it.isFile }?.readBounded(32 * 1024)?.let(::creationSha)
+        "avatar_frame" -> library.file(id).takeIf { it.isFile }?.readBounded(32 * 1024)?.let(::creationSha)
         else -> null
     }
 }

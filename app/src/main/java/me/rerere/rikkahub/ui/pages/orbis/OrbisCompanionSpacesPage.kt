@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -103,6 +107,13 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
     var editingAlbum by remember { mutableStateOf<SpaceAlbum?>(null) }
     var movingPhoto by remember { mutableStateOf<SpacePhoto?>(null) }
     var importingSticker by remember { mutableStateOf(false) }
+    var secretTransferMenuOpen by remember { mutableStateOf(false) }
+    var exportSingleStory by remember { mutableStateOf<SpaceStory?>(null) }
+    var singleExportFormat by remember { mutableStateOf(SecretBaseExportFormat.TXT) }
+    var pendingSingleStoryExport by remember { mutableStateOf<Pair<SpaceStory, SecretBaseExportFormat>?>(null) }
+    var batchStoryExportOpen by remember { mutableStateOf(false) }
+    var batchStoryExportFormat by remember { mutableStateOf(SecretBaseBatchExportFormat.TXT) }
+    var pendingBatchStoryExport by remember { mutableStateOf<SecretBaseBatchExportFormat?>(null) }
 
     fun task(work: suspend () -> Unit) {
         if (busy) return
@@ -132,6 +143,82 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                 catch (_: Exception) { failed++ }
             }
             notice = "已保存 $imported 张照片，原图片未改动。" + (if (failed > 0) "$failed 张未导入，请检查图片格式、大小和剩余空间。" else "") + if (uris.size > 30) "每批最多30张，剩余照片可再导入。" else ""
+        }
+    }
+    val storyImportMimeTypes = remember {
+        arrayOf(
+            "text/plain",
+            "text/markdown",
+            "application/json",
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/octet-stream",
+        )
+    }
+    fun queryDisplayName(uri: Uri): String? =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    val storyImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) task {
+            val allCandidates = mutableListOf<SpaceStoryImportCandidate>()
+            var failedFiles = 0
+            for (uri in uris) {
+                try {
+                    val name = queryDisplayName(uri)
+                    val maxBytes = if (name?.endsWith(".zip", ignoreCase = true) == true) 32 * 1024 * 1024 else 16 * 1024 * 1024
+                    val bytes = (context.contentResolver.openInputStream(uri) ?: error("space_import_invalid")).use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val count = input.read(buf)
+                            if (count < 0) break
+                            require(out.size() + count <= maxBytes) { "space_import_too_large" }
+                            out.write(buf, 0, count)
+                        }
+                        out.toByteArray()
+                    }
+                    val parsed = parseSecretBaseImportFile(name, bytes)
+                    if (parsed.isEmpty()) failedFiles++ else allCandidates += parsed
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { failedFiles++ }
+            }
+            if (allCandidates.isEmpty()) {
+                notice = "未识别到可导入的番外，支持 .txt、.md、.json 或 .zip 压缩包；原有番外未改动。"
+            } else {
+                val added = store.importStories(allCandidates)
+                notice = "已导入 ${added.size} 篇番外" + if (failedFiles > 0) "（另有 $failedFiles 个文件未能读取）" else "" + "，原有番外未改动。"
+            }
+        }
+    }
+    val singleStoryExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
+        val request = pendingSingleStoryExport
+        pendingSingleStoryExport = null
+        val uri = activityResult.data?.data
+        if (activityResult.resultCode == Activity.RESULT_OK && uri != null && uri.scheme == "content" && request != null) {
+            val (story, format) = request
+            task {
+                val bytes = exportSecretBaseSingleStoryBytes(story, aiName, format)
+                (context.contentResolver.openOutputStream(uri, "w") ?: error("space_storage_unavailable")).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                notice = "已导出番外《${story.title}》（${format.extension.uppercase()}），本机原番外未改动。"
+            }
+        }
+    }
+    val batchStoryExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
+        val format = pendingBatchStoryExport
+        pendingBatchStoryExport = null
+        val uri = activityResult.data?.data
+        if (activityResult.resultCode == Activity.RESULT_OK && uri != null && uri.scheme == "content" && format != null) {
+            task {
+                val latest = store.snapshot().stories
+                val count = (context.contentResolver.openOutputStream(uri, "w") ?: error("space_storage_unavailable")).use { out ->
+                    exportSecretBaseBatch(latest, aiName, format, out).also { out.flush() }
+                }
+                notice = "已一键导出全部 $count 篇番外（${format.extension.uppercase()}），本机原番外未改动。"
+            }
         }
     }
     val effectiveAlbumMode = albumViewMode ?: if (snapshot?.albums.orEmpty().isNotEmpty()) "albums" else "all"
@@ -244,6 +331,35 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                         Text(section.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         Text("内容归属：$aiName · 只属于你们的空间", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
+                    if (section == CompanionSpaceSection.SECRET) {
+                        val storyCount = snapshot?.stories?.size ?: 0
+                        Box {
+                            TextButton(
+                                enabled = !busy && snapshot != null && error == null,
+                                onClick = { secretTransferMenuOpen = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("导入导出") }
+                            DropdownMenu(expanded = secretTransferMenuOpen, onDismissRequest = { secretTransferMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("一键导出全部番外（$storyCount 篇）") },
+                                    enabled = !busy && storyCount > 0,
+                                    onClick = {
+                                        secretTransferMenuOpen = false
+                                        batchStoryExportFormat = SecretBaseBatchExportFormat.TXT
+                                        batchStoryExportOpen = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("导入番外 (.txt/.md/.json/.zip)") },
+                                    enabled = !busy,
+                                    onClick = {
+                                        secretTransferMenuOpen = false
+                                        storyImportPicker.launch(storyImportMimeTypes)
+                                    },
+                                )
+                            }
+                        }
+                    }
                     TextButton(enabled = !busy && snapshot != null && error == null, onClick = {
                         when (section) {
                             CompanionSpaceSection.SECRET -> storyEditor = StoryEditor(null, "prompt")
@@ -260,7 +376,17 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                 TextButton(onClick = { manualRefresh++ }) { Text("重试读取") }
             } else snapshot?.let { state ->
                 when (section) {
-                    CompanionSpaceSection.SECRET -> SecretBaseContent(state, busy, onEdit = { story, field -> storyEditor = StoryEditor(story, field) }, onDelete = { deleteStory = it }, onPin = { story -> task { store.setStoryPinned(story.id, !story.pinned) } })
+                    CompanionSpaceSection.SECRET -> SecretBaseContent(
+                        state = state,
+                        busy = busy,
+                        onEdit = { story, field -> storyEditor = StoryEditor(story, field) },
+                        onDelete = { deleteStory = it },
+                        onPin = { story -> task { store.setStoryPinned(story.id, !story.pinned) } },
+                        onExport = { story ->
+                            singleExportFormat = SecretBaseExportFormat.TXT
+                            exportSingleStory = story
+                        },
+                    )
                     CompanionSpaceSection.SOCIAL -> SharedSpaceContent(state, store, humanName, humanAvatar, aiName, aiAvatar, busy,
                         onCover = { coverPicker.launch(arrayOf("image/*")) }, onLike = { post -> task { store.likePost(post.id, "human", "human" !in post.likes) } },
                         onComment = { post, comment -> reply = SpaceReply(post, comment) }, onDelete = { deletePost = it }, onImage = { imagePreview = it })
@@ -292,13 +418,60 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
             } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         }
     }
-    storyEditor?.let { edit -> SpaceStoryEditor(edit, busy, onClose = { storyEditor = null }, onSave = { title, prompt, body, paper ->
-        task {
-            if (edit.field == "body" && edit.story != null) store.writeStoryBody(edit.story.id, body, edit.story.revision)
-            else store.saveHumanStory(title, prompt, paper, edit.story?.id, edit.story?.revision)
-            storyEditor = null
-        }
-    }) }
+    storyEditor?.let { edit -> SpaceStoryEditor(
+        edit = edit,
+        busy = busy,
+        onClose = { storyEditor = null },
+        onExport = edit.story?.let { currentStory ->
+            {
+                singleExportFormat = SecretBaseExportFormat.TXT
+                exportSingleStory = currentStory
+            }
+        },
+        onSave = { title, prompt, body, paper ->
+            task {
+                if (edit.field == "body" && edit.story != null) store.writeStoryBody(edit.story.id, body, edit.story.revision)
+                else store.saveHumanStory(title, prompt, paper, edit.story?.id, edit.story?.revision)
+                storyEditor = null
+            }
+        },
+    ) }
+    exportSingleStory?.let { story ->
+        SecretBaseSingleExportDialog(
+            storyTitle = story.title,
+            selected = singleExportFormat,
+            onSelect = { singleExportFormat = it },
+            onDismiss = { exportSingleStory = null },
+            onConfirm = { chosen ->
+                exportSingleStory = null
+                pendingSingleStoryExport = story to chosen
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = chosen.mimeType
+                    putExtra(Intent.EXTRA_TITLE, secretBaseSuggestedSingleFileName(story.title, chosen))
+                }
+                singleStoryExportLauncher.launch(intent)
+            },
+        )
+    }
+    if (batchStoryExportOpen) {
+        SecretBaseBatchExportDialog(
+            storyCount = snapshot?.stories?.size ?: 0,
+            selected = batchStoryExportFormat,
+            onSelect = { batchStoryExportFormat = it },
+            onDismiss = { batchStoryExportOpen = false },
+            onConfirm = { chosen ->
+                batchStoryExportOpen = false
+                pendingBatchStoryExport = chosen
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = chosen.mimeType
+                    putExtra(Intent.EXTRA_TITLE, secretBaseSuggestedBatchFileName(aiName, chosen))
+                }
+                batchStoryExportLauncher.launch(intent)
+            },
+        )
+    }
     deleteStory?.let { story -> SpaceDeleteDialog("删除番外《${story.title}》？", busy, { deleteStory = null }) { task { store.deleteStory(story.id, story.revision); deleteStory = null } } }
     deletePhoto?.let { photo -> SpaceDeleteDialog("从照片墙删除这张照片？", busy, { deletePhoto = null }) { task { store.deletePhoto(photo.id); deletePhoto = null } } }
     deletePost?.let { post -> SpaceDeleteDialog("删除这条动态及其点赞、评论？", busy, { deletePost = null }) { task { store.deletePost(post.id, "human"); deletePost = null } } }
@@ -743,7 +916,14 @@ internal fun PhotoWallPreviewDialog(
 }
 
 @Composable
-internal fun SecretBaseContent(state: CompanionSpaceSnapshot, busy: Boolean, onEdit: (SpaceStory?, String) -> Unit, onDelete: (SpaceStory) -> Unit, onPin: (SpaceStory) -> Unit) {
+internal fun SecretBaseContent(
+    state: CompanionSpaceSnapshot,
+    busy: Boolean,
+    onEdit: (SpaceStory?, String) -> Unit,
+    onDelete: (SpaceStory) -> Unit,
+    onPin: (SpaceStory) -> Unit,
+    onExport: (SpaceStory) -> Unit = {},
+) {
     LazyVerticalGrid(columns = GridCells.Adaptive(150.dp), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         items(state.stories.sortedWith(spaceStoryOrder), key = { it.id }) { story ->
             var revealed by remember(story.id) { mutableStateOf(false) }
@@ -756,8 +936,17 @@ internal fun SecretBaseContent(state: CompanionSpaceSnapshot, busy: Boolean, onE
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("✦", fontSize = 24.sp); Spacer(Modifier.width(6.dp)); Text(story.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        TextButton(enabled = !busy, onClick = { onPin(story) }, modifier = Modifier.testTag("story-pin-${story.id}"), contentPadding = PaddingValues(horizontal = 0.dp), colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current)) {
-                            Text(if (story.pinned) "已置顶 · 取消" else "置顶", color = LocalContentColor.current)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(enabled = !busy, onClick = { onPin(story) }, modifier = Modifier.testTag("story-pin-${story.id}"), contentPadding = PaddingValues(horizontal = 0.dp), colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current)) {
+                                Text(if (story.pinned) "已置顶 · 取消" else "置顶", color = LocalContentColor.current)
+                            }
+                            TextButton(enabled = !busy, onClick = { onExport(story) }, contentPadding = PaddingValues(horizontal = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current)) {
+                                Text("导出", color = LocalContentColor.current.copy(alpha = .85f), style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                         StoryCollapsedField("原番外指令", story.prompt) { onEdit(story, "prompt") }
                         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = LocalContentColor.current.copy(alpha = .15f))
@@ -807,7 +996,13 @@ private fun SpacePaper(paper: String, modifier: Modifier = Modifier, content: @C
 }
 
 @Composable
-internal fun SpaceStoryEditor(edit: StoryEditor, busy: Boolean, onClose: () -> Unit, onSave: (String, String, String, String) -> Unit) {
+internal fun SpaceStoryEditor(
+    edit: StoryEditor,
+    busy: Boolean,
+    onClose: () -> Unit,
+    onSave: (String, String, String, String) -> Unit,
+    onExport: (() -> Unit)? = null,
+) {
     var title by remember(edit) { mutableStateOf(edit.story?.title.orEmpty()) }
     var prompt by remember(edit) { mutableStateOf(edit.story?.prompt.orEmpty()) }
     var body by remember(edit) { mutableStateOf(edit.story?.body.orEmpty()) }
@@ -820,6 +1015,9 @@ internal fun SpaceStoryEditor(edit: StoryEditor, busy: Boolean, onClose: () -> U
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(enabled = !busy, onClick = onClose) { Text("返回") }
                     Text(if (isBody) "番外正文" else "原番外指令", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (onExport != null) {
+                        TextButton(enabled = !busy, onClick = onExport) { Text("导出") }
+                    }
                     TextButton(enabled = !busy && (isBody || title.isNotBlank() && prompt.isNotBlank()), onClick = { onSave(title, prompt, body, paper) }) { Text("保存") }
                 }
                 if (!isBody) {
@@ -1218,4 +1416,86 @@ private fun SpaceAvatar(name: String, avatar: Avatar, modifier: Modifier = Modif
             Avatar.Dummy -> Text(name.take(1).ifBlank { "✦" }, fontSize = 22.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SecretBaseSingleExportDialog(
+    storyTitle: String,
+    selected: SecretBaseExportFormat,
+    onSelect: (SecretBaseExportFormat) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (SecretBaseExportFormat) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导出番外《$storyTitle》") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "默认导出纯文本 .txt（包含标题、原番外指令与正文，手机电脑直接可读且可再导回）；也可切换 Markdown、带信纸配色的离线 HTML 书页或原样 JSON。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SecretBaseExportFormat.entries.forEach { format ->
+                        FilterChip(
+                            selected = selected == format,
+                            onClick = { onSelect(format) },
+                            label = { Text(format.label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(selected) }) { Text("选择保存位置") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SecretBaseBatchExportDialog(
+    storyCount: Int,
+    selected: SecretBaseBatchExportFormat,
+    onSelect: (SecretBaseBatchExportFormat) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (SecretBaseBatchExportFormat) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("一键导出全部番外（共 $storyCount 篇）") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "默认合并为一份纯文本 .txt 合集（便于连续阅读，也可直接从「导入番外」拆回多篇）；也可选合集 Markdown、带目录的离线 HTML 书页、无损 JSON 或每篇独立的 ZIP 压缩包。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SecretBaseBatchExportFormat.entries.forEach { format ->
+                        FilterChip(
+                            selected = selected == format,
+                            onClick = { onSelect(format) },
+                            label = { Text(format.label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(selected) }) { Text("选择保存位置") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

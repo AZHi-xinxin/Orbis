@@ -50,6 +50,7 @@ class McpManager(
     private val filesManager: FilesManager,
 ) {
     val elicitationBroker = McpElicitationBroker()
+    val stSelfModelAuth = StSelfModelAuthCoordinator()
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.MINUTES)
@@ -116,6 +117,9 @@ class McpManager(
                 .collect { configs ->
                     configs.filter { pluginPolicy.owns(it) && (!it.commonOptions.enable || !pluginPolicy.allowed(it)) }
                         .forEach { oauthCoordinator.forget(it.id); pluginPolicy.cancel(it.id) }
+                    stSelfModelAuth.pruneUnavailableServers(
+                        configs.filter { it.commonOptions.enable && !pluginPolicy.owns(it) }.mapTo(hashSetOf()) { it.id },
+                    )
                     sessionRegistry.reconcile(configs)
                 }
         }
@@ -183,7 +187,10 @@ class McpManager(
             return listOf(UIMessagePart.Text("Failed to execute MCP tool: ${e.message ?: e.javaClass.name}"))
         }
         val imageRequest = StMemoryImageProtocol.readArguments(toolName, args)
-        return result.content.flatMap { content ->
+        val ownerAssistantId = owner?.assistantId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+            ?: settingsStore.settingsFlow.value.getCurrentAssistant().id
+        var stHintEmitted = false
+        val parts = result.content.flatMap { content ->
             when (content) {
                 is TextContent -> {
                     val decoded = try {
@@ -191,7 +198,23 @@ class McpManager(
                     } catch (e: IllegalArgumentException) {
                         return@flatMap listOf(UIMessagePart.Text(e.message ?: "ST 图片校验失败。"))
                     }
-                    if (decoded == null) listOf(UIMessagePart.Text(content.text)) else {
+                    if (decoded == null) {
+                        val hint = if (!stHintEmitted) {
+                            StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                                toolName = toolName,
+                                args = args,
+                                resultText = content.text,
+                                structuredContent = result.structuredContent,
+                            )
+                        } else null
+                        if (hint != null) {
+                            stHintEmitted = true
+                            stSelfModelAuth.clearLease(ownerAssistantId, serverId)
+                            listOf(UIMessagePart.Text(content.text), UIMessagePart.Text(hint))
+                        } else {
+                            listOf(UIMessagePart.Text(content.text))
+                        }
+                    } else {
                         val image = saveImageBytes(decoded.bytes, decoded.mimeType)
                         listOf(UIMessagePart.Text(decoded.metadata.toString()), image)
                     }
@@ -200,11 +223,100 @@ class McpManager(
                 else -> listOf(UIMessagePart.Text(JsonInstant.encodeToString(content)))
             }
         }
+        if (!stHintEmitted && result.structuredContent != null) {
+            val hint = StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                toolName = toolName,
+                args = args,
+                resultText = "",
+                structuredContent = result.structuredContent,
+            )
+            if (hint != null) {
+                stSelfModelAuth.clearLease(ownerAssistantId, serverId)
+                return parts + UIMessagePart.Text(hint)
+            }
+        }
+        return parts
     }
 
     /** Native consumers need structuredContent and isError before rendering loses that envelope. */
-    internal suspend fun callToolResult(serverId: Uuid, toolName: String, args: JsonObject) =
-        sessionRegistry.callTool(serverId, toolName, args)
+    internal suspend fun callToolResult(
+        serverId: Uuid,
+        toolName: String,
+        args: JsonObject,
+        extraSensitiveValues: Set<String> = emptySet(),
+    ) = sessionRegistry.callTool(
+        serverId = serverId,
+        toolName = toolName,
+        args = args,
+        extraSensitiveValues = extraSensitiveValues,
+    )
+
+    internal fun isPluginOwned(config: McpServerConfig): Boolean = pluginPolicy.owns(config)
+
+    /**
+     * Runs ST Module 1 human password authorization (`authorize_self_model` -> immediate `stbrain_open_direct`)
+     * directly over the bound MCP connection on [serverId].
+     * Password and one-time `grant_ref` never enter logs, conversation history, tool records, or disk.
+     */
+    suspend fun authorizeStSelfModelDirect(
+        assistantId: Uuid,
+        serverId: Uuid,
+        password: String,
+    ): StSelfModelDirectLease {
+        val settings = settingsStore.settingsFlow.value
+        val assistant = settings.assistants.firstOrNull { it.id == assistantId }
+            ?: throw StSelfModelAuthException("assistant_missing", "目标助手已不存在，未发送授权请求。")
+        val server = settings.mcpServers.firstOrNull { it.id == serverId }
+            ?: throw StSelfModelAuthException("server_missing", "目标 ST MCP 连接已不存在，未发送授权请求。")
+        if (!server.commonOptions.enable) {
+            throw StSelfModelAuthException("server_disabled", "目标 ST MCP 连接尚未启用，请先启用该连接。")
+        }
+        if (pluginPolicy.owns(server)) {
+            throw StSelfModelAuthException("plugin_server_forbidden", "插件托管的 MCP 连接不支持模块一本人授权。")
+        }
+        if (server.id !in assistant.mcpServers) {
+            throw StSelfModelAuthException("server_not_bound", "当前目标助手未绑定该 ST MCP 连接，请先在助手工具中启用。")
+        }
+        val mode = StSelfModelDirectProtocol.detectMode(server)
+            ?: throw StSelfModelAuthException("st_tools_unavailable", "该 MCP 连接未发现 ST 模块一直连工具，请先同步刷新工具目录并确认已启用 simple-memory-v1。")
+
+        if (getClient(server) == null) {
+            try {
+                addClient(server)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                throw StSelfModelAuthException("mcp_connect_failed", "未能连接到该 ST MCP 服务，请检查网络、地址及 Token 配置。")
+            }
+        }
+        val lease = try {
+            StSelfModelDirectProtocol.executeAuthorizeAndOpenDirect(
+                assistantId = assistantId,
+                serverId = serverId,
+                serverName = server.commonOptions.name,
+                serverDisplayTitle = server.commonOptions.displayTitle,
+                mode = mode,
+                password = password,
+            ) { toolName, args, sensitiveValues ->
+                callToolResult(
+                    serverId = serverId,
+                    toolName = toolName,
+                    args = args,
+                    extraSensitiveValues = sensitiveValues,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (authError: StSelfModelAuthException) {
+            throw authError
+        } catch (_: McpClientUnavailableException) {
+            throw StSelfModelAuthException("mcp_unavailable", "目标 ST MCP 连接当前不可用或已变动，请检查连接状态后重试。")
+        } catch (_: Exception) {
+            throw StSelfModelAuthException("mcp_call_failed", "与 ST 通信未确认，请检查网络、服务状态及 MCP Token 后重试。")
+        }
+        stSelfModelAuth.recordLease(lease)
+        return lease
+    }
 
     fun supportsMemoryImageUploads(serverId: Uuid): Boolean {
         val server = settingsStore.settingsFlow.value.mcpServers.find { it.id == serverId }

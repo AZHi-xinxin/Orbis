@@ -49,4 +49,20 @@ class CompactionTokenEstimateTest {
         assertEquals(3L, withUndo.toolRecordRevision)
         assertEquals(message.createdAt, withUndo.toolRecordsUpdatedAt)
     }
+
+    @Test fun `current context fallback excludes historical reasoning so post-compaction estimate never inflates`() {
+        val hugeReasoning = "思考过程".repeat(12_000)
+        val messages = listOf(
+            UIMessage.user("你好"),
+            UIMessage.assistant("收到").copy(
+                parts = listOf(
+                    UIMessagePart.Reasoning(hugeReasoning),
+                    UIMessagePart.Text("收到"),
+                )
+            ),
+        )
+        val fallbackEstimate = estimateCurrentContext(messages).tokens
+        assertTrue("Expected fallback estimate to exclude historical reasoning, got $fallbackEstimate", fallbackEstimate < 500L)
+        assertTrue(estimateCompactionTokens(messages) > 40_000L)
+    }
 }

@@ -17,6 +17,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.resolveAssistantBackgroundWakeModelId
 import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRuntime
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -38,7 +39,14 @@ internal class ProactiveDecisionRunner(private val context: Context) {
         val settings = di.get<SettingsStore>().settingsFlow.value
         if (settings.init) return null
         val assistant = settings.assistants.singleOrNull { it.id == conversation.assistantId } ?: return null
-        val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId) ?: return null
+        val decisionModelId = resolveAssistantBackgroundWakeModelId(
+            settings = settings,
+            assistant = assistant,
+            primaryModelId = assistant.chatModelId ?: settings.chatModelId,
+            isHiddenDecision = true,
+            isBackgroundWakeEvent = false,
+        )
+        val model = settings.findModelById(decisionModelId) ?: return null
         val provider = model.findProvider(settings.providers) ?: return null
         if (!provider.enabled || conversation.currentMessages.any { message -> message.getTools().any { !it.isExecuted || it.isPending } }) return null
         // Identity and configuration comparison only. No raw messages, prompt or key is persisted.
@@ -118,7 +126,15 @@ internal class ProactiveDecisionRunner(private val context: Context) {
         if (conversation.assistantId.toString() != rule.assistantId || conversation.id.toString() != rule.conversationId) return null
         val settings = di.get<SettingsStore>().settingsFlow.value
         val original = settings.assistants.singleOrNull { it.id == conversation.assistantId } ?: return null
-        val originalModel = settings.findModelById(original.chatModelId ?: settings.chatModelId) ?: return null
+        val patModelId = resolveAssistantBackgroundWakeModelId(
+            settings = settings,
+            assistant = original,
+            primaryModelId = original.chatModelId ?: settings.chatModelId,
+            isHiddenDecision = true,
+            isBackgroundWakeEvent = false,
+            requireToolAbility = true,
+        )
+        val originalModel = settings.findModelById(patModelId) ?: return null
         val model = originalModel.copy(customBodies = emptyList())
         val assistant = original.copy(streamOutput = false, customBodies = emptyList(), enableWebSearch = false)
         val memory = di.get<MemoryRepository>()
@@ -169,6 +185,7 @@ internal class ProactiveDecisionRunner(private val context: Context) {
             readOnlyLocalMemory = true,
             emitTerminalEvidence = true,
             requireActiveTurn = stillCurrent,
+            wakeSource = "hidden_decision",
         ).collect { }
         return executed
     }
@@ -195,7 +212,14 @@ internal class ProactiveDecisionRunner(private val context: Context) {
         if (conversation.assistantId.toString() != rule.assistantId || conversation.id.toString() != rule.conversationId) return null
         val settings = di.get<SettingsStore>().settingsFlow.value
         val original = settings.assistants.singleOrNull { it.id == conversation.assistantId } ?: return null
-        val originalModel = settings.findModelById(original.chatModelId ?: settings.chatModelId) ?: return null
+        val decisionModelId = resolveAssistantBackgroundWakeModelId(
+            settings = settings,
+            assistant = original,
+            primaryModelId = original.chatModelId ?: settings.chatModelId,
+            isHiddenDecision = true,
+            isBackgroundWakeEvent = false,
+        )
+        val originalModel = settings.findModelById(decisionModelId) ?: return null
         val model = originalModel.copy(tools = emptySet(), abilities = originalModel.abilities.filterNot { it == ModelAbility.TOOL }, customBodies = emptyList())
         val assistant = original.copy(streamOutput = false, customBodies = emptyList(), maxTokens = maxTokensOverride ?: original.maxTokens, enableWebSearch = false)
         val memory = di.get<MemoryRepository>()
@@ -223,6 +247,7 @@ internal class ProactiveDecisionRunner(private val context: Context) {
                 OrbisQuotedReplyTransformer, OrbisUserMessageTimeTransformer),
             outputTransformers = listOf(ThinkTagTransformer), initialContextEpoch = conversation.compactionEpoch,
             readOnlyLocalMemory = true, emitTerminalEvidence = true, requireActiveTurn = stillCurrent,
+            wakeSource = "hidden_decision",
         ).collect { chunk -> if (chunk is GenerationChunk.TerminalResponse) terminalText = chunk.evidence.text }
         return terminalText
     }

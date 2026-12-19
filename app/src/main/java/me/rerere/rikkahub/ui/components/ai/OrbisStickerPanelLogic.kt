@@ -19,6 +19,21 @@ internal fun stickerEditorError(tags: List<String>): String? = when {
     else -> null
 }
 
+internal fun stickerAiNoteError(note: String): String? {
+    val clean = note.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').trim()
+    return when {
+        clean.length > OrbisStickerLimits.MAX_AI_NOTE_LENGTH ->
+            "给 AI 的表情备注最多 ${OrbisStickerLimits.MAX_AI_NOTE_LENGTH} 个字符。"
+        clean.any {
+            Character.isISOControl(it) || it in listOf(
+                '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+                '\u2066', '\u2067', '\u2068', '\u2069',
+            )
+        } -> "给 AI 的表情备注不能包含控制字符。"
+        else -> null
+    }
+}
+
 /** Keep the last outcome and the current blocker visible; neither proves a send succeeded. */
 internal fun stickerPanelFeedback(notice: String?, busy: Boolean, writeBlocked: Boolean,
     hasSendCallback: Boolean, sendEnabled: Boolean, sendUnavailableReason: String?): List<String> =

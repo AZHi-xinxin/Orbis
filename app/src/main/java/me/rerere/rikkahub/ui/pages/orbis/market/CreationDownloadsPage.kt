@@ -1,9 +1,15 @@
 package me.rerere.rikkahub.ui.pages.orbis.market
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -15,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.orbis.market.*
+import me.rerere.rikkahub.data.orbis.theme.ThemeAvatarFrame
+import me.rerere.rikkahub.ui.components.message.OrbisAvatarWithFrame
 import me.rerere.rikkahub.ui.pages.orbis.ThemePackageManager
 import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
 
@@ -95,12 +103,61 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
                 val item = row.installation
                 LetterSheet(modifier = Modifier.testTag("creation-local-item-${item.id}")) {
                     Text(item.metadata.title, fontWeight = FontWeight.Bold)
-                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
+                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; "avatar_frame" -> "头像框"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
                     item.source?.let { Text("${it.displayNumber ?: "市场作品"} · v${it.version}") }
                     if (item.kind == "image" && row.present) AsyncImage(library.themes.asset(item.localId), "本机素材预览",
                         Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 180.dp), contentScale = ContentScale.Fit)
+                    if (item.kind == "avatar_frame" && row.present) {
+                        val parsedFrame = remember(item.localId, row.expectedSnapshot) {
+                            runCatching { management.avatarFrameDefinition(item.id, row.expectedSnapshot) }.getOrNull()
+                        }
+                        if (parsedFrame != null) {
+                            val assetMap = remember(parsedFrame.asset, owner) {
+                                parsedFrame.asset?.let { name ->
+                                    library.themes.asset(name).takeIf { it.isFile }?.let { mapOf(name to it.toURI().toString()) }
+                                }.orEmpty()
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                                    OrbisAvatarWithFrame(
+                                        avatarSize = 44.dp,
+                                        frame = parsedFrame,
+                                        assets = assetMap,
+                                    ) { clipMod ->
+                                        Box(
+                                            modifier = clipMod.background(Color(0xFFD9CFC2)),
+                                            contentAlignment = Alignment.Center,
+                                        ) { Text("✦", fontWeight = FontWeight.Bold, color = Color(0xFF4A3D31)) }
+                                    }
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(if (parsedFrame.hasMotion()) "动态头像框 · 可随时佩戴或交给 AI 使用" else "静态头像框 · 可随时佩戴或交给 AI 使用",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("assistant" to "给 AI 戴", "user" to "给我戴", "both" to "双方同款").forEach { (role, label) ->
+                                            OutlinedButton(
+                                                enabled = !busy,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                onClick = {
+                                                    run {
+                                                        withContext(Dispatchers.IO) { library.themes.setStandaloneAvatarFrame(role, parsedFrame) }
+                                                        notice = "已佩戴「${item.metadata.title}」（$label）"
+                                                    }
+                                                },
+                                            ) { Text(label) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (!row.present) Text("本机原件已移除，可清理此记录。")
                     else if (item.kind in setOf("image", "vector")) Text("当前 AI 可查看此素材，并在制作主题时使用。")
+                    else if (item.kind == "avatar_frame") Text("当前 AI 可查看此头像框，并在设计或装扮时使用。")
                     if (row.localChanged) Text("本机副本已有修改。")
                     if (row.sharedRecordCount > 0) Text("另有下载来源共用这份素材，移除此记录会保留共用文件。")
                     else if (row.references.isNotEmpty()) Text("仍被主题草稿或保留版本使用，移除引用后才可删除素材。")

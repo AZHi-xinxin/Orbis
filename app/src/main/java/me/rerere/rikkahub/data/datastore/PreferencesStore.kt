@@ -908,6 +908,12 @@ data class DisplaySetting(
     val orbisPatEffectsEnabled: Boolean = true,
     /** Human's own patted suffix appended when AI or human pats them (e.g. "的头"). Empty = none. */
     val orbisHumanPatSuffix: String = "",
+    /** Hide inline bubble action icons & usage strip; open horizontal floating action menu on bubble long-press. */
+    val longPressBubbleActions: Boolean = false,
+    /** When human sends a sticker image, also attach its tags & optional AI note as hidden-in-bubble context text for AI. */
+    val orbisStickerSendTagsWithImage: Boolean = true,
+    /** Collapse completed thinking & tool blocks into a slim Orbis strip above the bubble. */
+    val compactThinkingAndTools: Boolean = true,
 )
 
 @Serializable

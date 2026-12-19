@@ -40,11 +40,12 @@ internal fun OrbisMessageBubble(
     user: Boolean,
     appearance: OrbisAppearance,
     modifier: Modifier = Modifier,
+    continuation: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val custom = LocalChatTheme.current?.body?.bubbles?.let { if (user) it.user else it.assistant }
     if (custom != null) {
-        OrbisThemedBubble(user, custom, modifier, content = content)
+        OrbisThemedBubble(user, custom, modifier, continuation = continuation, content = content)
         return
     }
     val options = appearance.normalized()

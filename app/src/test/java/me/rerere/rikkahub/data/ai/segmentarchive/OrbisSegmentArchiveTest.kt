@@ -275,4 +275,186 @@ class OrbisSegmentArchiveTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun historicalAssistantWithoutFinishedAtIsArchivableWhilePendingToolStillRejected() {
+        val (dir, repo) = newTempRepo()
+        try {
+            val legacyAssistantWithoutFinishedAt = UIMessage.assistant("旧版或弱网中断但已完成的历史回复")
+                .copy(finishedAt = null)
+            val pendingToolAssistant = UIMessage(
+                role = MessageRole.ASSISTANT,
+                finishedAt = null,
+                parts = listOf(
+                    UIMessagePart.Tool(
+                        toolCallId = "call_pending_1",
+                        toolName = "search_web",
+                        input = """{"q":"test"}""",
+                        output = emptyList(),
+                    ),
+                    UIMessagePart.Text("正在等工具"),
+                ),
+            )
+            val messages = listOf(
+                userMsg("历史轮 0"),
+                legacyAssistantWithoutFinishedAt,
+                userMsg("历史轮 1（带未完成工具）"),
+                pendingToolAssistant,
+                userMsg("受保护最近轮 1"),
+                assistantMsg("最近回复 1"),
+                userMsg("受保护最近轮 2"),
+                assistantMsg("最近回复 2"),
+            )
+
+            // 1A: Legacy historical assistant without finishedAt is now archivable!
+            val legacyPreview = repo.preview(messages, 0, 1)
+            assertTrue("Expected legacy historical reply without finishedAt to be eligible", legacyPreview.eligible)
+            val record = repo.archive(
+                messages = messages,
+                startPosition = 0,
+                endPosition = 1,
+                expectedSourceDigest = legacyPreview.sourceDigest!!,
+                title = "旧版历史片段",
+                summary = "这段旧回复原本缺少 finishedAt 字段，但已经处于历史对话区且无未完成工具。",
+                requestId = "req-legacy-finished-null",
+            )
+            assertEquals("active", segmentArchiveProjectionStatus(messages, record))
+
+            // Pending/unexecuted tool in historical segment must STILL be rejected!
+            val pendingPreview = repo.preview(messages, 2, 3)
+            assertFalse(pendingPreview.eligible)
+            assertEquals("contains_unexecuted_or_pending_tool", pendingPreview.reason)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun segmentArchiveTimelineFoldsActiveSpanIntoSingleCardAndMapsIndices() {
+        val (dir, repo) = newTempRepo()
+        try {
+            val messages = buildSampleConversationMessages()
+            val preview = repo.preview(messages, 2, 5)
+            val record = repo.archive(
+                messages = messages,
+                startPosition = 2,
+                endPosition = 5,
+                expectedSourceDigest = preview.sourceDigest!!,
+                title = "淘宝挑毛衣",
+                summary = "我们挑中米白色毛衣并选 M 码下了单。",
+                requestId = "req-timeline-1",
+            )
+            val nodes = messages.map { it.toMessageNode() }
+            val state = repo.snapshot()
+            val baseEntries = me.rerere.rikkahub.ui.pages.chat.orbisCallTimeline(nodes, enabled = true)
+            val folded = me.rerere.rikkahub.ui.pages.chat.orbisSegmentArchiveTimeline(nodes, baseEntries, state, enabled = true)
+
+            // Original 10 messages -> [0], [1], [CARD(2..5)], [6], [7], [8], [9] = 7 entries
+            assertEquals(7, folded.size)
+            assertNull(folded[0].segmentArchive)
+            assertNull(folded[1].segmentArchive)
+            assertEquals(record.id, folded[2].segmentArchive?.id)
+            assertEquals(listOf(2, 3, 4, 5), folded[2].sourceIndices)
+            assertEquals(4, folded[2].nodes.size)
+            assertEquals(6, folded[3].firstSourceIndex)
+
+            // Index lookup maps every archived message index 2..5 to card index 2, and 6 -> 3
+            assertEquals(2, me.rerere.rikkahub.ui.pages.chat.orbisTimelineIndex(nodes, 2, true, emptyList(), state))
+            assertEquals(2, me.rerere.rikkahub.ui.pages.chat.orbisTimelineIndex(nodes, 5, true, emptyList(), state))
+            assertEquals(3, me.rerere.rikkahub.ui.pages.chat.orbisTimelineIndex(nodes, 6, true, emptyList(), state))
+
+            // Selecting mode (enabled = false) preserves all 10 individual messages
+            val unfolded = me.rerere.rikkahub.ui.pages.chat.orbisSegmentArchiveTimeline(nodes, baseEntries, state, enabled = false)
+            assertEquals(10, unfolded.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun steppedColdArchiveOmitsTokensWhilePreservingAlternationAndSupportsWarmAndRestore() = runBlocking {
+        val (dir, repo) = newTempRepo()
+        try {
+            val messages = listOf(
+                userMsg("轮0问"), assistantMsg("轮0答"),
+                userMsg("轮1问"), assistantMsg("轮1答"),
+                userMsg("轮2问"), assistantMsg("轮2答"),
+                userMsg("轮3问（受保护）"), assistantMsg("轮3答"),
+                userMsg("轮4问（受保护）"), assistantMsg("轮4答"),
+            )
+            val r0 = repo.archive(
+                messages, 0, 1, repo.preview(messages, 0, 1).sourceDigest!!,
+                title = "片段零", summary = "第一段历史摘要，记录了最早那次日常聊天的核心决定。", requestId = "cold-0",
+            )
+            val r1 = repo.archive(
+                messages, 2, 3, repo.preview(messages, 2, 3).sourceDigest!!,
+                title = "片段一", summary = "第二段历史摘要，记录了中段排查与整理后的主要结论。", requestId = "cold-1",
+            )
+            val r2 = repo.archive(
+                messages, 4, 5, repo.preview(messages, 4, 5).sourceDigest!!,
+                title = "片段二", summary = "第三段历史摘要，记录了最近这段已完成任务的收尾约定。", requestId = "cold-2",
+            )
+
+            // Batch cold-archive keeping only the newest 1 archive warm (r2 stays warm, r0 & r1 become cold).
+            val conv = Conversation(
+                id = Uuid.parse(repo.conversationId),
+                assistantId = Uuid.parse(repo.assistantId),
+                messageNodes = messages.map { it.toMessageNode() },
+            )
+            val tool = createOrbisSegmentArchiveTool(
+                repository = repo,
+                readConversation = { conv },
+                isEnabled = { true },
+            )
+            assertTrue(tool.needsApproval(buildJsonObject { put("action", "cold_archive") }))
+            assertTrue(tool.needsApproval(buildJsonObject { put("action", "warm_archive") }))
+
+            val coldBatchObj = json.parseToJsonElement(
+                (tool.execute(buildJsonObject {
+                    put("action", "cold_archive")
+                    put("keep_recent_archives", 1)
+                }).single() as UIMessagePart.Text).text
+            ).jsonObject
+            assertEquals("cold_archived_batch", coldBatchObj["status"]!!.jsonPrimitive.content)
+            assertEquals(2, coldBatchObj["moved_count"]!!.jsonPrimitive.content.toInt())
+
+            val stateAfterCold = repo.snapshot()
+            assertTrue(repo.find(r0.id)!!.coldArchived)
+            assertTrue(repo.find(r1.id)!!.coldArchived)
+            assertFalse(repo.find(r2.id)!!.coldArchived)
+            assertEquals("cold_archived", segmentArchiveProjectionStatus(messages, repo.find(r0.id)!!))
+            assertEquals("active", segmentArchiveProjectionStatus(messages, repo.find(r2.id)!!))
+
+            // Request projection completely omits cold-archived r0 & r1 (0 API tokens!), keeps warm r2 + protected turns 3..4!
+            val projected = projectSegmentArchivesForRequest(messages, stateAfterCold)
+            assertEquals(6, projected.size) // [r2 USER, r2 ASSISTANT, 轮3问, 轮3答, 轮4问, 轮4答]
+            assertTrue(projected[0].toText().contains("片段二"))
+            assertTrue(projected[1].toText().contains("第三段历史摘要"))
+            assertFalse(projected.any { it.toText().contains("片段零") || it.toText().contains("片段一") })
+            for (i in projected.indices) {
+                val expectedRole = if (i % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT
+                assertEquals("Role alternation broken at index $i", expectedRole, projected[i].role)
+            }
+
+            // Warm r1 back into context
+            val warmObj = json.parseToJsonElement(
+                (tool.execute(buildJsonObject {
+                    put("action", "warm_archive")
+                    put("archive_id", r1.id)
+                }).single() as UIMessagePart.Text).text
+            ).jsonObject
+            assertEquals("warm_archived", warmObj["status"]!!.jsonPrimitive.content)
+            assertFalse(repo.find(r1.id)!!.coldArchived)
+            val projectedAfterWarm = projectSegmentArchivesForRequest(messages, repo.snapshot())
+            assertEquals(8, projectedAfterWarm.size)
+            assertTrue(projectedAfterWarm.any { it.toText().contains("片段一") })
+
+            // Restore cold-archived r0 clears coldArchived and restores verbatim messages
+            val restored0 = repo.restore(r0.id)
+            assertTrue(restored0.restored)
+            assertFalse(restored0.coldArchived)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

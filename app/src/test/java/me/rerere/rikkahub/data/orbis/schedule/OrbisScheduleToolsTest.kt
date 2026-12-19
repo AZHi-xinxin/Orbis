@@ -102,7 +102,7 @@ class OrbisScheduleToolsTest {
         assertEquals(4, disk.writes)
     }
 
-    @Test fun `pagination is bounded and binds revision across pages`() = runBlocking {
+    @Test fun `pagination is bounded, succeeds without expected_revision, and still checks explicit revision`() = runBlocking {
         val disk = Memory()
         var nextId = 0
         val store = OrbisScheduleStore(disk, { 100L }, { "synthetic-${++nextId}" })
@@ -111,10 +111,16 @@ class OrbisScheduleToolsTest {
         val first = call(tools.getValue("list"))
         assertEquals(20, first.getValue("entries").jsonArray.size)
         assertEquals(20, first.getValue("next_offset").jsonPrimitive.int)
-        assertEquals("schedule_invalid_revision", call(tools.getValue("list"), """{"offset":20}""").getValue("error").jsonPrimitive.content)
+        // Read-only pagination works without forcing expected_revision and returns current revision.
+        val page2NoRev = call(tools.getValue("list"), """{"offset":20}""")
+        assertTrue(page2NoRev.getValue("ok").jsonPrimitive.boolean)
+        assertEquals(1, page2NoRev.getValue("entries").jsonArray.size)
+        assertEquals(21, page2NoRev.getValue("revision").jsonPrimitive.int)
         assertEquals(1, call(tools.getValue("list"), """{"offset":20,"expected_revision":21}""").getValue("entries").jsonArray.size)
         store.delete(21, "synthetic-1")
         assertEquals("schedule_revision_changed", call(tools.getValue("list"), """{"offset":20,"expected_revision":21}""").getValue("error").jsonPrimitive.content)
+        // Writes still strictly require expected_revision.
+        assertEquals("schedule_invalid_revision", call(tools.getValue("delete"), """{"id":"synthetic-2"}""").getValue("error").jsonPrimitive.content)
     }
 
     @Test fun `unknown keys wrong JSON types nulls and pathlike IDs never execute`() {

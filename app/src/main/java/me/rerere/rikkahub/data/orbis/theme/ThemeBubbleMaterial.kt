@@ -120,4 +120,4 @@ internal fun ThemePackage.surfaces() = listOfNotNull(chrome.surface, chrome.comp
     interfaceTheme?.surfaces()?.values.orEmpty().filterNotNull()
 internal fun ThemePackage.hasMaterial() = bubbles.roles().values.any { it.material != null } || surfaces().any { it.material != null }
 internal fun ThemePackage.hasMotion() = bubbles.roles().values.any { it.hasMotion() } || surfaces().any { it.hasMotion() } || expression?.hasMotion() == true ||
-    chrome.contextFrame?.layers.orEmpty().any {it.motion!=null}
+    chrome.contextFrame?.layers.orEmpty().any {it.motion!=null} || avatarFrames?.hasMotion() == true

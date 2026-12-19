@@ -1,7 +1,45 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.orbis.OrbisSticker
 import me.rerere.rikkahub.data.orbis.OrbisStickerRepository
+
+internal const val ORBIS_STICKER_CAPTION_MARKER = "orbis_sticker_caption"
+
+/** Identifies hidden-in-bubble context text attached alongside a human-sent sticker image for AI recognition. */
+internal fun UIMessagePart.isOrbisStickerCaption(): Boolean =
+    this is UIMessagePart.Text && (metadata?.get(ORBIS_STICKER_CAPTION_MARKER) as? JsonPrimitive)?.booleanOrNull == true
+
+private fun sanitizeStickerCaptionField(raw: String): String =
+    raw.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+        .replace('{', '｛').replace('}', '｝')
+        .replace('<', '＜').replace('>', '＞')
+        .trim()
+
+/**
+ * Builds concise data-only context text accompanying a human-sent sticker image so vision models
+ * know who/what the sticker represents (e.g., AI's own persona image) in addition to seeing the pixels.
+ * Returns null when neither the global setting nor per-sticker note/opt-in requests attaching text.
+ */
+internal fun buildOrbisStickerCaptionText(
+    sticker: OrbisSticker,
+    includeGlobalTags: Boolean,
+): String? {
+    val cleanNote = sanitizeStickerCaptionField(sticker.aiNote)
+    val shouldAttach = includeGlobalTags || sticker.sendNoteWithImage || cleanNote.isNotEmpty()
+    if (!shouldAttach) return null
+    val cleanTags = sticker.tags.map(::sanitizeStickerCaptionField).filter { it.isNotEmpty() }
+    if (cleanNote.isEmpty() && cleanTags.isEmpty()) return null
+    val segments = buildList {
+        if (cleanNote.isNotEmpty()) add("形象/语境：$cleanNote")
+        if (cleanTags.isNotEmpty()) add("标签：${cleanTags.joinToString("、")}")
+    }
+    return "[表情包备注（${sticker.id}）] ${segments.joinToString("；")}"
+}
 
 /** Only fixed, user-facing validation messages use this type; IO diagnostics stay private. */
 internal class OrbisStickerSendNotice(val userMessage: String) : Exception()
@@ -18,15 +56,32 @@ internal fun isOrbisStickerTapDebounced(nowMillis: Long, acceptedAtMillis: Long?
     acceptedAtMillis != null && nowMillis >= acceptedAtMillis && nowMillis - acceptedAtMillis < 600L
 
 /** No draft mutation and no model-generated reference expansion: only an explicit tile tap. */
-internal fun orbisStickerImageParts(imageUrl: String): List<UIMessagePart> {
+internal fun orbisStickerImageParts(
+    imageUrl: String,
+    captionText: String? = null,
+    stickerId: String? = null,
+): List<UIMessagePart> {
     require(imageUrl.startsWith("file:"))
-    return listOf(UIMessagePart.Image(imageUrl))
+    val image = UIMessagePart.Image(imageUrl)
+    val cleanCaption = captionText?.trim()?.takeIf { it.isNotEmpty() } ?: return listOf(image)
+    val meta = buildJsonObject {
+        put(ORBIS_STICKER_CAPTION_MARKER, true)
+        if (!stickerId.isNullOrBlank() && OrbisStickerRepository.validId(stickerId)) {
+            put("sticker_id", stickerId)
+        }
+    }
+    return listOf(image, UIMessagePart.Text(cleanCaption, metadata = meta))
 }
 
-/** Explicit fallback for text-only models (Plan A): sends validated "(表情包:stXXXXXX)" reference. */
-internal fun orbisStickerReferenceParts(id: String): List<UIMessagePart> {
+/** Explicit fallback for text-only models (Plan A): sends validated "(表情包:stXXXXXX)" reference + optional tag/note snapshot. */
+internal fun orbisStickerReferenceParts(
+    id: String,
+    tags: List<String>? = null,
+    aiNote: String = "",
+): List<UIMessagePart> {
     require(OrbisStickerRepository.validId(id)) { "invalid sticker id" }
-    return listOf(UIMessagePart.Text("(表情包:$id)"))
+    val text = if (!tags.isNullOrEmpty()) stickerDraftText(id, tags, aiNote) else "(表情包:$id)"
+    return listOf(UIMessagePart.Text(text))
 }
 
 internal fun canSendOrbisStickerNow(

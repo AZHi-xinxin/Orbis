@@ -367,4 +367,103 @@ class OrbisOrderCardModelTest {
         val ordinary = extractOrbisOrderCards(listOf(UIMessagePart.Text("今天天气不错，我们点一杯咖啡吧。")), base)
         assertTrue(ordinary.isEmpty())
     }
+
+    @Test
+    fun parsesConversationalMcdProseStoreAndStandaloneYuanPriceWithoutMisreadingVerbPhraseOrItemCount() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val refMs = Instant.parse("2026-12-16T11:41:00Z").toEpochMilli() // 19:41 CST
+        val parts = listOf(
+            UIMessagePart.Text(
+                text = """
+                    给你点了麦当劳，共 3 件：鸡腿堡、玉米杯、红茶，星光广场店送。订单已经下好，60.9 元，20:00 前支付：
+
+                    [点这里付款](https://m.mcd.cn/mcp/scanToPay?orderId=1030000000000000000000000123)
+                """.trimIndent()
+            )
+        )
+        val card = extractOrbisOrderCards(parts, referenceTimeMs = refMs, zone = zone).single()
+        assertEquals(OrderPlatform.MCD, card.platform)
+        assertEquals("1030000000000000000000000123", card.orderId)
+        assertEquals("星光广场店", card.storeName)
+        assertEquals(60.9, card.total!!, 0.001)
+        assertEquals("20:00", card.expirePayTimeText)
+        assertEquals(Instant.parse("2026-12-16T12:00:00Z").toEpochMilli(), card.expirePayTimeMs)
+
+        // Markdown bullet tool receipt with bold labels and "由...送过来"
+        val markdownReceipt = listOf(
+            UIMessagePart.Tool(
+                toolCallId = "call_mcd_md",
+                toolName = "mcd_create_order",
+                input = "{}",
+                output = listOf(
+                    UIMessagePart.Text(
+                        """
+                        下单成功
+                        - **门店**：由中心大道店送过来
+                        - **应付金额**：**¥48.50**
+                        - 支付链接：https://m.mcd.cn/mcp/scanToPay?orderId=1030000000000000000000000456
+                        """.trimIndent()
+                    )
+                ),
+            )
+        )
+        val mdCard = extractOrbisOrderCards(markdownReceipt, referenceTimeMs = refMs, zone = zone).single()
+        assertEquals("中心大道店", mdCard.storeName)
+        assertEquals(48.5, mdCard.total!!, 0.001)
+    }
+
+    @Test
+    fun appendsOrderCardHostHintOnlyForOrderToolOutputsAndStaysIdempotentWithoutDuplicatingCards() {
+        val mcdToolOutput = listOf(
+            UIMessagePart.Text(
+                """
+                {
+                  "code": 0,
+                  "data": {
+                    "orderId": "1030000000000000000000000789",
+                    "shopName": "麦当劳星光广场餐厅",
+                    "payAmount": "¥60.90",
+                    "payDeadline": "20:00",
+                    "message": "下单成功，请在20:00前付款：https://m.mcd.cn/mcp/scanToPay?orderId=1030000000000000000000000789"
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        val hinted = appendOrbisOrderCardHostHint(mcdToolOutput)
+        assertEquals(2, hinted.size)
+        val hintText = (hinted.last() as UIMessagePart.Text).text
+        assertTrue(hintText.startsWith(ORBIS_ORDER_CARD_HOST_HINT_PREFIX))
+        assertTrue(hintText.contains("麦当劳"))
+        assertTrue(hintText.contains("1030000000000000000000000789"))
+        assertTrue(hintText.contains("打开麦当劳"))
+        assertTrue(hintText.contains("网页支付"))
+        assertFalse("Host hint must not echo raw URL", hintText.contains("http"))
+
+        // Idempotent when called twice
+        assertEquals(hinted, appendOrbisOrderCardHostHint(hinted))
+
+        // When AI follows the hint and does NOT paste any URL in prose, ChatMessage still extracts the full card!
+        val assistantParts = listOf(
+            UIMessagePart.Tool(
+                toolCallId = "call_mcd_1",
+                toolName = "mcd_create_order",
+                input = "{}",
+                output = hinted,
+            ),
+            UIMessagePart.Text("给你点了麦当劳，点下面那个卡片跳转去麦当劳付款就好。"),
+        )
+        val cards = extractOrbisOrderCards(assistantParts)
+        assertEquals(1, cards.size)
+        val card = cards.single()
+        assertEquals(OrderPlatform.MCD, card.platform)
+        assertEquals("1030000000000000000000000789", card.orderId)
+        assertEquals("麦当劳星光广场餐厅", card.storeName)
+        assertEquals(60.9, card.total!!, 0.001)
+        assertEquals("https://m.mcd.cn/mcp/scanToPay?orderId=1030000000000000000000000789", card.payUrl)
+
+        // Ordinary non-order tool output stays completely untouched (zero overhead)
+        val normalOutput = listOf(UIMessagePart.Text("""{"weather":"晴","temp":22}"""))
+        assertEquals(normalOutput, appendOrbisOrderCardHostHint(normalOutput))
+    }
 }

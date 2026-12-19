@@ -42,6 +42,23 @@ import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalSettings
 
+internal fun shouldShowOrbisSideAvatar(
+    message: UIMessage,
+    model: Model?,
+    assistant: Assistant?,
+    display: me.rerere.rikkahub.data.datastore.DisplaySetting,
+    deepSeekStyle: Boolean,
+): Boolean {
+    if (message.parts.isEmptyUIMessage()) return false
+    val user = message.role == MessageRole.USER
+    val assistantRole = message.role == MessageRole.ASSISTANT
+    if (deepSeekStyle && !display.deepSeekShowAvatars) return false
+    val useAssistant = assistant?.useAssistantAvatar == true
+    if (user && !display.showUserAvatar) return false
+    if (!user && (!assistantRole || !display.showModelIcon || (model == null && !useAssistant))) return false
+    return true
+}
+
 /** Small side avatar from the real message role and selected configuration, not a second name row. */
 @Composable
 internal fun OrbisChatMessageAvatar(
@@ -51,13 +68,9 @@ internal fun OrbisChatMessageAvatar(
     loading: Boolean,
 ) {
     val display = LocalSettings.current.displaySetting
-    if (message.parts.isEmptyUIMessage()) return
+    if (!shouldShowOrbisSideAvatar(message, model, assistant, display, LocalOrbisDeepSeekStyle.current)) return
     val user = message.role == MessageRole.USER
-    val assistantRole = message.role == MessageRole.ASSISTANT
-    if (LocalOrbisDeepSeekStyle.current && !display.deepSeekShowAvatars) return
     val useAssistant = assistant?.useAssistantAvatar == true
-    if (user && !display.showUserAvatar) return
-    if (!user && (!assistantRole || !display.showModelIcon || (model == null && !useAssistant))) return
     val name = if (user) display.userNickname.ifBlank { stringResource(R.string.user_default_name) }
     else if (useAssistant) assistant!!.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
     else model!!.displayName
@@ -76,10 +89,13 @@ internal fun OrbisChatMessageAvatar(
             wiggle.animateTo(0f, tween(55))
         }
     }
+    val resolvedFrames = LocalAvatarFrames.current
+    val activeFrame = resolvedFrames.forRole(user)
+    val outerTouchSize = if (activeFrame != null) 34.dp else 32.dp
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(32.dp)
+            .size(outerTouchSize)
             .pointerInput(patTarget) {
                 detectTapGestures(
                     onDoubleTap = {
@@ -96,21 +112,23 @@ internal fun OrbisChatMessageAvatar(
             }
             .clearAndSetSemantics { contentDescription = name },
     ) {
-        Box(
-            modifier = Modifier
-                .size(27.dp)
-                .graphicsLayer { rotationZ = wiggle.value }
-                .clip(RoundedCornerShape(10.dp)),
-        ) {
-            if (user || useAssistant) {
-                UIAvatar(
-                    name = name,
-                    value = if (user) (assistant?.effectiveUserAvatar(display.userAvatar) ?: display.userAvatar) else assistant!!.avatar,
-                    modifier = Modifier.size(27.dp),
-                    loading = !user && loading,
-                )
-            } else {
-                AutoAIIcon(name = model!!.modelId, modifier = Modifier.size(27.dp), loading = loading)
+        OrbisAvatarWithFrame(
+            avatarSize = 27.dp,
+            frame = activeFrame,
+            assets = resolvedFrames.assets,
+            modifier = Modifier.graphicsLayer { rotationZ = wiggle.value },
+        ) { clippedAvatarModifier ->
+            Box(modifier = clippedAvatarModifier) {
+                if (user || useAssistant) {
+                    UIAvatar(
+                        name = name,
+                        value = if (user) (assistant?.effectiveUserAvatar(display.userAvatar) ?: display.userAvatar) else assistant!!.avatar,
+                        modifier = Modifier.size(27.dp),
+                        loading = !user && loading,
+                    )
+                } else {
+                    AutoAIIcon(name = model!!.modelId, modifier = Modifier.size(27.dp), loading = loading)
+                }
             }
         }
     }

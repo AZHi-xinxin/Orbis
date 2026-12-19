@@ -167,8 +167,10 @@ class ChatCompletionsDeepSeekHistoryTest {
             assertEquals(a.toString(), b.toString())
             val names = a.getValue("tools").jsonArray.map { it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content }
             assertEquals(listOf("a_lookup", "z_read"), names)
-            val generic = request(emptyList(), host = "relay.invalid", catalogue = catalogue(false))
-            assertEquals("z_read", generic.getValue("tools").jsonArray.first().jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content)
+            val genericA = request(emptyList(), host = "relay.invalid", catalogue = catalogue(false))
+            val genericB = request(emptyList(), host = "relay.invalid", catalogue = catalogue(true))
+            assertEquals(genericA.toString(), genericB.toString())
+            assertEquals("a_lookup", genericA.getValue("tools").jsonArray.first().jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content)
             val overridden = request(emptyList(), catalogue = catalogue(false), customBody = listOf(CustomBody("tools", JsonArray(emptyList()))))
             assertTrue(overridden.getValue("tools").jsonArray.isEmpty())
         }

@@ -2,7 +2,9 @@ package me.rerere.rikkahub.data.orbis.market
 
 import kotlinx.serialization.encodeToString
 import me.rerere.rikkahub.data.orbis.plugins.pluginJson
+import me.rerere.rikkahub.data.orbis.theme.ThemeAvatarFrame
 import me.rerere.rikkahub.data.orbis.theme.ThemeSticker
+import me.rerere.rikkahub.data.orbis.theme.parseAvatarFrame
 import me.rerere.rikkahub.data.orbis.theme.themeJson
 import java.io.File
 import java.security.MessageDigest
@@ -76,6 +78,14 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
         }
     }
 
+    fun avatarFrameDefinition(id: String, expectedSnapshot: String): ThemeAvatarFrame = library.locked {
+        val record = installationRecord(id)
+        val row = installation(record)
+        check(row.expectedSnapshot == expectedSnapshot) { "creation_local_changed" }
+        check(record.kind == "avatar_frame" && row.present) { "creation_avatar_frame_missing" }
+        parseAvatarFrame(avatarFrameFile(record.localId).readBounded(32 * 1024).toString(Charsets.UTF_8))
+    }
+
     /** Human confirmed, exact-item deletion. A fresh snapshot also acknowledges any local edit. */
     fun deleteInstallation(id: String, expectedSnapshot: String): CreationLocalDeleteResult = library.locked {
         val record = installationRecord(id)
@@ -89,6 +99,9 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
                 "image" -> library.themes.deleteAsset(record.localId)
                 "vector" -> vectorFile(record.localId).let { target ->
                     if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_vector_delete_failed" }; true }
+                }
+                "avatar_frame" -> avatarFrameFile(record.localId).let { target ->
+                    if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_avatar_frame_delete_failed" }; true }
                 }
                 else -> false // Only a stale, already removed theme/plugin record can be forgotten here.
             }
@@ -107,6 +120,10 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
         ?: error("creation_installation_missing")
     private fun vectorFile(name: String): File {
         require(name.matches(Regex("[a-f0-9]{64}\\.sticker\\.json"))) { "creation_vector_invalid" }
+        return library.file(name)
+    }
+    private fun avatarFrameFile(name: String): File {
+        require(name.matches(Regex("[a-f0-9]{64}\\.avatar_frame\\.json"))) { "creation_avatar_frame_invalid" }
         return library.file(name)
     }
 
@@ -129,7 +146,7 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
     }
 
     private fun installation(record: CreationInstallation): CreationLocalInstallation {
-        val sharedIds = if (record.kind in setOf("image", "vector")) library.state().installations
+        val sharedIds = if (record.kind in setOf("image", "vector", "avatar_frame")) library.state().installations
             .filter { it.id != record.id && it.kind == record.kind && it.localId == record.localId }.map { it.id }.sorted() else emptyList()
         var refs = emptyList<String>()
         var stateSignature = ""
@@ -137,15 +154,22 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
         val fingerprint = when (record.kind) {
             "image" -> library.themes.withLock {
                 val themes = library.themes.snapshot()
-                refs = themes.entries.flatMap { entry -> buildList {
+                val themeRefs = themes.entries.flatMap { entry -> buildList {
                     if (record.localId in entry.draft?.assets.orEmpty()) add("${entry.id}:draft")
                     entry.versions.filter { record.localId in it.body.assets }.forEach { add("${entry.id}:${it.revision}") }
-                } }.sorted()
+                } }
+                val standaloneRefs = buildList {
+                    if (record.localId in themes.standaloneAvatarFrames?.assetList().orEmpty()) add("standalone_avatar_frame")
+                    if (record.localId in themes.pendingAvatarFrames?.assetList().orEmpty()) add("pending_avatar_frame")
+                    library.state().installations.filter { it.kind == "avatar_frame" && record.localId in it.assetCredits }.forEach { add("avatar_frame:${it.id}") }
+                }
+                refs = (themeRefs + standaloneRefs).sorted()
                 observe(library.themes.asset(record.localId), CREATION_IMAGE_BYTES).also {
                     exists = it.exists; stateSignature = it.toString()
                 }.hash
             }
             "vector" -> observe(vectorFile(record.localId), 32 * 1024).also { exists = it.exists; stateSignature = it.toString() }.hash
+            "avatar_frame" -> observe(avatarFrameFile(record.localId), 32 * 1024).also { exists = it.exists; stateSignature = it.toString() }.hash
             "theme" -> library.themes.withLock {
                 library.themes.snapshot().entries.firstOrNull { it.id == record.localId }?.let { entry ->
                     exists = true; stateSignature = themeJson.encodeToString(entry)

@@ -68,3 +68,36 @@ internal fun ChatTheme.interfaceColors(original: OrbisColors): OrbisColors {
         if (onClick == null) modifier else modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick), shape, radius,
         color, contentColor, border, content = content)
 }
+
+/**
+ * Provides an opaque readable panel when no full-interface theme is active, and a framed
+ * interface card floating over the interface wallpaper when a full-interface theme is active.
+ */
+@Composable internal fun OrbisSettingsBodyContainer(
+    padding: PaddingValues,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = OrbisTheme.colors
+    if (LocalInterfaceTheme.current != null) {
+        Box(modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            OrbisInterfaceSurface(
+                role = "card",
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(20.dp),
+                radius = 20,
+                color = colors.panel,
+                contentColor = colors.ink,
+                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+                content = content,
+            )
+        }
+    } else {
+        androidx.compose.material3.Surface(
+            modifier = modifier.fillMaxSize().padding(padding),
+            color = colors.panel,
+            contentColor = colors.ink,
+            content = content,
+        )
+    }
+}

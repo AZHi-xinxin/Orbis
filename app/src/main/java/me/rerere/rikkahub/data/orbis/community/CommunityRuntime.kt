@@ -167,10 +167,23 @@ internal object CommunityRuntime {
                     }
                     "clear_hints" -> communityClearHints(api,aid,b)
                     "hints" -> {
-                        val value=(b["enabled"] as? JsonPrimitive)?.booleanOrNull ?: error("需要 enabled=true 或 false")
-                        val channel=target.ifBlank { "all" }
-                        api.setHintsEnabled(assistant,value,channel)
-                        buildJsonObject { put("reminder_enabled",api.hintsEnabled(assistant));put("reminders",api.hintPreferences(assistant).json());put("changed_scope",channel);put("unread_unchanged",true); put("active_visit_available",true); put("leave_available",true) }
+                        val rawEnabled = b["enabled"]
+                        if (rawEnabled == null || rawEnabled is JsonNull) {
+                            buildJsonObject {
+                                put("ok", true)
+                                put("read_only", true)
+                                put("reminder_enabled", api.hintsEnabled(assistant))
+                                put("reminders", api.hintPreferences(assistant).json())
+                                put("unread_unchanged", true)
+                                put("hint", "当前仅返回社区提醒开关状态；如需开关提醒请传 enabled=true 或 false，查看未读或动态请改用 action=unread、status 或 read_feed。")
+                            }
+                        } else {
+                            val value = (rawEnabled as? JsonPrimitive)?.booleanOrNull
+                                ?: error("enabled 必须为 true 或 false（hints 用于开关社区提醒；查看未读或动态请用 action=unread、status 或 read_feed）")
+                            val channel = target.ifBlank { "all" }
+                            api.setHintsEnabled(assistant, value, channel)
+                            buildJsonObject { put("reminder_enabled", api.hintsEnabled(assistant)); put("reminders", api.hintPreferences(assistant).json()); put("changed_scope", channel); put("unread_unchanged", true); put("active_visit_available", true); put("leave_available", true) }
+                        }
                     }
                     "add_friend","accept","decline","block","unblock" -> communityFriendAction(api,aid,b)
                     "leave" -> api.post("/rooms",aid,communityBody("action" to "leave","room" to communityUuid(target)))

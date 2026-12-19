@@ -97,11 +97,11 @@ internal fun OrbisFullscreenEffectOverlay(
         while (true) {
             val nowNanos = withFrameNanos { it }
             val elapsedMs = (nowNanos - startNanos) / 1_000_000L
-            progress = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
             if (elapsedMs >= durationMs) {
                 onDismiss()
                 break
             }
+            progress = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         }
     }
 
@@ -144,10 +144,11 @@ internal fun OrbisFullscreenEffectOverlay(
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val t = progress
+            if (size.width <= 1f || size.height <= 1f) return@Canvas
+            val t = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
             val fadeOut = if (t > 0.78f) ((1f - t) / 0.22f).coerceIn(0f, 1f) else 1f
             val fadeIn = (t / 0.12f).coerceIn(0f, 1f)
-            val env = fadeIn * fadeOut
+            val env = safeEffectAlpha(fadeIn * fadeOut)
 
             when (spec.id) {
                 "sparkles" -> drawSparkles(t, env, particles)
@@ -191,6 +192,21 @@ private data class EffectParticle(
     val delay: Float,
 )
 
+internal fun safeEffectAlpha(value: Float, max: Float = 1f): Float =
+    if (value.isFinite()) value.coerceIn(0f, max.coerceIn(0f, 1f)) else 0f
+
+/**
+ * Computes the hug effect envelope safely for any progress value.
+ * In IEEE-754 float32, `PI.toFloat()` is slightly greater than π, so `sin(1f * PI.toFloat())`
+ * evaluates to `-8.742278e-8f`. Without clamping to `[0f, 1f]` before `.pow(0.7f)`, the final
+ * frame produces `Float.NaN`, crashing Compose `Color.copy(alpha = NaN)` / `NaN.roundToInt()`.
+ */
+internal fun hugCloseFactor(t: Float): Float {
+    if (!t.isFinite()) return 0f
+    val clamped = t.coerceIn(0f, 1f)
+    return sin(clamped * PI.toFloat()).coerceIn(0f, 1f).pow(0.7f)
+}
+
 private fun DrawScope.drawEmoji(
     emoji: String,
     cx: Float,
@@ -200,11 +216,13 @@ private fun DrawScope.drawEmoji(
     paint: Paint,
     rotationDeg: Float = 0f,
 ) {
-    if (alpha <= 0.01f || pxSize <= 1f) return
+    if (!cx.isFinite() || !cy.isFinite() || !pxSize.isFinite() || !alpha.isFinite() || !rotationDeg.isFinite()) return
+    val clampedAlpha = safeEffectAlpha(alpha)
+    if (clampedAlpha <= 0.01f || pxSize <= 1f) return
     drawIntoCanvas { canvas ->
         val native = canvas.nativeCanvas
         paint.textSize = pxSize
-        paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
+        paint.alpha = (clampedAlpha * 255f).roundToInt()
         native.save()
         native.translate(cx, cy)
         if (rotationDeg != 0f) native.rotate(rotationDeg)
@@ -328,12 +346,12 @@ private fun DrawScope.drawBomb(t: Float, env: Float, particles: List<EffectParti
 }
 
 private fun DrawScope.drawAnger(t: Float, env: Float, paint: Paint) {
-    val edgeAlpha = (0.42f * env * (0.65f + 0.35f * sin(t * 20f))).coerceIn(0f, 0.5f)
+    val edgeAlpha = safeEffectAlpha(0.42f * env * (0.65f + 0.35f * sin(t * 20f)), 0.5f)
     drawRect(
         brush = Brush.radialGradient(
             listOf(Color.Transparent, Color(0xFFD50000).copy(alpha = edgeAlpha)),
             center = Offset(size.width * 0.5f, size.height * 0.5f),
-            radius = max(size.width, size.height) * 0.72f,
+            radius = (max(size.width, size.height) * 0.72f).coerceAtLeast(1f),
         ),
     )
     val shakeX = sin(t * 58f) * 26f * env
@@ -354,8 +372,8 @@ private fun DrawScope.drawFireworks(t: Float, env: Float, particles: List<Effect
         val cx = size.width * rx
         val cy = size.height * ry
         val maxR = min(size.width, size.height) * 0.28f
-        val ease = 1f - (1f - lt).pow(2.6f)
-        val burstAlpha = ((1f - lt * 0.85f) * env).coerceIn(0f, 1f)
+        val ease = 1f - (1f - lt).coerceIn(0f, 1f).pow(2.6f)
+        val burstAlpha = safeEffectAlpha((1f - lt * 0.85f) * env)
         val baseColor = palette[(bIdx * 2) % palette.size]
         for (k in 0 until 24) {
             val angle = k * (2f * PI.toFloat() / 24f) + bIdx * 0.3f
@@ -602,7 +620,7 @@ private fun DrawScope.drawMorningGlow(t: Float, env: Float, particles: List<Effe
                 Color.Transparent,
             ),
             center = Offset(size.width * 0.12f, size.height * 0.22f),
-            radius = max(size.width, size.height) * (0.25f + 0.95f * sweep),
+            radius = (max(size.width, size.height) * (0.25f + 0.95f * sweep)).coerceAtLeast(1f),
         ),
     )
     particles.take(18).forEach { p ->
@@ -620,21 +638,22 @@ private fun DrawScope.drawBirthday(t: Float, env: Float, particles: List<EffectP
 }
 
 private fun DrawScope.drawHug(t: Float, env: Float, paint: Paint) {
-    val close = sin(t.coerceIn(0f, 1f) * PI.toFloat()).pow(0.7f)
-    val warmAlpha = (0.28f * close * env).coerceIn(0f, 0.32f)
+    val close = hugCloseFactor(t)
+    val warmAlpha = safeEffectAlpha(0.28f * close * env, 0.32f)
     drawRect(
         brush = Brush.radialGradient(
             listOf(Color(0xFFFFCCBC).copy(alpha = warmAlpha), Color.Transparent),
             center = Offset(size.width * 0.5f, size.height * 0.5f),
-            radius = max(size.width, size.height) * 0.58f,
+            radius = (max(size.width, size.height) * 0.58f).coerceAtLeast(1f),
         ),
     )
     val leftX = size.width * (0.02f + 0.34f * close)
     val rightX = size.width * (0.98f - 0.34f * close)
     val y = size.height * 0.48f
-    drawEmoji("🤗", size.width * 0.5f, y, 120f * (0.7f + 0.35f * close), close * env, paint)
+    drawEmoji("🤗", size.width * 0.5f, y, 120f * (0.7f + 0.35f * close), safeEffectAlpha(close * env), paint)
+    val armAlpha = safeEffectAlpha(0.65f * close * env, 0.7f)
     drawArc(
-        color = Color(0xFFFFAB91).copy(alpha = (0.65f * close * env).coerceIn(0f, 0.7f)),
+        color = Color(0xFFFFAB91).copy(alpha = armAlpha),
         startAngle = -60f,
         sweepAngle = 120f,
         useCenter = false,
@@ -643,7 +662,7 @@ private fun DrawScope.drawHug(t: Float, env: Float, paint: Paint) {
         style = Stroke(width = 12f, cap = StrokeCap.Round),
     )
     drawArc(
-        color = Color(0xFFFFAB91).copy(alpha = (0.65f * close * env).coerceIn(0f, 0.7f)),
+        color = Color(0xFFFFAB91).copy(alpha = armAlpha),
         startAngle = 120f,
         sweepAngle = 120f,
         useCenter = false,

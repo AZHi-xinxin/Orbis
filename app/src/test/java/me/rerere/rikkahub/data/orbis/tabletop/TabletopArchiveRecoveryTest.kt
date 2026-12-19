@@ -1155,4 +1155,33 @@ class TabletopArchiveRecoveryTest {
         assertEquals(25, view.unavailable.size)
         assertEquals("room-25", view.pending.single().jsonObject["room"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun readPendingSourceReturnsStructuredHintWhenSummaryInProgressOrAlreadyArchived() = runTest {
+        val activeInbox = OrbisInboxState(events = listOf(inboxEnding(state = "generating")))
+        val inProgress = readPendingTabletopSource(
+            assistant = aiId, room = room, game = "werewolf", pendingRecordId = "rec-end-0", savedConversationId = convId,
+            offset = 0, limit = 500, loadInboxState = { activeInbox }, loadConversation = { error("should not load conv") },
+            findExistingArchive = { null },
+        )
+        assertEquals("false", inProgress["ok"]!!.jsonPrimitive.content)
+        assertEquals("summary_in_progress", inProgress["error"]!!.jsonPrimitive.content)
+        assertTrue(inProgress["message"]!!.jsonPrimitive.content.contains("结束总结"))
+        assertFalse(inProgress.containsKey("source_digest"))
+
+        val archivedIdx = TabletopArchiveIndex(
+            id = "arch-formal-1", assistant = aiId, conversation = convId, game = "werewolf", room = room,
+            created = 3000L, summaryId = "sum-1", summaryDigest = "d-sum-1", summaryText = "已完成总结",
+            sourceDigests = mapOf("m1" to "d1"), anchorId = "m1",
+            archiveKind = TABLETOP_ARCHIVE_KIND_ASSISTANT_SUBMIT,
+        )
+        val already = readPendingTabletopSource(
+            assistant = aiId, room = room, game = "werewolf", pendingRecordId = null, savedConversationId = convId,
+            offset = 0, limit = 500, loadInboxState = { OrbisInboxState() }, loadConversation = { error("should not load conv") },
+            findExistingArchive = { archivedIdx },
+        )
+        assertEquals("false", already["ok"]!!.jsonPrimitive.content)
+        assertEquals("already_archived", already["error"]!!.jsonPrimitive.content)
+        assertTrue(already["message"]!!.jsonPrimitive.content.contains("arch-formal-1"))
+    }
 }

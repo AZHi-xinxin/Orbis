@@ -70,15 +70,23 @@ internal fun OrbisComposerTabs(selectedPanel: OrbisComposerPanel?, promptActive:
 internal fun OrbisComposerTab(label: String, selected: Boolean = false, onClick: () -> Unit) {
     val colors = OrbisTheme.colors
     val deepSeek = LocalOrbisDeepSeekStyle.current
-    val themed = LocalInterfaceTheme.current != null
+    val ui = LocalInterfaceTheme.current?.body?.interfaceTheme
+    val themed = ui != null
+    val selectedFrame = selected && ui?.surfaceFor("card")?.imageFrame != null
     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
         OrbisInterfaceSurface(role = "card", radius = 10, shape = RoundedCornerShape(10.dp),
-            color = if (selected) { if (themed || deepSeek) colors.accent else colors.sand } else colors.raisedPanel,
+            color = if (selected && !selectedFrame) { if (themed || deepSeek) colors.accent else colors.sand } else colors.raisedPanel,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))) {
             Text(label, Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                 fontSize = 11.sp, lineHeight = 14.sp,
-                color = if (selected) { if (themed || deepSeek) colors.onAccent else colors.onSand } else colors.mutedInk)
+                fontWeight = if (selectedFrame) FontWeight.Bold else null,
+                color = when {
+                    selectedFrame -> colors.ink
+                    !selected -> colors.mutedInk
+                    themed || deepSeek -> colors.onAccent
+                    else -> colors.onSand
+                })
         }
     }
 }

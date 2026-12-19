@@ -33,8 +33,9 @@ internal fun discoveryTool(
     }) },
     execute = { input ->
         try {
-            val args = input as? JsonObject ?: error("invalid_parameters")
-            require(args.keys.all { it in setOf("query", "name", "offset") })
+            val rawArgs = input as? JsonObject ?: error("invalid_parameters")
+            require(rawArgs.keys.all { it in setOf("query", "name", "offset") })
+            val args = JsonObject(rawArgs.filterValues { it !is JsonNull })
             val query = agentString(args, "query"); require(query.length <= 80)
             val name = agentString(args, "name").trim(); require(name.length <= 200)
             val offset = if ("offset" !in args) 0 else args["offset"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull ?: error("invalid_parameters")
@@ -151,8 +152,12 @@ internal fun taskTool(store: AgentTaskStore, conversation: String, enabled: () -
     execute = { input ->
         try {
             check(enabled()) { "task_disabled" }
-            val args = input as? JsonObject ?: error("invalid_parameters")
-            val action = agentString(args, "action")
+            val rawArgs = input as? JsonObject ?: error("invalid_parameters")
+            val action = agentString(rawArgs, "action")
+            val schemaKeys = setOf("action", "offset", "receipt_offset", "id", "title", "revision", "state", "summary", "steps")
+            val args = if (action in setOf("list", "read")) {
+                JsonObject(rawArgs.filterNot { (k, v) -> k != "action" && k in schemaKeys && v is JsonNull })
+            } else rawArgs
             val allowed = when (action) { "list" -> setOf("action","offset"); "read" -> setOf("action","id","receipt_offset"); "create" -> setOf("action","title","steps","state","summary")
                 "update" -> setOf("action","id","revision","steps","state","summary"); else -> error("invalid_parameters") }
             require(args.keys.all { it in allowed }) { "task_unexpected_fields" }

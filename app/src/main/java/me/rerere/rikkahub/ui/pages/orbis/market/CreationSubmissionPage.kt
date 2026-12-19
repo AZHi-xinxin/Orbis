@@ -2,13 +2,16 @@ package me.rerere.rikkahub.ui.pages.orbis.market
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -27,6 +30,7 @@ import me.rerere.rikkahub.data.orbis.community.CommunityClient
 import me.rerere.rikkahub.data.orbis.market.*
 import me.rerere.rikkahub.ui.pages.orbis.ThemeChatPreview
 import me.rerere.rikkahub.data.orbis.theme.ThemeSticker
+import me.rerere.rikkahub.ui.components.message.OrbisAvatarWithFrame
 import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
 
 @Composable internal fun CreationPreparedPreview(prepared: CreationPreparedPackage) {
@@ -52,7 +56,22 @@ import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
     Text("发布内容预览", fontWeight = FontWeight.Bold)
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     prepared.theme?.let { theme -> ThemeChatPreview(theme, image = theme.background.asset?.let { assets[it] }, assets = assets, animate = false, compact = true) }
-    if (prepared.theme == null) {
+    prepared.avatarFrame?.let { frame ->
+        Text(if (frame.hasMotion()) "原生动态头像框 · 实时效果预览" else "原生头像框 · 效果预览", fontSize = 12.sp)
+        Box(Modifier.fillMaxWidth().height(128.dp), contentAlignment = Alignment.Center) {
+            OrbisAvatarWithFrame(
+                avatarSize = 54.dp,
+                frame = frame,
+                assets = assets,
+            ) { clipMod ->
+                Box(
+                    modifier = clipMod.background(Color(0xFFD9CFC2)),
+                    contentAlignment = Alignment.Center,
+                ) { Text("✦", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4A3D31)) }
+            }
+        }
+    }
+    if (prepared.theme == null && prepared.avatarFrame == null) {
         image?.let { AsyncImage(it, "作品原件预览", Modifier.fillMaxWidth().heightIn(max = 320.dp), contentScale = ContentScale.Fit) }
         if (prepared.kind == "asset_pack") prepared.items.filter { it.kind == "image" }.forEach { item ->
             Text("${item.id} · ${item.name}", fontSize = 12.sp)
@@ -151,7 +170,14 @@ import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
             Text("只分享所选设计、素材或插件定义。聊天、密钥、权限开关与运行状态不会进入作品包。")
             OutlinedButton(enabled = !busy, onClick = { picker.launch(arrayOf("application/zip", "application/json", "image/png", "image/jpeg", "image/webp", "application/octet-stream")) }) { Text("从文件选择作品包、JSON 或图片") }
             fileBytes?.let { Text("已选择本机文件 · ${it.size} 字节") }
-            candidates.filter { if (initialKind == "plugin") it.kind == "plugin" else if (initialKind == "theme") it.kind == "theme" else it.kind != "plugin" }.forEach { item ->
+            candidates.filter {
+                when (initialKind) {
+                    "plugin" -> it.kind == "plugin"
+                    "theme" -> it.kind == "theme"
+                    "avatar_frame" -> it.kind == "avatar_frame"
+                    else -> it.kind != "plugin"
+                }
+            }.forEach { item ->
                 if (item.kind == "image" && initialKind == "asset_pack") Row {
                     Checkbox(item.assetName in pickedAssets, { on -> dirty(); fileBytes = null; chosen = null; pickedAssets = if (on) pickedAssets + item.assetName!! else pickedAssets - item.assetName!! }, enabled = !busy)
                     Text(item.title, Modifier.weight(1f).padding(top = 12.dp))

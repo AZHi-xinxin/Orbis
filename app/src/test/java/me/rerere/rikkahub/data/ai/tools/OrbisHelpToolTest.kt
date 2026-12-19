@@ -563,4 +563,48 @@ class OrbisHelpToolTest {
         val emptyHelp = createOrbisHelpTool(emptyList(), build)
         assertFalse(category(emptyHelp, "companion_native").getValue("registered_for_this_run").jsonPrimitive.boolean)
     }
+
+    @Test fun `tool topic resolves supplementary and native built-in tools and infers omitted topic without leaking mcp`() = runBlocking {
+        val registered = listOf(
+            Tool(name = "orbis_history_reasoning", description = "历史思考链工具", execute = { error("never") }),
+            Tool(name = "orbis_phone", description = "手机界面工具", execute = { error("never") }),
+            Tool(name = "orbis_custom_native_future", description = "未来原生只读工具说明", execute = { error("never") }),
+            Tool(name = "mcp__Private__secret", description = "SECRET_MCP_DO_NOT_LEAK", execute = { error("never") }),
+        )
+        val help = appendOrbisHelpTool(registered, build, enabled = true).last()
+
+        val hist = run(help, buildJsonObject { put("topic", "tool"); put("tool_name", "orbis_history_reasoning") })
+        assertTrue(hist.getValue("ok").jsonPrimitive.boolean)
+        assertTrue(hist.getValue("description").jsonPrimitive.content.contains("replace"))
+
+        // Omitted topic with tool_name infers topic="tool" cleanly
+        val phone = run(help, buildJsonObject { put("tool_name", "orbis_phone") })
+        assertTrue(phone.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("tool", phone.getValue("topic").jsonPrimitive.content)
+        assertTrue(phone.getValue("description").jsonPrimitive.content.contains("token"))
+
+        // Unlisted registered orbis_* native tool falls back to its description
+        val future = run(help, buildJsonObject { put("topic", "tool"); put("tool_name", "orbis_custom_native_future") })
+        assertTrue(future.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("未来原生只读工具说明", future.getValue("description").jsonPrimitive.content)
+
+        // Omitted topic with chapter infers topic="guide"
+        val guide = run(help, buildJsonObject { put("chapter", "schedule") })
+        assertTrue(guide.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("guide", guide.getValue("topic").jsonPrimitive.content)
+
+        // Omitted topic with query infers topic="chapters"
+        val chapters = run(help, buildJsonObject { put("query", "课表") })
+        assertTrue(chapters.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("chapters", chapters.getValue("topic").jsonPrimitive.content)
+
+        // MCP tools and unregistered native tools remain strictly rejected
+        val mcpErr = run(help, buildJsonObject { put("topic", "tool"); put("tool_name", "mcp__Private__secret") })
+        assertFalse(mcpErr.getValue("ok").jsonPrimitive.boolean)
+        assertEquals("orbis_help_unknown_tool", mcpErr.getValue("error").jsonPrimitive.content)
+        assertFalse(mcpErr.toString().contains("SECRET_MCP_DO_NOT_LEAK"))
+
+        val unregErr = run(help, buildJsonObject { put("topic", "tool"); put("tool_name", "orbis_schedule_list") })
+        assertEquals("orbis_help_unknown_tool", unregErr.getValue("error").jsonPrimitive.content)
+    }
 }

@@ -3,9 +3,12 @@ package me.rerere.rikkahub.data.orbis.agentwork
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.UUID
 
 /** On-demand UI access only. No event text is collected and no actions run on service connection. */
@@ -18,10 +21,60 @@ class PhoneControlService : AccessibilityService() {
     override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
 
     private fun unlocked() { check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "phone_locked" } }
+
+    @Suppress("DEPRECATION")
+    private fun activeMainDisplayRoot(): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        if (active != null) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return active
+            val activeWindow = runCatching { active.window }.getOrNull()
+            val activeDisplayId = activeWindow?.displayId ?: Display.DEFAULT_DISPLAY
+            activeWindow?.recycle()
+            if (activeDisplayId == Display.DEFAULT_DISPLAY) return active
+            active.recycle()
+        }
+        val windowList: List<AccessibilityWindowInfo> = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                windowsOnAllDisplays.get(Display.DEFAULT_DISPLAY)?.toList().orEmpty()
+            } else {
+                windows.orEmpty()
+            }
+        }.getOrElse { emptyList() }
+        if (windowList.isEmpty()) return null
+        val roots = ArrayList<AccessibilityNodeInfo?>(windowList.size)
+        val candidates = ArrayList<PhoneWindowCandidate>(windowList.size)
+        try {
+            windowList.forEachIndexed { index, window ->
+                val node = runCatching { window.root }.getOrNull()
+                roots += node
+                val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) window.displayId else Display.DEFAULT_DISPLAY
+                candidates += PhoneWindowCandidate(
+                    index = index,
+                    displayId = displayId,
+                    type = window.type,
+                    layer = window.layer,
+                    isActive = window.isActive,
+                    isFocused = window.isFocused,
+                    hasRoot = node != null,
+                )
+            }
+            val chosenIndex = PhoneControlPolicy.selectPrimaryDisplayWindowIndex(candidates, Display.DEFAULT_DISPLAY)
+            roots.forEachIndexed { index, node ->
+                if (index != chosenIndex) node?.recycle()
+            }
+            return chosenIndex?.let { roots[it] }
+        } catch (t: Throwable) {
+            roots.forEach { it?.recycle() }
+            throw t
+        } finally {
+            windowList.forEach { runCatching { it.recycle() } }
+        }
+    }
+
     @Suppress("DEPRECATION")
     internal fun page(allowed: Set<String>,phase:String="read"): PhonePage {
         unlocked()
-        val root = rootInActiveWindow ?: error("phone_screen_unavailable")
+        val root = activeMainDisplayRoot() ?: error("phone_screen_unavailable")
         try {
             val pkg = root.packageName?.toString().orEmpty()
             PhoneControlPolicy.requireAllowedPackage(pkg,allowed,packageName,phase)
@@ -58,7 +111,7 @@ class PhoneControlService : AccessibilityService() {
         PhoneControlPolicy.validate(page, token, current, allowed, android.os.SystemClock.elapsedRealtime())
         if (action == "back") return performGlobalAction(GLOBAL_ACTION_BACK)
         val element = page.elements.firstOrNull { it.id == id } ?: error("phone_element_missing")
-        var node = rootInActiveWindow ?: error("phone_screen_unavailable")
+        var node = activeMainDisplayRoot() ?: error("phone_screen_unavailable")
         try {
             check(node.packageName?.toString() == page.packageName) { "phone_page_changed_read_again" }
             for (index in element.path) {

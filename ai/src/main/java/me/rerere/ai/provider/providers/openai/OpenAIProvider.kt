@@ -88,6 +88,7 @@ class OpenAIProvider(
             val bodyStr = response.body?.string() ?: ""
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             val data = bodyJson["data"]?.jsonArray ?: return@withContext emptyList()
+            val stAudioEnabled = parseStAudioEnabledFromModelsJson(bodyStr)
 
             data.mapNotNull { modelJson ->
                 val modelObj = modelJson.jsonObject
@@ -96,6 +97,7 @@ class OpenAIProvider(
                 SeedreamImageApi.modelDefaults(Model(
                     modelId = id,
                     displayName = id,
+                    supportsAudioInput = stAudioEnabled[id] == true,
                 ))
             }
         }

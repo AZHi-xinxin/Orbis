@@ -99,10 +99,11 @@ fun OrbisAssistantToolsPage(id: String, familyName: String) {
         OrbisSettingsTopBar(title = { Text(family?.let(::cloudToolFamilyTitle) ?: "工具设置") },
             navigationIcon = { BackButton() }, subtitle = { Text("此 AI 的工具选用 · 不是网页快捷方式") })
     }) { padding ->
+        me.rerere.rikkahub.ui.pages.orbis.OrbisSettingsBodyContainer(padding) {
         if (family == null || assistantId == null || (!settings.init && assistant == null)) {
-            Text("未找到此 AI 或工具类别，未更改任何配置。", Modifier.padding(padding).padding(16.dp))
+            Text("未找到此 AI 或工具类别，未更改任何配置。", Modifier.padding(16.dp))
         } else {
-            Column(Modifier.padding(padding).fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilterChip(selected = !showCloud, onClick = { showCloud = false }, label = { Text("本机工具") })
                     FilterChip(selected = showCloud, onClick = { showCloud = true }, label = { Text("云端选项") })
@@ -166,6 +167,7 @@ fun OrbisAssistantToolsPage(id: String, familyName: String) {
             }
             }
         }
+        }
     }
     if (dmOpen) OrbisSoupDmSettingsDialog(onDismiss = { dmOpen = false })
 }
@@ -216,8 +218,14 @@ internal fun OrbisCloudToolGrid(
             }
         }
         items(tools, key = { it.name }) { tool ->
-            Surface(color = colors.raisedPanel, shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, colors.border)) {
+            me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceSurface(
+                role = "card",
+                color = colors.raisedPanel,
+                contentColor = colors.ink,
+                shape = RoundedCornerShape(18.dp),
+                radius = 18,
+                border = BorderStroke(1.dp, colors.border),
+            ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     StarSwitch(checked = tool.name in selected, enabled = canEdit && !loading && tool.name !in saving,

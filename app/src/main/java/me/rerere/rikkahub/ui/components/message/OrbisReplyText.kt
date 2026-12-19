@@ -83,17 +83,21 @@ internal fun OrbisReplyText(
     if (reply == null) {
         Text("…", style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.testTag("orbis-reply-parsing"))
-    } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    } else Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        var bubbleIndex = 0
         reply.slices.forEach { slice ->
             val text = reply.original.substring(slice.start, slice.endExclusive)
             if (text.isNotBlank()) key(slice.start, slice.action) {
                 if (slice.action) {
                     OrbisActionText(text, appearance, slice.start, onClickCitation)
                 } else {
+                    val isContinuation = bubbleIndex > 0
+                    bubbleIndex += 1
                     OrbisMessageBubble(
                         user = false,
                         appearance = appearance,
                         modifier = Modifier.testTag("orbis-reply-bubble-${slice.start}"),
+                        continuation = isContinuation,
                     ) {
                         MarkdownBlock(content = text, style = orbisChatTextStyle(),
                             onClickCitation = onClickCitation)

@@ -32,9 +32,9 @@ class OrbisMemoryRepository(private val database: AppDatabase) {
                     page(limit, offset, 50)
                     val query = request.string("query").orEmpty()
                     if (query.length > 512) refuse("memory_query_limit")
-                    boundedPage(offset, limit) { position ->
-                        dao.searchShared(owners.toList(), query, request.optionalBoolean("includeDeleted") ?: false, 1, position)
-                            .firstOrNull()?.model()
+                    val includeDeleted = request.optionalBoolean("includeDeleted") ?: false
+                    searchFilteredPage(offset, limit, query) { sqlQuery, chunkLimit, chunkOffset ->
+                        dao.searchShared(owners.toList(), sqlQuery, includeDeleted, chunkLimit, chunkOffset)
                     }
                 } else {
                     val resolved = target ?: if (id != null && action != "store") {
@@ -263,8 +263,61 @@ class OrbisMemoryRepository(private val database: AppDatabase) {
         page(limit, offset, 50)
         val query = request.string("query").orEmpty()
         if (query.length > 512) refuse("memory_query_limit")
-        return boundedPage(offset, limit) { pageOffset ->
-            dao.search(assistantId, query, includeDeleted, 1, pageOffset).firstOrNull()?.model()
+        return searchFilteredPage(offset, limit, query) { sqlQuery, chunkLimit, chunkOffset ->
+            dao.search(assistantId, sqlQuery, includeDeleted, chunkLimit, chunkOffset)
+        }
+    }
+
+    private suspend fun searchFilteredPage(
+        offset: Int,
+        limit: Int,
+        query: String,
+        fetchChunk: suspend (sqlQuery: String, chunkLimit: Int, chunkOffset: Int) -> List<OrbisMemoryEntity>,
+    ): JsonObject {
+        val terms = splitOrbisMemorySearchTerms(query)
+        if (terms.size <= 1) {
+            val single = terms.firstOrNull().orEmpty()
+            return boundedPage(offset, limit) { pageOffset ->
+                fetchChunk(single, 1, pageOffset).firstOrNull()?.model()
+            }
+        }
+        val anchor = terms.maxBy { it.length }
+        val chunkSize = 32
+        var sqlOffset = 0
+        var matchedSeen = 0
+        val items = mutableListOf<JsonElement>()
+        var bytes = 0
+        var more = false
+        while (!more) {
+            val chunk = fetchChunk(anchor, chunkSize, sqlOffset)
+            if (chunk.isEmpty()) break
+            sqlOffset += chunk.size
+            for (entity in chunk) {
+                val note = entity.model()
+                if (!matchesAllOrbisMemoryTerms(note, terms)) continue
+                if (matchedSeen < offset) {
+                    matchedSeen++
+                    continue
+                }
+                if (items.size >= limit) {
+                    more = true
+                    break
+                }
+                val value = noteJson.encodeToJsonElement(note)
+                val size = value.toString().toByteArray(Charsets.UTF_8).size
+                if (items.isNotEmpty() && bytes + size > 2 * 1024 * 1024) {
+                    more = true
+                    break
+                }
+                items += value
+                bytes += size
+                matchedSeen++
+            }
+            if (chunk.size < chunkSize) break
+        }
+        return buildJsonObject {
+            put("ok", true); put("items", JsonArray(items)); put("offset", offset)
+            put("nextOffset", if (more) JsonPrimitive(offset + items.size) else JsonNull)
         }
     }
 
@@ -415,4 +468,28 @@ class OrbisMemoryRepository(private val database: AppDatabase) {
     }
 
     companion object { private val STATES = setOf("static", "conditional", "pinned", "paused") }
+}
+
+internal fun splitOrbisMemorySearchTerms(query: String): List<String> =
+    query.trim()
+        .split(Regex("\\s+"))
+        .asSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+        .take(8)
+        .toList()
+
+internal fun matchesAllOrbisMemoryTerms(note: OrbisMemoryNote, terms: List<String>): Boolean {
+    if (terms.isEmpty()) return true
+    val haystacks = listOf(
+        note.body.lowercase(),
+        note.summary.lowercase(),
+        note.tags.joinToString("\n").lowercase(),
+        note.keywords.joinToString("\n").lowercase(),
+    )
+    return terms.all { term ->
+        val needle = term.lowercase()
+        haystacks.any { it.contains(needle) }
+    }
 }

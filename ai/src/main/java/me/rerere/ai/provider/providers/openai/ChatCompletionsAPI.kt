@@ -224,6 +224,7 @@ class ChatCompletionsAPI(
 
         client.newCall(request).awaitAndUse { response ->
             request.observeOrbisGatewayResponse(response)
+            val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
             if (!response.isSuccessful) throw openAIStreamFailure(null, response)
 
             val bodyStr = response.body.string()
@@ -240,8 +241,12 @@ class ChatCompletionsAPI(
                 ?.content
                 ?: "unknown"
             val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
-            usage?.let { reportPrefixUsage(params, prefixObservation, it,
-                listOf(prefixUsageSnapshot(bodyJson["usage"] as JsonObject))) }
+            if (usage != null) {
+                reportPrefixUsage(params, prefixObservation, usage,
+                    listOf(prefixUsageSnapshot(bodyJson["usage"] as JsonObject)), stUsageId)
+            } else if (stUsageId != null && prefixObservation != null) {
+                try { params.onPrefixObservation?.invoke(prefixObservation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+            }
 
             TextGenerationResult(
                 id = id,
@@ -279,13 +284,14 @@ class ChatCompletionsAPI(
         Log.i(TAG, "streamText: request prepared, messages=${messages.size}")
 
         var prefixUsage: TokenUsage? = null
+        var stUsageId: String? = null
         val usageSnapshots = mutableListOf<PrefixUsageSnapshot>()
         val decoder = ChatCompletionsStreamDecoder(onUsage = if(prefixObservation == null) null else { usage, raw ->
             prefixUsage = prefixUsage.merge(usage)
             // Preserve the first and the latest seven snapshots, without summing cumulative counts.
             if (usageSnapshots.size == 8) usageSnapshots.removeAt(1)
             usageSnapshots.add(prefixUsageSnapshot(raw))
-            reportPrefixUsage(params, prefixObservation, requireNotNull(prefixUsage), usageSnapshots)
+            reportPrefixUsage(params, prefixObservation, requireNotNull(prefixUsage), usageSnapshots, stUsageId)
         })
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
@@ -296,7 +302,20 @@ class ChatCompletionsAPI(
             }
         }
 
-        val listener = OpenAIStreamListener(decoder, ::sendChunks, request::observeOrbisGatewayResponse) { error -> close(error) }
+        val listener = OpenAIStreamListener(decoder, ::sendChunks, { response ->
+            request.observeOrbisGatewayResponse(response)
+            val parsed = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+            if (parsed != null) {
+                stUsageId = parsed
+                if (prefixObservation != null) {
+                    try {
+                        val updated = prefixUsage?.let { prefixObservation.withUsage(it, usageSnapshots, parsed) }
+                            ?: prefixObservation.withStUsageId(parsed)
+                        params.onPrefixObservation?.invoke(updated)
+                    } catch (_: Exception) { }
+                }
+            }
+        }) { error -> close(error) }
 
         val eventSource = EventSources.createFactory(client).newEventSource(request, listener)
 
@@ -317,14 +336,14 @@ class ChatCompletionsAPI(
                 (body["model"] as? JsonPrimitive)?.contentOrNull=="deepseek-v4-pro")
                 proHostNoticeDataLayout(messages) else chatCompletionsHostMemoryLayoutWithAttachmentPolicy(messages, attachmentMaterialPolicy)
             DeepSeekPrefixProbe.shared.observe("${provider.id}|$session|${body["model"]}",body,
-                prefixSystemSourceHints(projected)).also(callback)
+                prefixSystemSourceHints(projected)).withTurnContext(params).also(callback)
         } catch(_: Exception) { null /* Diagnostics must never prevent a model request. */ }
     }
 
     private fun reportPrefixUsage(params: TextGenerationParams, observation: PrefixObservation?, usage: TokenUsage,
-        snapshots: List<PrefixUsageSnapshot> = emptyList()) {
+        snapshots: List<PrefixUsageSnapshot> = emptyList(), stUsageId: String? = null) {
         if (observation == null) return
-        try { params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots)) } catch (_: Exception) { }
+        try { params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots, stUsageId)) } catch (_: Exception) { }
     }
 
     private fun buildChatCompletionRequest(
@@ -401,6 +420,9 @@ class ChatCompletionsAPI(
                     includeOpenRouterReasoningDetails = isOpenRouter,
                     supportInputModalities = params.model.inputModalities,
                     supportAudioInput = params.enableNativeAudioInput && params.model.supportsAudioInput,
+                    targetModelId = effectiveModel,
+                    targetModelUuid = params.model.id,
+                    modelIdByUuid = params.modelIdByUuid,
                 )
             )
 
@@ -585,9 +607,9 @@ class ChatCompletionsAPI(
             if (params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()) {
                 putJsonArray("tools") {
                     // MCP reconnects may return the same catalogue in a different order.
-                    // Keep the official DeepSeek tool prefix stable; explicit custom bodies
-                    // still win below. Other providers retain their existing wire layout.
-                    val orderedTools = if (host == "api.deepseek.com") params.tools.sortedBy { it.name } else params.tools
+                    // Keep the tool prefix deterministic across all OpenAI-compatible routes
+                    // (ST, ZenMux, DeepSeek, etc.); explicit custom bodies still win below.
+                    val orderedTools = params.tools.sortedBy { it.name }
                     orderedTools.forEach { tool ->
                         add(buildJsonObject {
                             put("type", "function")
@@ -602,7 +624,7 @@ class ChatCompletionsAPI(
                                     ).validateToolSchemaReferences(tool.name).let {
                                         if (isGoogleSchemaTarget) it.forGoogleOpenAICompatibleToolParameters() else it
                                     }.let {
-                                        if (host == "api.deepseek.com") stableSchemaObjects(it) else it
+                                        me.rerere.ai.util.stableSchemaObjects(it)
                                     }
                                 )
                             })
@@ -641,6 +663,9 @@ class ChatCompletionsAPI(
                 includeOpenRouterReasoningDetails = isOpenRouter,
                 supportInputModalities = params.model.inputModalities,
                 supportAudioInput = params.enableNativeAudioInput && params.model.supportsAudioInput,
+                targetModelId = gate.effectiveModel.ifBlank { effectiveModel },
+                targetModelUuid = params.model.id,
+                modelIdByUuid = params.modelIdByUuid,
             )))
         } else request
         val googleAdapted = googleChatImageLayout(
@@ -929,12 +954,6 @@ class ChatCompletionsAPI(
         }
     }
 
-    private fun stableSchemaObjects(value: JsonElement): JsonElement = when (value) {
-        is JsonObject -> JsonObject(value.toSortedMap().mapValues { stableSchemaObjects(it.value) })
-        is JsonArray -> JsonArray(value.map(::stableSchemaObjects))
-        else -> value
-    }
-
     /** DeepSeek tool requests require a reasoning_content member on every assistant entry,
      * including prose-only compaction summaries and replies with no reasoning. An empty member
      * represents absent reasoning; never invent thoughts, drop an answer, or replay a tool.
@@ -988,12 +1007,33 @@ class ChatCompletionsAPI(
         includeOpenRouterReasoningDetails: Boolean = false,
         supportInputModalities: List<Modality> = listOf(Modality.TEXT, Modality.IMAGE),
         supportAudioInput: Boolean = false,
+    ) = buildMessages(
+        messages = messages,
+        includeHistoryReasoning = includeHistoryReasoning,
+        includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
+        supportInputModalities = supportInputModalities,
+        supportAudioInput = supportAudioInput,
+        targetModelId = null,
+        targetModelUuid = null,
+        modelIdByUuid = emptyMap(),
+    )
+
+    private fun buildMessages(
+        messages: List<UIMessage>,
+        includeHistoryReasoning: Boolean = true,
+        includeOpenRouterReasoningDetails: Boolean = false,
+        supportInputModalities: List<Modality> = listOf(Modality.TEXT, Modality.IMAGE),
+        supportAudioInput: Boolean = false,
+        targetModelId: String? = null,
+        targetModelUuid: kotlin.uuid.Uuid? = null,
+        modelIdByUuid: Map<kotlin.uuid.Uuid, String> = emptyMap(),
     ) = buildJsonArray {
         val filteredMessages = messages.filter { message ->
             message.isValidToUpload() || message.parts.any {
                 it is UIMessagePart.Reasoning && it.isScrubbedEmptyReasoningPlaceholder()
             }
         }
+        val activeTurnUserIndex = me.rerere.ai.util.lastActiveTurnUserIndex(filteredMessages)
 
         val lastRealHumanUserIndex = filteredMessages.indexOfLast { msg ->
             msg.role == MessageRole.USER &&
@@ -1013,9 +1053,19 @@ class ChatCompletionsAPI(
 
         filteredMessages.forEachIndexed { idx, message ->
             if (message.role == MessageRole.ASSISTANT) {
+                val includeForMessage = includeHistoryReasoning && (
+                    idx >= activeTurnUserIndex ||
+                        me.rerere.ai.util.shouldIncludeHistoricalReasoningForTarget(
+                            message = message,
+                            targetModelId = targetModelId,
+                            targetModelUuid = targetModelUuid,
+                            targetProviderHint = "openai",
+                            modelIdLookup = modelIdByUuid::get,
+                        )
+                    )
                 addAssistantMessages(
                     message = message,
-                    includeReasoning = includeHistoryReasoning,
+                    includeReasoning = includeForMessage,
                     includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
                     supportInputModalities = supportInputModalities,
                 )

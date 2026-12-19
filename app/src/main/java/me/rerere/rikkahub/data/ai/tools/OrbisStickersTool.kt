@@ -72,7 +72,8 @@ private fun stickerResults(state: OrbisStickerState, request: StickerRequest, ad
     OrbisStickerRepository.validateMetadata(state)
     val matching = state.stickers.sortedBy { it.id }.filter { entry -> when (request.action) {
         "lookup" -> entry.id == request.id
-        "search" -> entry.tags.any { it.contains(request.query!!, ignoreCase = true) }
+        "search" -> entry.tags.any { it.contains(request.query!!, ignoreCase = true) } ||
+            entry.aiNote.contains(request.query!!, ignoreCase = true)
         else -> true
     } }
     val page = matching.drop(request.offset).take(request.limit)
@@ -92,6 +93,7 @@ private fun stickerResults(state: OrbisStickerState, request: StickerRequest, ad
             page.forEach { entry -> add(buildJsonObject {
                 put("id", entry.id)
                 put("tags", buildJsonArray { entry.tags.forEach { add(it) } })
+                if (entry.aiNote.isNotBlank()) put("ai_note", entry.aiNote)
                 put("reference", entry.reference)
             }) }
         })

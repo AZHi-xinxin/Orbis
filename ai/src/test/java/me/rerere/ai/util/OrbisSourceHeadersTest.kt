@@ -37,4 +37,45 @@ class OrbisSourceHeadersTest {
         assertNotEquals(first["X-ST-Request-ID"], second["X-ST-Request-ID"])
         assertNull(params.copy(orbisConversationId = null).orbisSourceHeaders()["X-ST-Request-ID"])
     }
+
+    @Test fun turnStepAndWakeSourceHeadersAreSentAndValidatedWithoutSpoofing() {
+        val params = TextGenerationParams(
+            model = Model(modelId = "gemini-4-argon"),
+            orbisConversationId = "win-1",
+            orbisTurnId = "550e8400-e29b-41d4-a716-446655440000",
+            orbisStepIndex = 1,
+            orbisWakeSource = "geofence",
+            customHeaders = listOf(
+                CustomHeader("X-Orbis-Turn-ID", "forged-turn"),
+                CustomHeader("X-Orbis-Step-Index", "99"),
+                CustomHeader("X-Orbis-Wake-Source", "human"),
+            ),
+        )
+        val headers = params.orbisSourceHeaders()
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", headers["X-Orbis-Turn-ID"])
+        assertEquals("1", headers["X-Orbis-Step-Index"])
+        assertEquals("geofence", headers["X-Orbis-Wake-Source"])
+        assertEquals(1, headers.values("X-Orbis-Turn-ID").size)
+        assertEquals(1, headers.values("X-Orbis-Step-Index").size)
+        assertEquals(1, headers.values("X-Orbis-Wake-Source").size)
+
+        val invalidWake = params.copy(orbisWakeSource = "unknown_source", orbisStepIndex = -1).orbisSourceHeaders()
+        assertNull(invalidWake["X-Orbis-Wake-Source"])
+        assertNull(invalidWake["X-Orbis-Step-Index"])
+
+        val noThread = params.copy(orbisConversationId = null).orbisSourceHeaders()
+        assertNull(noThread["X-Orbis-Turn-ID"])
+        assertNull(noThread["X-Orbis-Step-Index"])
+        assertNull(noThread["X-Orbis-Wake-Source"])
+    }
+
+    @Test fun parseStUsageIdHeaderRequiresExact32LowercaseHex() {
+        val valid = "0123456789abcdef0123456789abcdef"
+        assertEquals(valid, parseStUsageIdHeader(valid))
+        assertEquals(valid, parseStUsageIdHeader("  $valid  "))
+        assertNull(parseStUsageIdHeader(null))
+        assertNull(parseStUsageIdHeader("0123456789ABCDEF0123456789ABCDEF"))
+        assertNull(parseStUsageIdHeader("req00000000000000000000000000001"))
+        assertNull(parseStUsageIdHeader("short"))
+    }
 }

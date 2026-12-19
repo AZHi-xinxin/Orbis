@@ -101,6 +101,13 @@ class ChatToolFactory(
         onWorkshopAccepted: ((me.rerere.rikkahub.data.orbis.workshop.WorkshopJob) -> Unit)? = null,
         readActiveConversation: (suspend () -> me.rerere.rikkahub.data.model.Conversation?)? = null,
         recallOwnMessage: (suspend (kotlin.uuid.Uuid) -> Boolean)? = null,
+        editHistoricalReasoning: (suspend (kotlin.uuid.Uuid, kotlin.uuid.Uuid, (me.rerere.ai.ui.UIMessage) -> me.rerere.ai.ui.UIMessage) -> me.rerere.ai.ui.UIMessage)? = null,
+        optimizeHistoricalReasoning: (suspend (
+            scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope,
+            includeAllHistory: Boolean,
+            recentCount: Int,
+            messageIds: List<kotlin.uuid.Uuid>,
+        ) -> me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningUndoBatch)? = null,
         updateConversationPrompt: (suspend ((me.rerere.rikkahub.data.model.OrbisConversationPrompt) ->
             me.rerere.rikkahub.data.model.OrbisConversationPrompt) -> me.rerere.rikkahub.data.model.OrbisConversationPrompt)? = null,
         expectedTurnEvent: me.rerere.ai.ui.OrbisEventMetadata? = null,
@@ -515,6 +522,40 @@ class ChatToolFactory(
         }
         if (imageScope != null) add(createStImageListTool(imageScope, imageDestinations, stImageAttachments,
             readImageConversation, readImageOriginal, ::imageTargetsCurrent))
+        if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && conversationId != null) {
+            fun resolveStSelfModelTargets(): List<StSelfModelTarget> {
+                val live = settingsStore?.settingsFlow?.value ?: settings
+                val owner = live.getAssistantById(assistant.id) ?: return emptyList()
+                val boundary = me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(context)
+                return live.mcpServers.mapNotNull { server ->
+                    if (!server.commonOptions.enable || server.id !in owner.mcpServers || mcpManager.isPluginOwned(server)) {
+                        return@mapNotNull null
+                    }
+                    if (!boundary.permits(assistant.id.toString(), "mcp", server.id.toString())) {
+                        return@mapNotNull null
+                    }
+                    server.toStSelfModelTargetOrNull()
+                }
+            }
+            if (resolveStSelfModelTargets().isNotEmpty()) {
+                add(
+                    createStSelfModelAuthorizeTool(
+                        assistantId = assistant.id,
+                        assistantName = {
+                            (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistant.id)?.name
+                                ?: assistant.name
+                        },
+                        conversationId = conversationId,
+                        coordinator = mcpManager.stSelfModelAuth,
+                        resolveTargets = ::resolveStSelfModelTargets,
+                        isConversationStillOwned = {
+                            val current = readBoundConversation()
+                            current != null && current.assistantId == assistant.id
+                        },
+                    ),
+                )
+            }
+        }
         // This authenticated staging primitive is for the host bridge only, never model tool discovery.
         mcpTools.filterNot { me.rerere.rikkahub.data.ai.mcp.StMemoryImageProtocol.isHostUploadTool(it.third) }.forEach { (serverId, serverName, tool) ->
             val server = settings.mcpServers.firstOrNull { it.id == serverId } ?: return@forEach
@@ -702,6 +743,13 @@ class ChatToolFactory(
                         }
                     },
                 )?.let(::add)
+                add(
+                    createAndroidOrbisAtlasSnapshotTool(
+                        context = context,
+                        assistantId = assistant.id.toString(),
+                        modelSupportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
+                    )
+                )
             }
             val privateRoomTools = me.rerere.rikkahub.data.orbis.privateroom.buildPrivateRoomAssistantTools(
                 assistantId = assistant.id.toString(),
@@ -732,6 +780,64 @@ class ChatToolFactory(
                         (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistant.id) != null
                     },
                 ))
+                val modelIdLookupMap = (settingsStore?.settingsFlow?.value ?: settings).providers
+                    .flatMap { it.models }
+                    .associate { it.id to it.modelId }
+                add(createOrbisHistoryReasoningTool(
+                    assistantId = assistant.id,
+                    currentConversationId = boundId,
+                    currentModelId = model.modelId,
+                    modelIdLookup = modelIdLookupMap::get,
+                    host = object : OrbisHistoryReasoningHost {
+                        override suspend fun listAssistantConversations(limit: Int): List<me.rerere.rikkahub.data.model.Conversation> {
+                            val active = readBoundConversation()
+                            val recent = conversationRepository.getRecentConversations(
+                                assistantId = assistant.id,
+                                limit = limit,
+                                includeConsultations = false,
+                            )
+                            return if (active == null) recent
+                            else recent.map { if (it.id == active.id) active else it }
+                        }
+
+                        override suspend fun readConversation(conversationId: kotlin.uuid.Uuid): me.rerere.rikkahub.data.model.Conversation? {
+                            if (conversationId == boundId) {
+                                readBoundConversation()?.let { return it }
+                            }
+                            return conversationRepository.getConversationById(conversationId)
+                        }
+
+                        override suspend fun applyMessageReasoningTransform(
+                            conversationId: kotlin.uuid.Uuid,
+                            messageId: kotlin.uuid.Uuid,
+                            transform: (me.rerere.ai.ui.UIMessage) -> me.rerere.ai.ui.UIMessage,
+                        ): me.rerere.ai.ui.UIMessage {
+                            return if (editHistoricalReasoning != null) {
+                                editHistoricalReasoning(conversationId, messageId, transform)
+                            } else {
+                                conversationRepository.saveHistoricalReasoningEdit(
+                                    conversationId = conversationId,
+                                    expectedOwner = assistant.id,
+                                    messageId = messageId,
+                                    transform = transform,
+                                )
+                            }
+                        }
+                    },
+                    isEnabled = {
+                        (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistant.id) != null
+                    },
+                ))
+                if (optimizeHistoricalReasoning != null) {
+                    add(createOrbisReasoningOptimizeTool(
+                        executor = OrbisReasoningOptimizeExecutor { scope, includeAll, recentCount, ids ->
+                            optimizeHistoricalReasoning(scope, includeAll, recentCount, ids)
+                        },
+                        isEnabled = {
+                            (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistant.id) != null
+                        },
+                    ))
+                }
             }
             if (conversationId != null && LocalToolOption.ContextPruning in assistant.localTools) {
                 val boundId = kotlin.uuid.Uuid.parse(conversationId)

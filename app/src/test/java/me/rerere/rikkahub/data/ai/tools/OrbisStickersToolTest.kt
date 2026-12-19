@@ -89,4 +89,23 @@ class OrbisStickersToolTest {
         val tool = createOrbisStickersTool { throw CancellationException("cancel") }
         assertThrows(CancellationException::class.java) { run(tool) }
     }
+    @Test fun `non-blank aiNote is searchable and exported as ai_note`() {
+        val annotated = state(2).let { s ->
+            s.copy(
+                stickers = listOf(
+                    s.stickers[0].copy(aiNote = "这是你自己的角色形象：星河"),
+                    s.stickers[1],
+                )
+            )
+        }
+        val tool = createOrbisStickersTool { annotated }
+        val found = run(tool, """{"action":"search","query":"星河"}""")
+        assertEquals(1, found.getValue("total").jsonPrimitive.int)
+        val entry = found.getValue("entries").jsonArray.single().jsonObject
+        assertEquals("st000001", entry.getValue("id").jsonPrimitive.content)
+        assertEquals("这是你自己的角色形象：星河", entry.getValue("ai_note").jsonPrimitive.content)
+        // Entry without aiNote keeps exact legacy keys
+        val lookup2 = run(tool, """{"action":"lookup","id":"st000002"}""")
+        assertEquals(setOf("id", "tags", "reference"), lookup2.getValue("entries").jsonArray.single().jsonObject.keys)
+    }
 }

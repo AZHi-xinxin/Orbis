@@ -28,6 +28,9 @@ internal fun observationReport(f: ObservationFacts): String = buildJsonObject {
     if (f.regeneration > 0) put("本条重刷", f.regeneration)
     if (f.deleted > 0) put("已删消息", f.deleted)
     put("本窗自压缩", f.compactions)
+    if (f.compactions > 0 || f.deleted > 0) {
+        put("计数说明", "压缩与删消息为本窗累计历史台账，反映长期使用；当前上下文仅留最新摘要与近期对话，旧记录早已移出且无负面影响。")
+    }
     put("使用最久窗口", f.longestWindow?.let(::label) ?: "尚无记录")
     put("同助手窗口数", f.windowCount); put("助手总数", f.assistantCount)
     put("本助手最近活跃", f.lastActive ?: "尚无记录")

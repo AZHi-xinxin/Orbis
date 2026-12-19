@@ -455,11 +455,17 @@ fun ChatPage(
 }
 
 private suspend fun archiveTimelineIndex(context: android.content.Context, conversation: Conversation, index: Int): Int {
-    val archives = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(context)
+    val (archives, segmentState) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val gameArchives = me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveStore(context)
             .indexes(conversation.assistantId.toString()).filter { it.conversation == conversation.id.toString() }
+        val segState = runCatching {
+            me.rerere.rikkahub.data.ai.segmentarchive.AndroidSegmentArchive
+                .open(context, conversation.assistantId, conversation.id)
+                .snapshot()
+        }.getOrNull()
+        gameArchives to segState
     }
-    return orbisTimelineIndex(conversation.messageNodes, index, BuildConfig.ORBIS_ENABLED, archives)
+    return orbisTimelineIndex(conversation.messageNodes, index, BuildConfig.ORBIS_ENABLED, archives, segmentState)
 }
 
 @Composable
@@ -505,6 +511,11 @@ private fun ChatPageContent(
     if (!embeddedInFloatingWindow) {
         me.rerere.rikkahub.ui.components.ai.McpElicitationHost(
             mcpManager.elicitationBroker, conversation.assistantId.toString(), conversation.id.toString(),
+        )
+        if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.components.ai.StSelfModelAuthHost(
+            mcpManager = mcpManager,
+            assistantId = conversation.assistantId,
+            conversationId = conversation.id.toString(),
         )
         if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.OrbisConnectionSetupPrompt(
             conversation.assistantId.toString(), conversation.id.toString(), setting,
@@ -678,6 +689,84 @@ private fun ChatPageContent(
         )
     }
 
+    val reasoningOptState by vm.reasoningOptimizationState.collectAsStateWithLifecycle()
+    var undoingReasoningOpt by remember(conversation.id) { mutableStateOf(false) }
+    var pendingOptimizeRequest by remember(conversation.id) {
+        mutableStateOf<PendingReasoningOptimizeRequest?>(null)
+    }
+    var optimizeDialogIncludeAll by remember(conversation.id) { mutableStateOf(false) }
+    var optimizeDialogPlan by remember(conversation.id) {
+        mutableStateOf<me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan?>(null)
+    }
+    var optimizeDialogLoadingPlan by remember(conversation.id) { mutableStateOf(false) }
+    var optimizeDialogPlanError by remember(conversation.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingOptimizeRequest, optimizeDialogIncludeAll) {
+        val req = pendingOptimizeRequest ?: return@LaunchedEffect
+        optimizeDialogLoadingPlan = true
+        optimizeDialogPlan = null
+        optimizeDialogPlanError = null
+        try {
+            optimizeDialogPlan = vm.previewReasoningOptimization(
+                scope = req.scope,
+                includeAllHistory = req.allowIncludeAllToggle && optimizeDialogIncludeAll,
+                specificMessageIds = req.specificMessageIds,
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            optimizeDialogPlanError = error.message ?: "无法统计待优化的思考链，请稍后重试。"
+        } finally {
+            optimizeDialogLoadingPlan = false
+        }
+    }
+
+    var selectionState by remember(conversation.id) { mutableStateOf(ChatMessageSelectionState()) }
+    var showMultiSelectExportSheet by remember(conversation.id) { mutableStateOf(false) }
+    var exportSnapshotMessages by remember(conversation.id) { mutableStateOf<List<me.rerere.ai.ui.UIMessage>>(emptyList()) }
+    var showMultiSelectDeleteConfirm by remember(conversation.id) { mutableStateOf(false) }
+    var multiSelectBatchBusy by remember(conversation.id) { mutableStateOf(false) }
+
+    LaunchedEffect(conversation.messageNodes) {
+        if (selectionState.active) {
+            val validIds = conversation.messageNodes.mapTo(HashSet()) { it.id }
+            selectionState = selectionState.pruneMissing(validIds)
+        }
+    }
+    LaunchedEffect(previewMode) {
+        if (previewMode && selectionState.active) {
+            selectionState = selectionState.exit()
+        }
+    }
+    BackHandler(enabled = selectionState.active) {
+        selectionState = selectionState.exit()
+    }
+    val selectionSummary = remember(conversation.messageNodes, selectionState.selectedNodeIds) {
+        summarizeSelectedMessages(conversation.messageNodes, selectionState.selectedNodeIds)
+    }
+    val undoReasoningAction: () -> Unit = {
+        if (!undoingReasoningOpt) {
+            undoingReasoningOpt = true
+            scope.launch {
+                try {
+                    val restored = vm.undoLastReasoningOptimization().getOrThrow()
+                    toaster.show("已撤回思考链优化（恢复了 $restored 条原思考链）", type = ToastType.Success)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    toaster.show(error.message ?: "撤回失败", type = ToastType.Error)
+                } finally {
+                    undoingReasoningOpt = false
+                }
+            }
+        }
+    }
+    val retryReasoningAction: () -> Unit = {
+        vm.retryLastReasoningOptimization().onFailure { err ->
+            toaster.show(err.message ?: "无法重新发起优化", type = ToastType.Warning)
+        }
+    }
+
     CompositionLocalProvider(
         me.rerere.rikkahub.ui.components.message.LocalBubbleBackdrop provides if (needsBubbleMaterial) bubbleBackdrop else null,
         me.rerere.rikkahub.ui.pages.orbis.LocalOrbisPatInteraction provides patInteraction,
@@ -703,33 +792,165 @@ private fun ChatPageContent(
         Scaffold(
             contentWindowInsets = if (embeddedInFloatingWindow) WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
             topBar = {
-                TopBar(
-                    settings = setting,
-                    conversation = conversation,
-                    compactionState = vm.compactionUiState,
-                    onOpenCompaction = vm::refreshCompactionState,
-                    onSaveCompactionThreshold = vm::saveCompactionThreshold,
-                    onDeleteCompactionEvent = vm::deleteCompactionEvent,
-                    onRollbackCompaction = vm::rollbackLatestCompaction,
-                    onSetPairedCompactionEnabled = vm::setPairedCompactionEnabled,
-                    onManualContext = onManualContext,
-                    isGenerating = loadingJob != null,
-                    bigScreen = bigScreen,
-                    drawerState = drawerState,
-                    previewMode = previewMode,
-                    onNewChat = {
-                        navigateToChatPage(navController)
-                    },
-                    onClickMenu = {
-                        previewMode = !previewMode
-                    },
-                    onUpdateTitle = {
-                        vm.updateTitle(it)
-                    },
-                    embeddedInFloatingWindow = embeddedInFloatingWindow,
-                )
+                if (selectionState.active) {
+                    OrbisMultiSelectTopBar(
+                        selectedCount = selectionSummary.selectedCount,
+                        totalCount = conversation.messageNodes.size,
+                        embeddedInFloatingWindow = embeddedInFloatingWindow,
+                        onCancel = { selectionState = selectionState.exit() },
+                        onToggleSelectAll = {
+                            val allIds = conversation.messageNodes.map { it.id }
+                            selectionState = if (selectionSummary.selectedCount >= allIds.size && allIds.isNotEmpty()) {
+                                selectionState.clearSelection()
+                            } else {
+                                selectionState.selectAll(allIds)
+                            }
+                        },
+                    )
+                } else {
+                    TopBar(
+                        settings = setting,
+                        conversation = conversation,
+                        compactionState = vm.compactionUiState,
+                        onOpenCompaction = vm::refreshCompactionState,
+                        onSaveCompactionThreshold = vm::saveCompactionThreshold,
+                        onDeleteCompactionEvent = vm::deleteCompactionEvent,
+                        onRollbackCompaction = vm::rollbackLatestCompaction,
+                        onSetPairedCompactionEnabled = vm::setPairedCompactionEnabled,
+                        onManualContext = onManualContext,
+                        sustainedReasoningOptimizationEnabled = assistant.deepSeekReasoningFilter.isSustainedOptimizationEnabled,
+                        reasoningOptimizationState = reasoningOptState,
+                        onToggleSustainedReasoningOptimization = { enabled ->
+                            vm.setSustainedReasoningOptimization(enabled)
+                            toaster.show(
+                                if (enabled) "已开启「保持思考链优化」（屏蔽工具/哨兵旧思考并启用增强压缩引导）"
+                                else "已关闭「保持思考链优化」",
+                                type = ToastType.Success,
+                            )
+                        },
+                        onRequestOneTapReasoningOptimize = {
+                            optimizeDialogIncludeAll = false
+                            pendingOptimizeRequest = PendingReasoningOptimizeRequest(
+                                title = "一键优化本窗口思考链",
+                                scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
+                                allowIncludeAllToggle = true,
+                            )
+                        },
+                        onCancelReasoningOptimize = { vm.cancelReasoningOptimization() },
+                        onUndoReasoningOptimize = undoReasoningAction,
+                        onRetryReasoningOptimize = retryReasoningAction,
+                        isGenerating = loadingJob != null,
+                        bigScreen = bigScreen,
+                        drawerState = drawerState,
+                        previewMode = previewMode,
+                        onNewChat = {
+                            navigateToChatPage(navController)
+                        },
+                        onClickMenu = {
+                            previewMode = !previewMode
+                        },
+                        onUpdateTitle = {
+                            vm.updateTitle(it)
+                        },
+                        embeddedInFloatingWindow = embeddedInFloatingWindow,
+                    )
+                }
             },
             bottomBar = {
+                if (selectionState.active) {
+                    val clipboardContext = LocalContext.current
+                    OrbisMultiSelectBottomBar(
+                        summary = selectionSummary,
+                        busy = multiSelectBatchBusy || loadingJob != null || reasoningOptState.isRunning,
+                        embeddedInFloatingWindow = embeddedInFloatingWindow,
+                        onOptimizeReasoning = {
+                            val ids = selectionSummary.optimizableMessageIds
+                            if (ids.isEmpty()) {
+                                toaster.show("所选消息中没有可优化的思考链", type = ToastType.Warning)
+                            } else {
+                                optimizeDialogIncludeAll = false
+                                pendingOptimizeRequest = PendingReasoningOptimizeRequest(
+                                    title = "优化已选 ${ids.size} 条思考链",
+                                    scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES,
+                                    allowIncludeAllToggle = false,
+                                    specificMessageIds = ids,
+                                    exitMultiSelectOnConfirm = true,
+                                )
+                            }
+                        },
+                        onToggleScrubReasoning = {
+                            val ids = selectionSummary.scrubToggleableMessageIds
+                            val nextExcluded = !selectionSummary.allScrubExcluded
+                            if (ids.isEmpty() || multiSelectBatchBusy) return@OrbisMultiSelectBottomBar
+                            multiSelectBatchBusy = true
+                            scope.launch {
+                                try {
+                                    val changed = vm.setReasoningScrubExclusionBatch(ids, nextExcluded)
+                                    selectionState = selectionState.exit()
+                                    toaster.show(
+                                        if (nextExcluded) "已将 $changed 条消息设为回传时置空思考（0 Token，本地原文保留）"
+                                        else "已恢复 $changed 条消息的思考链回传",
+                                        type = ToastType.Success,
+                                    )
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    toaster.show(error.message ?: "批量切换失败", type = ToastType.Error)
+                                } finally {
+                                    multiSelectBatchBusy = false
+                                }
+                            }
+                        },
+                        onCopy = {
+                            val humanLabel = setting.displaySetting.userNickname.trim().ifBlank { "我" }
+                            val textToCopy = formatSelectedMessagesForCopy(
+                                nodes = selectionSummary.selectedNodes,
+                                assistantName = assistant.name.ifBlank { "AI" },
+                                humanName = humanLabel,
+                            )
+                            if (textToCopy.isNotBlank()) {
+                                val cm = clipboardContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("chat_messages", textToCopy))
+                                toaster.show("已复制 ${selectionSummary.selectedCount} 条消息", type = ToastType.Success)
+                                selectionState = selectionState.exit()
+                            }
+                        },
+                        onShareExport = {
+                            val msgs = selectionSummary.selectedNodes.map { it.currentMessage }
+                            if (msgs.isNotEmpty()) {
+                                exportSnapshotMessages = msgs
+                                showMultiSelectExportSheet = true
+                            }
+                        },
+                        onToggleFavorite = {
+                            val nodes = selectionSummary.selectedNodes
+                            val targetFav = !selectionSummary.allFavorited
+                            if (nodes.isEmpty() || multiSelectBatchBusy) return@OrbisMultiSelectBottomBar
+                            multiSelectBatchBusy = true
+                            scope.launch {
+                                try {
+                                    val changed = vm.batchSetMessagesFavorite(nodes, targetFav)
+                                    selectionState = selectionState.exit()
+                                    toaster.show(
+                                        if (targetFav) "已收藏 $changed 条消息" else "已取消收藏 $changed 条消息",
+                                        type = ToastType.Success,
+                                    )
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    toaster.show(error.message ?: "批量收藏失败", type = ToastType.Error)
+                                } finally {
+                                    multiSelectBatchBusy = false
+                                }
+                            }
+                        },
+                        onDelete = {
+                            if (selectionSummary.selectedCount > 0) {
+                                showMultiSelectDeleteConfirm = true
+                            }
+                        },
+                    )
+                } else {
                 val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
                 val gatewayStopNotice by vm.gatewayStopNotice.collectAsStateWithLifecycle()
                 val queueRecovery by vm.messageQueueRecovery.collectAsStateWithLifecycle()
@@ -746,6 +967,7 @@ private fun ChatPageContent(
                         }
                     }) {
                 ChatInput(
+                    embeddedInFloatingWindow = embeddedInFloatingWindow,
                     onStartVoiceMode = onStartVoiceMode,
                     onStartVideoMode = onStartVideoMode,
                     voiceState = voiceState,
@@ -776,6 +998,10 @@ private fun ChatPageContent(
                         vm.setConversationSearchMode(conversation.assistantId, currentChatModel?.id, mode)
                     },
                     onSendClick = {
+                        if (reasoningOptState.isRunning) {
+                            toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
+                            return@ChatInput
+                        }
                         if (currentChatModel == null) {
                             navController.navigate(Screen.SettingProvider)
                             return@ChatInput
@@ -795,6 +1021,10 @@ private fun ChatPageContent(
                             composerAssistant?.let { it.allowHumanThought && it.humanThoughtEnabled } != true)
                     },
                     onLongSendClick = {
+                        if (reasoningOptState.isRunning) {
+                            toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
+                            return@ChatInput
+                        }
                         if (inputState.isEditing()) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
@@ -826,23 +1056,36 @@ private fun ChatPageContent(
                     onOrbisPromptClick = { showOrbisPrompt = true },
                     orbisPromptActive = conversation.orbisPrompt.isActive(),
                     onOrbisSendSticker = { id ->
-                        val outcome = vm.sendOrbisStickerOutcome(id, isRecording = { composerAsr.state.value.isRecording })
-                        val accepted = outcome != me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
-                        if (accepted) {
-                            bottomFollowState.followForSend(chatListState.isScrollInProgress)
-                            if (outcome == me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.TEXT_REFERENCE_SENT) {
-                                toaster.show("当前模型不支持图片输入，已自动以表情代号发送", type = ToastType.Normal)
+                        if (reasoningOptState.isRunning) {
+                            toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
+                            false
+                        } else {
+                            val outcome = vm.sendOrbisStickerOutcome(id, isRecording = { composerAsr.state.value.isRecording })
+                            val accepted = outcome != me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
+                            if (accepted) {
+                                bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                                if (outcome == me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.TEXT_REFERENCE_SENT) {
+                                    toaster.show("当前模型不支持图片输入，已自动以表情代号发送", type = ToastType.Normal)
+                                }
                             }
+                            accepted
                         }
-                        accepted
                     },
                     onOrbisSendTextEmotion = { text ->
-                        vm.sendOrbisTextEmotion(text, isRecording = { composerAsr.state.value.isRecording }).also { accepted ->
-                            if (accepted) bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                        if (reasoningOptState.isRunning) {
+                            toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
+                            false
+                        } else {
+                            vm.sendOrbisTextEmotion(text, isRecording = { composerAsr.state.value.isRecording }).also { accepted ->
+                                if (accepted) bottomFollowState.followForSend(chatListState.isScrollInProgress)
+                            }
                         }
                     },
                     onOrbisSendVoiceNote = { audio ->
-                        if (currentChatModel == null) {
+                        if (reasoningOptState.isRunning) {
+                            toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
+                            false
+                        } else if (currentChatModel == null) {
                             navController.navigate(Screen.SettingProvider)
                             false
                         } else if (inputState.isEditing()) {
@@ -923,6 +1166,7 @@ private fun ChatPageContent(
                     conversationId = conversation.id.toString(),
                     dockVisible = !WindowInsets.isImeVisible,
                 )
+                }
                 }
             },
             containerColor = Color.Transparent,
@@ -1032,6 +1276,17 @@ private fun ChatPageContent(
                 onToggleFavorite = { node ->
                     vm.toggleMessageFavorite(node)
                 },
+                onOptimizeMessageReasoning = { message ->
+                    optimizeDialogIncludeAll = false
+                    pendingOptimizeRequest = PendingReasoningOptimizeRequest(
+                        title = "优化本条消息思考链",
+                        scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES,
+                        allowIncludeAllToggle = false,
+                        specificMessageIds = listOf(message.id),
+                    )
+                },
+                selectionState = selectionState,
+                onSelectionStateChange = { selectionState = it },
                 onToggleReasoningScrubExclusion = { message ->
                     scope.launch {
                         try {
@@ -1093,34 +1348,10 @@ private fun ChatPageContent(
             if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) me.rerere.rikkahub.ui.pages.orbis.music.MusicOverlay(
                 ownerName = setting.assistants.firstOrNull { it.id == conversation.assistantId }?.name ?: "AI",
                 modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 8.dp))
-            if (!conversation.isConsultation) {
+            if (!conversation.isConsultation && !selectionState.active) {
                 val activeMergeRollback by vm.activeMergeRollback.collectAsStateWithLifecycle()
                 var undoingMerge by remember(conversation.id) { mutableStateOf(false) }
-                OrbisMergeUndoBanner(
-                    summary = activeMergeRollback,
-                    busy = undoingMerge,
-                    onUndo = {
-                        if (undoingMerge) return@OrbisMergeUndoBanner
-                        undoingMerge = true
-                        scope.launch {
-                            try {
-                                val undone = vm.undoConversationMerge(conversation.id).getOrThrow()
-                                val msg = buildString {
-                                    append("已撤回与「${undone.secondaryTitle}」的合并")
-                                    if (undone.restoredSentinelCount > 0) {
-                                        append("，并恢复 ${undone.restoredSentinelCount} 条原窗哨兵")
-                                    }
-                                }
-                                toaster.show(msg, type = ToastType.Success)
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (error: Exception) {
-                                toaster.show(error.message ?: "撤回合并失败", type = ToastType.Error)
-                            } finally {
-                                undoingMerge = false
-                            }
-                        }
-                    },
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(
@@ -1128,9 +1359,123 @@ private fun ChatPageContent(
                             start = 12.dp,
                             end = 12.dp,
                         ),
-                )
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OrbisMergeUndoBanner(
+                        summary = activeMergeRollback,
+                        busy = undoingMerge,
+                        onUndo = {
+                            if (undoingMerge) return@OrbisMergeUndoBanner
+                            undoingMerge = true
+                            scope.launch {
+                                try {
+                                    val undone = vm.undoConversationMerge(conversation.id).getOrThrow()
+                                    val msg = buildString {
+                                        append("已撤回与「${undone.secondaryTitle}」的合并")
+                                        if (undone.restoredSentinelCount > 0) {
+                                            append("，并恢复 ${undone.restoredSentinelCount} 条原窗哨兵")
+                                        }
+                                    }
+                                    toaster.show(msg, type = ToastType.Success)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    toaster.show(error.message ?: "撤回合并失败", type = ToastType.Error)
+                                } finally {
+                                    undoingMerge = false
+                                }
+                            }
+                        },
+                    )
+                    me.rerere.rikkahub.ui.pages.orbis.OrbisReasoningOptimizationBanner(
+                        state = reasoningOptState,
+                        undoing = undoingReasoningOpt,
+                        onCancel = { vm.cancelReasoningOptimization() },
+                        onUndo = undoReasoningAction,
+                        onRetry = retryReasoningAction,
+                        onDismiss = { vm.dismissReasoningOptimizationBanner() },
+                    )
+                }
             }
             }
+        }
+
+        pendingOptimizeRequest?.let { req ->
+            me.rerere.rikkahub.ui.pages.orbis.OrbisReasoningOptimizeConfirmDialog(
+                title = req.title,
+                allowIncludeAllToggle = req.allowIncludeAllToggle,
+                includeAllHistory = optimizeDialogIncludeAll,
+                onIncludeAllHistoryChange = { optimizeDialogIncludeAll = it },
+                plan = optimizeDialogPlan,
+                loadingPlan = optimizeDialogLoadingPlan,
+                planError = optimizeDialogPlanError,
+                onConfirm = {
+                    val includeAll = req.allowIncludeAllToggle && optimizeDialogIncludeAll
+                    pendingOptimizeRequest = null
+                    if (req.exitMultiSelectOnConfirm) {
+                        selectionState = selectionState.exit()
+                    }
+                    vm.startReasoningOptimization(
+                        scope = req.scope,
+                        includeAllHistory = includeAll,
+                        specificMessageIds = req.specificMessageIds,
+                    ).onFailure { err ->
+                        toaster.show(err.message ?: "无法启动思考链优化", type = ToastType.Warning)
+                    }
+                },
+                onDismiss = { pendingOptimizeRequest = null },
+            )
+        }
+
+        ChatExportSheet(
+            visible = showMultiSelectExportSheet,
+            onDismissRequest = {
+                showMultiSelectExportSheet = false
+                exportSnapshotMessages = emptyList()
+                selectionState = selectionState.exit()
+            },
+            conversation = conversation,
+            selectedMessages = exportSnapshotMessages,
+        )
+
+        if (showMultiSelectDeleteConfirm) {
+            val targetIds = selectionState.selectedNodeIds
+            AlertDialog(
+                onDismissRequest = { if (!multiSelectBatchBusy) showMultiSelectDeleteConfirm = false },
+                title = { Text("确认删除所选消息") },
+                text = {
+                    Text("将从当前窗口删除已选的 ${targetIds.size} 条消息及其所有回答分支，此操作不可撤销。确定删除吗？")
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !multiSelectBatchBusy,
+                        onClick = { showMultiSelectDeleteConfirm = false },
+                    ) { Text("取消") }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !multiSelectBatchBusy && targetIds.isNotEmpty(),
+                        onClick = {
+                            if (multiSelectBatchBusy) return@TextButton
+                            multiSelectBatchBusy = true
+                            scope.launch {
+                                try {
+                                    val removed = vm.deleteMessageNodesBatch(targetIds)
+                                    showMultiSelectDeleteConfirm = false
+                                    selectionState = selectionState.exit()
+                                    toaster.show("已删除 $removed 条消息", type = ToastType.Success)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    toaster.show(error.message ?: "批量删除失败", type = ToastType.Error)
+                                } finally {
+                                    multiSelectBatchBusy = false
+                                }
+                            }
+                        },
+                    ) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+                },
+            )
         }
 
         patNoteDialogTarget?.let { target ->
@@ -1449,6 +1794,13 @@ private fun TopBar(
     onRollbackCompaction: () -> Unit,
     onSetPairedCompactionEnabled: (Boolean) -> Unit,
     onManualContext: () -> Unit,
+    sustainedReasoningOptimizationEnabled: Boolean,
+    reasoningOptimizationState: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState,
+    onToggleSustainedReasoningOptimization: (Boolean) -> Unit,
+    onRequestOneTapReasoningOptimize: () -> Unit,
+    onCancelReasoningOptimize: () -> Unit,
+    onUndoReasoningOptimize: () -> Unit,
+    onRetryReasoningOptimize: () -> Unit,
     isGenerating: Boolean,
     drawerState: DrawerState,
     bigScreen: Boolean,
@@ -1484,15 +1836,18 @@ private fun TopBar(
         // Key the async value itself too: produceState retains its old value until its effect runs.
         val estimateKey = listOf(conversation.id, conversation.compactionEpoch, usageConfiguration,
             isGenerating, if (isGenerating) null else conversation.messageNodes)
-        val estimation by produceState<Pair<List<Any?>, Pair<CompactionContextEstimate, me.rerere.ai.ui.OrbisPreparedContextUsage?>>?>(null,
+        val estimation by produceState<Pair<List<Any?>, Triple<CompactionContextEstimate, me.rerere.ai.ui.OrbisPreparedContextUsage?, me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown>>?>(null,
             conversation.id, conversation.compactionEpoch, usageConfiguration, isGenerating,
             if (isGenerating) null else conversation.messageNodes) {
             value = null
             if (!isGenerating) value = withContext(Dispatchers.Default) {
                 val messages = conversation.currentMessages
-                estimateKey to (me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(messages) to
+                estimateKey to Triple(
+                    me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(messages),
                     me.rerere.rikkahub.data.ai.validPreparedContextUsage(messages, conversation.compactionEpoch,
-                        assistant.id, model?.id, usageConfiguration))
+                        assistant.id, model?.id, usageConfiguration),
+                    me.rerere.rikkahub.data.ai.compaction.estimateActiveContextBreakdown(messages),
+                )
             }
         }
         val estimate = estimation?.takeIf { it.first == estimateKey }?.second
@@ -1511,6 +1866,7 @@ private fun TopBar(
                 requirePreparedRequest = true,
                 bodyUsageTokens = estimate?.first?.tokens,
                 requestPreparedAtMillis = requestUsage?.preparedAtMillis,
+                breakdown = estimate?.third,
             )
         }
         val headerOpacity = settings.displaySetting.appearanceForStyle(LocalOrbisDeepSeekStyle.current).headerOpacity
@@ -1606,6 +1962,20 @@ private fun TopBar(
                                         }
                                     }
                                 },
+                                onToggleColdSegmentArchive = { archiveId, cold ->
+                                    budgetScope.launch {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) { budgetSegRepo.setColdArchived(archiveId, cold) }
+                                        }
+                                    }
+                                },
+                                sustainedReasoningOptimizationEnabled = sustainedReasoningOptimizationEnabled,
+                                reasoningOptimizationState = reasoningOptimizationState,
+                                onToggleSustainedReasoningOptimization = onToggleSustainedReasoningOptimization.takeUnless { conversation.isConsultation },
+                                onRequestOneTapReasoningOptimize = onRequestOneTapReasoningOptimize.takeUnless { conversation.isConsultation },
+                                onCancelReasoningOptimize = onCancelReasoningOptimize,
+                                onUndoReasoningOptimize = onUndoReasoningOptimize,
+                                onRetryReasoningOptimize = onRetryReasoningOptimize,
                             )
                         }
                     })
@@ -1749,3 +2119,11 @@ private fun TopBar(
         )
     }
 }
+
+private data class PendingReasoningOptimizeRequest(
+    val title: String,
+    val scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope,
+    val allowIncludeAllToggle: Boolean,
+    val specificMessageIds: List<Uuid> = emptyList(),
+    val exitMultiSelectOnConfirm: Boolean = false,
+)

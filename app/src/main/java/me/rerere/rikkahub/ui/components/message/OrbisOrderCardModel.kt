@@ -200,47 +200,153 @@ private fun collectCardsFromJson(
     }
 }
 
+internal const val ORBIS_ORDER_CARD_HOST_HINT_PREFIX = "[Orbis 宿主提示]"
+
+private val conversationalBrandClauseRegex = Regex(
+    """(?:给你|帮你|替你|为你|我|刚|已经)?(?:点了|点个|点份|点了一[份单杯个]?|买了|买个|吃个?|吃一[顿份]?|叫了|叫个)(?:麦当劳|瑞幸|外卖|咖啡)"""
+)
+private val leadingStoreNoiseRegex = Regex(
+    """^(?:[-*•·]+\s*)?(?:[*`~]+\s*)?(?:随后|另外|再下|第二单|第一单)?\s*(?:(?:下单)?(?:门店|餐厅|店铺|商家|分店)[*`~\s]*[：:]\s*)?(?:[*`~]+\s*)?(?:由|从)?\s*"""
+)
+private val explicitStoreSuffixRegex = Regex("""(?:餐厅|分店|门店|店|馆)[）)\]]?(?:送过来|送来|配送|外送|送|发货)?$""")
+private val trailingDeliveryVerbRegex = Regex("""(?:送过来|送来|配送|外送|送|发货)$""")
+private val explicitTotalRegex = Regex(
+    """(?:(?:合计|实付金额|实付|总计|总价|总金额|应付金额|应付|需支付|需付|待支付|待付|订单金额|支付金额)[*`~\s]*[：:\s*`~¥￥]*(\d+(?:\.\d{1,2})?)(?!\s*(?:件|份|个|杯|样|单))|(?:共计|共)[*`~\s]*[：:\s*`~]*(?:[¥￥]\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)[*`~\s]*元))"""
+)
+private val standaloneCurrencyClauseRegex = Regex(
+    """^(?:[¥￥]\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*元)$"""
+)
+private val feeOrDiscountClauseRegex = Regex("""(?:配送费|打包费|餐盒费|包装费|优惠|立减|满减|券|减免|省了|原价)""")
+
+/**
+ * When an executed tool output produces one or more renderable delivery payment cards
+ * (McDonald's / Meituan / Luckin), appends a short host note so the model knows Orbis will
+ * automatically render clickable payment card(s) directly below its reply bubble and does not
+ * need to paste raw payment URLs or Markdown links.
+ * Non-order tool outputs are returned untouched (zero token / prefix-cache overhead).
+ */
+internal fun appendOrbisOrderCardHostHint(output: List<UIMessagePart>): List<UIMessagePart> {
+    if (output.isEmpty()) return output
+    if (output.any { it is UIMessagePart.Text && it.text.contains(ORBIS_ORDER_CARD_HOST_HINT_PREFIX) }) {
+        return output
+    }
+    val probe = UIMessagePart.Tool(
+        toolCallId = "order_card_hint_probe",
+        toolName = "order_card_hint_probe",
+        input = "{}",
+        output = output,
+    )
+    val cards = extractOrbisOrderCards(listOf(probe))
+    if (cards.isEmpty()) return output
+    return output + UIMessagePart.Text(formatOrbisOrderCardHostHint(cards))
+}
+
+internal fun formatOrbisOrderCardHostHint(cards: List<OrbisOrderCardData>): String {
+    if (cards.size == 1) {
+        val card = cards.single()
+        val buttons = if (card.payUrl.isNotBlank()) {
+            "「打开${card.platform.label}」和「网页支付」按钮"
+        } else {
+            "「打开${card.platform.label}」按钮"
+        }
+        return "$ORBIS_ORDER_CARD_HOST_HINT_PREFIX 本单已自动识别为【${card.platform.label}】可点击订单支付卡片（单号 ${card.orderId}），会直接显示在你这条回复气泡下方（带$buttons）。无需再手动贴付款 URL 或写 Markdown 链接，直接告诉人类点下面卡片跳转付款即可。"
+    }
+    val summary = cards.joinToString("、") { "${it.platform.label} 单号 ${it.orderId}" }
+    return "$ORBIS_ORDER_CARD_HOST_HINT_PREFIX 本次已自动识别为 ${cards.size} 张可点击订单支付卡片（$summary），会直接显示在你这条回复气泡下方（带对应 App 跳转与支付按钮）。无需再手动贴付款 URL 或写 Markdown 链接，直接告诉人类点下面卡片跳转付款即可。"
+}
+
 private fun parseOrderObject(
     obj: JsonObject,
     referenceTimeMs: Long?,
     zone: ZoneId,
 ): OrbisOrderCardData? {
-    val payUrl = obj.stringOrNull("payUrl", "pay_url", "paymentUrl", "payment_url").orEmpty()
+    val directPayUrl = obj.stringOrNull(
+        "payUrl", "pay_url", "paymentUrl", "payment_url",
+        "h5PayUrl", "h5_pay_url", "payH5Url", "pay_h5_url",
+        "payLink", "pay_link", "scanToPayUrl", "scan_to_pay_url",
+        "payCodeUrl", "pay_code_url",
+    ).orEmpty()
+    val urlFallback = directPayUrl.ifEmpty {
+        obj.stringOrNull("url", "link", "qrCodeUrl", "qrcode_url")
+            ?.takeIf { findFirstPaymentUrl(it) != null }
+            .orEmpty()
+    }
+    val embeddedMatch = if (urlFallback.isEmpty()) {
+        obj.values.asSequence()
+            .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull }
+            .mapNotNull { findFirstPaymentUrl(it) }
+            .firstOrNull()
+    } else null
+    val payUrl = urlFallback.ifEmpty { embeddedMatch?.payUrl.orEmpty() }
     val explicitPlatform = OrderPlatform.fromIdOrNull(obj.stringOrNull("platform"))
     val inferredPlatform = when {
         explicitPlatform != null -> explicitPlatform
+        embeddedMatch != null -> embeddedMatch.platform
         payUrl.contains("m.mcd.cn", ignoreCase = true) -> OrderPlatform.MCD
         payUrl.contains("meituan", ignoreCase = true) -> OrderPlatform.MEITUAN
         payUrl.contains("luckin", ignoreCase = true) -> OrderPlatform.LUCKIN
         else -> null
     } ?: return null
 
-    val orderId = obj.stringOrNull("orderId", "order_id", "orderNo", "order_no")
+    val orderId = obj.stringOrNull("orderId", "order_id", "orderNo", "order_no", "orderCode", "order_code")
         ?.takeIf { it.isNotBlank() }
+        ?: embeddedMatch?.orderId
+        ?: findFirstPaymentUrl(payUrl)?.orderId
         ?: return null
 
-    val storeName = obj.stringOrNull("storeName", "store_name", "poiName", "poi_name", "restaurantName")
+    val storeName = obj.stringOrNull(
+        "storeName", "store_name", "poiName", "poi_name",
+        "restaurantName", "restaurant_name", "shopName", "shop_name",
+        "branchName", "branch_name", "store",
+    )
         ?.takeIf { it.isNotBlank() }
         ?: "${inferredPlatform.label}门店"
     val status = obj.stringOrNull("status")?.takeIf { it.isNotBlank() } ?: "待支付"
-    val itemsArr = (obj["items"] as? JsonArray) ?: (obj["dishes"] as? JsonArray)
+    val itemsArr = (obj["items"] as? JsonArray)
+        ?: (obj["dishes"] as? JsonArray)
+        ?: (obj["products"] as? JsonArray)
+        ?: (obj["productList"] as? JsonArray)
+        ?: (obj["product_list"] as? JsonArray)
+        ?: (obj["orderItems"] as? JsonArray)
+        ?: (obj["order_items"] as? JsonArray)
     val items = itemsArr?.mapNotNull { rawItem ->
         val itemObj = rawItem as? JsonObject ?: return@mapNotNull null
-        val name = itemObj.stringOrNull("name", "title", "spuName") ?: return@mapNotNull null
+        val name = itemObj.stringOrNull(
+            "name", "title", "spuName", "productName", "product_name", "itemName", "item_name", "dishName", "dish_name"
+        ) ?: return@mapNotNull null
         val image = itemObj.stringOrNull("image", "imageUrl", "image_url", "picture").orEmpty()
         val qty = (itemObj["qty"] as? JsonPrimitive)?.intOrNull
             ?: (itemObj["count"] as? JsonPrimitive)?.intOrNull
             ?: (itemObj["quantity"] as? JsonPrimitive)?.intOrNull
             ?: 1
-        val price = itemObj.yuanOrNull(centsKeys = arrayOf("price_cents", "priceCents"), yuanKeys = arrayOf("price", "unitPrice"))
+        val price = itemObj.yuanOrNull(
+            centsKeys = arrayOf("price_cents", "priceCents", "unit_price_cents", "unitPriceCents"),
+            yuanKeys = arrayOf("price", "unitPrice", "unit_price", "salePrice", "sale_price"),
+        )
         OrbisOrderCardItem(name = name, imageUrl = image, qty = qty.coerceAtLeast(1), price = price)
     } ?: emptyList()
 
-    val total = obj.yuanOrNull(centsKeys = arrayOf("total_cents", "totalCents", "pay_cents"), yuanKeys = arrayOf("total", "totalAmount", "payAmount"))
+    val total = obj.yuanOrNull(
+        centsKeys = arrayOf(
+            "total_cents", "totalCents", "pay_cents", "payCents",
+            "pay_amount_cents", "payAmountCents", "order_amount_cents", "orderAmountCents",
+        ),
+        yuanKeys = arrayOf(
+            "total", "totalAmount", "total_amount", "payAmount", "pay_amount",
+            "payPrice", "pay_price", "orderAmount", "order_amount",
+            "actualAmount", "actual_amount", "totalPrice", "total_price", "amount",
+        ),
+    )
     val deliveryFee = obj.yuanOrNull(centsKeys = arrayOf("delivery_fee_cents", "deliveryFeeCents"), yuanKeys = arrayOf("deliveryFee", "delivery_fee"))
     val packingFee = obj.yuanOrNull(centsKeys = arrayOf("packing_fee_cents", "packingFeeCents", "box_fee_cents"), yuanKeys = arrayOf("packingFee", "packing_fee", "boxFee"))
     val address = obj.stringOrNull("address", "deliveryAddress", "delivery_address").orEmpty()
-    val rawExpire = obj["expirePayTime"] ?: obj["expire_pay_time"] ?: obj["expirePayTimeMs"]
+    val rawExpire = obj["expirePayTime"]
+        ?: obj["expire_pay_time"]
+        ?: obj["expirePayTimeMs"]
+        ?: obj["payDeadline"]
+        ?: obj["pay_deadline"]
+        ?: obj["expireTime"]
+        ?: obj["expire_time"]
     val (expireMs, expireText) = parseExpireTime(rawExpire, referenceTimeMs, zone)
     val appPackage = obj.stringOrNull("appPackage", "app_package")
         ?.takeIf { it.isNotBlank() }
@@ -261,6 +367,28 @@ private fun parseOrderObject(
         expirePayTimeText = expireText,
         appPackage = appPackage,
     )
+}
+
+private fun findFirstPaymentUrl(raw: String): PaymentUrlMatch? {
+    val normalized = raw.replace(Regex("""\?\s*orderId\s*\r?\n\s*="""), "?orderId=")
+    mcdScanToPayRegex.find(normalized)?.let { m ->
+        return PaymentUrlMatch(
+            platform = OrderPlatform.MCD,
+            orderId = m.groupValues[1],
+            payUrl = m.value.replace(Regex("""\s+"""), ""),
+            startIndex = m.range.first,
+            endIndex = m.range.last + 1,
+        )
+    }
+    meituanPayUrlRegex.find(normalized)?.let { m ->
+        val oid = urlOrderIdParamRegex.find(m.value)?.groupValues?.get(1) ?: return@let
+        return PaymentUrlMatch(OrderPlatform.MEITUAN, oid, m.value, m.range.first, m.range.last + 1)
+    }
+    luckinPayUrlRegex.find(normalized)?.let { m ->
+        val oid = urlOrderIdParamRegex.find(m.value)?.groupValues?.get(1) ?: return@let
+        return PaymentUrlMatch(OrderPlatform.LUCKIN, oid, m.value, m.range.first, m.range.last + 1)
+    }
+    return null
 }
 
 private fun extractProsePaymentCardsFromPart(
@@ -452,28 +580,43 @@ private fun buildCardFromSegment(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
-    val storeClause = clauses.firstOrNull { clause ->
+    val storeCandidates = clauses.filter { clause ->
         if (clause.contains("http", ignoreCase = true) ||
             clause.startsWith("送到") || clause.startsWith("配送至") || clause.startsWith("送至") ||
             clause.startsWith("收货地址") || clause.startsWith("合计") || clause.startsWith("实付") ||
             clause.startsWith("总计") || clause.startsWith("配送费") || clause.startsWith("打包费") ||
-            itemClauseRegex.matches(clause) || hhMmDeadlineRegex.containsMatchIn(clause)
+            itemClauseRegex.matches(clause) || hhMmDeadlineRegex.containsMatchIn(clause) ||
+            conversationalBrandClauseRegex.containsMatchIn(clause)
         ) {
-            return@firstOrNull false
+            return@filter false
         }
+        true
+    }
+
+    val explicitBranchClause = storeCandidates.firstOrNull { clause ->
+        val stripped = cleanProseStoreClause(clause)
         when (platform) {
-            OrderPlatform.MCD -> clause.contains("麦当劳") || clause.contains("店") || clause.contains("餐厅")
-            OrderPlatform.MEITUAN -> clause.contains("店") || clause.contains("餐厅") || clause.contains("馆")
-            OrderPlatform.LUCKIN -> clause.contains("瑞幸") || clause.contains("店")
+            OrderPlatform.MCD -> explicitStoreSuffixRegex.containsMatchIn(stripped) || stripped.contains("餐厅") || stripped.contains("店")
+            OrderPlatform.MEITUAN -> explicitStoreSuffixRegex.containsMatchIn(stripped) || stripped.contains("店") || stripped.contains("餐厅") || stripped.contains("馆")
+            OrderPlatform.LUCKIN -> explicitStoreSuffixRegex.containsMatchIn(stripped) || stripped.contains("店")
+        }
+    }
+    val storeClause = explicitBranchClause ?: storeCandidates.firstOrNull { clause ->
+        when (platform) {
+            OrderPlatform.MCD -> clause.contains("麦当劳")
+            OrderPlatform.MEITUAN -> false
+            OrderPlatform.LUCKIN -> clause.contains("瑞幸")
         }
     }
 
     val cleanedStore = storeClause
-        ?.replace(Regex("""^(?:随后|另外|再下|第二单|第一单)\s*"""), "")
-        ?.replace(Regex("""(?:的)?订单(?:号)?\s*[：:\s]*[0-9A-Za-z_-]*$"""), "")
-        ?.removePrefix("门店：")?.removePrefix("门店:")
-        ?.trim()
-        ?.takeIf { it.isNotBlank() && it != "订单" }
+        ?.let(::cleanProseStoreClause)
+        ?.let { raw ->
+            if (explicitStoreSuffixRegex.containsMatchIn(raw)) {
+                raw.replace(trailingDeliveryVerbRegex, "").trim()
+            } else raw
+        }
+        ?.takeIf { it.isNotBlank() && it != "订单" && it != "门店" }
         ?: "${platform.label}门店"
 
     val parsedItems = mutableListOf<OrbisOrderCardItem>()
@@ -489,7 +632,19 @@ private fun buildCardFromSegment(
 
     val deliveryFee = Regex("""配送费[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""").find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
     val packingFee = Regex("""(?:打包费|餐盒费)[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""").find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
-    val total = Regex("""(?:合计|实付|总计)[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""").find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
+    val explicitTotal = explicitTotalRegex.find(segment)?.let { m ->
+        (m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }).toDoubleOrNull()
+    }
+    val standaloneCurrencyAmounts = if (explicitTotal == null) {
+        clauses.mapNotNull { clause ->
+            if (itemClauseRegex.matches(clause) || feeOrDiscountClauseRegex.containsMatchIn(clause)) {
+                return@mapNotNull null
+            }
+            val match = standaloneCurrencyClauseRegex.find(clause) ?: return@mapNotNull null
+            (match.groupValues[1].ifEmpty { match.groupValues[2] }).toDoubleOrNull()
+        }.distinct()
+    } else emptyList()
+    val total = explicitTotal ?: standaloneCurrencyAmounts.singleOrNull()
     val address = Regex("""(?:送到|配送至|送至|收货地址)[：:\s]*([^，,\r\n。；;]+)""").find(segment)?.groupValues?.get(1)?.trim().orEmpty()
 
     var expireMs: Long? = null
@@ -514,6 +669,12 @@ private fun buildCardFromSegment(
         expirePayTimeText = expireText,
     )
 }
+
+private fun cleanProseStoreClause(clause: String): String =
+    clause
+        .replace(leadingStoreNoiseRegex, "")
+        .replace(Regex("""(?:的)?订单(?:号)?\s*[：:\s]*[0-9A-Za-z_-]*$"""), "")
+        .trim('*', '`', '~', ' ')
 
 private fun mergeCards(primary: OrbisOrderCardData, secondary: OrbisOrderCardData): OrbisOrderCardData {
     val bestItems = when {
@@ -582,7 +743,11 @@ private fun JsonObject.stringOrNull(vararg keys: String): String? {
 
 private fun JsonObject.yuanOrNull(centsKeys: Array<String>, yuanKeys: Array<String>): Double? {
     for (k in yuanKeys) {
-        val num = (this[k] as? JsonPrimitive)?.doubleOrNull
+        val prim = this[k] as? JsonPrimitive ?: continue
+        val num = prim.doubleOrNull
+            ?: prim.contentOrNull?.trim()
+                ?.removePrefix("¥")?.removePrefix("￥")?.removeSuffix("元")?.trim()
+                ?.toDoubleOrNull()
         if (num != null && num.isFinite()) return num
     }
     for (k in centsKeys) {

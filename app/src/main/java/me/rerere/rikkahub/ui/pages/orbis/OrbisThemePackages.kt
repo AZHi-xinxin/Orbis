@@ -107,10 +107,30 @@ private object ThemePresentationCache {
     OrbisBodyMoodPresentation(owner, conversationId, bodyEnabled, store, loaded) { resolved, emotion ->
     val theme = currentCallback(resolved)
     val displayedTheme=theme?.withInterfaceColors(OrbisTheme.colors)
+    val avatarFrames = remember(loaded.state?.standaloneAvatarFrames, displayedTheme, store) {
+        val standalone = loaded.state?.standaloneAvatarFrames
+        val themeFrames = displayedTheme?.body?.avatarFrames
+        val assistantFrame = standalone?.assistant ?: themeFrames?.assistant
+        val userFrame = standalone?.user ?: themeFrames?.user
+        val extraAssets = buildMap {
+            displayedTheme?.assets?.let(::putAll)
+            listOfNotNull(assistantFrame?.asset, userFrame?.asset).forEach { name ->
+                if (name !in this) {
+                    runCatching { store.asset(name) }.getOrNull()?.takeIf { it.isFile }?.let { put(name, it.absolutePath) }
+                }
+            }
+        }
+        me.rerere.rikkahub.ui.components.message.ResolvedAvatarFrames(
+            assistant = assistantFrame,
+            user = userFrame,
+            assets = extraAssets,
+        )
+    }
     CompositionLocalProvider(LocalChatTheme provides displayedTheme, LocalEmotionDisplay provides emotion,
+        me.rerere.rikkahub.ui.components.message.LocalAvatarFrames provides avatarFrames,
         LocalMessageExpressions provides loaded.messages.mapValues { currentCallback(it.value)!! },
         LocalChatFontFamily provides (theme?.takeUnless { it.followHumanFont }?.body?.typography?.fontFamily?.takeUnless { it == "default" }?.let(::themeFont) ?: LocalChatFontFamily.current)) {
-        ThemeMotionProvider(emotion.enabled || theme?.body?.hasMotion() == true, content)
+        ThemeMotionProvider(emotion.enabled || theme?.body?.hasMotion() == true || avatarFrames.hasMotion(), content)
     }
     }
 }

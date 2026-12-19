@@ -109,7 +109,7 @@ fun OrbisAppearancePage(assistantId: String? = null) {
             onBack = { navigator.popBackStack() },
             embedded = false,
             showDoneButton = false,
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxSize().padding(padding),
         )
     }
 }

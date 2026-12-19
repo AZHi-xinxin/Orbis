@@ -110,22 +110,39 @@ class AndroidStickerRepository internal constructor(context: Context) {
     val state = core.state
     val writeBlocked = core.writeBlocked
 
-    suspend fun importImage(uri: Uri, tags: List<String>): OrbisSticker = io {
+    suspend fun importImage(
+        uri: Uri,
+        tags: List<String>,
+        aiNote: String = "",
+        sendNoteWithImage: Boolean = false,
+    ): OrbisSticker = io {
         stickerCheck(uri.scheme == "content", "sticker_import_invalid")
         OrbisStickerRepository.normalizeTags(tags)
+        OrbisStickerRepository.normalizeAiNote(aiNote)
         val bytes = application.contentResolver.openInputStream(uri)?.use {
             readBounded(it, OrbisStickerLimits.MAX_IMAGE_BYTES)
         } ?: throw OrbisStickerException("sticker_import_unavailable")
-        validateAndImportBytes(bytes, tags)
+        validateAndImportBytes(bytes, tags, aiNote, sendNoteWithImage)
     }
 
-    suspend fun importImageBytes(bytes: ByteArray, tags: List<String>): OrbisSticker = io {
+    suspend fun importImageBytes(
+        bytes: ByteArray,
+        tags: List<String>,
+        aiNote: String = "",
+        sendNoteWithImage: Boolean = false,
+    ): OrbisSticker = io {
         OrbisStickerRepository.normalizeTags(tags)
+        OrbisStickerRepository.normalizeAiNote(aiNote)
         stickerCheck(bytes.isNotEmpty() && bytes.size <= OrbisStickerLimits.MAX_IMAGE_BYTES, "sticker_image_too_large")
-        validateAndImportBytes(bytes, tags)
+        validateAndImportBytes(bytes, tags, aiNote, sendNoteWithImage)
     }
 
-    private fun validateAndImportBytes(bytes: ByteArray, tags: List<String>): OrbisSticker {
+    private fun validateAndImportBytes(
+        bytes: ByteArray,
+        tags: List<String>,
+        aiNote: String = "",
+        sendNoteWithImage: Boolean = false,
+    ): OrbisSticker {
         val cleanBytes = OrbisStickerImages.stripTrailingContainerData(bytes)
         val info = OrbisStickerImages.inspect(cleanBytes)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -142,9 +159,14 @@ class AndroidStickerRepository internal constructor(context: Context) {
         val bitmap = BitmapFactory.decodeByteArray(cleanBytes, 0, cleanBytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             ?: throw OrbisStickerException("sticker_image_invalid")
         bitmap.recycle()
-        return core.importImage(cleanBytes, tags)
+        return core.importImage(cleanBytes, tags, aiNote, sendNoteWithImage)
     }
-    suspend fun updateTags(id: String, tags: List<String>) = io { core.updateTags(id, tags) }
+    suspend fun updateTags(
+        id: String,
+        tags: List<String>,
+        aiNote: String? = null,
+        sendNoteWithImage: Boolean? = null,
+    ) = io { core.updateTags(id, tags, aiNote, sendNoteWithImage) }
     suspend fun removeFromLibrary(id: String) = io { core.removeFromLibrary(id) }
     suspend fun reloadFromStorage() = io { core.reloadFromStorage() }
     suspend fun readSnapshot(): OrbisStickerState = io { core.readSnapshot() }

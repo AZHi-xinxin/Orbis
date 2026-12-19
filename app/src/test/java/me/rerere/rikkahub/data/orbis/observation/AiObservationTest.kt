@@ -47,11 +47,18 @@ class AiObservationTest {
         assertEquals(3L, value["本窗自压缩"]!!.jsonPrimitive.long)
         assertEquals(5, value["助手总数"]!!.jsonPrimitive.int)
         assertEquals("actual-configured-model", value["模型"]!!.jsonPrimitive.content)
+        assertTrue("计数说明" in value)
+        assertTrue(value["计数说明"]!!.jsonPrimitive.content.contains("长期使用"))
         assertFalse(text.contains("不是")); assertFalse(text.contains("不要"))
         assertTrue(text.length < 450)
         val nonZero = Json.parseToJsonElement(observationReport(facts(2, 7))).jsonObject
         assertEquals(2L, nonZero["本条重刷"]!!.jsonPrimitive.long)
         assertEquals(7L, nonZero["已删消息"]!!.jsonPrimitive.long)
+        assertTrue("计数说明" in nonZero)
+        val freshWindow = Json.parseToJsonElement(
+            observationReport(facts().copy(compactions = 0, deleted = 0))
+        ).jsonObject
+        assertFalse("计数说明" in freshWindow)
     }
 
     @Test fun neverIncludeKeysEndpointsOrEntireProviderConfiguration() {

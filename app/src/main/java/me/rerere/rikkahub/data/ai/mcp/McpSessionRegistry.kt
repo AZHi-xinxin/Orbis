@@ -152,6 +152,7 @@ internal class McpSessionRegistry(
         toolName: String,
         args: JsonObject,
         owner: McpElicitationOwner? = null,
+        extraSensitiveValues: Set<String> = emptySet(),
     ): CallToolResult {
         val session = sessions[serverId]
             ?: throw McpClientUnavailableException("No MCP session for server $serverId")
@@ -195,7 +196,9 @@ internal class McpSessionRegistry(
             Log.i(TAG, "Calling tool $toolName on $serverId (${config.commonOptions.name})")
             try {
                 elicitationBroker.withCall(sdkClient, serverId, config.commonOptions.displayTitle, toolName, owner) {
-                    callMcpToolOnce(sensitiveValues = mcpRpcRedactionValues(config)) {
+                    val sensitive = if (extraSensitiveValues.isEmpty()) mcpRpcRedactionValues(config)
+                    else mcpRpcRedactionValues(config) + extraSensitiveValues
+                    callMcpToolOnce(sensitiveValues = sensitive) {
                         sdkClient.callTool(
                             request = CallToolRequest(
                                 params = CallToolRequestParams(name = toolName, arguments = args),

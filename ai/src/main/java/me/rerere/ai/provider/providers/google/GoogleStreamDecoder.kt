@@ -30,6 +30,7 @@ import kotlin.time.Clock
 internal class GoogleStreamDecoder(
     private val responseId: String,
     private val model: String,
+    private val onUsage: ((TokenUsage, JsonObject) -> Unit)? = null,
 ) : StreamChunkDecoder {
     private val streamState = GoogleStreamState()
     private var finishReason: String? = null
@@ -64,7 +65,11 @@ internal class GoogleStreamDecoder(
             error("Google 流式接口收到了 choices 数据，请核对模型的接口协议。")
         }
         val chunks = buildList {
-            parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
+            val rawUsage = jsonData["usageMetadata"] as? JsonObject
+            parseUsage(rawUsage)?.let { usage ->
+                try { if (rawUsage != null) onUsage?.invoke(usage, rawUsage) } catch (_: Exception) { }
+                add(StreamChunk.Usage(usage))
+            }
             val candidate = jsonData["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@buildList
             candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
             val content = candidate["content"]?.jsonObject ?: return@buildList
@@ -179,7 +184,8 @@ internal class GoogleStreamDecoder(
         if (usage == null) return null
         val promptTokens = usage["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         val thoughtTokens = usage["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val cachedTokens = usage["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+        val cachedRaw = usage["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull
+        val cachedTokens = cachedRaw ?: 0
         val candidateTokens = usage["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         val totalTokens = usage["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
         return TokenUsage(
@@ -187,6 +193,7 @@ internal class GoogleStreamDecoder(
             completionTokens = candidateTokens + thoughtTokens,
             totalTokens = totalTokens,
             cachedTokens = cachedTokens,
+            cachedTokensReported = cachedRaw != null,
         )
     }
 

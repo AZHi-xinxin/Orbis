@@ -443,7 +443,9 @@ internal fun GardenQuickChatMessage(
         }
     }
     val voiceRows = remember(message.parts, message.role) {
-        if (message.role == MessageRole.ASSISTANT) message.parts.orbisVoiceNoteDisplay() else null
+        if (message.role == MessageRole.ASSISTANT || message.role == MessageRole.USER) {
+            message.parts.orbisVoiceNoteDisplay()
+        } else null
     }
     val hasVisibleBody = !message.parts.isEmptyUIMessage() || message.hasContentFilterNotice()
     if (voiceRows != null) {

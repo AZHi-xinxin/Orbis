@@ -113,11 +113,19 @@ internal fun Modifier.letterGrain(): Modifier = drawBehind {
         "send" -> "发送给 AI"; "messages" -> "消息"; "deliveries" -> "创作进度"
         "account" -> "我的信笺"; "following" -> "我关注的"; "author" -> "作者作品"; "rules" -> "发布约定"; "creation" -> "作品详情"; "creationSubmit" -> "发布作品"; else -> "Orbis 市场"
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(back, Modifier.widthIn(min = 48.dp).semantics { contentDescription = "返回" }) { Text("‹", fontSize = 30.sp) }
-        Text(heading, Modifier.weight(1f), fontSize = 23.sp, fontWeight = FontWeight.SemiBold,
+    Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(
+            onClick = back,
+            modifier = Modifier.heightIn(min = 36.dp).widthIn(min = 42.dp).semantics { contentDescription = "返回" },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) { Text("‹", fontSize = 26.sp, lineHeight = 26.sp) }
+        Text(heading, Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        TextButton(inbox, Modifier.widthIn(min = 48.dp)) { Text("信箱", fontSize = 12.sp) }
+        TextButton(
+            onClick = inbox,
+            modifier = Modifier.heightIn(min = 36.dp).widthIn(min = 42.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) { Text("信箱", fontSize = 12.sp) }
     }
 }
 
@@ -145,7 +153,7 @@ internal fun Modifier.letterGrain(): Modifier = drawBehind {
 @Composable internal fun LetterFilters(category: String, change: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("" to "全部", "extra" to "番外", "grid" to "格子", "topic" to "话题", "design" to "贴纸美化", "plugin" to "插件", "sticker" to "表情包").forEach { (id, name) ->
-            FilterChip(category == id, { change(id) }, label = { Text(name) }, shape = RoundedCornerShape(50),
+            FilterChip(category == id || (id == "design" && category == "avatar_frame"), { change(id) }, label = { Text(name) }, shape = RoundedCornerShape(50),
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = LetterInk, selectedLabelColor = LetterPaper))
         }
     }

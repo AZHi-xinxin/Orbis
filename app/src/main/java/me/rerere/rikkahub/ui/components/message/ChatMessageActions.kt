@@ -52,6 +52,7 @@ import me.rerere.ai.provider.providers.openai.hasManualReasoningScrubExclusion
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.ArrowRight01
@@ -62,6 +63,7 @@ import me.rerere.hugeicons.stroke.GitFork
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Share04
+import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.StopCircle
 import me.rerere.hugeicons.stroke.TextSelection
 import me.rerere.hugeicons.stroke.Translate
@@ -69,6 +71,7 @@ import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.hugeicons.stroke.WebDesign01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.ai.reasoning.canOptimizeHistoricalReasoning
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -308,6 +311,8 @@ fun ChatMessageActionsSheet(
     onSelectAndCopy: () -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
+    onOptimizeReasoning: (() -> Unit)? = null,
+    onEnterMultiSelect: (() -> Unit)? = null,
     onToggleReasoningScrubExclusion: (() -> Unit)? = null,
     onQuote: (() -> Unit)? = null,
     onWebViewPreview: () -> Unit,
@@ -502,6 +507,76 @@ fun ChatMessageActionsSheet(
                             ),
                             style = MaterialTheme.typography.titleMedium,
                         )
+                    }
+                }
+            }
+
+            if (onOptimizeReasoning != null && !privateOperation && message.canOptimizeHistoricalReasoning()) {
+                Card(
+                    onClick = {
+                        onDismissRequest()
+                        onOptimizeReasoning()
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Sparkles,
+                            contentDescription = null,
+                            modifier = Modifier.padding(4.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "优化本条思考链",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "由当前 AI 本人整理此条思考链，会消耗少量 Token，发起新聊天前可撤回",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onEnterMultiSelect != null) {
+                Card(
+                    onClick = {
+                        onDismissRequest()
+                        onEnterMultiSelect()
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.CheckmarkCircle02,
+                            contentDescription = null,
+                            modifier = Modifier.padding(4.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "多选消息",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "勾选多条或使用「选择到这里」批量优化思考、置空、复制、转发、收藏或删除",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

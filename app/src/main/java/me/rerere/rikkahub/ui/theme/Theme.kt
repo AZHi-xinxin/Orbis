@@ -39,6 +39,7 @@ val LocalDarkMode = compositionLocalOf { false }
 
 /** The active route may request status-icon contrast. Theme remains the only window writer. */
 val LocalStatusBarAppearanceOverride = compositionLocalOf<MutableState<Boolean?>?> { null }
+val LocalImmersiveFullscreen = compositionLocalOf<MutableState<Boolean>?> { null }
 
 private val AMOLED_DARK_BACKGROUND = Color(0xFF000000)
 
@@ -88,6 +89,7 @@ fun RikkahubTheme(
     }
     val extendColors = if (darkTheme) ExtendDarkColors else ExtendLightColors
     val statusBarAppearanceOverride = remember { mutableStateOf<Boolean?>(null) }
+    val immersiveFullscreen = remember { mutableStateOf(false) }
     val lightStatusBars = statusBarAppearanceOverride.value ?: !darkTheme
 
     // 更新状态栏图标颜色
@@ -111,6 +113,7 @@ fun RikkahubTheme(
         LocalOrbisSeason provides orbisSeasonForTheme(selectedTheme),
         LocalOrbisCustomTheme provides activeCustomTheme,
         LocalStatusBarAppearanceOverride provides statusBarAppearanceOverride,
+        LocalImmersiveFullscreen provides immersiveFullscreen,
         LocalExtendColors provides extendColors,
         LocalOverscrollFactory provides null
     ) {

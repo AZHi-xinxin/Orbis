@@ -7,6 +7,9 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.orbis.cloudtools.CloudToolSelection
 import me.rerere.rikkahub.utils.SimpleCache
@@ -109,8 +112,54 @@ data class Assistant(
     // Automatic 1-step rollback snapshots preserved by FileProtection whenever AI changes an avatar.
     val previousAssistantAvatar: Avatar? = null,
     val previousCustomUserAvatar: Avatar? = null,
+    // Optional per-assistant cheaper model for background hidden decisions / automatic wakes.
+    // Null preserves legacy behavior (always uses the main chat model).
+    val orbisBackgroundWakeModelId: Uuid? = null,
+    val orbisBackgroundWakeScope: OrbisBackgroundWakeScope = OrbisBackgroundWakeScope.HIDDEN_ONLY,
 ) {
     fun effectiveUserAvatar(globalAvatar: Avatar): Avatar = customUserAvatar ?: globalAvatar
+}
+
+@Serializable
+enum class OrbisBackgroundWakeScope {
+    /** Only hidden pre-wake judgments (CONTINUE / PAT / NO_ACTION) and lightweight pat stage. */
+    HIDDEN_ONLY,
+    /** Hidden judgments plus automatic sentinel / geofence / body-drive wake replies. */
+    HIDDEN_AND_WAKE,
+}
+
+internal fun isBackgroundWakeEventSource(source: String?): Boolean {
+    if (source.isNullOrBlank()) return false
+    val lower = source.lowercase()
+    return (lower.startsWith("native_sentinel.") || lower.startsWith("body_drive.")) &&
+        !me.rerere.rikkahub.data.orbis.isHumanPatEventSource(source) &&
+        !me.rerere.rikkahub.data.orbis.isTabletopEventSource(source) &&
+        !me.rerere.rikkahub.data.orbis.isVoiceWakeEventSource(source)
+}
+
+internal fun resolveAssistantBackgroundWakeModelId(
+    settings: me.rerere.rikkahub.data.datastore.Settings,
+    assistant: Assistant,
+    primaryModelId: Uuid?,
+    isHiddenDecision: Boolean,
+    isBackgroundWakeEvent: Boolean,
+    requireImageInput: Boolean = false,
+    requireToolAbility: Boolean = false,
+): Uuid? {
+    val bgId = assistant.orbisBackgroundWakeModelId ?: return primaryModelId
+    val eligible = isHiddenDecision ||
+        (isBackgroundWakeEvent && assistant.orbisBackgroundWakeScope == OrbisBackgroundWakeScope.HIDDEN_AND_WAKE)
+    if (!eligible) return primaryModelId
+    val bgModel = settings.findModelById(bgId) ?: return primaryModelId
+    val bgProvider = bgModel.findProvider(settings.providers) ?: return primaryModelId
+    if (!bgProvider.enabled) return primaryModelId
+    if (requireImageInput && me.rerere.ai.provider.Modality.IMAGE !in bgModel.inputModalities) {
+        return primaryModelId
+    }
+    if (requireToolAbility && ModelAbility.TOOL !in bgModel.abilities) {
+        return primaryModelId
+    }
+    return bgModel.id
 }
 
 /**

@@ -86,6 +86,15 @@ internal fun OrbisContextBudgetButton(
     onSetPairedCompactionEnabled: ((Boolean) -> Unit)? = null,
     segmentArchiveRecords: List<Pair<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord, String>> = emptyList(),
     onRestoreSegmentArchive: ((String) -> Unit)? = null,
+    onToggleColdSegmentArchive: ((String, Boolean) -> Unit)? = null,
+    sustainedReasoningOptimizationEnabled: Boolean = false,
+    reasoningOptimizationState: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState =
+        me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(),
+    onToggleSustainedReasoningOptimization: ((Boolean) -> Unit)? = null,
+    onRequestOneTapReasoningOptimize: (() -> Unit)? = null,
+    onCancelReasoningOptimize: (() -> Unit)? = null,
+    onUndoReasoningOptimize: (() -> Unit)? = null,
+    onRetryReasoningOptimize: (() -> Unit)? = null,
     nativeFrame: ThemeDrawing? = null,
     nativeMeter: me.rerere.rikkahub.data.orbis.theme.ThemeContextMeter? = null,
 ) {
@@ -121,6 +130,14 @@ internal fun OrbisContextBudgetButton(
         onSetPairedCompactionEnabled = onSetPairedCompactionEnabled,
         segmentArchiveRecords = segmentArchiveRecords,
         onRestoreSegmentArchive = onRestoreSegmentArchive,
+        onToggleColdSegmentArchive = onToggleColdSegmentArchive,
+        sustainedReasoningOptimizationEnabled = sustainedReasoningOptimizationEnabled,
+        reasoningOptimizationState = reasoningOptimizationState,
+        onToggleSustainedReasoningOptimization = onToggleSustainedReasoningOptimization,
+        onRequestOneTapReasoningOptimize = onRequestOneTapReasoningOptimize?.let { action -> { open = false; action() } },
+        onCancelReasoningOptimize = onCancelReasoningOptimize,
+        onUndoReasoningOptimize = onUndoReasoningOptimize,
+        onRetryReasoningOptimize = onRetryReasoningOptimize,
     )
 }
 
@@ -137,6 +154,15 @@ internal fun OrbisContextBudgetSheet(
     onSetPairedCompactionEnabled: ((Boolean) -> Unit)? = null,
     segmentArchiveRecords: List<Pair<me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord, String>> = emptyList(),
     onRestoreSegmentArchive: ((String) -> Unit)? = null,
+    onToggleColdSegmentArchive: ((String, Boolean) -> Unit)? = null,
+    sustainedReasoningOptimizationEnabled: Boolean = false,
+    reasoningOptimizationState: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState =
+        me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(),
+    onToggleSustainedReasoningOptimization: ((Boolean) -> Unit)? = null,
+    onRequestOneTapReasoningOptimize: (() -> Unit)? = null,
+    onCancelReasoningOptimize: (() -> Unit)? = null,
+    onUndoReasoningOptimize: (() -> Unit)? = null,
+    onRetryReasoningOptimize: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
@@ -179,6 +205,18 @@ internal fun OrbisContextBudgetSheet(
                 }
                 OrbisScrollablePanel(modifier = Modifier.weight(1f), windowInsets = WindowInsets(0, 0, 0, 0),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
+                    if (onToggleSustainedReasoningOptimization != null && onRequestOneTapReasoningOptimize != null) {
+                        OrbisReasoningOptimizationCard(
+                            sustainedEnabled = sustainedReasoningOptimizationEnabled,
+                            optimizationState = reasoningOptimizationState,
+                            busy = compactionState.busy,
+                            onToggleSustained = onToggleSustainedReasoningOptimization,
+                            onRequestOneTapOptimize = onRequestOneTapReasoningOptimize,
+                            onCancelOptimize = { onCancelReasoningOptimize?.invoke() },
+                            onUndoLast = { onUndoReasoningOptimize?.invoke() },
+                            onRetryLast = { onRetryReasoningOptimize?.invoke() },
+                        )
+                    }
                     if (onSetPairedCompactionEnabled != null) {
                         OrbisPairedCompactionCard(compactionState, onSetPairedCompactionEnabled)
                     }
@@ -198,6 +236,7 @@ internal fun OrbisContextBudgetSheet(
                             segmentArchiveRecords.forEach { (record, status) ->
                                 val statusLabel = when (status) {
                                     "active" -> "生效中"
+                                    "cold_archived" -> "已冷归档（不占上下文）"
                                     "restored" -> "已恢复"
                                     "source_changed" -> "原文已改动（未折叠）"
                                     else -> "不在当前分支"
@@ -227,6 +266,12 @@ internal fun OrbisContextBudgetSheet(
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                 onClick = { inspectingSegment = record },
                                             ) { Text("查看摘要", fontSize = 12.sp) }
+                                            if (!record.restored && onToggleColdSegmentArchive != null) {
+                                                TextButton(
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    onClick = { onToggleColdSegmentArchive(record.id, !record.coldArchived) },
+                                                ) { Text(if (record.coldArchived) "移回摘要" else "移入冷归档", fontSize = 12.sp) }
+                                            }
                                             if (!record.restored && onRestoreSegmentArchive != null) {
                                                 TextButton(
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -330,6 +375,14 @@ internal fun OrbisContextBudgetSheet(
                         budget.bodyUsageTokens?.let {
                             Text("保留的聊天正文估算：${formatOrbisTokenCount(it)}（$it tokens）；包含聊天中保留的游戏原文，不是圆环或提醒的分子。",
                                 fontSize = 11.sp, lineHeight = 17.sp, color = colors.mutedInk)
+                        }
+                        budget.breakdown?.takeIf { it.totalTokens > 0L }?.let { bd ->
+                            Text(
+                                "正文构成估算：摘要 ${formatOrbisTokenCount(bd.summaryTokens)} · 对话 ${formatOrbisTokenCount(bd.dialogueTokens)} · 工具 ${formatOrbisTokenCount(bd.toolTokens)} · 归档卡 ${formatOrbisTokenCount(bd.archiveCardsTokens)}",
+                                fontSize = 11.sp,
+                                lineHeight = 17.sp,
+                                color = colors.mutedInk,
+                            )
                         }
                         Text(budgetReason(budget.reason), fontSize = 12.sp, lineHeight = 18.sp)
                         Text("游戏归档保留聊天原文，后续请求排除已确认的详细轮次。可到星夜桌游→对局记录查看是否已归档、未排除原因或手动恢复卡住的待归档对局；AI可用context_compaction_status查看排除数量。",

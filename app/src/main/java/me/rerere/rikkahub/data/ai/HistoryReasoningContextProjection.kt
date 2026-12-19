@@ -2,10 +2,17 @@ package me.rerere.rikkahub.data.ai
 
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig
+import me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterMode
 import me.rerere.ai.provider.providers.openai.REASONING_SCRUB_EXCLUDED_KEY
+import me.rerere.ai.provider.providers.openai.evaluateAndProjectDeepSeekHistoryReasoning
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.hasCompactionPairMarker
+import me.rerere.ai.util.ModelReasoningFamily
+import me.rerere.ai.util.classifyModelReasoningFamily
+import me.rerere.ai.util.shouldIncludeHistoricalReasoningForTarget
+import kotlin.uuid.Uuid
 
 internal const val ORBIS_HISTORICAL_REASONING_OPEN_TAG = "[历史思考]"
 internal const val ORBIS_HISTORICAL_REASONING_CLOSE_TAG = "[/历史思考]"
@@ -27,15 +34,28 @@ internal const val ORBIS_HISTORICAL_REASONING_CLOSE_TAG = "[/历史思考]"
 internal fun projectHistoryReasoningIntoContext(
     messages: List<UIMessage>,
     enabled: Boolean,
+    targetModelId: String? = null,
+    targetModelUuid: Uuid? = null,
+    targetProviderHint: String? = null,
+    modelIdLookup: ((Uuid) -> String?)? = null,
+    deepSeekReasoningFilter: DeepSeekReasoningFilterConfig? = null,
 ): List<UIMessage> {
     if (!enabled || messages.isEmpty()) return messages
-    val lastUserIndex = messages.indexOfLast {
+    val filterApplies = deepSeekReasoningFilter != null &&
+        deepSeekReasoningFilter.mode != DeepSeekReasoningFilterMode.OFF &&
+        (targetModelId == null || classifyModelReasoningFamily(targetModelId, targetProviderHint) == ModelReasoningFamily.DEEPSEEK)
+    val sourceMessages = if (filterApplies) {
+        evaluateAndProjectDeepSeekHistoryReasoning(messages, deepSeekReasoningFilter).projectedMessages
+    } else {
+        messages
+    }
+    val lastUserIndex = sourceMessages.indexOfLast {
         it.role == MessageRole.USER && !it.isSynthetic && it.orbisEvent == null && it.orbisPat == null
-    }.takeIf { it >= 0 } ?: messages.indexOfLast { it.role == MessageRole.USER }
-    if (lastUserIndex <= 0) return messages
+    }.takeIf { it >= 0 } ?: sourceMessages.indexOfLast { it.role == MessageRole.USER }
+    if (lastUserIndex <= 0) return sourceMessages
 
-    var anyChanged = false
-    val projected = messages.mapIndexed { index, message ->
+    var anyChanged = sourceMessages !== messages
+    val projected = sourceMessages.mapIndexed { index, message ->
         if (index >= lastUserIndex ||
             message.role != MessageRole.ASSISTANT ||
             message.isSynthetic ||
@@ -45,6 +65,24 @@ internal fun projectHistoryReasoningIntoContext(
             message.parts.none { it is UIMessagePart.Reasoning }
         ) {
             return@mapIndexed message
+        }
+
+        val sameFamily = shouldIncludeHistoricalReasoningForTarget(
+            message = message,
+            targetModelId = targetModelId,
+            targetModelUuid = targetModelUuid,
+            targetProviderHint = targetProviderHint,
+            modelIdLookup = modelIdLookup,
+        )
+        if (!sameFamily) {
+            // Cross-model historical reasoning must NOT be injected as text or forwarded on the wire.
+            val stripped = message.parts.filterNot { it is UIMessagePart.Reasoning }
+            return@mapIndexed if (stripped.size != message.parts.size && stripped.isNotEmpty()) {
+                anyChanged = true
+                message.copy(parts = stripped)
+            } else {
+                message
+            }
         }
 
         val pendingReasoning = mutableListOf<String>()
@@ -100,5 +138,5 @@ internal fun projectHistoryReasoningIntoContext(
             message.copy(parts = nextParts)
         }
     }
-    return if (anyChanged) projected else messages
+    return if (anyChanged) projected else sourceMessages
 }

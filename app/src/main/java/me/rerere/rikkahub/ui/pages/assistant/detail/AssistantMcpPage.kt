@@ -193,6 +193,12 @@ fun AssistantMcpPage(id: String) {
                             }
                         }
                         Spacer(Modifier.height(4.dp))
+                        me.rerere.rikkahub.ui.components.ai.StSelfModelSettingsCard(
+                            servers = settings.mcpServers,
+                            assistants = settings.assistants,
+                            lockedAssistant = assistant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
                     }
                 },
                 onUpdateAssistant = { proposed ->

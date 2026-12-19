@@ -11,13 +11,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,8 +31,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -58,6 +64,72 @@ internal fun DeepSeekReasoningFilterCard(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isPreviewLoading by remember { mutableStateOf(false) }
     var previewState by remember { mutableStateOf<DeepSeekReasoningFilterPreviewUiState?>(null) }
+    var showAdvancedRules by remember { mutableStateOf(false) }
+    var showSustainedQa by remember { mutableStateOf(false) }
+
+    if (showSustainedQa) {
+        RequestQaHelpDialog(
+            title = "思考链自然优化 · 常见问题 Q&A",
+            items = listOf(
+                RequestQaItem(
+                    question = "打开这个开关就会生效吗？还要配什么？",
+                    answer = buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            append("需要开启思考回传才会生效！")
+                        }
+                        append("请先去「设置 → 模型连接 → 点开你的 DeepSeek 连接 → 打开「回传历史思考」」。如果那里没开，这里怎么勾都不会起作用。")
+                    },
+                ),
+                RequestQaItem(
+                    question = "所有模型都能用吗？会不会改坏我的聊天记录？",
+                    answer = buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            append("这个功能只修 DeepSeek 的思考链")
+                        }
+                        append("，不会影响 Gemini、Claude、GPT 等其他模型；也")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            append("绝不会删改你手机里保存和显示的原聊天记录")
+                        }
+                        append("（只在发请求给模型时自动过滤副本）。")
+                    },
+                ),
+                RequestQaItem(
+                    question = "「保持思考链优化」到底帮我做了什么？",
+                    answer = buildAnnotatedString {
+                        append("平时 AI 调用工具，或者后台哨兵/定时唤醒时，思考过程很容易偏成流水账；这些旧思考发回去多了，容易把正常聊天也带成“机器腔”。")
+                        append("打开后，发消息时会自动把工具轮和哨兵/唤醒轮的旧思考挡在外面，只留自然聊天的思考；压缩上下文时也会自动换成更自然、有人味的压缩指引。")
+                    },
+                ),
+                RequestQaItem(
+                    question = "如果思考链已经变机械了怎么办？",
+                    answer = buildAnnotatedString {
+                        append("回到聊天页，点顶部的上下文圆环可以使用")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            append("「一键优化思考链」")
+                        }
+                        append("，也可以长按某条消息单独精修或多选批量精修；修完以后把这里常开，就能稳住自然状态。")
+                    },
+                ),
+                RequestQaItem(
+                    question = "点开「高级筛选规则」里的勾和自定义词需要自己折腾吗？",
+                    answer = buildAnnotatedString {
+                        append("完全不用动脑子！打开上面的「保持思考链优化」（或点「一键套用推荐设置」），会自动帮你把最稳妥的 ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            append("6 项防机器腔规则全部勾好")
+                        }
+                        append("（工具轮、哨兵/唤醒轮、第三人称“用户”、拟稿口令、出戏自检、碎断句）。如果以后想自己微调，点开「高级筛选规则」就能随时多勾、少勾，或补充自己的自定义词（拿不准可点「预览最近对话命中」先看效果）。")
+                    },
+                ),
+                RequestQaItem(
+                    question = "会影响缓存省钱吗？",
+                    answer = buildAnnotatedString {
+                        append("固定规则有助于让更早的历史前缀保持稳定；但每轮刚结束首次被筛选置空，或者刚修改筛选规则时，那一轮前缀仍会重新算一次，属于正常现象。")
+                    },
+                ),
+            ),
+            onDismiss = { showSustainedQa = false },
+        )
+    }
 
     OutlinedCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -66,12 +138,92 @@ internal fun DeepSeekReasoningFilterCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "DeepSeek 历史思考回传筛选",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "思考链自然优化（持续护航）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                RequestHelpQuestionButton(
+                    contentDescription = "查看思考链自然优化说明",
+                    onClick = { showSustainedQa = true },
+                )
+            }
 
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "保持思考链优化",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "打开后自动勾好 6 项推荐防机器腔规则，并在压缩时启用自然压缩指引。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = config.isSustainedOptimizationEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate(config.withSustainedOptimization(enabled))
+                        },
+                    )
+                }
+            }
+
+            if (!config.isRecommendedPresetApplied) {
+                FilledTonalButton(
+                    onClick = {
+                        onUpdate(config.withRecommendedPreset())
+                        statusMessage = "已一键套用全部 6 项 DeepSeek 推荐优化设置（仍可在下方高级规则中自由增减）"
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("一键套用推荐设置（省心 6 项全开）")
+                }
+            } else {
+                Text(
+                    text = "✓ 已套用全部 6 项推荐防滑坡规则，需要个性化增减可展开下方高级规则",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAdvancedRules = !showAdvancedRules }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (showAdvancedRules) "收起高级筛选规则" else "展开高级筛选规则（自定义词与模式）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            if (showAdvancedRules) {
             // Mode 3-way selector
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -92,6 +244,7 @@ internal fun DeepSeekReasoningFilterCard(
                     selected = config.mode == DeepSeekReasoningFilterMode.CLEAR_ALL,
                     onClick = { onUpdate(config.copy(mode = DeepSeekReasoningFilterMode.CLEAR_ALL)) },
                 )
+            }
             }
 
             // Always-visible manual exclusion status row (even under "关闭自动筛选")
@@ -148,8 +301,8 @@ internal fun DeepSeekReasoningFilterCard(
                 )
             }
 
-            // Selective mode controls
-            if (config.mode == DeepSeekReasoningFilterMode.SELECTIVE) {
+            // Selective mode controls (shown when advanced rules are expanded)
+            if (showAdvancedRules && config.mode == DeepSeekReasoningFilterMode.SELECTIVE) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "自动识别选项（仅作用于已完成历史轮）",
@@ -161,6 +314,12 @@ internal fun DeepSeekReasoningFilterCard(
                         subtitle = "同一历史轮只要调用过工具，该轮结束后的旧思考一律置空（本轮正在进行的工具续调用绝不触碰）",
                         checked = config.clearCompletedToolTurns,
                         onCheckedChange = { onUpdate(config.copy(clearCompletedToolTurns = it)) },
+                    )
+                    FilterCheckboxRow(
+                        title = "清空哨兵/定时/事件唤醒轮的旧思考",
+                        subtitle = "自动隐藏哨兵、位置播报、定时检查与通话总结等唤醒轮的旧思考，不改原记录",
+                        checked = config.clearSentinelAndWakeTurns,
+                        onCheckedChange = { onUpdate(config.copy(clearSentinelAndWakeTurns = it)) },
                     )
                     FilterCheckboxRow(
                         title = "含第三人称「用户」口吻",
@@ -222,9 +381,10 @@ internal fun DeepSeekReasoningFilterCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = "自定义词触发阈值：",
@@ -270,11 +430,13 @@ internal fun DeepSeekReasoningFilterCard(
                 }
             }
 
-            // Honest neutral footer note (no hard cache guarantees)
             Text(
-                text = "仅对 DeepSeek 带工具且开启回传历史思考的请求生效，不影响其他模型与本地原记录。" +
-                    "该功能基于当前模型对空 reasoning_content 的兼容性实测；工具规划思考本身也有助于跨轮连续性，可按助手需要开启。" +
-                    "固定规则有助于保持更早历史前缀稳定，但每轮刚结束首次被筛选置空或修改规则后，上行前缀仍会发生变化。",
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                        append("仅修 DeepSeek 思考链 · 需要开启思考回传才会生效")
+                    }
+                    append("（不改本地聊天记录，详细原理与用法请点上方问号）。")
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -323,7 +485,22 @@ private fun ModeChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label) },
+        label = {
+            Text(
+                text = label,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            selectedBorderColor = MaterialTheme.colorScheme.primary,
+            selectedBorderWidth = 1.dp,
+        ),
     )
 }
 

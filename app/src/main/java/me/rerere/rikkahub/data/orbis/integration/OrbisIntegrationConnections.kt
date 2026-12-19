@@ -70,10 +70,18 @@ class OrbisIntegrationConnections(context: Context, scope: CoroutineScope) {
         AndroidOrbisConnectionPersistence(context.applicationContext, "st-atlas-bootstrap"),
         stores.getValue(OrbisIntegration.ST_ATLAS), OrbisAtlasBootstrapClient(), scope,
     )
+    val atlasSummary = OrbisAtlasSummaryStore(
+        AndroidOrbisAtlasSummaryPersistence(context.applicationContext),
+        OrbisAtlasClient(),
+        { atlasBootstrap.activeSummaryBinding() },
+        scope,
+    )
     init {
         stores.getValue(OrbisIntegration.ST_ATLAS).accessAllowed = {
             atlasBootstrap.state.value.readAllowed
         }
+        atlasBootstrap.onGrantInvalidated = { atlasSummary.clearOnGrantChange() }
+        atlasBootstrap.onStateChanged = { atlasSummary.reload() }
     }
 }
 

@@ -22,8 +22,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
 import me.rerere.rikkahub.data.model.readChatVideoMeta
 import me.rerere.rikkahub.data.model.readOrbisLocationCard
+import me.rerere.rikkahub.data.model.isOrbisStickerCaption
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -159,6 +163,8 @@ fun ChatMessage(
     },
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
+    onOptimizeReasoning: (() -> Unit)? = null,
+    onEnterMultiSelect: (() -> Unit)? = null,
     onToggleReasoningScrubExclusion: (() -> Unit)? = null,
     onQuote: ((MessageNode) -> Unit)? = null,
     onQuoteJump: ((me.rerere.ai.ui.OrbisMessageQuote) -> Unit)? = null,
@@ -283,9 +289,41 @@ fun ChatMessage(
     val textStyle = rememberChatMessageTextStyle(user = message.role == MessageRole.USER)
     var showActionsSheet by remember { mutableStateOf(false) }
     var showSelectCopySheet by remember { mutableStateOf(false) }
+    val longPressBubbleMode = BuildConfig.ORBIS_ENABLED && settings.longPressBubbleActions
+    var showLongPressMenu by remember { mutableStateOf(false) }
+    var showLongPressTranslateDialog by remember { mutableStateOf(false) }
+    var showLongPressRegenerateConfirm by remember { mutableStateOf(false) }
+    var showLongPressUsageDialog by remember { mutableStateOf(false) }
+    val openLongPressMenu: (() -> Unit)? = if (longPressBubbleMode && !loading) {
+        { showLongPressMenu = true }
+    } else null
+    val usagePresentation = rememberMessageUsagePresentation(message)
     val navController = LocalNavController.current
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
+    val messageHaptics = LocalHapticFeedback.current
+    val webViewPreviewAction: () -> Unit = {
+        val textContent = message.parts
+            .filterIsInstance<UIMessagePart.Text>()
+            .joinToString("\n\n") { it.text }
+            .trim()
+        if (textContent.isNotBlank()) {
+            val htmlContent = buildMarkdownPreviewHtml(
+                context = context,
+                markdown = textContent,
+                colorScheme = colorScheme
+            )
+            val contentId = WebViewContentCache.store(context.cacheDir, htmlContent)
+            navController.navigate(Screen.WebView(contentId = contentId))
+        }
+    }
+    val quoteAction: (() -> Unit)? = if (!loading && message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
+        message.parts.filterIsInstance<UIMessagePart.Text>().any {
+            !it.isHumanThought() && !it.isOrbisStickerCaption() && it.text.isNotBlank()
+        }
+    ) {
+        onQuote?.let { callback -> { callback(node.privateRoomSafePresentation()) } }
+    } else null
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
@@ -329,6 +367,7 @@ fun ChatMessage(
                     onToolApproval = onToolApproval,
                     onToolAnswer = onToolAnswer,
                     onUserMessageClick = if (!privateOperation && message.role == MessageRole.USER) onEdit else null,
+                    onMessageLongClick = openLongPressMenu,
                     segmentedReply = segmentedReply,
                     renderCompactionAsOrdinary = compactionRows != null,
                     messageKey = message.id.toString(),
@@ -392,12 +431,28 @@ fun ChatMessage(
             }
         }
         val voiceRows = remember(message.parts, message.role) {
-            if (message.role == MessageRole.ASSISTANT) message.parts.orbisVoiceNoteDisplay() else null
+            if (message.role == MessageRole.ASSISTANT || message.role == MessageRole.USER) {
+                message.parts.orbisVoiceNoteDisplay()
+            } else null
         }
+        val processOnlySteps = remember(message.parts, message.role, settings.compactThinkingAndTools, privateOperation, hasVisibleBody) {
+            if (BuildConfig.ORBIS_ENABLED && !hasVisibleBody && message.role == MessageRole.ASSISTANT && settings.compactThinkingAndTools) {
+                val visibleParts = if (privateOperation) privateRoomPublicParts(message.parts) else message.parts
+                extractOrbisProcessOnlySteps(visibleParts.humanVisibleAudioParts())
+            } else {
+                emptyList()
+            }
+        }
+        var leadingProcessExpanded by remember(message.id) { mutableStateOf(false) }
         if (voiceRows != null) {
             OrbisVoiceNoteRows(message, voiceRows, model, assistant, loading, segmentedReply,
                 onPlayed = { row -> currentOnVoiceNotePlayed?.invoke(OrbisVoiceNotePlayedEdit(node.id, message.id,
                     row.partIndex, row.outputIndex, row.audio.voiceNotePlaybackKey(message.id.toString(), row.occurrenceKey))) },
+                onBubbleLongClick = openLongPressMenu,
+                compactThinkingAndTools = settings.compactThinkingAndTools,
+                onToolApproval = onToolApproval,
+                onToolAnswer = onToolAnswer,
+                onDeleteToolRecord = if (!loading) onDeleteToolRecord else null,
                 renderParts = renderParts)
             messageExtras()
         } else if (BuildConfig.ORBIS_ENABLED && compactionRows != null) {
@@ -405,7 +460,14 @@ fun ChatMessage(
                 // UI grouping only. Every action below remains attached to the original node.
                 key(message.id, index) {
                     Column(Modifier.fillMaxWidth().testTag("orbis-compaction-display-row-$index")) {
-                        OrbisChatMessageLayout(message.copy(parts = row), model, assistant, loading, segmentedReply) {
+                        OrbisChatMessageLayout(
+                            message = message.copy(parts = row),
+                            model = model,
+                            assistant = assistant,
+                            loading = loading,
+                            segmentedReply = segmentedReply,
+                            onBubbleLongClick = openLongPressMenu,
+                        ) {
                             renderParts(row)
                         }
                     }
@@ -413,13 +475,102 @@ fun ChatMessage(
             }
             messageExtras()
         } else if (BuildConfig.ORBIS_ENABLED && hasVisibleBody) {
-            OrbisChatMessageLayout(message, model, assistant, loading, segmentedReply) {
+            val liftedProcess = remember(message.parts, message.role, settings.compactThinkingAndTools, privateOperation) {
+                if (message.role == MessageRole.ASSISTANT && settings.compactThinkingAndTools) {
+                    val visibleParts = if (privateOperation) privateRoomPublicParts(message.parts) else message.parts
+                    splitLeadingOrbisProcessParts(visibleParts.humanVisibleAudioParts())
+                } else {
+                    OrbisLeadingProcessSplit(emptyList(), message.parts)
+                }
+            }
+            val leadingMustExpand = remember(liftedProcess.leadingSteps) {
+                hasPendingApprovalProcessStep(liftedProcess.leadingSteps)
+            }
+            OrbisChatMessageLayout(
+                message = message,
+                model = model,
+                assistant = assistant,
+                loading = loading,
+                segmentedReply = segmentedReply,
+                onBubbleLongClick = openLongPressMenu,
+                overlayHeaderOverTopBand = liftedProcess.leadingSteps.isNotEmpty() && !leadingProcessExpanded && !leadingMustExpand,
+                headerContent = if (liftedProcess.leadingSteps.isNotEmpty()) {
+                    {
+                        OrbisLeadingProcessHeader(
+                            steps = liftedProcess.leadingSteps,
+                            expanded = leadingProcessExpanded,
+                            onExpandedChange = { leadingProcessExpanded = it },
+                            model = model,
+                            assistant = assistant,
+                            loading = loading,
+                            onToolApproval = onToolApproval,
+                            onToolAnswer = onToolAnswer,
+                            onDeleteToolRecord = if (!loading) onDeleteToolRecord else null,
+                        )
+                    }
+                } else null,
+            ) {
+                renderParts(if (liftedProcess.leadingSteps.isNotEmpty()) liftedProcess.bodyParts else message.parts)
+                messageExtras()
+            }
+        } else if (BuildConfig.ORBIS_ENABLED && processOnlySteps.isNotEmpty()) {
+            @OptIn(ExperimentalFoundationApi::class)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (openLongPressMenu != null) {
+                            Modifier.combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                                onLongClick = {
+                                    messageHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    openLongPressMenu()
+                                },
+                            )
+                        } else Modifier,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.Start),
+                verticalAlignment = Alignment.Top,
+            ) {
+                OrbisChatMessageAvatar(message, model, assistant, loading)
+                Column(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OrbisLeadingProcessHeader(
+                        steps = processOnlySteps,
+                        expanded = leadingProcessExpanded,
+                        onExpandedChange = { leadingProcessExpanded = it },
+                        model = model,
+                        assistant = assistant,
+                        loading = loading,
+                        onToolApproval = onToolApproval,
+                        onToolAnswer = onToolAnswer,
+                        onDeleteToolRecord = if (!loading) onDeleteToolRecord else null,
+                    )
+                    messageExtras()
+                }
+            }
+        } else {
+            @OptIn(ExperimentalFoundationApi::class)
+            Column(
+                modifier = if (openLongPressMenu != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                        onLongClick = {
+                            messageHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            openLongPressMenu()
+                        },
+                    )
+                } else Modifier,
+            ) {
                 renderParts(message.parts)
                 messageExtras()
             }
-        } else {
-            renderParts(message.parts)
-            messageExtras()
         }
 
         // A real tool-produced file is a chat artifact, not hidden inside collapsed tool details.
@@ -464,7 +615,7 @@ fun ChatMessage(
         }
 
         AnimatedVisibility(
-            visible = showActions,
+            visible = showActions && !longPressBubbleMode,
             enter = slideInVertically { it / 2 } + fadeIn(),
             exit = slideOutVertically { it / 2 } + fadeOut()
         ) {
@@ -506,10 +657,68 @@ fun ChatMessage(
             assistant = assistant,
         )
 
-        if (!BuildConfig.ORBIS_ENABLED || !showActions) ProvideTextStyle(textStyle) {
+        if (!longPressBubbleMode && (!BuildConfig.ORBIS_ENABLED || !showActions)) ProvideTextStyle(textStyle) {
             ChatMessageNerdLine(message = message)
         }
 
+    }
+    if (showLongPressMenu && longPressBubbleMode) {
+        OrbisLongPressMessageMenu(
+            message = originalMessage,
+            node = node,
+            model = model,
+            hasUsage = usagePresentation != null,
+            isFavorite = isFavorite,
+            onUpdateNode = onUpdate,
+            onRegenerate = onRegenerate,
+            onRequestUserRegenerate = { showLongPressRegenerateConfirm = true },
+            onRequestTranslate = onTranslate.takeUnless { privateOperation }?.let { { showLongPressTranslateDialog = true } },
+            onRequestUsage = { showLongPressUsageDialog = true },
+            onEdit = onEdit,
+            onQuote = quoteAction,
+            onFork = onFork,
+            onSelectAndCopy = { showSelectCopySheet = true },
+            onToggleFavorite = onToggleFavorite,
+            onWebViewPreview = webViewPreviewAction,
+            onShare = onShare,
+            onOptimizeReasoning = if (!loading) onOptimizeReasoning else null,
+            onEnterMultiSelect = onEnterMultiSelect,
+            onToggleReasoningScrubExclusion = if (!loading) onToggleReasoningScrubExclusion else null,
+            onRecall = if (originalMessage.role == MessageRole.USER && originalMessage.orbisEvent == null) onRecall else null,
+            onDelete = onDelete,
+            onDismiss = { showLongPressMenu = false },
+        )
+    }
+    if (showLongPressTranslateDialog && onTranslate != null && !privateOperation) {
+        LanguageSelectionDialog(
+            onLanguageSelected = { language ->
+                showLongPressTranslateDialog = false
+                onTranslate(originalMessage.privateRoomSafePresentation(), language)
+            },
+            onClearTranslation = {
+                showLongPressTranslateDialog = false
+                onClearTranslation(originalMessage.privateRoomSafePresentation())
+            },
+            onDismissRequest = { showLongPressTranslateDialog = false },
+        )
+    }
+    me.rerere.rikkahub.ui.components.ui.RikkaConfirmDialog(
+        show = showLongPressRegenerateConfirm,
+        title = stringResource(R.string.regenerate),
+        confirmText = stringResource(R.string.confirm),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            showLongPressRegenerateConfirm = false
+            onRegenerate()
+        },
+        onDismiss = { showLongPressRegenerateConfirm = false },
+        text = { Text(stringResource(R.string.regenerate_confirm_message)) },
+    )
+    if (showLongPressUsageDialog && usagePresentation != null) {
+        OrbisMessageUsageDialog(
+            presentation = usagePresentation,
+            onDismiss = { showLongPressUsageDialog = false },
+        )
     }
     if (showActionsSheet) {
         ChatMessageActionsSheet(
@@ -525,25 +734,11 @@ fun ChatMessage(
             },
             isFavorite = isFavorite,
             onToggleFavorite = onToggleFavorite,
+            onOptimizeReasoning = if (!loading) onOptimizeReasoning else null,
+            onEnterMultiSelect = onEnterMultiSelect,
             onToggleReasoningScrubExclusion = if (!loading) onToggleReasoningScrubExclusion else null,
-            onQuote = if (!loading && message.role in setOf(MessageRole.USER, MessageRole.ASSISTANT) &&
-                message.parts.filterIsInstance<UIMessagePart.Text>().any { !it.isHumanThought() && it.text.isNotBlank() })
-                onQuote?.let { callback -> { callback(node.privateRoomSafePresentation()) } } else null,
-            onWebViewPreview = {
-                val textContent = message.parts
-                    .filterIsInstance<UIMessagePart.Text>()
-                    .joinToString("\n\n") { it.text }
-                    .trim()
-                if (textContent.isNotBlank()) {
-                    val htmlContent = buildMarkdownPreviewHtml(
-                        context = context,
-                        markdown = textContent,
-                        colorScheme = colorScheme
-                    )
-                    val contentId = WebViewContentCache.store(context.cacheDir, htmlContent)
-                    navController.navigate(Screen.WebView(contentId = contentId))
-                }
-            },
+            onQuote = quoteAction,
+            onWebViewPreview = webViewPreviewAction,
             onDismissRequest = {
                 showActionsSheet = false
             }
@@ -562,7 +757,7 @@ fun ChatMessage(
     }
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun MessagePartsBlock(
     assistant: Assistant?,
@@ -574,6 +769,7 @@ internal fun MessagePartsBlock(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String, remember: Boolean) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
+    onMessageLongClick: (() -> Unit)? = null,
     segmentedReply: Boolean = false,
     messageKey: String = "",
     onDeleteToolRecord: ((String) -> Unit)? = null,
@@ -627,60 +823,92 @@ internal fun MessagePartsBlock(
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
     val groupedParts = remember(parts) { parts.humanVisibleAudioParts().groupMessageParts() }
-    groupedParts.fastForEach { block ->
+    groupedParts.forEachIndexed { blockIndex, block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
                 if (block.steps.isNotEmpty()) {
                     val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
-                    ChainOfThought(
-                        modifier = Modifier.animateContentSize(),
-                        steps = block.steps.withIndex().toList(),
-                        // Paragraph bubbles change prose presentation, not chain expansion.
-                        // Keep the same tail preview and reversible group toggle in both layouts.
-                        collapsedVisibleCount = 2,
-                        retainWhenCollapsed = { indexed ->
-                            val tool = (indexed.value as? ThinkingStep.ToolStep)?.tool
-                            tool != null && (tool.isPending || tool.hostToolFailure() != null)
-                        },
-                        collapsedAdaptiveWidth = segmentedReply || isReasoningOnlyBlock,
-                        cardColors = CardDefaults.cardColors(
-                            containerColor = if (BuildConfig.ORBIS_ENABLED) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                        ),
-                    ) { indexedStep ->
-                        val step = indexedStep.value
-                        when (step) {
-                            is ThinkingStep.ReasoningStep -> {
-                                key(indexedStep.index, step.reasoning.createdAt) {
-                                    ChatMessageReasoningStep(
-                                        reasoning = step.reasoning,
-                                        generating = loading && parts.lastOrNull {
-                                            it !is UIMessagePart.Text || it.text.isNotBlank()
-                                        } == step.reasoning,
-                                        model = model,
-                                        assistant = assistant,
-                                        collapsedAdaptiveWidth = isReasoningOnlyBlock,
-                                    )
+                    val useCompactSingleLine = BuildConfig.ORBIS_ENABLED &&
+                        shouldCollapseProcessIntoSingleLine(
+                            compactEnabled = settings.displaySetting.compactThinkingAndTools,
+                            loading = loading,
+                            steps = block.steps,
+                        )
+                    var compactExpanded by remember(messageKey, blockIndex) { mutableStateOf(false) }
+                    if (useCompactSingleLine && !compactExpanded) {
+                        val summary = remember(block.steps, loading) {
+                            buildOrbisCompactProcessSummary(block.steps, loading = loading)
+                        }
+                        OrbisCompactProcessStrip(
+                            summary = summary,
+                            expanded = false,
+                            onToggle = { compactExpanded = true },
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (useCompactSingleLine) {
+                                val summary = remember(block.steps, loading) {
+                                    buildOrbisCompactProcessSummary(block.steps, loading = loading)
                                 }
+                                OrbisCompactProcessStrip(
+                                    summary = summary,
+                                    expanded = true,
+                                    onToggle = { compactExpanded = false },
+                                    prefix = "收起 · ",
+                                )
                             }
+                            ChainOfThought(
+                                modifier = Modifier.animateContentSize(),
+                                steps = block.steps.withIndex().toList(),
+                                // Paragraph bubbles change prose presentation, not chain expansion.
+                                // Keep the same tail preview and reversible group toggle in both layouts.
+                                collapsedVisibleCount = if (useCompactSingleLine) Int.MAX_VALUE else 2,
+                                retainWhenCollapsed = { indexed ->
+                                    val tool = (indexed.value as? ThinkingStep.ToolStep)?.tool
+                                    tool != null && (tool.isPending || tool.hostToolFailure() != null)
+                                },
+                                collapsedAdaptiveWidth = segmentedReply || isReasoningOnlyBlock,
+                                showTimelineLine = !BuildConfig.ORBIS_ENABLED,
+                                cardColors = CardDefaults.cardColors(
+                                    containerColor = if (BuildConfig.ORBIS_ENABLED) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
+                                ),
+                            ) { indexedStep ->
+                                val step = indexedStep.value
+                                when (step) {
+                                    is ThinkingStep.ReasoningStep -> {
+                                        key(indexedStep.index, step.reasoning.createdAt) {
+                                            ChatMessageReasoningStep(
+                                                reasoning = step.reasoning,
+                                                generating = loading && parts.lastOrNull {
+                                                    it !is UIMessagePart.Text || it.text.isNotBlank()
+                                                } == step.reasoning,
+                                                model = model,
+                                                assistant = assistant,
+                                                collapsedAdaptiveWidth = isReasoningOnlyBlock,
+                                            )
+                                        }
+                                    }
 
-                            is ThinkingStep.ToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
-                                    ChatMessageToolStep(
-                                        tool = step.tool,
-                                        loading = loading && !step.tool.isExecuted,
-                                        onToolApproval = onToolApproval,
-                                        onToolAnswer = onToolAnswer,
-                                        initiallyExpanded = !segmentedReply,
-                                        onDeleteRecord = onDeleteToolRecord?.let { action ->
-                                            { action(step.tool.toolCallId) }
-                                        },
-                                    )
-                                }
-                            }
+                                    is ThinkingStep.ToolStep -> {
+                                        key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                            ChatMessageToolStep(
+                                                tool = step.tool,
+                                                loading = loading && !step.tool.isExecuted,
+                                                onToolApproval = onToolApproval,
+                                                onToolAnswer = onToolAnswer,
+                                                initiallyExpanded = if (BuildConfig.ORBIS_ENABLED) false else !segmentedReply,
+                                                onDeleteRecord = onDeleteToolRecord?.let { action ->
+                                                    { action(step.tool.toolCallId) }
+                                                },
+                                            )
+                                        }
+                                    }
 
-                            is ThinkingStep.ServerToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
-                                    ChatMessageServerToolStep(tool = step.tool)
+                                    is ThinkingStep.ServerToolStep -> {
+                                        key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                            ChatMessageServerToolStep(tool = step.tool)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -688,7 +916,7 @@ internal fun MessagePartsBlock(
                 }
             }
 
-            is MessagePartBlock.ContentBlock -> key(block.index) {
+            is MessagePartBlock.ContentBlock -> if (!(BuildConfig.ORBIS_ENABLED && role == MessageRole.USER && block.part.isOrbisStickerCaption())) key(block.index) {
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
                         val locationCard = remember(part) {
@@ -720,7 +948,17 @@ internal fun MessagePartsBlock(
                                     },
                                     modifier = Modifier.animateContentSize().then(
                                         if (role == MessageRole.USER && onUserMessageClick != null) {
-                                            Modifier.clickable { onUserMessageClick() }
+                                            if (onMessageLongClick != null) {
+                                                Modifier.combinedClickable(
+                                                    onClick = { onUserMessageClick() },
+                                                    onLongClick = {
+                                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onMessageLongClick()
+                                                    },
+                                                )
+                                            } else {
+                                                Modifier.clickable { onUserMessageClick() }
+                                            }
                                         } else Modifier
                                     ),
                                 ) { plainText ->
@@ -799,7 +1037,9 @@ internal fun MessagePartsBlock(
                         // 生成结束后内容稳定，再启用文本选择。
                         // Human thought owns selection inside its expanded body. Wrapping the
                         // header in another selector can consume a rapid second collapse tap.
-                        if (loading || (role == MessageRole.USER && part.isHumanThought()) || locationCard != null) {
+                        if (loading || (BuildConfig.ORBIS_ENABLED && settings.displaySetting.longPressBubbleActions) ||
+                            (role == MessageRole.USER && part.isHumanThought()) || locationCard != null
+                        ) {
                             textContent()
                         } else {
                             SelectionContainer {
@@ -817,8 +1057,22 @@ internal fun MessagePartsBlock(
                         }
                         Surface(
                             tonalElevation = 2.dp,
-                            onClick = { showVideoPlayer = true },
-                            modifier = Modifier.size(width = 188.dp, height = 116.dp),
+                            modifier = Modifier
+                                .size(width = 188.dp, height = 116.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .then(
+                                    if (onMessageLongClick != null) {
+                                        Modifier.combinedClickable(
+                                            onClick = { showVideoPlayer = true },
+                                            onLongClick = {
+                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onMessageLongClick()
+                                            },
+                                        )
+                                    } else {
+                                        Modifier.clickable { showVideoPlayer = true }
+                                    }
+                                ),
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFF1A1D24),
                         ) {
@@ -930,7 +1184,8 @@ internal fun MessagePartsBlock(
                                 contentDescription = null,
                                 modifier = Modifier
                                     .clip(MaterialTheme.shapes.medium)
-                                    .height(72.dp)
+                                    .height(72.dp),
+                                onLongClick = onMessageLongClick,
                             )
                         }
                         }

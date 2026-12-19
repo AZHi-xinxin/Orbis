@@ -52,7 +52,7 @@ private val manualToolCategories = listOf(
     ManualToolCategory("zip_files", listOf("orbis_zip_read", "orbis_zip_create", "orbis_pdf_read"), "收发ZIP与原生读PDF（扫描页自动渲染）。见guide/zip_files。"),
     ManualToolCategory("local_schedule", listOf("orbis_schedule_list", "orbis_schedule_read", "orbis_schedule_create", "orbis_schedule_update", "orbis_schedule_delete"), "本机课表/日程：批准与revision核验后写入，不自动提醒。重复、日期与标红参数见guide/schedule。"),
     ManualToolCategory("local_kaomoji", listOf("orbis_kaomoji_list", "orbis_kaomoji_add", "orbis_kaomoji_update"), "文字库：批准后写入，保存不发送；人类点选发送。见guide/expressions。"),
-    ManualToolCategory("companion_spaces", listOf("orbis_secret_base", "orbis_shared_space", "orbis_photo_wall", "orbis_avatar"), "本地空间与头像：见guide/secret_base、shared_space、photo_wall、appearance。"),
+    ManualToolCategory("companion_spaces", listOf("orbis_secret_base", "orbis_shared_space", "orbis_photo_wall", "orbis_avatar", "orbis_atlas_snapshot"), "空间、头像与星图截屏，见guide/appearance。"),
     ManualToolCategory("video_calls", listOf("start_video_call", "orbis_video_frame_now", "orbis_video_frames", "orbis_video_frame_read", "orbis_video_frame_keep", "orbis_video_inspect"), "视频通话授权后抽帧，每通留10张；聊天视频当轮原生/抽帧/可选字幕，orbis_video_inspect局部细看，见guide/video。"),
     ManualToolCategory("voice_notes", listOf("orbis_voice_note", "orbis_send_audio"), "原生语音条：orbis_voice_note的text为1–2000字符，批准后用TTS/音色；orbis_send_audio发/workspace/下WAV/MP3/OGG（≤32MiB）。均支持finish_turn=true发完直结本轮不补字，不自动播放、失败不自动重试；见guide/voice。"),
     ManualToolCategory("device_facts", listOf("orbis_device"), "仅读设备事实/观察摘要，section=all/device/observation；不启动观察、截屏、定位或读通知/聊天，不代表情绪。"),
@@ -64,7 +64,7 @@ private val manualToolCategories = listOf(
     ManualToolCategory("voice_calls", listOf("orbis_call_records", "orbis_call_read", "start_voice_call", "end_voice_call", "orbis_incoming_call_records"), "CALL_MODE输入是转写，不是原始声音；可靠回声控制才可插话，否则半双工；本轮真机声学效果未验收。静音接听是关麦、保留扬声器，接听前不开麦；关喇叭时播放时间轴继续。start_voice_call须写来电原因，接通后一次自由开场；拒接/无人接进入冷却，不自动回拨。end_voice_call仅挂本轮通话。原文独存、分页查询，不每轮自动注入全文；补档不恢复旧队列。语音台、声学与后台限制见guide/voice和limits。"),
     ManualToolCategory("connection_proposals", listOf("orbis_propose_connection", "orbis_configure", "orbis_self_check"), "AI填写模型/TTS/MCP，管理工具型号与记忆并测试；人类填必要key、开启MCP。支持以后允许；inspect读配置。自检查orbis_self_check；未开时当前助手设置→本地工具→AI自检。详情guide/self_check。"),
     ManualToolCategory("backup", listOf("orbis_backup"), "工作区连接文件经inspect校验后bind；检查/存档/恢复走后台。绑定不等于备份完成，详见guide/rescue。"),
-    ManualToolCategory("context_compaction", listOf("compact", "context_compaction_status", "context_compaction_history", "orbis_segment_archive"), "AI自写摘要调compact整段压缩，或orbis_segment_archive局部归档完整回合（留原文可回查恢复），见guide/context；90%只提醒，不改ST/日记/工作区。"),
+    ManualToolCategory("context_compaction", listOf("compact", "context_compaction_status", "context_compaction_history", "orbis_segment_archive", "orbis_history_reasoning", "orbis_reasoning_optimize"), "压缩、局部归档与思考链整理，见guide/context。"),
     ManualToolCategory("companion_native", emptyList(), "当前 AI 显式启用的进程内陪伴工具，无需本机 MCP。离线记忆、运行诊断和 companion_get_alarms 闹钟查询在服务关闭时也可用，其它能力按需检查服务和系统权限。查询只读本应用台账及最近触发/停止回执，不列系统时钟全部闹钟；旧记录可能不齐，系统接受调度不保证响铃或人已听到，不会因查询设闹钟或触发铃声。set_alarm是一次性，同HH:mm替换，以完整日期回执核验。send_notification成功后仅按用户开关尝试朗读本次内容；默认关闭，锁屏另授权，使用已有全局TTS与语速，不读第三方通知或旧记录。提交系统不等于已播放或已听到。read_memory/save_memory是本机离线记忆，不是ST；不要自动开启观察。", "companion_"),
     ManualToolCategory("bluetooth_toy", listOf("toy_bluetooth_status", "toy_bluetooth_set", "toy_bluetooth_stop", "toy_lab", "toy_lab_stop"), "原直连只能控制本人已连设备，保留原档位/时长。独立调试台须人类分享，可配置、重连所选设备和试调；按需查guide章节toy_lab。AI不扫描，停止无需批准，发送或断线不证明物理状态。"),
     ManualToolCategory("cloud_orbis", emptyList(), "Orbis 云端原生工具，保留云端数据；需独立设备授权及当前 AI 逐工具启用，写入按审批或已保存授权执行。不是离线功能，也不通过 MCP 代理。", "cloud_orbis_"),
@@ -182,9 +182,61 @@ internal fun orbisPublicStaticManual(): JsonObject = buildJsonObject {
  * allowlisted metadata; refreshOrbisHelpForTools binds the final run's live selection callbacks.
  * Neither path invokes another tool or exposes settings.
  */
+private val knownSafeBuiltinToolNames = setOf(
+    "ask_user", "compact", "context_compaction_history", "context_compaction_status",
+    "end_voice_call", "eval_javascript", "get_time_info", "start_voice_call",
+    "workspace_shell", "workspace_read_file", "workspace_write_file", "workspace_edit_file", "workspace_list_files",
+)
+
+private fun extractNativeToolDescriptions(tools: List<Tool>): Map<String, String> =
+    tools.mapNotNull { tool ->
+        val name = tool.name
+        val safeNative = !name.startsWith("mcp_") && !name.startsWith("cloud_") && !name.startsWith("plugin_") &&
+            (name.matches(Regex("orbis_[a-z0-9_]{1,80}")) || name in knownSafeBuiltinToolNames)
+        if (!safeNative) null else name to tool.description.trim().take(2000)
+    }.toMap()
+
+private val orbisSupplementaryToolHelp = mapOf(
+    "orbis_history_reasoning" to "按需查看、筛选、改写或恢复本助手历史回复中的思考链（默认跨模型互不可见，仅调用本工具时按需读取）。action=list_conversations 列出窗口与模型族分布；action=list 按 scope=current|all、conversation_id 或 conversation_ids 与 model_family/keyword/only_edited 检索；action=read 读取单条（支持 offset/limit）或批量 targets（最多 10 条）；action=replace 改写指定历史已完成消息的 part_index 思考链（须人类审批，自动保留原始备份并实时同步到会话与数据库）；action=restore 一键恢复原始备份（须人类审批）。严禁改写正在生成的当前回复或跨助手访问。",
+    "orbis_reasoning_optimize" to "由当前窗口的你本人基于完整上下文与记忆，按需整理本窗口的历史思考链，使思考回到自然真实的节奏（绝不交给外部模型，不改动已发正文，尊重你的表达主权）。须人类审批且会消耗额外 Token；scope 可选 recent（默认最近 6 条，上限 20）、conversation（整窗，可选 include_all=true）或 message_ids（指定 UUID 列表）。整理完成后保留原件，人类在发起新对话前可随时撤回或重新整理。若人类询问如何手动操作，可指引其打开聊天顶栏上下文圆环或助手请求设置的「思考链优化」（支持「一键优化思考链」与开启「保持思考链优化」），或长按单条/多选消息（含「选择到这里」连选）批量整理。",
+    "orbis_phone" to "操作已授权的手机应用界面。先用 action=status 查看无障碍连接状态与人类允许的应用包名；action=launch(package) 打开允许列表内的应用；action=read 读取当前允许应用页面控件并返回一次性 token 与 element 编号；再用 click/input/scroll_forward/scroll_backward(token, element[, text]) 或 back(token) 执行单步操作。每次动作后或页面刷新、超过 30 秒须重新 read；切回 Orbis 或未授权应用会自动拦截防误点。",
+    "orbis_atlas_snapshot" to "只读截取当前助手的星图/星海画面供自己查看（无私密正文或摘要，不伪造演示数据）。支持 3D 星海视角（spiral/vista/edge/nebula/core/companion/star 单星特写，可选 star_index/star_type 与画幅比例）及本机轻量星盘。",
+    "orbis_avatar" to "更换当前助手的聊天头像或后台悬浮球头像（须人类审批，仅可使用工作区或会话内已有合法图片）。",
+    "orbis_pdf_read" to "按页读取当前会话内已附带的 PDF 文档。先 action=info 查看总页数与基本信息，再 action=read_pages 指定 start_page/end_page 与 mode(auto/text/image) 分页读取。",
+    "orbis_video_inspect" to "对当前轮附带的短视频按时间区间（start_sec/end_sec）抽帧细看，仅在当前轮次携带视频附件且启用细看时可用。",
+    "orbis_sticker_compress" to "将当前会话内过大的图片或动图 GIF 压缩至表情包市场上传规格以内，便于后续导入或投稿。",
+    "orbis_segment_archive" to "将本窗较早的一段对话消息局部归档为摘要卡片以节省上下文（保留原文随时可恢复）。支持 preview、archive、list、read(archive_id, offset, limit)、restore、cold_archive/warm_archive。",
+    "orbis_context_prune" to "非破坏性按需精简较早轮次的思考链或工具记录投影（保留原文与聊天记录，随时可恢复）。先 action=preview 获取 plan_id，再 action=apply(plan_id) 提交；若期间有新消息则重新 preview。",
+    "orbis_st_self_model_authorize" to "在直连 StillerBrain（ST）需要本人密码授权修改自我定义层时，拉起宿主原生密码输入框供人类手输完成授权并建立受限直连租约（密码与凭据绝不进入对话或工具记录）。",
+    "orbis_tool_discover" to "查询本轮已注册工具（含按需收纳工具）。query 按关键词搜索，name 按精确工具名查完整参数 schema，offset 分页。",
+    "orbis_tool_call" to "代调按需收纳的工具：传 name（工具名）与 arguments（该工具的参数 JSON 对象），先用 orbis_tool_discover(name=...) 确认准确参数名。",
+    "orbis_tool_folding" to "查看或调整当前助手的工具折叠分组设置（控制哪些工具直出、哪些按需收纳）。",
+    "orbis_task" to "本窗口持久任务卡：list(offset) 列任务，read(id, receipt_offset) 读步骤与宿主回执，create(title, steps?, state?, summary?) 新建，update(id, revision, steps, state, summary) 更新。",
+    "orbis_schedule_list" to "读取本机共享课表与日程目录。可按 date(YYYY-MM-DD) 与 kind(weekly/date) 筛选，支持 offset/limit 分页（每页最多 20 条，只读翻页无需必填 expected_revision，返回最新 revision 供后续写入）。",
+    "orbis_schedule_read" to "按 list 返回的稳定 id 读取单条本机课表/日程完整字段与备注，并返回最新 revision。",
+    "orbis_schedule_create" to "新增本机课表/日程（须人类审批与最新 expected_revision）。kind=weekly 填 weekdays(1-7)，kind=date 填 date(YYYY-MM-DD)。",
+    "orbis_schedule_update" to "按 id 与最新 expected_revision 局部或整体修改本机课表/日程（须人类审批）。",
+    "orbis_schedule_delete" to "按 id 与最新 expected_revision 删除本机课表/日程（须人类审批；每周规则会删整条重复项）。",
+    "orbis_reading_list" to "只读本机藏书阁书籍目录（支持 offset/limit 分页），返回 book_id 与 library_revision。",
+    "orbis_reading_read_chapter" to "按 book_id 与 chapter(从 0 起) 分页读取本机书籍章节内容，支持 paragraph_offset/paragraph_limit/text_offset。",
+    "orbis_reading_list_annotations" to "只读指定本机书籍（book_id）的批注列表，可按 chapter/paragraph/author_role 筛选，支持 offset/limit 分页（expected_revision 可选）。",
+    "orbis_reading_annotate" to "经人类审批，在指定本机书籍的 chapter/paragraph 追加一条伙伴批注（需最新 expected_revision）。",
+    "orbis_pat" to "向人类发起一次轻柔的静默拍一拍（不占用正常说话轮次）。",
+    "orbis_stickers" to "查询本助手表情包目录（含标签与形象备注）并选择可发送的表情包。",
+    "orbis_voice_note" to "在聊天中向人类发送一条语音条消息。",
+    "orbis_photo_wall" to "读写当前助手与人类的共同照片墙（list/album_list/read/note/move/album_* 等），读取返回 revision 供写入。",
+    "orbis_shared_space" to "读写两人的本地共同空间/本地朋友圈（list/read/publish/like/comment/delete），不会发到联网社区。",
+    "orbis_secret_base" to "读写秘密基地番外（list/read/patch/write/delete）；人类原指令只读，小改优先用 patch(id, expected_revision, old_text, new_text)。",
+)
+
 internal fun appendOrbisHelpTool(tools: List<Tool>, build: OrbisHelpBuild, enabled: Boolean, address: HostUserAddress = HostUserAddress()): List<Tool> {
     if (!enabled || tools.any { it.name == ORBIS_HELP_TOOL_NAME }) return tools
-    return tools + createOrbisHelpTool(tools.map { it.name }, build, address = address)
+    return tools + createOrbisHelpTool(
+        registeredNames = tools.map { it.name },
+        build = build,
+        address = address,
+        nativeToolDescriptions = extractNativeToolDescriptions(tools),
+    )
 }
 
 /** Conversation-scoped tools are attached after the shared factory; describe the final run list. */
@@ -195,13 +247,20 @@ internal fun refreshOrbisHelpForTools(tools: List<Tool>, address: HostUserAddres
     )
     // Definitions stay frozen for this request; an explicit help call must respect a live human stop.
     return tools.map { tool -> if (tool.name == ORBIS_HELP_TOOL_NAME) tool.copy(execute = { arguments ->
-        createOrbisHelpTool(tools.filter { it.isSelected() }.map { it.name }, build,
-            catalogScope = "current_run_live_selection", address = address ?: tool.hostTextSource?.address ?: HostUserAddress()).execute(arguments)
+        val selected = tools.filter { it.isSelected() }
+        createOrbisHelpTool(
+            registeredNames = selected.map { it.name },
+            build = build,
+            catalogScope = "current_run_live_selection",
+            address = address ?: tool.hostTextSource?.address ?: HostUserAddress(),
+            nativeToolDescriptions = extractNativeToolDescriptions(selected),
+        ).execute(arguments)
     }) else tool }
 }
 
 internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelpBuild,
-    catalogScope: String = "generation_start_registration_snapshot", address: HostUserAddress = HostUserAddress()): Tool {
+    catalogScope: String = "generation_start_registration_snapshot", address: HostUserAddress = HostUserAddress(),
+    nativeToolDescriptions: Map<String, String> = emptyMap()): Tool {
     val names = registeredNames.toSortedSet()
     val categories = buildJsonArray {
         manualToolCategories.forEach { category ->
@@ -303,13 +362,16 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
                 when (request.topic) {
                     "tool" -> {
                         val doc = orbisToolDocumentation[request.toolName]
-                        require(request.toolName in names && doc != null) { "orbis_help_unknown_tool" }
+                        val details = doc?.details
+                            ?: orbisSupplementaryToolHelp[request.toolName]
+                            ?: nativeToolDescriptions[request.toolName]?.takeIf { it.isNotBlank() }
+                        require(request.toolName in names && details != null) { "orbis_help_unknown_tool" }
                         buildJsonObject {
                             put("ok", true); put("manual_version", ORBIS_MANUAL_VERSION); put("topic", "tool")
                             put("tool_name", request.toolName); put("description", when {
-                                request.toolName == "orbis_community" -> me.rerere.rikkahub.data.orbis.community.communityLocalUserTemplate(doc.details, address)
-                                request.toolName in collectiveToolDescriptions -> doc.details
-                                else -> manualHostTemplate(doc.details, address)
+                                request.toolName == "orbis_community" -> me.rerere.rikkahub.data.orbis.community.communityLocalUserTemplate(details, address)
+                                request.toolName in collectiveToolDescriptions -> details
+                                else -> manualHostTemplate(details, address)
                             })
                         }.toString()
                     }
@@ -364,7 +426,14 @@ private fun parseManualRequest(arguments: JsonElement): ManualRequest {
     val obj = arguments as? JsonObject ?: error("orbis_help_invalid_parameters")
     fun string(key: String, default: String): String = if (key !in obj) default else
         (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error(if (key == "topic") "orbis_help_unknown_topic" else "orbis_help_invalid_parameters")
-    val topic = string("topic", "overview")
+    val topic = if ("topic" in obj) {
+        string("topic", "overview")
+    } else when {
+        "tool_name" in obj && "chapter" !in obj && "query" !in obj -> "tool"
+        "chapter" in obj && "tool_name" !in obj && "query" !in obj -> "guide"
+        "query" in obj && "tool_name" !in obj && "chapter" !in obj -> "chapters"
+        else -> "overview"
+    }
     require(topic in manualTopics) { "orbis_help_unknown_topic" }
     val allowed = when (topic) { "chapters" -> setOf("topic", "query", "offset", "limit"); "guide" -> setOf("topic", "chapter", "offset", "limit"); "tool" -> setOf("topic", "tool_name"); else -> setOf("topic") }
     require(obj.keys.all { it in allowed }) { "orbis_help_unknown_parameter" }
@@ -373,13 +442,13 @@ private fun parseManualRequest(arguments: JsonElement): ManualRequest {
             ?: error("orbis_help_invalid_parameters")
     val query = string("query", "")
     require(query.length <= 80 && query.none(Char::isISOControl)) { "orbis_help_invalid_parameters" }
-    val chapter = string("chapter", "")
+    val chapter = string("chapter", "").trim()
     if (topic == "guide") require(orbisManualChapters.any { it.id == chapter }) { "orbis_help_unknown_chapter" }
     val offset = number("offset", 0)
     val limit = number("limit", if (topic == "guide") 3 else 5)
     require(offset in 0..500 && limit in 1..10) { "orbis_help_invalid_parameters" }
-    val toolName = string("tool_name", "")
-    if (topic == "tool") require(toolName in orbisToolDocumentation) { "orbis_help_unknown_tool" }
+    val toolName = string("tool_name", "").trim()
+    if (topic == "tool") require(toolName.isNotEmpty() && toolName.length <= 80 && toolName.none(Char::isISOControl)) { "orbis_help_unknown_tool" }
     return ManualRequest(topic, query, chapter, offset, limit, toolName)
 }
 

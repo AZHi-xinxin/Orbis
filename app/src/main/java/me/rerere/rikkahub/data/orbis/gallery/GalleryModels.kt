@@ -168,5 +168,7 @@ internal fun galleryErrorText(error: Throwable, address: HostUserAddress = HostU
     "gallery_not_found" -> "作品不存在或已删除，请刷新目录。"
     "gallery_url_blocked" -> "只支持公开 HTTPS 问卷地址，不允许账号凭据、内网地址或重定向。可改为导入 HTML 文件。"
     "gallery_no_questions" -> "未找到可识别的题目。可导入结构化问卷 JSON、带输入项的 HTML，或编号 / 问号结尾的纯文本题目。动态网页未执行。"
+    "gallery_export_empty" -> "当前格子里还没有可导出的作品。"
+    "gallery_zip_too_many_entries" -> "压缩包内文件过多（最多 600 个），请拆分后再导入。"
     else -> "本次操作未确认完成。原记录不会重置；请刷新核对后再试。"
 }

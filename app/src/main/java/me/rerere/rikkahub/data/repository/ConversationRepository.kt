@@ -38,6 +38,7 @@ import me.rerere.rikkahub.data.model.preserveEventPresentation
 import me.rerere.rikkahub.data.model.withEventPresentation
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.partsWithToolUndoAttachments
+import me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits
 import me.rerere.rikkahub.data.model.preserveToolRecordEdits
 import me.rerere.rikkahub.data.model.OrbisToolRecordEdit
 import me.rerere.rikkahub.data.model.applyClearAllToolRecords
@@ -521,7 +522,13 @@ class ConversationRepository(
                         messages = JsonInstant.decodeFromString<List<UIMessage>>(previous.messages),
                         selectIndex = previous.selectIndex,
                         )
-                        preserveEventPresentation(preserveToolRecordEdits(node, committedNode), committedNode)
+                        preserveEventPresentation(
+                            preserveToolRecordEdits(
+                                preserveHistoricalReasoningEdits(node, committedNode),
+                                committedNode,
+                            ),
+                            committedNode,
+                        )
                     } else node
                 } else node
             }
@@ -645,6 +652,33 @@ class ConversationRepository(
         }
         messageFtsManager.indexConversationInTransaction(recalled)
         recalled.currentMessages.single { it.id == messageId }
+    }
+
+    /** Atomically transforms a completed historical assistant message's reasoning in a single node row. */
+    suspend fun saveHistoricalReasoningEdit(
+        conversationId: Uuid,
+        expectedOwner: Uuid,
+        messageId: Uuid,
+        transform: (UIMessage) -> UIMessage,
+    ): UIMessage = database.withTransaction {
+        val stored = conversationDAO.getConversationById(conversationId.toString())
+        check(stored != null && stored.assistantId == expectedOwner.toString() && stored.consultationBinding.isNullOrEmpty()) {
+            "reasoning_edit_owner_changed"
+        }
+        val nodes = loadMessageNodes(stored.id)
+        val targetNode = nodes.singleOrNull { it.currentMessage.id == messageId }
+            ?: error("reasoning_edit_message_missing")
+        val row = boundedNodeForEdit(stored.id, targetNode.id.toString())
+            ?: error("reasoning_edit_node_missing")
+        val messages = JsonInstant.decodeFromString<List<UIMessage>>(row.messages)
+        val target = messages.getOrNull(row.selectIndex)
+        check(target != null && target.id == messageId) { "reasoning_edit_branch_changed" }
+        val updated = transform(target)
+        val nextMessages = messages.map { if (it.id == target.id) updated else it }
+        check(messageNodeDAO.updateMessages(stored.id, row.id, encodeMessageNodeMessages(nextMessages)) == 1) {
+            "reasoning_edit_commit_failed"
+        }
+        updated
     }
 
     /** Existing chats get a single-column update; their message tree and attachments are untouched. */

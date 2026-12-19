@@ -38,7 +38,7 @@ internal fun parseLocalThemeFile(
     }
     val obj = creationObject(bytes, 32 * 1024)
     val paletteFields = setOf("id", "name", "primaryColorArgb", "secondaryColorArgb", "tertiaryColorArgb", "backgroundColorArgb", "contextFrameJson", "contextMeterJson")
-    val designFields = setOf("schemaVersion", "basedOn", "colors", "typography", "bubbles", "background", "assets", "chrome", "interface", "expression")
+    val designFields = setOf("schemaVersion", "basedOn", "colors", "typography", "bubbles", "background", "assets", "chrome", "interface", "expression", "avatarFrames", "processCard")
     if (obj.keys.any { it in designFields }) {
         require(obj.keys.none { it in paletteFields - setOf("id", "name") }) { "theme_import_mixed_formats" }
         return LocalThemeFile.Design(parseTheme(obj.toString()))

@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 ) {
     fun validate() {
         require(runCatching { UUID.fromString(creationId).toString() == creationId }.getOrDefault(false) && version > 0 &&
-            (itemId in setOf("*", "theme", "plugin") || itemId.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) && packageSha256.matches(Regex("[a-f0-9]{64}"))) { "creation_source_invalid" }
+            (itemId in setOf("*", "theme", "plugin", "avatar_frame") || itemId.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) && packageSha256.matches(Regex("[a-f0-9]{64}"))) { "creation_source_invalid" }
         require(displayNumber == null || displayNumber.matches(Regex("CM[0-9]{6,}"))) { "creation_source_invalid" }
         require(authorRef == null || authorRef.matches(Regex("(?:human|ai):[a-f0-9-]{36}"))) { "creation_source_invalid" }
     }
@@ -76,7 +76,7 @@ internal class CreationLocalLibrary(
             it.prepared.forEach { x ->
                 x.source?.validate(); x.metadata?.validate()
                 require(x.sha256.matches(Regex("[a-f0-9]{64}")) && x.purpose in setOf("publish", "local", "download") &&
-                    (x.kind == null || x.kind in setOf("sticker", "asset_pack", "theme", "plugin")) && x.itemCount in 0..96)
+                    (x.kind == null || x.kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin")) && x.itemCount in 0..96)
             }
         }
     }
@@ -94,6 +94,13 @@ internal class CreationLocalLibrary(
             plugins.snapshot().entries.forEach { e -> add(CreationLocalCandidate(e.id, "plugin", e.latest().body.title, e.revision, version = e.latest().number)) }
             state().installations.filter { it.kind == "vector" }.distinctBy { it.localId }.forEach {
                 add(CreationLocalCandidate(it.localId, "vector", it.metadata.title))
+            }
+            state().installations.filter { it.kind == "avatar_frame" }.distinctBy { it.localId }.forEach {
+                add(CreationLocalCandidate(it.localId, "avatar_frame", it.metadata.title))
+            }
+            themes.snapshot().standaloneAvatarFrames?.let { frames ->
+                if (frames.assistant != null) add(CreationLocalCandidate("standalone:assistant", "avatar_frame", "当前 AI 头像框"))
+                if (frames.user != null && frames.user != frames.assistant) add(CreationLocalCandidate("standalone:user", "avatar_frame", "当前我的头像框"))
             }
         }
     }
@@ -128,6 +135,26 @@ internal class CreationLocalLibrary(
                 val bytes = file(candidate.id).readBounded(32 * 1024)
                 prepare(CreationArchive(manifest("sticker", metadata, listOf(credited(item("P001", metadata.title, "vector", "vectors/P001.json", bytes, "application/json"), credits("vector", candidate.id)))), mapOf("vectors/P001.json" to bytes)), "publish")
             }
+            "avatar_frame" -> themes.withLock {
+                val (frame, previous) = when (candidate.id) {
+                    "standalone:assistant" -> (themes.snapshot().standaloneAvatarFrames?.assistant ?: error("avatar_frame_not_found")) to null
+                    "standalone:user" -> (themes.snapshot().standaloneAvatarFrames?.user ?: error("avatar_frame_not_found")) to null
+                    else -> {
+                        val raw = file(candidate.id).readBounded(32 * 1024)
+                        parseAvatarFrame(raw.toString(Charsets.UTF_8)) to state().installations.lastOrNull { it.kind == "avatar_frame" && it.localId == candidate.id }
+                    }
+                }
+                val frameBytes = themeJson.encodeToString(frame).toByteArray()
+                val files = linkedMapOf("avatar_frame.json" to frameBytes)
+                val items = mutableListOf(credited(item("avatar_frame", metadata.title, "avatar_frame", "avatar_frame.json", frameBytes, "application/json"), previous?.metadata))
+                frame.asset?.let { name ->
+                    val bytes = themes.asset(name).readBounded(CREATION_IMAGE_BYTES)
+                    require(creationSha(bytes) == name.substringBefore('.')) { "creation_item_hash_mismatch" }
+                    val path = "assets/$name"; files[path] = bytes
+                    items += credited(item("P001", "头像框图素", "image", path, bytes, imageType(name)), previous?.assetCredits?.get(name) ?: credits("image", name))
+                }
+                prepare(CreationArchive(manifest("avatar_frame", metadata, items), files), "publish")
+            }
             else -> error("creation_candidate_invalid")
         }
     }
@@ -156,6 +183,7 @@ internal class CreationLocalLibrary(
         val (kind, id, path, type) = if (obj != null) when {
             obj["format"]?.jsonPrimitive?.contentOrNull == "orbis-plugin" -> listOf("plugin", "plugin", "plugin.json", "application/json")
             "schemaVersion" in obj -> listOf("theme", "theme", "theme.json", "application/json")
+            obj.keys.any { it in setOf("shape", "offsetX", "offsetY", "motion") } -> listOf("avatar_frame", "avatar_frame", "avatar_frame.json", "application/json")
             else -> listOf("vector", "P001", "vectors/P001.json", "application/json")
         } else {
             val type = imageInspector(bytes).mediaType; listOf("image", "P001", "assets/${creationSha(bytes)}.${creationImageExtension(type)}", type)
@@ -166,9 +194,10 @@ internal class CreationLocalLibrary(
     fun prepareDownloaded(manifest: JsonObject, files: Map<String, ByteArray>, selectedIds: Set<String>? = null, source: CreationSourceRef? = null): CreationPreparedPackage = locked {
         val original = parseCreationManifest(manifest)
         val requested = selectedIds ?: original.items.map { it.id }.toSet()
-        val selected = if (original.kind == "theme" && requested == setOf("theme")) original.items.map { it.id }.toSet() else requested
+        val selected = if ((original.kind == "theme" && requested == setOf("theme")) ||
+            (original.kind == "avatar_frame" && requested == setOf("avatar_frame"))) original.items.map { it.id }.toSet() else requested
         require(selected.isNotEmpty() && selected.all { id -> original.items.any { it.id == id } }) { "creation_item_missing" }
-        if (original.kind in setOf("theme", "plugin")) require(selected == original.items.map { it.id }.toSet()) { "creation_dependencies_required" }
+        if (original.kind in setOf("theme", "plugin", "avatar_frame")) require(selected == original.items.map { it.id }.toSet()) { "creation_dependencies_required" }
         val items = original.items.filter { it.id in selected }
         val kind = if (original.kind == "asset_pack" && items.size == 1) "sticker" else original.kind
         val reduced = original.copy(kind = kind, items = items, preview = original.preview?.takeIf { it.path in files })

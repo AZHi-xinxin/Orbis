@@ -112,6 +112,7 @@ class RikkaHubApp : Application() {
 
         // CrashHandler and the lifetime backup lease were installed before providers.
         me.rerere.rikkahub.data.orbis.companiontools.AccessibilityHealthMonitor.start(this)
+        me.rerere.rikkahub.data.orbis.OrbisForegroundActivityTracker.register(this)
 
         // Init QuickJS native library
         QuickJSLoader.init()

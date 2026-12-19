@@ -73,4 +73,14 @@ class OrbisStickerReferenceTest {
         listOf(emptyList(), listOf(" "), listOf("x".repeat(41)), listOf("line\nbreak"), List(13) { "tag$it" })
             .forEach { tags -> assertThrows(IllegalArgumentException::class.java) { stickerDraftText("st000001", tags) } }
     }
+    @Test fun aiNoteInDraftSnapshotStaysLiteralAndCleanlyParsed() {
+        val draft = stickerDraftText("st000005", listOf("打招呼"), aiNote = "这是你自己的形象：{name} <tag>")
+        assertFalse(draft.contains("{name}"))
+        assertFalse(draft.contains("<tag>"))
+        val segments = splitOrbisStickerReferences(draft)
+        assertEquals(1, segments.size)
+        val ref = segments.single() as OrbisStickerTextSegment.Reference
+        assertEquals("st000005", ref.id)
+        assertEquals(listOf("打招呼"), ref.tags)
+    }
 }

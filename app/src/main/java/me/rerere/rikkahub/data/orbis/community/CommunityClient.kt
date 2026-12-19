@@ -33,7 +33,13 @@ internal interface CommunityTransport {
 internal fun communityBody(vararg values: Pair<String, String>) = marketObject(*values)
 internal fun JsonObject.cl(key: String) = (get(key) as? JsonPrimitive)?.longOrNull ?: 0L
 internal fun JsonObject.cs(key: String) = (get(key) as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-internal fun communityUuid(value: String): String = UUID.fromString(value).toString().also { require(it == value) }
+internal fun communityUuid(value: String): String {
+    val parsed = runCatching { UUID.fromString(value).toString() }.getOrNull()
+    require(parsed != null && parsed == value) {
+        "参数需要合法的小写 UUID（请填写条目中的实际 UUID，不要传字段名如 post/room/id），收到：${value.take(40)}"
+    }
+    return parsed
+}
 
 /** Reuses the encrypted account session. Public outbox and downloaded attachments are separate. */
 internal class CommunityClient(private val context: Context,private val transport: CommunityTransport? = null) : CommunityApi {

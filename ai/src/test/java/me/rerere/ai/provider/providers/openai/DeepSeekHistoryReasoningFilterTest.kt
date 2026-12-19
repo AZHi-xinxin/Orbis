@@ -458,4 +458,54 @@ class DeepSeekHistoryReasoningFilterTest {
         ).wireMessages()
         assertEquals(JsonPrimitive("旧思考"), noToolsOverride[1]["reasoning_content"])
     }
+
+    @Test
+    fun `sustained optimization scrubs sentinel, geofence, voice-call-summary, and body-drive turns while keeping natural chat`() {
+        val sustained = DeepSeekReasoningFilterConfig().withSustainedOptimization(true)
+        assertTrue(sustained.isSustainedOptimizationEnabled)
+        assertTrue(sustained.isRecommendedPresetApplied)
+        assertTrue(sustained.clearCompletedToolTurns)
+        assertTrue(sustained.clearSentinelAndWakeTurns)
+        assertTrue(sustained.clearThirdPersonUser)
+        assertTrue(sustained.clearDraftingCommands)
+        assertTrue(sustained.clearMetaRoleChecks)
+        assertTrue(sustained.clearFragmentedLines)
+        // Unchecking one optional rule still keeps sustained optimization active, while marking preset customized
+        val customized = sustained.copy(clearFragmentedLines = false)
+        assertTrue(customized.isSustainedOptimizationEnabled)
+        assertFalse(customized.isRecommendedPresetApplied)
+        assertTrue(customized.withRecommendedPreset().isRecommendedPresetApplied)
+        assertFalse(sustained.withSustainedOptimization(false).isSustainedOptimizationEnabled)
+
+        val sentinelUser = UIMessage.user("检查一下状态").copy(
+            orbisEvent = me.rerere.ai.ui.OrbisEventMetadata(
+                recordId = "rec-1",
+                source = "sentinel",
+                eventId = "evt-1",
+                receivedAt = 1_000L,
+            )
+        )
+        val sentinelReply = assistantMsg("夜班查一眼摄像头和日程", "一切安好")
+        val legacyWakeUser = UIMessage.user("【位置播报唤醒】已到达家。")
+        val legacyWakeReply = assistantMsg("定位说她到家了，准备开灯", "灯点上了")
+        val callEndUser = UIMessage.user("ORBIS_VOICE_CALL_V1 {\"kind\":\"END\",\"callId\":\"c1\"}")
+        val callEndReply = assistantMsg("通话3分钟结束，需要写通话总结", "刚才通了三分钟电话")
+        val normalHuman = UIMessage.user("刚洗完澡，好暖和")
+        val normalReply = assistantMsg("洗完澡暖过来就好，让她早点歇着", "把头发吹干再躺下")
+
+        val report = evaluateAndProjectDeepSeekHistoryReasoning(
+            messages = listOf(
+                sentinelUser, sentinelReply,
+                legacyWakeUser, legacyWakeReply,
+                callEndUser, callEndReply,
+                normalHuman, normalReply,
+                UIMessage.user("晚安"),
+            ),
+            config = sustained,
+        )
+        assertEquals(listOf(true, true, true, false), report.entries.map { it.scrubbed })
+        assertEquals(listOf(true, true, true, false), report.entries.map { it.isSentinelOrWakeTurn })
+        assertTrue(report.entries[0].reasons.contains("哨兵/唤醒轮"))
+        assertTrue(report.entries[3].reasons.isEmpty())
+    }
 }

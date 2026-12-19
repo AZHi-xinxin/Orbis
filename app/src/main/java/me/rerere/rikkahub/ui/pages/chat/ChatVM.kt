@@ -97,6 +97,13 @@ class ChatVM(
                 null
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val reasoningOptimizationState: StateFlow<me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState> =
+        chatService.observeReasoningOptimization(_conversationId)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(),
+            )
     internal val manualSummary = ManualSummaryController(context, viewModelScope, chatService, _conversationId)
     val humanContinuationNotice = chatService.getHumanContinuationNotice(_conversationId)
     val humanContinuationPersistenceWarning = chatService.getHumanContinuationPersistenceWarning(_conversationId)
@@ -378,8 +385,14 @@ class ChatVM(
             }
     }.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    // 错误状态
+    // 错误状态（仅展示当前会话与全局错误，避免后台或其它会话的报错串弹到主聊窗口）
     val errors: StateFlow<List<ChatError>> = chatService.errors
+        .map { me.rerere.rikkahub.service.filterChatErrorsForConversation(it, _conversationId) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            me.rerere.rikkahub.service.filterChatErrorsForConversation(chatService.errors.value, _conversationId),
+        )
 
     fun dismissError(id: Uuid) = chatService.dismissError(id)
 
@@ -393,7 +406,7 @@ class ChatVM(
         }
     }
 
-    fun clearAllErrors() = chatService.clearAllErrors()
+    fun clearAllErrors() = chatService.clearErrorsForConversation(_conversationId)
 
     val messageQueue = combine(chatService.getMessageQueueFlow(_conversationId), humanContinuationNotice) { queue, notice ->
         // Retain manageable old entries without implying that new human input is blocked.
@@ -581,16 +594,22 @@ class ChatVM(
             requireStickerInputIdle(isRecording)
             val model = stickerChatModel()
                 ?: throw OrbisStickerSendNotice("请先选择聊天模型，再点表情发送。")
+            val includeGlobalTags = settingsStore.settingsFlow.value.displaySetting.orbisStickerSendTagsWithImage
             val sendMode = me.rerere.rikkahub.data.model.resolveOrbisStickerSendMode(Modality.IMAGE in model.inputModalities)
             if (sendMode == me.rerere.rikkahub.data.model.OrbisStickerSendMode.TEXT_REFERENCE) {
-                withContext(Dispatchers.IO) { OrbisStickers.open(context).stickerForReferenceSend(id) }
+                val sticker = withContext(Dispatchers.IO) { OrbisStickers.open(context).stickerForReferenceSend(id) }
                 currentCoroutineContext().ensureActive()
                 requireStickerInputIdle(isRecording)
                 if (stickerChatModel() != model) throw OrbisStickerSendNotice(
                     "聊天模型已切换，本次没有发送表情；请确认模型后重新点选。")
+                val attachSnapshot = includeGlobalTags || sticker.sendNoteWithImage || sticker.aiNote.isNotBlank()
                 accepted = chatService.trySendOrbisSticker(
                     _conversationId,
-                    me.rerere.rikkahub.data.model.orbisStickerReferenceParts(id),
+                    me.rerere.rikkahub.data.model.orbisStickerReferenceParts(
+                        id = id,
+                        tags = if (attachSnapshot) sticker.tags else null,
+                        aiNote = if (attachSnapshot) sticker.aiNote else "",
+                    ),
                 )
                 if (accepted) lastStickerAcceptedAt = android.os.SystemClock.elapsedRealtime()
                 return if (accepted) me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.TEXT_REFERENCE_SENT
@@ -610,8 +629,18 @@ class ChatVM(
             requireStickerInputIdle(isRecording)
             if (stickerChatModel() != model) throw OrbisStickerSendNotice(
                 "聊天模型已切换，本次没有发送图片；请确认模型后重新点选。")
-            accepted = chatService.trySendOrbisSticker(_conversationId,
-                orbisStickerImageParts(attachment.toString()))
+            val captionText = me.rerere.rikkahub.data.model.buildOrbisStickerCaptionText(
+                sticker = image.sticker,
+                includeGlobalTags = includeGlobalTags,
+            )
+            accepted = chatService.trySendOrbisSticker(
+                _conversationId,
+                orbisStickerImageParts(
+                    imageUrl = attachment.toString(),
+                    captionText = captionText,
+                    stickerId = image.sticker.id,
+                ),
+            )
             if (accepted) lastStickerAcceptedAt = android.os.SystemClock.elapsedRealtime()
             return if (accepted) me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IMAGE_SENT
                 else me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
@@ -1091,6 +1120,114 @@ class ChatVM(
             }
             }
         }
+    }
+
+    suspend fun previewReasoningOptimization(
+        scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
+        includeAllHistory: Boolean = false,
+        specificMessageIds: Collection<Uuid> = emptyList(),
+    ): me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan =
+        chatService.previewReasoningOptimization(
+            conversationId = _conversationId,
+            scope = scope,
+            includeAllHistory = includeAllHistory,
+            specificMessageIds = specificMessageIds,
+        )
+
+    fun startReasoningOptimization(
+        scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
+        includeAllHistory: Boolean = false,
+        specificMessageIds: List<Uuid> = emptyList(),
+    ): Result<Unit> =
+        chatService.startReasoningOptimization(
+            conversationId = _conversationId,
+            scope = scope,
+            includeAllHistory = includeAllHistory,
+            specificMessageIds = specificMessageIds,
+        )
+
+    fun cancelReasoningOptimization() {
+        chatService.cancelReasoningOptimization(_conversationId)
+    }
+
+    suspend fun undoLastReasoningOptimization(): Result<Int> =
+        chatService.undoLastReasoningOptimization(_conversationId)
+
+    fun retryLastReasoningOptimization(): Result<Unit> =
+        chatService.retryLastReasoningOptimization(_conversationId)
+
+    fun dismissReasoningOptimizationBanner() {
+        chatService.dismissReasoningOptimizationBanner(_conversationId)
+    }
+
+    fun setSustainedReasoningOptimization(enabled: Boolean) {
+        val ownerId = conversation.value.assistantId
+        viewModelScope.launch {
+            settingsStore.update { cur ->
+                cur.copy(
+                    assistants = cur.assistants.map { assistant ->
+                        if (assistant.id == ownerId) {
+                            assistant.copy(
+                                deepSeekReasoningFilter = assistant.deepSeekReasoningFilter.withSustainedOptimization(enabled)
+                            )
+                        } else {
+                            assistant
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    suspend fun setReasoningScrubExclusionBatch(
+        messageIds: Collection<Uuid>,
+        excluded: Boolean,
+    ): Int = chatService.setReasoningScrubExclusionBatch(_conversationId, messageIds, excluded)
+
+    suspend fun deleteMessageNodesBatch(nodeIds: Set<Uuid>): Int =
+        chatService.deleteMessageNodesBatch(_conversationId, nodeIds)
+
+    suspend fun batchSetMessagesFavorite(
+        nodes: List<MessageNode>,
+        favorite: Boolean,
+    ): Int = favoriteEditMutex.withLock {
+        val current = conversation.value
+        check(!current.isConsultation && conversationJob.value == null) { "请等待当前回复结束再操作收藏。" }
+        val nodeById = current.messageNodes.associateBy { it.id }
+        val targetIds = mutableSetOf<Uuid>()
+        var changed = 0
+        for (req in nodes) {
+            val live = nodeById[req.id] ?: continue
+            val isFav = favoriteRepository.isNodeFavorited(_conversationId, live.id)
+            if (favorite && !isFav) {
+                favoriteRepository.addNodeFavorite(
+                    NodeFavoriteTarget(
+                        conversationId = _conversationId,
+                        conversationTitle = current.title,
+                        nodeId = live.id,
+                        node = live,
+                    )
+                )
+                targetIds.add(live.id)
+                changed++
+            } else if (!favorite && isFav) {
+                favoriteRepository.removeNodeFavorite(_conversationId, live.id)
+                targetIds.add(live.id)
+                changed++
+            }
+        }
+        if (targetIds.isNotEmpty()) {
+            chatService.updateConversationState(_conversationId) { conv ->
+                conv.copy(
+                    messageNodes = conv.messageNodes.map { existing ->
+                        if (existing.id in targetIds) existing.copy(isFavorite = favorite) else existing
+                    }
+                )
+            }
+        }
+        changed
     }
 
 }

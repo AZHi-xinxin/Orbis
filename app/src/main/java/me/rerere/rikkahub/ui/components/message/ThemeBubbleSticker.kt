@@ -19,7 +19,13 @@ import me.rerere.rikkahub.data.orbis.theme.ThemeKeyframe
 import me.rerere.rikkahub.data.orbis.theme.edgeX
 import me.rerere.rikkahub.ui.pages.orbis.ChatTheme
 
-@Composable internal fun BoxScope.ThemeBubbleSticker(sticker: ThemeSticker, theme: ChatTheme?, clock: State<Long>?, bandSize: Int = sticker.size) {
+@Composable internal fun BoxScope.ThemeBubbleSticker(
+    sticker: ThemeSticker,
+    theme: ChatTheme?,
+    clock: State<Long>?,
+    bandSize: Int = sticker.size,
+    edgeOffsetOverrideDp: Float? = null,
+) {
     val alignment = when (sticker.anchor) {
         "topStart" -> Alignment.TopStart
         "topCenter" -> Alignment.TopCenter
@@ -28,7 +34,8 @@ import me.rerere.rikkahub.ui.pages.orbis.ChatTheme
         "bottomEnd" -> Alignment.BottomEnd
         else -> Alignment.TopEnd
     }
-    val edgeOffset = (((bandSize - sticker.size) / 2f + sticker.inset) * if (sticker.anchor.startsWith("top")) 1f else -1f).dp
+    val signedOffset = edgeOffsetOverrideDp ?: ((bandSize - sticker.size) / 2f + sticker.inset)
+    val edgeOffset = (signedOffset * if (sticker.anchor.startsWith("top")) 1f else -1f).dp
     val audio = LocalThemeAudioLevel.current
     val picture: @Composable BoxScope.() -> Unit = {
     Box(Modifier.size(sticker.size.dp).clipToBounds(), contentAlignment = Alignment.Center) {

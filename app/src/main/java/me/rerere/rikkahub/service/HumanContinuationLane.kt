@@ -123,6 +123,7 @@ internal class HumanContinuationLane(
     private var manualContextInProgress = false
     private val streamEnrichments = mutableListOf<me.rerere.rikkahub.data.ai.checkpoint.ContinuationStreamEnrichment>()
     private val selectedBranches = mutableMapOf<kotlin.uuid.Uuid, kotlin.uuid.Uuid>()
+    private val historicalMessagePatches = linkedMapOf<kotlin.uuid.Uuid, UIMessage>()
     private val inputReceipts = mutableMapOf<kotlin.uuid.Uuid, Pair<UIMessage, (Boolean) -> Unit>>()
     private var committedInjections: me.rerere.rikkahub.data.model.ConversationInjectionSelection? = null
     private var committedPrompt: me.rerere.rikkahub.data.model.OrbisConversationPrompt? = null
@@ -164,6 +165,18 @@ internal class HumanContinuationLane(
         },
     )
 
+    private fun applyHistoricalMessagePatches(snapshot: Conversation): Conversation =
+        if (historicalMessagePatches.isEmpty()) snapshot else snapshot.copy(
+            messageNodes = snapshot.messageNodes.map { node ->
+                if (node.messages.none { it.id in historicalMessagePatches }) node
+                else node.copy(messages = node.messages.map { msg ->
+                    historicalMessagePatches[msg.id]?.let { patch ->
+                        me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits(msg, patch)
+                    } ?: msg
+                })
+            },
+        )
+
     /** Storage observers can hold snapshots captured just before a local compact. */
     @Synchronized fun projectContext(snapshot: Conversation): Conversation? {
         var projected = snapshot
@@ -179,6 +192,7 @@ internal class HumanContinuationLane(
         for (refresh in manualMetadataRefreshes) projected = refresh.project(projected)
         projected = committedInjections?.applyTo(projected) ?: projected
         committedPrompt?.let { projected = projected.copy(orbisPrompt = it) }
+        projected = applyHistoricalMessagePatches(projected)
         return projected.takeIf { it.compactionEpoch == state.value.compactionEpoch }?.let(::applyBranchSelection)
     }
 
@@ -193,6 +207,13 @@ internal class HumanContinuationLane(
         var result = messages
         streamEnrichments.filter { it.baseline.compactionEpoch == epoch }.forEach {
             result = checkNotNull(it.projectMessages(result))
+        }
+        if (historicalMessagePatches.isNotEmpty()) {
+            result = result.map { msg ->
+                historicalMessagePatches[msg.id]?.let { patch ->
+                    me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits(msg, patch)
+                } ?: msg
+            }
         }
         return result
     }
@@ -428,6 +449,35 @@ internal class HumanContinuationLane(
         requestSave()
     }
 
+    /** Patches a completed historical message inside the live lane so in-flight turns never overwrite it. */
+    @Synchronized fun acceptHistoricalMessagePatch(
+        messageId: kotlin.uuid.Uuid,
+        updatedMessage: me.rerere.ai.ui.UIMessage,
+    ): Boolean {
+        if (retired) return false
+        val current = state.value
+        val mergedPatch = historicalMessagePatches[messageId]?.let { existing ->
+            me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits(updatedMessage, existing)
+        } ?: updatedMessage
+        var patched = false
+        val nextNodes = current.messageNodes.map { node ->
+            if (node.messages.none { it.id == messageId }) node
+            else {
+                patched = true
+                node.copy(messages = node.messages.map { existing ->
+                    if (existing.id != messageId) existing
+                    else me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits(existing, mergedPatch)
+                })
+            }
+        }
+        if (!patched) return false
+        historicalMessagePatches[messageId] = mergedPatch
+        state.value = current.copy(messageNodes = nextNodes)
+        revision++
+        requestSave()
+        return true
+    }
+
     /**
      * Accepts a silent pat node (from `orbis_pat` mid-turn or human avatar pat) into the
      * continuation lane's authoritative state and serializes persistence through the lane,
@@ -454,7 +504,8 @@ internal class HumanContinuationLane(
         if (!isCurrent(owner)) return
         require(conversation.id == baseline.id && conversation.assistantId == baseline.assistantId)
         val projected = projectContext(conversation) ?: return
-        val withRecalls = me.rerere.rikkahub.data.model.withCommittedMessageRecalls(projected, state.value)
+        val withReasoningEdits = me.rerere.rikkahub.data.model.withCommittedHistoricalReasoningEdits(projected, state.value)
+        val withRecalls = me.rerere.rikkahub.data.model.withCommittedMessageRecalls(withReasoningEdits, state.value)
         state.value = me.rerere.rikkahub.data.model.withCommittedSilentPats(withRecalls, state.value)
         revision++
         requestCheckpoint()

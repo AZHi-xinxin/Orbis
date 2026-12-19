@@ -312,6 +312,38 @@ class ChatService(
     fun messageQueueRecoveryState(conversationId: Uuid): Flow<QueueRecoveryState> =
         queueRecoveries.map { it[conversationId] ?: QueueRecoveryState() }
 
+    private val reasoningOptimizationStates =
+        MutableStateFlow<Map<Uuid, me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState>>(emptyMap())
+    private val reasoningOptimizationJobs = ConcurrentHashMap<Uuid, Job>()
+    private val reasoningOptimizationRunner by lazy {
+        me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationRunner(
+            context = context,
+            generationLoop = generationLoop,
+            json = JsonInstant,
+            memoryRepo = memoryRepository,
+            workspaceRepo = workspaceRepository,
+            templateTransformer = templateTransformer,
+        )
+    }
+
+    fun observeReasoningOptimization(
+        conversationId: Uuid,
+    ): Flow<me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState> =
+        reasoningOptimizationStates.map {
+            it[conversationId] ?: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState()
+        }
+
+    fun isReasoningOptimizationRunning(conversationId: Uuid): Boolean =
+        reasoningOptimizationStates.value[conversationId]?.isRunning == true
+
+    private fun clearReasoningOptimizationUndoOnNewChat(conversationId: Uuid) {
+        reasoningOptimizationStates.update { map ->
+            val cur = map[conversationId] ?: return@update map
+            if (cur.isRunning || cur.lastBatch == null && cur.errorMessage == null) map
+            else map - conversationId
+        }
+    }
+
     /** Acknowledge only the exact displayed result, without changing any live or durable hold. */
     fun dismissQueueRecoveryResult(conversationId: Uuid, expected: QueueRecoveryState) {
         queueRecoveries.update { consumeQueueRecoveryNotice(it, conversationId, expected) }
@@ -1840,6 +1872,12 @@ class ChatService(
 
     fun dismissError(id: Uuid) {
         _errors.update { list -> list.filter { it.id != id } }
+    }
+
+    fun clearErrorsForConversation(conversationId: Uuid) {
+        _errors.update { list ->
+            list.filter { it.conversationId != null && it.conversationId != conversationId }
+        }
     }
 
     fun clearAllErrors() {
@@ -3567,6 +3605,15 @@ class ChatService(
         if (content.isEmptyInputMessage()) return false
         val session = getOrCreateSession(conversationId)
         if (boundaryPaused(session) || (answer && boundaryModelDisabled(session))) return false
+        if (isReasoningOptimizationRunning(conversationId)) {
+            addError(
+                IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再发新消息（或先取消整理）；草稿仍保留。"),
+                conversationId,
+                title = "思考链整理中，消息未发送",
+            )
+            return false
+        }
+        clearReasoningOptimizationUndoOnNewChat(conversationId)
         synchronized(session) {
             if (session.externalAssistantAppendInProgress) {
                 addError(IllegalStateException("外部消息正在保存，请稍后重试；输入草稿仍保留。"),
@@ -3802,7 +3849,22 @@ class ChatService(
         val configured = settings.getAssistantById(snapshot.assistantId) ?: error("当前 AI 已不存在，请重新选择。")
         val assistant = voiceRecord?.modelId?.let { configured.copy(chatModelId = Uuid.parse(it)) } ?: configured
         check(voiceRecord == null || voiceRecord.assistantId == assistant.id.toString()) { "通话所属 AI 已改变。" }
-        val model = settings.findModelById(boundaryModelId(assistant, settings.chatModelId))
+        val primaryModelId = boundaryModelId(assistant, settings.chatModelId)
+        val effectiveModelId = if (voiceRecord == null && continuationEvent != null &&
+            me.rerere.rikkahub.data.model.isBackgroundWakeEventSource(continuationEvent.source)
+        ) {
+            me.rerere.rikkahub.data.model.resolveAssistantBackgroundWakeModelId(
+                settings = settings,
+                assistant = assistant,
+                primaryModelId = primaryModelId,
+                isHiddenDecision = false,
+                isBackgroundWakeEvent = true,
+                requireImageInput = requireImageInput,
+            )
+        } else {
+            primaryModelId
+        }
+        val model = settings.findModelById(effectiveModelId)
             ?: error("请先选择可用的聊天模型。")
         return withHumanGatewayInvocation(gatewayInvocations, snapshot.id.toString(),
             gatewayApprovalBatch(snapshot, model.id.toString()),
@@ -3816,10 +3878,12 @@ class ChatService(
             check(voiceRecord?.video != true || me.rerere.ai.provider.Modality.IMAGE in model.inputModalities) {
                 "当前通话模型不支持图片，未将视频通话静默降级。"
             }
+            val sustainedOpt = assistant.deepSeekReasoningFilter.isSustainedOptimizationEnabled
             val compactionCatalog = ConversationCompactionControl(
                 thresholdTokens = assistant.compactionThresholdTokens,
-                pairedSummaryEnabled = snapshot.orbisPrompt.pairedCompactionEnabled,
+                pairedSummaryEnabled = snapshot.orbisPrompt.pairedCompactionEnabled || sustainedOpt,
                 captureLocalMemory = false,
+                enhancedCompactionGuidance = sustainedOpt,
                 readMessages = { lane.state.value.currentMessages },
                 readGameArchives = { val c=lane.state.value
                     me.rerere.rikkahub.data.orbis.tabletop.gameArchiveContextReport(context,c.assistantId.toString(),c.id.toString(),c.currentMessages,orbisEvents.inbox.state.value,::tabletopWindowExists)
@@ -3850,6 +3914,27 @@ class ChatService(
                             boundaryHost.recoveryPending(assistant.id.toString(), snapshot.id.toString(), boundaryRecoveryRevision) },
                         readActiveConversation = { requireOwner(); lane.state.value },
                         recallOwnMessage = { requireOwner(); recallAiMessage(snapshot.id, assistant.id, it) },
+                        editHistoricalReasoning = { targetConvId, targetMsgId, transform ->
+                            requireOwner()
+                            editHistoricalReasoningFromTool(
+                                callerConversationId = snapshot.id,
+                                targetConversationId = targetConvId,
+                                assistantId = assistant.id,
+                                messageId = targetMsgId,
+                                transform = transform,
+                            )
+                        },
+                        optimizeHistoricalReasoning = { scope, includeAll, recentCount, ids ->
+                            requireOwner()
+                            runReasoningOptimizationFromTool(
+                                conversationId = snapshot.id,
+                                assistantId = assistant.id,
+                                scope = scope,
+                                includeAllHistory = includeAll,
+                                recentCount = recentCount,
+                                specificMessageIds = ids,
+                            )
+                        },
                         updateConversationPrompt = { edit -> requireOwner(); updateOrbisPromptFromTool(snapshot.id, assistant.id, edit) },
                         onWorkshopAccepted = { accepted -> lane.registerWorkshopReturn(owner, accepted) })
                 }
@@ -3897,14 +3982,16 @@ class ChatService(
             var current = snapshot
             var generationPrefixCount = snapshot.messageNodes.lastIndex.coerceAtLeast(0)
             val baselineMessageIds = snapshot.currentMessages.map { it.id }.toSet()
-            fun projectContinuationOutput(base: Conversation, messages: List<UIMessage>): Conversation =
-                me.rerere.rikkahub.data.model.projectMessagesPreservingMidTurnSilentPats(
+            fun projectContinuationOutput(base: Conversation, messages: List<UIMessage>): Conversation {
+                val projected = me.rerere.rikkahub.data.model.projectMessagesPreservingMidTurnSilentPats(
                     current = base,
                     messages = messages,
                     initialMessageIds = baselineMessageIds,
                 ) { message ->
                     generationVoiceOwnership(message, baselineMessageIds, voiceRecord?.id, "turn")
                 }
+                return me.rerere.rikkahub.data.model.withCommittedHistoricalReasoningEdits(projected, lane.state.value)
+            }
             suspend fun admitContinuationOutput(messages: List<UIMessage>): Boolean {
                 requireOwner()
                 val visible = lane.state.value
@@ -4875,6 +4962,11 @@ class ChatService(
     ) = synchronized(getOrCreateSession(conversationId)) {
         val session = getOrCreateSession(conversationId)
         if (boundaryPaused(session) || boundaryModelDisabled(session)) return@synchronized
+        if (isReasoningOptimizationRunning(conversationId)) {
+            addError(IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再重新生成。"), conversationId)
+            return@synchronized
+        }
+        clearReasoningOptimizationUndoOnNewChat(conversationId)
         if (session.state.value.isConsultation) consultationFeature.requireEnabled()
         // A paused old queue is not a remaining history conflict. Editing already proves
         // durable ownership; explicit retry must not recreate a recovery-only lane merely
@@ -4893,9 +4985,9 @@ class ChatService(
                 lane.regenerate(message) { snapshot, owner, publish ->
                     recordObservedRegeneration(current, message)
                     val completed = generateHumanContinuation(session, lane, snapshot, owner, publish,
-                        // An old producer may not have published its tool yet. A retry button
-                        // never silently authorizes a newly proposed side effect either.
-                        requireFreshToolApproval = true, allowCompaction = false)
+                        // prepareHumanContinuationRegeneration already verified this tail has no tool
+                        // records and no unfinished tools; honor the user's current tool grants/allow-all.
+                        requireFreshToolApproval = false, allowCompaction = false)
                     if (lane.isCurrent(owner)) notifyGenerationDone(session, completed)
                 }
             }
@@ -5028,12 +5120,60 @@ class ChatService(
                             ?: error("当前 AI 已不存在，未批准工具。")
                         val model = settings.findModelById(boundaryModelId(assistant, settings.chatModelId))
                             ?: error("未选中聊天模型。")
-                        val definition = chatToolFactory.createTools(settings, assistant, model, conversation.workspaceCwd, conversationId.toString(),
-                            voiceCallId = voiceBinding.callId, allowAmbientCallBinding = voiceBinding.allowAmbientCallBinding,
-                            expectedTurnEvent = conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
-                            imageSourceMessageIds = me.rerere.rikkahub.data.ai.tools.toolApprovalSourceMessageIds(
-                                conversation.currentMessages, pendingOwner.id))
-                            .firstOrNull { it.name == pending.toolName }
+                        val compactionCatalog = createCompactionControl(
+                            conversationId = conversationId,
+                            thresholdTokens = assistant.compactionThresholdTokens,
+                            captureLocalMemory = false,
+                        )
+                        val approvalSourceIds = me.rerere.rikkahub.data.ai.tools.toolApprovalSourceMessageIds(
+                            conversation.currentMessages, pendingOwner.id
+                        )
+                        val fullCatalog = me.rerere.rikkahub.data.ai.tools.conversationToolSet(
+                            messages = conversation.currentMessages,
+                            compaction = compactionCatalog,
+                            omitLocalMemory = conversation.isConsultation,
+                            address = me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress),
+                        ) {
+                            chatToolFactory.createTools(
+                                settings = settings,
+                                assistant = assistant,
+                                model = model,
+                                workspaceCwd = conversation.workspaceCwd,
+                                conversationId = conversationId.toString(),
+                                voiceCallId = voiceBinding.callId,
+                                allowAmbientCallBinding = voiceBinding.allowAmbientCallBinding,
+                                expectedTurnEvent = conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                                imageSourceMessageIds = approvalSourceIds,
+                                recallOwnMessage = { recallAiMessage(conversationId, assistant.id, it) },
+                                editHistoricalReasoning = { targetConvId, targetMsgId, transform ->
+                                    editHistoricalReasoningFromTool(
+                                        callerConversationId = conversationId,
+                                        targetConversationId = targetConvId,
+                                        assistantId = assistant.id,
+                                        messageId = targetMsgId,
+                                        transform = transform,
+                                    )
+                                },
+                                optimizeHistoricalReasoning = { scope, includeAll, recentCount, ids ->
+                                    runReasoningOptimizationFromTool(
+                                        conversationId = conversationId,
+                                        assistantId = assistant.id,
+                                        scope = scope,
+                                        includeAllHistory = includeAll,
+                                        recentCount = recentCount,
+                                        specificMessageIds = ids,
+                                    )
+                                },
+                                updateConversationPrompt = { edit -> updateOrbisPromptFromTool(conversationId, assistant.id, edit) },
+                            )
+                        }
+                        val definition = me.rerere.rikkahub.data.orbis.agentwork.resolveToolDefinitionForApproval(
+                            pending = pending,
+                            fullCatalog = fullCatalog,
+                            deferLowFrequencyTools = assistant.orbisDeferredToolsEnabled,
+                            foldingConfig = assistant.orbisToolFolding,
+                            json = JsonInstant,
+                        )
                         unavailableApproval = definition == null || !withContext(Dispatchers.IO) {
                             pending.matchesHostApproval(definition)
                         }
@@ -5152,17 +5292,56 @@ class ChatService(
                     val configured = settings.getAssistantById(snapshot.assistantId) ?: error("当前 AI 不存在")
                     val assistant = voiceRecord?.modelId?.let { configured.copy(chatModelId = Uuid.parse(it)) } ?: configured
                     val model = settings.findModelById(boundaryModelId(assistant, settings.chatModelId)) ?: error("未选择模型")
-                    val tools = withContext(Dispatchers.IO) {
-                        chatToolFactory.createTools(settings, assistant, model, snapshot.workspaceCwd,
-                            snapshot.id.toString(), voiceCallId = voiceRecord?.id, allowAmbientCallBinding = false,
-                            expectedTurnEvent = snapshot.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
-                            imageSourceMessageIds = me.rerere.rikkahub.data.ai.tools.toolApprovalSourceMessageIds(
-                                snapshot.currentMessages, target.message.id),
-                            readActiveConversation = { lane.state.value },
-                            recallOwnMessage = { recallAiMessage(snapshot.id, assistant.id, it) },
-                            updateConversationPrompt = { edit -> updateOrbisPromptFromTool(snapshot.id, assistant.id, edit) })
+                    val compactionCatalog = createCompactionControl(
+                        conversationId = snapshot.id,
+                        thresholdTokens = assistant.compactionThresholdTokens,
+                        captureLocalMemory = false,
+                    )
+                    val approvalSourceIds = me.rerere.rikkahub.data.ai.tools.toolApprovalSourceMessageIds(
+                        snapshot.currentMessages, target.message.id
+                    )
+                    val tools = me.rerere.rikkahub.data.ai.tools.conversationToolSet(
+                        messages = snapshot.currentMessages,
+                        compaction = compactionCatalog,
+                        omitLocalMemory = snapshot.isConsultation,
+                        address = me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress),
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            chatToolFactory.createTools(settings, assistant, model, snapshot.workspaceCwd,
+                                snapshot.id.toString(), voiceCallId = voiceRecord?.id, allowAmbientCallBinding = false,
+                                expectedTurnEvent = snapshot.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                                imageSourceMessageIds = approvalSourceIds,
+                                readActiveConversation = { lane.state.value },
+                                recallOwnMessage = { recallAiMessage(snapshot.id, assistant.id, it) },
+                                editHistoricalReasoning = { targetConvId, targetMsgId, transform ->
+                                    editHistoricalReasoningFromTool(
+                                        callerConversationId = snapshot.id,
+                                        targetConversationId = targetConvId,
+                                        assistantId = assistant.id,
+                                        messageId = targetMsgId,
+                                        transform = transform,
+                                    )
+                                },
+                                optimizeHistoricalReasoning = { scope, includeAll, recentCount, ids ->
+                                    runReasoningOptimizationFromTool(
+                                        conversationId = snapshot.id,
+                                        assistantId = assistant.id,
+                                        scope = scope,
+                                        includeAllHistory = includeAll,
+                                        recentCount = recentCount,
+                                        specificMessageIds = ids,
+                                    )
+                                },
+                                updateConversationPrompt = { edit -> updateOrbisPromptFromTool(snapshot.id, assistant.id, edit) })
+                        }
                     }
-                    definition = tools.firstOrNull { it.name == pending.toolName }
+                    definition = me.rerere.rikkahub.data.orbis.agentwork.resolveToolDefinitionForApproval(
+                        pending = pending,
+                        fullCatalog = tools,
+                        deferLowFrequencyTools = assistant.orbisDeferredToolsEnabled,
+                        foldingConfig = assistant.orbisToolFolding,
+                        json = JsonInstant,
+                    )
                 }
                 val approval = when {
                     answer != null -> ToolApprovalState.Answered(answer)
@@ -5301,7 +5480,10 @@ class ChatService(
                 }
             }
             return withCommittedVoiceNotePlayed(me.rerere.rikkahub.data.model.withCommittedEventPresentation(
-                me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(projected, current), current), current)
+                me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(
+                    me.rerere.rikkahub.data.model.withCommittedHistoricalReasoningEdits(projected, current),
+                    current,
+                ), current), current)
         }
 
         suspend fun admitGenerationMessages(messages: List<UIMessage>): Boolean {
@@ -5419,6 +5601,25 @@ class ChatService(
                             boundaryHost.permitsWake(wakePermit, assistant.id.toString(), conversationId.toString())
                     },
                     recallOwnMessage = { recallAiMessage(conversationId, assistant.id, it) },
+                    editHistoricalReasoning = { targetConvId, targetMsgId, transform ->
+                        editHistoricalReasoningFromTool(
+                            callerConversationId = conversationId,
+                            targetConversationId = targetConvId,
+                            assistantId = assistant.id,
+                            messageId = targetMsgId,
+                            transform = transform,
+                        )
+                    },
+                    optimizeHistoricalReasoning = { scope, includeAll, recentCount, ids ->
+                        runReasoningOptimizationFromTool(
+                            conversationId = conversationId,
+                            assistantId = assistant.id,
+                            scope = scope,
+                            includeAllHistory = includeAll,
+                            recentCount = recentCount,
+                            specificMessageIds = ids,
+                        )
+                    },
                     updateConversationPrompt = { edit -> updateOrbisPromptFromTool(conversationId, assistant.id, edit) },
                 )
                 }
@@ -6425,10 +6626,17 @@ class ChatService(
     }
 
     private fun createCompactionControl(conversationId: Uuid, thresholdTokens: Int,
-        captureLocalMemory: Boolean = true) = ConversationCompactionControl(
-        thresholdTokens = thresholdTokens,
-        pairedSummaryEnabled = getConversationFlow(conversationId).value.orbisPrompt.pairedCompactionEnabled,
-        captureLocalMemory = captureLocalMemory,
+        captureLocalMemory: Boolean = true): ConversationCompactionControl {
+        val convSnapshot = getConversationFlow(conversationId).value
+        val sustainedOpt = settingsStore.settingsFlow.value
+            .getAssistantById(convSnapshot.assistantId)
+            ?.deepSeekReasoningFilter
+            ?.isSustainedOptimizationEnabled == true
+        return ConversationCompactionControl(
+            thresholdTokens = thresholdTokens,
+            pairedSummaryEnabled = convSnapshot.orbisPrompt.pairedCompactionEnabled || sustainedOpt,
+            captureLocalMemory = captureLocalMemory,
+            enhancedCompactionGuidance = sustainedOpt,
         readMessages = { getConversationFlow(conversationId).value.currentMessages },
         readGameArchives = {
             val c=getConversationFlow(conversationId).value
@@ -6454,7 +6662,8 @@ class ChatService(
                 AppliedCompaction(committed.currentMessages, committed.compactionEpoch)
             }
         },
-    )
+        )
+    }
 
     /** Current AI's metadata across its windows. Archive bodies are not exposed by this API. */
     private suspend fun commitCompactionSnapshot(current: Conversation, baseline: Conversation,
@@ -6685,7 +6894,10 @@ class ChatService(
         val beforeUpdate = session.state.value
         session.state.update { current ->
             if (restoreCommittedPrompt) conversation else me.rerere.rikkahub.data.model.ConversationInjectionSelection.from(current).applyTo(withCommittedVoiceNotePlayed(me.rerere.rikkahub.data.model.withCommittedEventPresentation(
-                withCommittedOrbisPrompt(me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(conversation, current), current), current,
+                withCommittedOrbisPrompt(me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(
+                    me.rerere.rikkahub.data.model.withCommittedHistoricalReasoningEdits(conversation, current),
+                    current,
+                ), current), current,
             ), current))
         }
         checkFilesDelete(session.state.value, beforeUpdate)
@@ -7242,7 +7454,10 @@ class ChatService(
         val committed = if (session.isInitialized) session.state.value else conversation
         check(conversation.assistantId == committed.assistantId) { "窗口归属已变化，请刷新后重试；原记录保留。" }
         val updatedConversation = withCommittedVoiceNotePlayed(me.rerere.rikkahub.data.model.withCommittedEventPresentation(
-            withCommittedOrbisPrompt(me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(conversation, committed), committed), committed,
+            withCommittedOrbisPrompt(me.rerere.rikkahub.data.model.withCommittedToolRecordEdits(
+                me.rerere.rikkahub.data.model.withCommittedHistoricalReasoningEdits(conversation, committed),
+                committed,
+            ), committed), committed,
         ), committed)
         val eventOwner = conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent?.recordId
             ?.let { orbisEvents.inbox.get(it) }?.takeIf { it.conversationId == conversationId.toString() }
@@ -7608,6 +7823,421 @@ class ChatService(
                 true
             }
         }
+
+    private suspend fun editHistoricalReasoningFromTool(
+        callerConversationId: Uuid,
+        targetConversationId: Uuid,
+        assistantId: Uuid,
+        messageId: Uuid,
+        transform: (UIMessage) -> UIMessage,
+    ): UIMessage = withContext(Dispatchers.Main.immediate) {
+        val targetSession = sessions[targetConversationId]
+        if (targetConversationId != callerConversationId && targetSession != null) {
+            if (targetSession.isGenerating || targetSession.getJob() != null || targetSession.manualContextWriteInProgress) {
+                throw me.rerere.rikkahub.data.ai.tools.HistoricalReasoningToolRejected(
+                    "target_conversation_busy",
+                    "目标对话正在生成回复中，请稍候完成后再修改该窗口的思考链。",
+                )
+            }
+        }
+        val activeLane = targetSession?.humanContinuation?.value
+        val activeMessages = activeLane?.state?.value?.currentMessages
+            ?: targetSession?.state?.value?.currentMessages
+        if (targetConversationId == callerConversationId && activeMessages != null) {
+            val lastAssistant = activeMessages.lastOrNull { it.role == MessageRole.ASSISTANT }
+            if (lastAssistant?.id == messageId && lastAssistant.finishedAt == null) {
+                throw me.rerere.rikkahub.data.ai.tools.HistoricalReasoningToolRejected(
+                    "active_or_unfinished_message",
+                    "不能修改正在进行的当前回复思考链。",
+                )
+            }
+        }
+        val mutex = targetSession?.orbisPromptEditMutex
+        suspend fun commit(): UIMessage {
+            val updated = withContext(Dispatchers.IO) {
+                conversationRepo.saveHistoricalReasoningEdit(
+                    conversationId = targetConversationId,
+                    expectedOwner = assistantId,
+                    messageId = messageId,
+                    transform = transform,
+                )
+            }
+            val laneNow = targetSession?.humanContinuation?.value
+            if (laneNow != null) {
+                laneNow.acceptHistoricalMessagePatch(messageId, updated)
+            } else if (targetSession != null) {
+                val cur = targetSession.state.value
+                var patched = false
+                val nextNodes = cur.messageNodes.map { node ->
+                    if (node.messages.none { it.id == messageId }) node
+                    else {
+                        patched = true
+                        node.copy(messages = node.messages.map { existing ->
+                            if (existing.id != messageId) existing
+                            else me.rerere.rikkahub.data.model.preserveHistoricalReasoningEdits(existing, updated)
+                        })
+                    }
+                }
+                if (patched && targetSession.writeFence.isCurrent()) {
+                    updateConversation(targetConversationId, cur.copy(messageNodes = nextNodes))
+                }
+            }
+            return updated
+        }
+        if (mutex != null) mutex.withLock { commit() } else commit()
+    }
+
+    /** Preview which historical reasoning parts would be optimized by the current AI. */
+    suspend fun previewReasoningOptimization(
+        conversationId: Uuid,
+        scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
+        includeAllHistory: Boolean = false,
+        recentCount: Int = me.rerere.rikkahub.data.ai.reasoning.ORBIS_REASONING_OPTIMIZE_DEFAULT_RECENT,
+        specificMessageIds: Collection<Uuid> = emptyList(),
+    ): me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan {
+        val conv = sessions[conversationId]?.state?.value
+            ?: withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) }
+            ?: error("找不到当前对话。")
+        val settings = settingsStore.settingsFlow.value
+        val (_, model) = reasoningOptimizationRunner.resolveModelAndAssistant(settings, conv)
+        val modelIdMap = settings.providers.flatMap { it.models }.associate { it.id to it.modelId }
+        val effectiveScope = if (
+            scope == me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT &&
+            includeAllHistory
+        ) {
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_ALL
+        } else {
+            scope
+        }
+        return me.rerere.rikkahub.data.ai.reasoning.planReasoningOptimizationTargets(
+            conversation = conv,
+            activeModelId = model.modelId,
+            modelIdLookup = modelIdMap::get,
+            scope = effectiveScope,
+            recentCount = recentCount,
+            specificMessageIds = specificMessageIds,
+        )
+    }
+
+    /** Start a background sovereign shadow reasoning polish for [conversationId]. */
+    fun startReasoningOptimization(
+        conversationId: Uuid,
+        scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
+        includeAllHistory: Boolean = false,
+        recentCount: Int = me.rerere.rikkahub.data.ai.reasoning.ORBIS_REASONING_OPTIMIZE_DEFAULT_RECENT,
+        specificMessageIds: List<Uuid> = emptyList(),
+    ): Result<Unit> {
+        val session = getOrCreateSession(conversationId)
+        if (isReasoningOptimizationRunning(conversationId)) {
+            return Result.failure(IllegalStateException("当前窗口正在整理思考链，请稍候。"))
+        }
+        if (session.isGenerating || session.getJob() != null || session.manualContextWriteInProgress ||
+            session.humanContinuation.value != null
+        ) {
+            return Result.failure(IllegalStateException("请等本轮回复或上下文整理完成后再优化思考链。"))
+        }
+        val initialConv = session.state.value
+        if (initialConv.isConsultation) {
+            return Result.failure(IllegalStateException("请在普通聊天窗口中使用思考链优化。"))
+        }
+        reasoningOptimizationStates.update { map ->
+            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                isRunning = true,
+                conversationId = conversationId,
+                statusText = "正在准备思考链整理…",
+                lastBatch = null,
+            ))
+        }
+        val job = appScope.launch(Dispatchers.IO) {
+            try {
+                val convNow = conversationRepo.getConversationById(conversationId) ?: initialConv
+                val result = reasoningOptimizationRunner.run(
+                    settings = settingsStore.settingsFlow.value,
+                    initialConversation = convNow,
+                    scope = scope,
+                    includeAllHistory = includeAllHistory,
+                    recentCount = recentCount,
+                    specificMessageIds = specificMessageIds,
+                    readLatestConversation = {
+                        sessions[conversationId]?.state?.value
+                            ?: conversationRepo.getConversationById(conversationId)
+                    },
+                    commitMessageTransform = { targetMsgId, transform ->
+                        editHistoricalReasoningFromTool(
+                            callerConversationId = conversationId,
+                            targetConversationId = conversationId,
+                            assistantId = convNow.assistantId,
+                            messageId = targetMsgId,
+                            transform = transform,
+                        )
+                    },
+                    onProgress = { progress ->
+                        reasoningOptimizationStates.update { map ->
+                            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                isRunning = true,
+                                conversationId = conversationId,
+                                totalMessages = progress.totalMessages,
+                                completedMessages = progress.completedMessages,
+                                currentBatch = progress.currentBatch,
+                                totalBatches = progress.totalBatches,
+                                statusText = progress.statusText,
+                            ))
+                        }
+                    },
+                )
+                val summaryStatus = if (result.partial) {
+                    "已取消，已保留前 ${result.batch.optimizedMessageCount} 条整理结果"
+                } else {
+                    "已完成思考链优化（整理了 ${result.batch.optimizedMessageCount} 条消息 / ${result.batch.optimizedPartCount} 段）"
+                }
+                reasoningOptimizationStates.update { map ->
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        totalMessages = result.batch.optimizedMessageCount,
+                        completedMessages = result.batch.optimizedMessageCount,
+                        statusText = summaryStatus,
+                        lastBatch = result.batch,
+                    ))
+                }
+            } catch (cancelled: CancellationException) {
+                reasoningOptimizationStates.update { map ->
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        statusText = "已取消思考链整理",
+                    ))
+                }
+            } catch (err: Throwable) {
+                reasoningOptimizationStates.update { map ->
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        errorMessage = err.message ?: "思考链整理失败，请稍后重试。",
+                    ))
+                }
+            } finally {
+                reasoningOptimizationJobs.remove(conversationId)
+            }
+        }
+        reasoningOptimizationJobs[conversationId] = job
+        return Result.success(Unit)
+    }
+
+    fun cancelReasoningOptimization(conversationId: Uuid) {
+        reasoningOptimizationJobs.remove(conversationId)?.cancel()
+    }
+
+    /** Atomically reverts the latest reasoning optimization batch before the user starts a new chat. */
+    suspend fun undoLastReasoningOptimization(conversationId: Uuid): Result<Int> = runCatching {
+        check(!isReasoningOptimizationRunning(conversationId)) { "正在整理思考链，请稍候再撤回。" }
+        val currentState = reasoningOptimizationStates.value[conversationId]
+        val batch = currentState?.lastBatch ?: error("当前没有可撤回的思考链优化记录。")
+        check(!batch.undone) { "本次思考链优化已撤回。" }
+        val session = getOrCreateSession(conversationId)
+        check(!session.isGenerating && session.getJob() == null && !session.manualContextWriteInProgress) {
+            "请等本轮回复完成后再撤回。"
+        }
+        val ownerAssistantId = session.state.value.assistantId
+        val entriesByMsg = batch.entries.groupBy { it.messageId }
+        var restoredMsgs = 0
+        for ((msgId, msgEntries) in entriesByMsg) {
+            editHistoricalReasoningFromTool(
+                callerConversationId = conversationId,
+                targetConversationId = conversationId,
+                assistantId = ownerAssistantId,
+                messageId = msgId,
+                transform = { currentMsg ->
+                    me.rerere.rikkahub.data.ai.reasoning.applyReasoningUndoEntriesToMessage(currentMsg, msgEntries)
+                },
+            )
+            restoredMsgs++
+        }
+        reasoningOptimizationStates.update { map ->
+            map + (conversationId to currentState.copy(
+                isRunning = false,
+                statusText = "已撤回上次思考链优化（已恢复 $restoredMsgs 条）",
+                errorMessage = null,
+                lastBatch = batch.copy(undone = true),
+            ))
+        }
+        restoredMsgs
+    }
+
+    /** Re-runs the same scope/selection after undo or directly for a fresh polish pass. */
+    fun retryLastReasoningOptimization(conversationId: Uuid): Result<Unit> {
+        val batch = reasoningOptimizationStates.value[conversationId]?.lastBatch
+            ?: return Result.failure(IllegalStateException("没有可重新发起的优化记录。"))
+        val retryScope = if (batch.scope == me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES) {
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES
+        } else if (!batch.undone) {
+            // If retrying without undoing first, target the exact same message set so it doesn't get skipped as already-edited.
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES
+        } else {
+            batch.scope
+        }
+        return startReasoningOptimization(
+            conversationId = conversationId,
+            scope = retryScope,
+            includeAllHistory = batch.includeAllHistory,
+            recentCount = batch.recentCount,
+            specificMessageIds = batch.requestedMessageIds,
+        )
+    }
+
+    fun dismissReasoningOptimizationBanner(conversationId: Uuid) {
+        reasoningOptimizationStates.update { map ->
+            val cur = map[conversationId] ?: return@update map
+            if (cur.isRunning) map else map - conversationId
+        }
+    }
+
+    private suspend fun runReasoningOptimizationFromTool(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope,
+        includeAllHistory: Boolean,
+        recentCount: Int,
+        specificMessageIds: List<Uuid>,
+    ): me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningUndoBatch {
+        check(!isReasoningOptimizationRunning(conversationId)) { "当前窗口正在整理思考链，请稍候。" }
+        val convNow = sessions[conversationId]?.humanContinuation?.value?.state?.value
+            ?: sessions[conversationId]?.state?.value
+            ?: withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) }
+            ?: error("找不到当前对话。")
+        check(convNow.assistantId == assistantId && !convNow.isConsultation) { "只能整理当前普通窗口的思考链。" }
+        reasoningOptimizationStates.update { map ->
+            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                isRunning = true,
+                conversationId = conversationId,
+                statusText = "正在由当前助手整理历史思考链…",
+            ))
+        }
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                reasoningOptimizationRunner.run(
+                    settings = settingsStore.settingsFlow.value,
+                    initialConversation = convNow,
+                    scope = scope,
+                    includeAllHistory = includeAllHistory,
+                    recentCount = recentCount,
+                    specificMessageIds = specificMessageIds,
+                    readLatestConversation = {
+                        sessions[conversationId]?.humanContinuation?.value?.state?.value
+                            ?: sessions[conversationId]?.state?.value
+                            ?: conversationRepo.getConversationById(conversationId)
+                    },
+                    commitMessageTransform = { targetMsgId, transform ->
+                        editHistoricalReasoningFromTool(
+                            callerConversationId = conversationId,
+                            targetConversationId = conversationId,
+                            assistantId = assistantId,
+                            messageId = targetMsgId,
+                            transform = transform,
+                        )
+                    },
+                    onProgress = { progress ->
+                        reasoningOptimizationStates.update { map ->
+                            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                isRunning = true,
+                                conversationId = conversationId,
+                                totalMessages = progress.totalMessages,
+                                completedMessages = progress.completedMessages,
+                                currentBatch = progress.currentBatch,
+                                totalBatches = progress.totalBatches,
+                                statusText = progress.statusText,
+                            ))
+                        }
+                    },
+                )
+            }
+            reasoningOptimizationStates.update { map ->
+                map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                    isRunning = false,
+                    conversationId = conversationId,
+                    totalMessages = result.batch.optimizedMessageCount,
+                    completedMessages = result.batch.optimizedMessageCount,
+                    statusText = "已完成思考链优化（整理了 ${result.batch.optimizedMessageCount} 条消息 / ${result.batch.optimizedPartCount} 段）",
+                    lastBatch = result.batch,
+                ))
+            }
+            result.batch
+        } catch (err: Throwable) {
+            reasoningOptimizationStates.update { map ->
+                map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                    isRunning = false,
+                    conversationId = conversationId,
+                    errorMessage = err.message ?: "思考链整理未完成。",
+                ))
+            }
+            throw err
+        }
+    }
+
+    /** Batch-toggle DeepSeek history reasoning scrub exclusion for multiple selected messages (0 Token). */
+    suspend fun setReasoningScrubExclusionBatch(
+        conversationId: Uuid,
+        messageIds: Collection<Uuid>,
+        excluded: Boolean,
+    ): Int {
+        val targetIds = messageIds.toSet()
+        if (targetIds.isEmpty()) return 0
+        var changedCount = 0
+        withWritableHistory(conversationId) { session ->
+            val current = session.state.value
+            val nextNodes = current.messageNodes.map { node ->
+                var nodeChanged = false
+                val nextMessages = node.messages.map { msg ->
+                    if (msg.id !in targetIds || !msg.canToggleManualReasoningScrub()) {
+                        msg
+                    } else {
+                        val updatedMsg = msg.withManualReasoningScrubExcluded(excluded)
+                        if (updatedMsg !== msg) {
+                            nodeChanged = true
+                            changedCount++
+                        }
+                        updatedMsg
+                    }
+                }
+                if (nodeChanged) node.copy(messages = nextMessages) else node
+            }
+            if (changedCount > 0) {
+                val updated = current.copy(messageNodes = nextNodes)
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    conversationRepo.updateConversation(updated, requireExistingOwner = current.assistantId)
+                    updateConversation(conversationId, updated)
+                }
+            }
+        }
+        return changedCount
+    }
+
+    /** Batch-delete multiple selected message nodes atomically in one conversation save. */
+    suspend fun deleteMessageNodesBatch(
+        conversationId: Uuid,
+        nodeIds: Set<Uuid>,
+    ): Int {
+        if (nodeIds.isEmpty()) return 0
+        var removedCount = 0
+        withWritableHistory(conversationId) { session ->
+            val current = session.state.value
+            val nextNodes = current.messageNodes.filterNot { node ->
+                val remove = node.id in nodeIds
+                if (remove) removedCount++
+                remove
+            }
+            if (removedCount > 0) {
+                val updated = current.copy(messageNodes = nextNodes)
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    conversationRepo.updateConversation(updated, requireExistingOwner = current.assistantId)
+                    updateConversation(conversationId, updated)
+                }
+            }
+        }
+        return removedCount
+    }
 
     suspend fun deleteToolRecord(conversationId: Uuid, messageId: Uuid, toolCallId: String) =
         editToolRecord(conversationId, me.rerere.rikkahub.data.model.OrbisToolRecordEdit(messageId, toolCallId, restore = false))
@@ -8272,3 +8902,9 @@ class ChatService(
 
 /** Non-consultation human continuations still belong to this companion's own chat and retain local memory. */
 internal fun humanContinuationAllowsLocalMemory(isConsultation: Boolean): Boolean = !isConsultation
+
+/** Show only errors belonging to this conversation plus global errors without a conversation target. */
+internal fun filterChatErrorsForConversation(
+    errors: List<ChatError>,
+    conversationId: Uuid,
+): List<ChatError> = errors.filter { it.conversationId == null || it.conversationId == conversationId }

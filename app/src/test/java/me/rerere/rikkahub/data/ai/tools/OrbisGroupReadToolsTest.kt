@@ -131,4 +131,20 @@ class OrbisGroupReadToolsTest {
         try { fixture.list.call(buildJsonObject {}); fail("Expected cancellation") }
         catch (_: CancellationException) { }
     }
+
+    @Test fun groupListToleratesRedundantListActionAndGuidesOnUnknownParameters() = runTest {
+        val fixture = Fixture()
+        val okRes = fixture.list.call(args("action" to JsonPrimitive("list"), "limit" to JsonPrimitive(8)))
+        assertEquals(JsonPrimitive(true), okRes["ok"])
+        assertEquals(1, fixture.lists)
+        assertEquals(8, fixture.listedLimit)
+
+        val badRes = fixture.list.call(args("action" to JsonPrimitive("delete"), "limit" to JsonPrimitive(8)))
+        assertEquals(JsonPrimitive(false), badRes["ok"])
+        assertEquals("unknown_parameter", badRes["error"]!!.jsonPrimitive.content)
+        val expected = badRes["expected_parameters"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("after_group_id", "limit"), expected)
+        assertTrue(badRes["hint"]!!.jsonPrimitive.content.contains("orbis_group_list"))
+        assertEquals(1, fixture.lists)
+    }
 }

@@ -117,7 +117,7 @@ private fun checkSliceEligible(
         return "end_must_complete_turn_before_next_user"
     }
     val endMsg = messages[end]
-    if (endMsg.role != MessageRole.ASSISTANT || endMsg.finishedAt == null) {
+    if (endMsg.role != MessageRole.ASSISTANT) {
         return "end_must_be_finished_assistant_reply"
     }
 
@@ -125,10 +125,13 @@ private fun checkSliceEligible(
     if (slice.size < 2) return "segment_too_short"
     if (slice.none { it.role == MessageRole.ASSISTANT }) return "segment_missing_assistant_reply"
 
+    // `end < upperExclusive` and `messages[end + 1].role == USER` already guarantee every message
+    // in `slice` belongs to a closed historical turn strictly older than the protected recent 2
+    // user turns. Imported/legacy/network-interrupted historical assistant messages may legitimately
+    // lack `finishedAt` while having no pending/unexecuted tools; allow them instead of blocking.
     for (msg in slice) {
         if (msg.id.toString() in activeArchivedIds) return "overlaps_existing_segment_archive"
         if (msg.role !in setOf(MessageRole.USER, MessageRole.ASSISTANT)) return "unsupported_message_role_in_segment"
-        if (msg.role == MessageRole.ASSISTANT && msg.finishedAt == null) return "unfinished_assistant_message_in_segment"
         if (msg.orbisVoiceCallKind == "summary") return "contains_voice_archive_summary"
         for (part in msg.parts) {
             if (part.isPrivateRoomToolPart()) return "contains_private_room_content"
@@ -256,7 +259,7 @@ fun segmentArchiveProjectionStatus(
     record: SegmentArchiveRecord,
 ): String = when {
     record.restored -> "restored"
-    segmentArchiveMatchRange(messages, record) != null -> "active"
+    segmentArchiveMatchRange(messages, record) != null -> if (record.coldArchived) "cold_archived" else "active"
     record.sourceMessageIds.none { id -> messages.any { it.id.toString() == id } } -> "source_not_in_branch"
     else -> "source_changed"
 }
@@ -294,6 +297,17 @@ fun projectSegmentArchivesForRequest(
         // Double check we never replace into an un-anchored live tail if messages shrank.
         val upperExclusive = archivableUpperBoundExclusive(projected)
         if (upperExclusive <= 0 || range.last >= upperExclusive) continue
+
+        if (record.coldArchived) {
+            // Cold-archived balanced [USER..ASSISTANT] span sends 0 tokens while staying 100% readable/restorable locally.
+            projected = buildList(projected.size - (range.last - range.first + 1)) {
+                addAll(projected.subList(0, range.first))
+                if (range.last + 1 < projected.size) {
+                    addAll(projected.subList(range.last + 1, projected.size))
+                }
+            }
+            continue
+        }
 
         val headerMsg = UIMessage.user(
             "【局部归档区间：${record.title}（原含 ${record.sourceMessageIds.size} 条对话，归档 ID：${record.id}）】"

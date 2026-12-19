@@ -12,5 +12,9 @@
             android:exported="false" tools:replace="android:exported">
             <intent-filter tools:node="removeAll" />
         </activity>
+        <activity
+            android:name=".ui.pages.orbis.SpectrumOrientationFixtureActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
     </application>
 </manifest>

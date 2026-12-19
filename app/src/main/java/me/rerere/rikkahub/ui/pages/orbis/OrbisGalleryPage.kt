@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -108,6 +110,11 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
     var draftsOpen by remember { mutableStateOf(false) }
     var pendingDrafts by remember { mutableStateOf<List<GalleryDraft>>(emptyList()) }
     var discardDraft by remember { mutableStateOf<GalleryDraft?>(null) }
+    var transferMenuOpen by remember { mutableStateOf(false) }
+    var batchExportDialogOpen by remember { mutableStateOf(false) }
+    var batchExportFormat by remember { mutableStateOf(GalleryExportFormat.HTML) }
+    var pendingBatchExportFormat by remember { mutableStateOf<GalleryExportFormat?>(null) }
+    val title = (snapshot.customName.ifBlank { assistantName.ifBlank { "伙伴" } }) + "的格子"
     fun task(work: suspend () -> String?) {
         busy = true; notice = null
         scope.launch {
@@ -121,24 +128,64 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
         try { snapshot = withContext(Dispatchers.IO) { repo.snapshot() } }
         catch (error: Exception) { notice = galleryErrorText(error) }
     }
-    suspend fun source(uri: Uri): Pair<String, String> = withContext(Dispatchers.IO) {
-        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+    suspend fun sourceDisplayName(uri: Uri): String? = withContext(Dispatchers.IO) {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        }?.substringBeforeLast('.')?.filterNot(Char::isISOControl)?.let { galleryTextPrefix(it, 100) }?.ifBlank { null } ?: "导入的作品"
+        }
+    }
+    suspend fun source(uri: Uri): Pair<String, String> = withContext(Dispatchers.IO) {
+        val rawName = sourceDisplayName(uri)
+        val name = rawName?.substringBeforeLast('.')?.filterNot(Char::isISOControl)?.let { galleryTextPrefix(it, 100) }?.ifBlank { null } ?: "导入的作品"
         val content = context.contentResolver.openInputStream(uri)?.use { galleryImportText(galleryUtf8(it.galleryReadBounded(GalleryLimits.BODY_BYTES))) } ?: error("gallery_file_unavailable")
         name to content
+    }
+    val galleryImportMimeTypes = remember {
+        arrayOf(
+            "text/html",
+            "text/plain",
+            "text/markdown",
+            "application/json",
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/octet-stream",
+        )
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) task {
             var saved = 0; var failed = 0
             for (uri in uris) {
                 try {
-                    val (name, content) = source(uri)
-                    val kind = if (content.trimStart().startsWith("<")) "html" else "text"
-                    withContext(Dispatchers.IO) { repo.save(name, kind, content) }; saved++
+                    val rawName = sourceDisplayName(uri)
+                    val maxBytes = if (rawName?.endsWith(".zip", ignoreCase = true) == true) 64 * 1024 * 1024 else GalleryLimits.BODY_BYTES
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.galleryReadBounded(maxBytes) } ?: error("gallery_file_unavailable")
+                    }
+                    val candidates = withContext(Dispatchers.IO) { parseGalleryImportFile(rawName, bytes) }
+                    if (candidates.isEmpty()) {
+                        failed++
+                    } else {
+                        val batch = withContext(Dispatchers.IO) { importGalleryCandidates(repo, candidates) }
+                        saved += batch.imported
+                        failed += batch.skipped
+                    }
                 } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { failed++ }
             }
             "已保存 $saved 件作品" + if (failed > 0) "；$failed 件未导入，请单独核对格式、大小和空间。原文件未改动。" else "，原文件未改动。"
+        }
+    }
+    val batchExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
+        val chosenFormat = pendingBatchExportFormat
+        pendingBatchExportFormat = null
+        val uri = activityResult.data?.data
+        if (activityResult.resultCode == Activity.RESULT_OK && uri != null && uri.scheme == "content" && chosenFormat != null) {
+            task {
+                val count = withContext(Dispatchers.IO) {
+                    (context.contentResolver.openOutputStream(uri, "w") ?: error("gallery_file_unavailable")).use { out ->
+                        exportGalleryShelfZip(repo, title, chosenFormat, out).also { out.flush() }
+                    }
+                }
+                "已打包导出 $count 件格子作品（${chosenFormat.extension.uppercase()}，含无损恢复清单），本机原作品未改动。"
+            }
         }
     }
     val questionnaire = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -148,7 +195,6 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
             preview = GalleryImportPreview(name, text, form); importRespondent = "human"; null
         }
     }
-    val title = (snapshot.customName.ifBlank { assistantName.ifBlank { "伙伴" } }) + "的格子"
     Dialog(onDismissRequest = { if (fullScreen) fullScreen = false else onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         GalleryImmersiveBars(fullScreen)
@@ -163,7 +209,40 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
                             Text("内容归属：${assistant?.name?.ifBlank { null } ?: assistantName.ifBlank { "未命名助手" }}",
                                 style = MaterialTheme.typography.labelSmall, color = OrbisTheme.colors.mutedInk)
                         }
-                        if (selected == null) TextButton(enabled = !busy, onClick = { newName = snapshot.customName; rename = true }) { Text("命名") }
+                        if (selected == null) {
+                            val activeCount = snapshot.items.count { it.deletedAt == null }
+                            Box {
+                                TextButton(enabled = !busy, onClick = { transferMenuOpen = true }) { Text("导入导出") }
+                                DropdownMenu(expanded = transferMenuOpen, onDismissRequest = { transferMenuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("一键导出全部（$activeCount 件）") },
+                                        enabled = !busy && activeCount > 0,
+                                        onClick = {
+                                            transferMenuOpen = false
+                                            batchExportFormat = GalleryExportFormat.HTML
+                                            batchExportDialogOpen = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("导入作品 / 压缩包") },
+                                        enabled = !busy,
+                                        onClick = {
+                                            transferMenuOpen = false
+                                            files.launch(galleryImportMimeTypes)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("导入问卷") },
+                                        enabled = !busy,
+                                        onClick = {
+                                            transferMenuOpen = false
+                                            questionnaire.launch(arrayOf("text/html", "application/json", "text/plain"))
+                                        },
+                                    )
+                                }
+                            }
+                            TextButton(enabled = !busy, onClick = { newName = snapshot.customName; rename = true }) { Text("命名") }
+                        }
                     }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     notice?.let { value -> Surface(color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .75f), shape = RoundedCornerShape(14.dp), modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -197,7 +276,8 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
                                 }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(enabled = !busy, onClick = { files.launch(arrayOf("text/html", "text/plain", "application/json")) }) { Text("导入作品") }
+                                TextButton(enabled = !busy, onClick = { files.launch(galleryImportMimeTypes) }) { Text("导入作品/包") }
+                                TextButton(enabled = !busy && snapshot.items.any { it.deletedAt == null }, onClick = { batchExportFormat = GalleryExportFormat.HTML; batchExportDialogOpen = true }) { Text("导出全部") }
                                 TextButton(enabled = !busy, onClick = { questionnaire.launch(arrayOf("text/html", "application/json", "text/plain")) }) { Text("导入问卷") }
                                 TextButton(enabled = !busy, onClick = { urlEntry = true }) { Text("问卷网址") }
                             }
@@ -246,6 +326,25 @@ internal fun OrbisGalleryPage(assistantId: String, assistantName: String, onClos
         discardDraft?.let { draft -> AlertDialog(onDismissRequest = { discardDraft = null }, title = { Text("丢弃这个草稿？") }, text = { Text("${draft.title}\n只删除尚未发布的草稿，不动已有作品、版本或答案。") },
             confirmButton = { TextButton(onClick = { discardDraft = null; task { withContext(Dispatchers.IO) { repo.discardDraftByHuman(draft.id) }; pendingDrafts = withContext(Dispatchers.IO) { repo.drafts() }; "草稿已丢弃。" } }) { Text("确认丢弃") } },
             dismissButton = { TextButton(onClick = { discardDraft = null }) { Text("取消") } }) }
+        if (batchExportDialogOpen) {
+            GalleryExportFormatDialog(
+                title = "一键导出全部格子作品",
+                subtitle = "将打包成 ZIP 压缩包：默认按 HTML 导出（礼物原样保留，文字与问卷转为离线可读网页），也可选纯文本、Markdown 或 JSON；压缩包内附恢复清单，之后可直接从「导入作品/包」无损导回。",
+                selected = batchExportFormat,
+                onSelect = { batchExportFormat = it },
+                onDismiss = { batchExportDialogOpen = false },
+                onConfirm = { chosen ->
+                    batchExportDialogOpen = false
+                    pendingBatchExportFormat = chosen
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/zip"
+                        putExtra(Intent.EXTRA_TITLE, gallerySuggestedBatchFileName(title, chosen))
+                    }
+                    batchExportLauncher.launch(intent)
+                },
+            )
+        }
         OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = assistantId)
     }
 }

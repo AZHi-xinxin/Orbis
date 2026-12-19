@@ -14,6 +14,7 @@ object OrbisStickerLimits {
     const val MAX_TAGS = 12
     const val MAX_TAG_LENGTH = 40
     const val MAX_TAG_TOTAL_LENGTH = 240
+    const val MAX_AI_NOTE_LENGTH = 160
     const val MAX_STICKERS = 1000
     const val MAX_TOTAL_IMAGE_BYTES = 256L * 1024 * 1024
     const val MAX_MANIFEST_CHARS = 4 * 1024 * 1024
@@ -37,6 +38,8 @@ data class OrbisSticker(
     val byteSize: Int,
     val sha256: String,
     val createdAt: Long,
+    val aiNote: String = "",
+    val sendNoteWithImage: Boolean = false,
 ) {
     val reference: String get() = "(表情包:$id)"
 }
@@ -302,7 +305,7 @@ object OrbisStickerImages {
 
 /** Reservations precede image creation; failed imports burn a number, never reuse a published ID. */
 class OrbisStickerRepository(private val storage: OrbisStickerStorage, private val now: () -> Long = System::currentTimeMillis) {
-    private val json = Json { encodeDefaults = true }
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private var manifestExpected = false
     private val mutableState = MutableStateFlow(safe { load() })
     val state = mutableState.asStateFlow()
@@ -319,30 +322,60 @@ class OrbisStickerRepository(private val storage: OrbisStickerStorage, private v
         mutableState.value = restored
         mutableBlocked.value = false
     }
-    @Synchronized fun importImage(bytes: ByteArray, tags: List<String>): OrbisSticker = safe {
+    @Synchronized fun importImage(
+        bytes: ByteArray,
+        tags: List<String>,
+        aiNote: String = "",
+        sendNoteWithImage: Boolean = false,
+    ): OrbisSticker = safe {
         ensureAvailable()
         stickerCheck(bytes.size in 14..OrbisStickerLimits.MAX_IMAGE_BYTES, "sticker_image_size")
         val image = bytes.copyOf() // A caller cannot mutate an in-flight import.
         val info = OrbisStickerImages.inspect(image)
         val normalized = normalizeTags(tags)
+        val normalizedNote = normalizeAiNote(aiNote)
         val before = state.value
         stickerCheck(before.stickers.size < OrbisStickerLimits.MAX_STICKERS && before.nextNumber <= OrbisStickerLimits.MAX_NUMBER,
             "sticker_library_full")
         stickerCheck(storage.totalImageBytes() + image.size <= OrbisStickerLimits.MAX_TOTAL_IMAGE_BYTES, "sticker_library_full")
-        val entry = OrbisSticker(idForNumber(before.nextNumber), normalized, info.format, info.width, info.height,
-            image.size, OrbisStickerImages.sha256(image), now().coerceAtLeast(0))
+        val entry = OrbisSticker(
+            id = idForNumber(before.nextNumber),
+            tags = normalized,
+            format = info.format,
+            width = info.width,
+            height = info.height,
+            byteSize = image.size,
+            sha256 = OrbisStickerImages.sha256(image),
+            createdAt = now().coerceAtLeast(0),
+            aiNote = normalizedNote,
+            sendNoteWithImage = sendNoteWithImage,
+        )
         commit(before.copy(nextNumber = before.nextNumber + 1))
         try { storage.writeImageExclusive(entry.id, image) }
         catch (_: Throwable) { mutableBlocked.value = true; throw OrbisStickerException("sticker_storage_reload_required") }
         commit(state.value.copy(stickers = state.value.stickers + entry))
         entry
     }
-    @Synchronized fun updateTags(id: String, tags: List<String>) = safe {
+    @Synchronized fun updateTags(
+        id: String,
+        tags: List<String>,
+        aiNote: String? = null,
+        sendNoteWithImage: Boolean? = null,
+    ) = safe {
         ensureAvailable()
         val normalized = normalizeTags(tags)
+        val normalizedNote = aiNote?.let(::normalizeAiNote)
         stickerCheck(validId(id), "sticker_invalid_id")
         stickerCheck(state.value.stickers.any { it.id == id }, "sticker_not_found")
-        commit(state.value.copy(stickers = state.value.stickers.map { if (it.id == id) it.copy(tags = normalized) else it }))
+        commit(state.value.copy(stickers = state.value.stickers.map {
+            if (it.id == id) {
+                it.copy(
+                    tags = normalized,
+                    aiNote = normalizedNote ?: it.aiNote,
+                    sendNoteWithImage = sendNoteWithImage ?: it.sendNoteWithImage,
+                )
+            } else it
+        }))
     }
     /** Human management only. Remove the catalogue entry, never a historical image or attachment. */
     @Synchronized fun removeFromLibrary(id: String) = safe {
@@ -408,6 +441,20 @@ class OrbisStickerRepository(private val storage: OrbisStickerStorage, private v
                 normalized.sumOf { it.length } <= OrbisStickerLimits.MAX_TAG_TOTAL_LENGTH, "sticker_invalid_tags")
             return normalized.distinct().toList()
         }
+        fun normalizeAiNote(raw: String): String {
+            val normalized = raw.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').trim()
+            stickerCheck(
+                normalized.length <= OrbisStickerLimits.MAX_AI_NOTE_LENGTH &&
+                    normalized.none {
+                        Character.isISOControl(it) || it in listOf(
+                            '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+                            '\u2066', '\u2067', '\u2068', '\u2069',
+                        )
+                    },
+                "sticker_invalid_ai_note",
+            )
+            return normalized
+        }
         fun validateMetadata(value: OrbisStickerState) {
             stickerCheck(value.version == 1 && value.nextNumber in 1..OrbisStickerLimits.MAX_NUMBER + 1 &&
                 value.stickers.size <= OrbisStickerLimits.MAX_STICKERS, "sticker_storage_invalid")
@@ -417,7 +464,8 @@ class OrbisStickerRepository(private val storage: OrbisStickerStorage, private v
                 stickerCheck(validId(entry.id) && entry.id.substring(2).toInt() < value.nextNumber && entry.createdAt >= 0 &&
                     entry.format in listOf("png", "jpeg", "webp", "gif") && entry.width in 1..OrbisStickerLimits.MAX_DIMENSION &&
                     entry.height in 1..OrbisStickerLimits.MAX_DIMENSION && entry.byteSize in 14..OrbisStickerLimits.MAX_IMAGE_BYTES &&
-                    entry.sha256.matches(Regex("[0-9a-f]{64}")) && entry.tags == normalizeTags(entry.tags), "sticker_storage_invalid")
+                    entry.sha256.matches(Regex("[0-9a-f]{64}")) && entry.tags == normalizeTags(entry.tags) &&
+                    entry.aiNote == normalizeAiNote(entry.aiNote), "sticker_storage_invalid")
             }
         }
         private inline fun <T> safe(block: () -> T): T = try { block() }

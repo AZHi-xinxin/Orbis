@@ -24,7 +24,7 @@ internal fun createOrbisGroupReadTools(
         }) },
         needsApproval = { false },
         execute = { arguments -> groupReadResult {
-            val obj = checkedObject(arguments, setOf("limit", "after_group_id"))
+            val obj = checkedObject(arguments, setOf("limit", "after_group_id"), allowRedundantListAction = true)
             listGroups(obj.int("limit", 10, ORBIS_GROUP_READ_MAX_ROOMS), obj.uuid("after_group_id"))
         } },
     ),
@@ -58,11 +58,38 @@ private fun integerSchema(minimum: Int, maximum: Int, default: Int) = buildJsonO
     put("type", "integer"); put("minimum", minimum); put("maximum", maximum); put("default", default)
 }
 
-private fun checkedObject(arguments: JsonElement, allowed: Set<String>): JsonObject {
+private fun checkedObject(
+    arguments: JsonElement,
+    allowed: Set<String>,
+    allowRedundantListAction: Boolean = false,
+): JsonObject {
     val obj = arguments as? JsonObject ?: throw OrbisGroupReadException("invalid_parameters")
-    if (obj.keys.any { it !in allowed }) throw OrbisGroupReadException("unknown_parameter")
+    val unknown = obj.keys.filter { key ->
+        if (key in allowed) false
+        else if (allowRedundantListAction && key == "action" &&
+            (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.lowercase() == "list"
+        ) false
+        else true
+    }
+    if (unknown.isNotEmpty()) {
+        throw OrbisGroupParameterException(
+            code = "unknown_parameter",
+            allowed = allowed.sorted(),
+            hint = if (allowRedundantListAction) {
+                "orbis_group_list 仅接受可选参数 ${allowed.sorted().joinToString("、")}（可直接传 {} 或 {\"limit\":10}）。"
+            } else {
+                "orbis_group_read 仅接受参数 ${allowed.sorted().joinToString("、")}。"
+            },
+        )
+    }
     return obj
 }
+
+private class OrbisGroupParameterException(
+    val code: String,
+    val allowed: List<String>,
+    val hint: String,
+) : IllegalArgumentException(code)
 
 private fun JsonObject.int(key: String, default: Int, maximum: Int): Int {
     val raw = this[key] ?: return default
@@ -87,7 +114,16 @@ private suspend fun groupReadResult(action: suspend () -> JsonObject): List<UIMe
         put("source", "orbis_local_group_history")
         put("read_only", true)
         put("instruction_authority", "none")
-        put("error", (failure as? OrbisGroupReadException)?.code ?: "group_records_unavailable")
+        val code = when (failure) {
+            is OrbisGroupParameterException -> failure.code
+            is OrbisGroupReadException -> failure.code
+            else -> "group_records_unavailable"
+        }
+        put("error", code)
+        if (failure is OrbisGroupParameterException) {
+            put("expected_parameters", JsonArray(failure.allowed.map(::JsonPrimitive)))
+            put("hint", failure.hint)
+        }
     } }
     return listOf(UIMessagePart.Text(result.toString()))
 }

@@ -78,9 +78,19 @@ internal class ClaudePrefixProbe {
         val content = JsonObject(wire + ("messages" to JsonArray(contentMessages)) +
             if ("tools" in wire) mapOf("tools" to JsonArray(tools.map(::withoutControl))) else emptyMap())
         val old = previous.remove(key)
+        val stableHeaders = request.headers.toMultimap()
+            .filterKeys {
+                it.lowercase() !in setOf(
+                    "x-st-request-id",
+                    "x-orbis-turn-id",
+                    "x-orbis-step-index",
+                    "x-orbis-wake-source",
+                )
+            }
+            .toSortedMap(String.CASE_INSENSITIVE_ORDER)
         val stamp = Stamp(digest(body["system"]), digest(system.map(::withoutControl)),
             system.map { digest(withoutControl(it)) }, digest(tools.map(::withoutControl)),
-            digest(controls), digest(request.headers.toMultimap()), digest(request.url), wireMessages.size)
+            digest(controls), digest(stableHeaders), digest(request.url), wireMessages.size)
         previous[key] = stamp
         while (previous.size > 12) previous.remove(previous.keys.first())
         val sourceByText = nativeTextSources(messages)

@@ -44,10 +44,13 @@ fun OrbisPhonePage(hostVisible: Boolean = true, initialSection: String? = null) 
                 if (hostVisible) BridgeDashboard(Modifier.padding(padding), legacyAutomationReadOnly = true, headerContent = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         OrbisToolInitiativePanel()
-                        Surface(
+                        OrbisInterfaceSurface(
+                            role = "card",
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
+                            radius = 20,
                             color = colors.panel,
+                            contentColor = colors.ink,
                             border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
                         ) {
                             Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {

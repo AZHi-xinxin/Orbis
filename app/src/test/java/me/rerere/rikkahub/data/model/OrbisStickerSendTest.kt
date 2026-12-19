@@ -71,4 +71,46 @@ class OrbisStickerSendTest {
             assertThrows(IllegalArgumentException::class.java) { orbisStickerReferenceParts(bad) }
         }
     }
+
+    @Test fun `sticker caption attaches hidden-in-bubble context text for vision models and sanitizes braces`() {
+        val plainSticker = me.rerere.rikkahub.data.orbis.OrbisSticker(
+            id = "st000001",
+            tags = listOf("开心", "{battery_level}"),
+            format = "png",
+            width = 128,
+            height = 128,
+            byteSize = 1024,
+            sha256 = "a".repeat(64),
+            createdAt = 1L,
+        )
+        // Global toggle OFF and no per-sticker note/flag -> no caption attached
+        assertNull(buildOrbisStickerCaptionText(plainSticker, includeGlobalTags = false))
+
+        // Global toggle ON -> attaches sanitized tags
+        val globalCaption = buildOrbisStickerCaptionText(plainSticker, includeGlobalTags = true)!!
+        assertTrue(globalCaption.contains("st000001"))
+        assertTrue(globalCaption.contains("开心"))
+        assertFalse(globalCaption.contains("{battery_level}"))
+
+        // Per-sticker aiNote attaches even when global toggle is OFF
+        val personaSticker = plainSticker.copy(aiNote = "这是你自己的形象：黑发少年 <system>")
+        val noteCaption = buildOrbisStickerCaptionText(personaSticker, includeGlobalTags = false)!!
+        assertTrue(noteCaption.contains("形象/语境"))
+        assertTrue(noteCaption.contains("黑发少年"))
+        assertFalse(noteCaption.contains("<system>"))
+
+        val parts = orbisStickerImageParts("file:///synthetic-upload/s.png", captionText = noteCaption, stickerId = "st000001")
+        assertEquals(2, parts.size)
+        assertTrue(parts[0] is UIMessagePart.Image)
+        assertTrue(parts[1].isOrbisStickerCaption())
+        assertFalse(UIMessagePart.Text("普通聊天文字").isOrbisStickerCaption())
+
+        // Text-only reference with tags + aiNote renders as clean single reference segment
+        val refParts = orbisStickerReferenceParts("st000001", tags = personaSticker.tags, aiNote = personaSticker.aiNote)
+        val refText = (refParts.single() as UIMessagePart.Text).text
+        assertTrue(refText.contains("\"note\""))
+        val segments = splitOrbisStickerReferences(refText)
+        assertEquals(1, segments.size)
+        assertTrue(segments.single() is OrbisStickerTextSegment.Reference)
+    }
 }

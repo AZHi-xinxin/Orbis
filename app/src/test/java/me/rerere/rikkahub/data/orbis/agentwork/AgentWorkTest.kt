@@ -189,12 +189,36 @@ class AgentWorkTest {
     private fun page() = PhonePage("ticket","com.example.calculator",1000,listOf(
         PhoneElement(0,listOf(1),"7","","button7","0 0 50 50",true,false,false,true,false,false)))
     @Test fun phoneRejectsStaleDifferentApplicationAndRevokedGrant() {
-        val page = page(); val allowed = setOf(page.packageName)
+        val page = page().copy(snapshotHash = "4785371aae9af1f168a6db6a39660f68a0f2f45929431009fbc779f080aeff8f")
+        val allowed = setOf(page.packageName)
         PhoneControlPolicy.validate(page,page.token,page,allowed,2000)
-        assertThrows(IllegalStateException::class.java) { PhoneControlPolicy.validate(page,"wrong",page,allowed,2000) }
-        assertThrows(IllegalStateException::class.java) { PhoneControlPolicy.validate(page,page.token,page,allowed,31001) }
+        val mismatch = assertThrows(IllegalStateException::class.java) { PhoneControlPolicy.validate(page,page.snapshotHash,page,allowed,2000) }
+        assertEquals("phone_token_mismatch", mismatch.message)
+        val expired = assertThrows(IllegalStateException::class.java) { PhoneControlPolicy.validate(page,page.token,page,allowed,31001) }
+        assertEquals("phone_page_changed_read_again", expired.message)
         assertThrows(IllegalStateException::class.java) { PhoneControlPolicy.validate(page,page.token,page,emptySet(),2000) }
         assertThrows(IllegalStateException::class.java) { PhoneControlPolicy.validate(page,page.token,page.copy(packageName="com.other.app"),allowed,2000) }
+        val publicJson = page.toPublicJson()
+        assertEquals(page.token, publicJson["token"]!!.jsonPrimitive.content)
+        assertEquals(page.packageName, publicJson["packageName"]!!.jsonPrimitive.content)
+        assertFalse("Public read JSON must omit internal snapshotHash", publicJson.containsKey("snapshotHash"))
+        assertFalse(publicJson.containsKey("truncated"))
+        assertTrue(page.copy(truncated = true).toPublicJson().containsKey("truncated"))
+    }
+    @Test fun phonePrimaryDisplayWindowSelectionIgnoresSubscreenWithoutWeakeningPrimaryDisplay() {
+        val candidates = listOf(
+            PhoneWindowCandidate(index = 0, displayId = 1, type = 1, layer = 30, isActive = true, isFocused = true, hasRoot = true),
+            PhoneWindowCandidate(index = 1, displayId = 0, type = 3, layer = 40, isActive = false, isFocused = false, hasRoot = true),
+            PhoneWindowCandidate(index = 2, displayId = 0, type = 1, layer = 10, isActive = false, isFocused = false, hasRoot = true),
+            PhoneWindowCandidate(index = 3, displayId = 0, type = 1, layer = 20, isActive = false, isFocused = false, hasRoot = true),
+            PhoneWindowCandidate(index = 4, displayId = 0, type = 2, layer = 50, isActive = true, isFocused = true, hasRoot = true),
+        )
+        assertEquals(3, PhoneControlPolicy.selectPrimaryDisplayWindowIndex(candidates, defaultDisplayId = 0))
+        val withFocusedPrimarySystemDialog = candidates + PhoneWindowCandidate(
+            index = 5, displayId = 0, type = 3, layer = 45, isActive = true, isFocused = true, hasRoot = true,
+        )
+        assertEquals(5, PhoneControlPolicy.selectPrimaryDisplayWindowIndex(withFocusedPrimarySystemDialog, defaultDisplayId = 0))
+        assertNull(PhoneControlPolicy.selectPrimaryDisplayWindowIndex(listOf(candidates[0]), defaultDisplayId = 0))
     }
     @Test fun phoneRejectsChangedElementTextPositionAndEnablement() {
         val page = page()

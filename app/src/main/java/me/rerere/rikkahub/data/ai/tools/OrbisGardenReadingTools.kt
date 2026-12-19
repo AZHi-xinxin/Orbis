@@ -74,7 +74,7 @@ internal fun createOrbisGardenReadingTools(
         description = when (action) {
             "list" -> "读取本机藏书阁目录；书籍由人类导入，空书库返回空列表。"
             "read_chapter" -> "读取一本本机书籍的指定章节片段。使用目录返回的book_id并指定chapter；单次最多32KiB UTF-8，可用paragraph_offset/text_offset分页。返回chapter/paragraph标识供引用。"
-            "list_annotations" -> "只读明确指定的一本本机书籍的批注正文；可按chapter、paragraph及author_role(human/companion)筛选。旧笔记未记录作者类型时按human返回。每次最多20条、32KiB完整批注，使用next_offset和library_revision作为expected_revision继续；书库改变则重新从第一页读。仅返回选中范围。结果会交给当前聊天模型。"
+            "list_annotations" -> "只读指定本机书籍的批注；可按chapter、paragraph及author_role(human/companion)筛选，旧笔记按human返回。每次最多20条/32KiB，翻页传next_offset即可，expected_revision可选。结果交给当前模型。"
             else -> "经宿主批准，在本机书库的指定章节和段落追加一条AI批注。必须使用最近只读结果中的book_id、chapter、paragraph与expected_revision；版本变化时拒绝覆盖，先重新读取并由人类核对。署名固定采用本机伙伴名称。只追加批注。"
         },
         parameters = { InputSchema.Obj(buildJsonObject {
@@ -101,7 +101,7 @@ internal fun createOrbisGardenReadingTools(
                     })
                     put("limit", integerSchema(1, 20, "最多20条，另受32KiB批注结果预算限制"))
                     put("offset", integerSchema(0, 2_000, "筛选结果中的分页偏移；继续读取时保持同一筛选"))
-                    put("expected_revision", integerSchema(0, Int.MAX_VALUE, "上一页library_revision；offset大于0时必须提供，避免变化后跳过批注"))
+                    put("expected_revision", integerSchema(0, Int.MAX_VALUE, "可选；填上页library_revision可校验未变化，省略按最新书库分页"))
                 }
                 else -> {
                     put("book_id", stringSchema(80, "必须使用目录返回的稳定ID"))
@@ -194,7 +194,6 @@ internal fun parseOrbisReadingToolRequest(action: String, raw: JsonElement): Orb
                 if (it !in setOf("human", "companion")) invalid()
             } else null
             val offset = number("offset", 0, 0..2_000)
-            if (offset > 0 && "expected_revision" !in obj) invalid()
             OrbisReadingToolRequest(
                 action = action,
                 bookId = bookId(),

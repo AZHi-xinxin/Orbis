@@ -84,7 +84,13 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
     onSendTextAsync: (suspend (String) -> Boolean)?, sendUnavailableReason: String?) {
     val context = LocalContext.current.applicationContext
     val toaster = LocalToaster.current
-    val diagnosticOwner = me.rerere.rikkahub.ui.context.LocalSettings.current.getCurrentAssistant().id.toString()
+    val currentSettings = me.rerere.rikkahub.ui.context.LocalSettings.current
+    val diagnosticOwner = currentSettings.getCurrentAssistant().id.toString()
+    val sendTagsWithImage = currentSettings.displaySetting.orbisStickerSendTagsWithImage
+    val settingsStore = remember {
+        org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<me.rerere.rikkahub.data.datastore.SettingsStore>()
+    }
     val snapshot by repository.state.collectAsStateWithLifecycle()
     val writeBlocked by repository.writeBlocked.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -201,7 +207,8 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         val keyword = query.trim()
         snapshot.stickers.filter { item ->
             keyword.isEmpty() || item.id.contains(keyword, ignoreCase = true) ||
-                item.tags.any { it.contains(keyword, ignoreCase = true) }
+                item.tags.any { it.contains(keyword, ignoreCase = true) } ||
+                item.aiNote.contains(keyword, ignoreCase = true)
         }
     }
     val selected = snapshot.stickers.firstOrNull { it.id == selectedId }
@@ -221,9 +228,47 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
     OrbisStickerGrid(stickerPanelFeedback(notice, busy, writeBlocked,
         onSendImage != null, sendEnabled, sendUnavailableReason)) {
             item(key = "privacy", span = { GridItemSpan(maxLineSpan) }) {
-                Column {
-                    StickerNote(if (onSendImage != null) "点图片立即发送（支持图片模型发原图，纯文本模型自动发代号）；草稿保留。"
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StickerNote(if (onSendImage != null) "点图片立即发送（视觉模型发原图，纯文本模型发代号）；草稿保留。"
                         else "本机表情管理。导入与编辑不上传；回聊天点选图片才会发送。")
+                    if (settingsStore != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "发图同时附带标签与备注给 AI",
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = OrbisTheme.colors.ink,
+                                )
+                                Text(
+                                    if (sendTagsWithImage) "聊天仅显示干净图片，AI 可同时看到标签与形象备注。"
+                                    else "仅对填了专属备注或勾选单独附带的表情补充文字给 AI。",
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    color = OrbisTheme.colors.mutedInk,
+                                )
+                            }
+                            Switch(
+                                checked = sendTagsWithImage,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        settingsStore.update { latest ->
+                                            latest.copy(
+                                                displaySetting = latest.displaySetting.copy(
+                                                    orbisStickerSendTagsWithImage = checked,
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
             item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
@@ -297,6 +342,21 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                 }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                         StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxSize())
+                        if (sticker.aiNote.isNotBlank() || sticker.sendNoteWithImage) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopStart).padding(3.dp),
+                                shape = RoundedCornerShape(5.dp),
+                                color = OrbisTheme.colors.sand.copy(alpha = 0.92f),
+                            ) {
+                                Text(
+                                    "备注",
+                                    fontSize = 8.sp,
+                                    lineHeight = 10.sp,
+                                    color = OrbisTheme.colors.onSand,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                         if (sticker.format.equals("gif", ignoreCase = true)) {
                             Surface(
                                 modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
@@ -340,7 +400,11 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
             StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxWidth().height(180.dp))
             Text("含义与适用场合", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
             Text(sticker.tags.joinToString("、"), fontSize = 13.sp, lineHeight = 19.sp)
-            StickerNote("发送会将真实图片交给当前模型，输入框里的文字与附件不会一起发出。")
+            if (sticker.aiNote.isNotBlank()) {
+                Text("给 AI 的形象/语境备注", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Text(sticker.aiNote, fontSize = 13.sp, lineHeight = 19.sp, color = OrbisTheme.colors.ink)
+            }
+            StickerNote("发送会将真实图片交给当前模型（附带的备注仅给 AI 看，聊天中保持干净图片），输入框里的文字与附件不会一起发出。")
             if (onSendImage != null) {
                 Button(enabled = !busy && sendEnabled && !writeBlocked && file != null, modifier = Modifier.fillMaxWidth(), onClick = insert@ {
                     if (repository.writeBlocked.value) return@insert
@@ -364,38 +428,89 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         val existing = editing
         val existingFile = existing?.let { rememberStickerFile(repository, it, writeBlocked) }
         var tagText by remember(source, existing?.id) { mutableStateOf(existing?.tags?.joinToString("，").orEmpty()) }
+        var aiNoteText by remember(source, existing?.id) { mutableStateOf(existing?.aiNote.orEmpty()) }
+        var sendNoteFlag by remember(source, existing?.id) { mutableStateOf(existing?.sendNoteWithImage ?: false) }
         val tags = remember(tagText) { parseStickerEditorTags(tagText) }
         val validation = stickerEditorError(tags)
+        val aiNoteValidation = stickerAiNoteError(aiNoteText)
+        val formError = validation ?: aiNoteValidation
         StickerDialog(onDismiss = { if (!busy) { pendingUri = null; editingId = null; operationError = null } }, dismissible = !busy) {
-            Text(if (existing == null) "添加图片表情" else "编辑表情标签", fontWeight = FontWeight.Bold,
+            Text(if (existing == null) "添加图片表情" else "编辑表情标签与备注", fontWeight = FontWeight.Bold,
                 fontSize = 16.sp, lineHeight = 22.sp)
-            StickerNote(existing?.let { "编号：${it.id} · 修改标签不改变图片或编号" } ?: "编号在保存成功后自动生成，不会覆盖已有表情。")
+            StickerNote(existing?.let { "编号：${it.id} · 修改标签与备注不改变图片或编号" } ?: "编号在保存成功后自动生成，不会覆盖已有表情。")
             StickerNote("支持 PNG、JPEG、GIF、WebP；单张最多 ${OrbisStickerLimits.MAX_IMAGE_BYTES / (1024 * 1024)} MB。")
             StickerImage(source ?: existingFile, "所选表情图片", Modifier.fillMaxWidth().height(160.dp))
             OutlinedTextField(value = tagText, onValueChange = { tagText = it; operationError = null },
                 modifier = Modifier.fillMaxWidth(), enabled = !busy && !writeBlocked,
                 label = { Text("含义与适用场合（必填）", fontSize = 12.sp) },
                 placeholder = { Text("例如：抱抱，安慰，想你时", fontSize = 12.sp) },
-                minLines = 2, maxLines = 5, isError = tagText.isNotBlank() && validation != null,
+                minLines = 2, maxLines = 4, isError = tagText.isNotBlank() && validation != null,
                 shape = RoundedCornerShape(12.dp))
             StickerNote("逗号或换行分隔，最多 ${OrbisStickerLimits.MAX_TAGS} 项；每项 ${OrbisStickerLimits.MAX_TAG_LENGTH} 字，合计 ${OrbisStickerLimits.MAX_TAG_TOTAL_LENGTH} 字。")
-            validation?.let { StickerNote(it) }
+            OutlinedTextField(
+                value = aiNoteText,
+                onValueChange = {
+                    aiNoteText = it
+                    if (it.isNotBlank()) sendNoteFlag = true
+                    operationError = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy && !writeBlocked,
+                label = { Text("给 AI 的形象 / 语境备注（选填）", fontSize = 12.sp) },
+                placeholder = { Text("例如：这是你自己的形象：某某；开心撒娇时用", fontSize = 12.sp) },
+                minLines = 1,
+                maxLines = 3,
+                isError = aiNoteValidation != null,
+                shape = RoundedCornerShape(12.dp),
+            )
+            StickerNote("最多 ${OrbisStickerLimits.MAX_AI_NOTE_LENGTH} 字。填了备注后发这张图会自动把形象说明一起告诉 AI，聊天界面只展示干净图片。")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "发图时为此表情单独附带标签与备注",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = OrbisTheme.colors.ink,
+                )
+                Switch(
+                    checked = sendNoteFlag || aiNoteText.isNotBlank(),
+                    enabled = !busy && !writeBlocked && aiNoteText.isBlank(),
+                    onCheckedChange = { sendNoteFlag = it },
+                )
+            }
+            formError?.let { StickerNote(it) }
             operationError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, lineHeight = 18.sp) }
             if (writeBlocked) StickerNote("表情库当前不可写，请取消后重新读取。")
             StickerNote("点击保存才导入本机私有目录；不上传、不发送。当前备份 ZIP 尚不包含本表情库。")
-            Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && !writeBlocked && validation == null,
+            Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && !writeBlocked && formError == null,
                 onClick = save@ {
                     if (busy || repository.writeBlocked.value) return@save
                     busy = true
                     operationError = null
                     scope.launch {
                         try {
-                            val savedId = if (source != null) repository.importImage(source, tags).id
-                                else {
-                                    requireNotNull(existing)
-                                    repository.updateTags(existing.id, tags)
-                                    existing.id
-                                }
+                            val effectiveSendNote = sendNoteFlag || aiNoteText.isNotBlank()
+                            val savedId = if (source != null) {
+                                repository.importImage(
+                                    uri = source,
+                                    tags = tags,
+                                    aiNote = aiNoteText,
+                                    sendNoteWithImage = effectiveSendNote,
+                                ).id
+                            } else {
+                                requireNotNull(existing)
+                                repository.updateTags(
+                                    id = existing.id,
+                                    tags = tags,
+                                    aiNote = aiNoteText,
+                                    sendNoteWithImage = effectiveSendNote,
+                                )
+                                existing.id
+                            }
                             pendingUri = null
                             editingId = null
                             selectedId = savedId
@@ -493,9 +608,14 @@ private fun StickerDialog(onDismiss: () -> Unit, dismissible: Boolean = true, co
         Dialog(onDismissRequest = onDismiss, properties = DialogProperties(
             dismissOnBackPress = dismissible, dismissOnClickOutside = dismissible, usePlatformDefaultWidth = false,
         )) {
-            Surface(Modifier.padding(16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp), color = OrbisTheme.colors.panel,
-                contentColor = OrbisTheme.colors.ink) {
+            me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceSurface(
+                role = "composerPanel",
+                modifier = Modifier.padding(16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                radius = 22,
+                color = OrbisTheme.colors.panel,
+                contentColor = OrbisTheme.colors.ink,
+            ) {
                 Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
             }

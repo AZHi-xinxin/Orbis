@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import android.app.Activity
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +42,34 @@ internal fun GalleryDetail(
     var answersOpen by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<GalleryAnswers?>(null) }
     var rendererFailed by remember(item.id, revision) { mutableStateOf(false) }
+    var exportDialogOpen by remember(item.id) { mutableStateOf(false) }
+    var exportFormat by remember(item.id) { mutableStateOf(GalleryExportFormat.HTML) }
+    var pendingExportFormat by remember(item.id) { mutableStateOf<GalleryExportFormat?>(null) }
+    val context = LocalContext.current
     val scriptsEnabled = remember { gallerySupportsSafeScripts() }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { activityResult ->
+        val chosenFormat = pendingExportFormat
+        pendingExportFormat = null
+        val uri = activityResult.data?.data
+        if (activityResult.resultCode == Activity.RESULT_OK && uri != null && uri.scheme == "content" && chosenFormat != null) {
+            val capturedBody = content
+            val capturedRevision = revision
+            onTask {
+                withContext(Dispatchers.IO) {
+                    val bodyText = capturedBody ?: repo.body(item.id, capturedRevision)
+                    val loadedAnswers = if (item.kind == "questionnaire") {
+                        answerRefs.mapNotNull { ref -> runCatching { repo.answers(ref.id) }.getOrNull() }
+                    } else emptyList()
+                    val bytes = exportGalleryItemBytes(item, capturedRevision, bodyText, loadedAnswers, chosenFormat)
+                    (context.contentResolver.openOutputStream(uri, "w") ?: error("gallery_file_unavailable")).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }
+                "已导出《${item.title}》（${chosenFormat.extension.uppercase()}），本机原作品未改动。"
+            }
+        }
+    }
     BackHandler(enabled = fullScreen) { onFullScreen(false) }
     LaunchedEffect(item.id, revision, item.current.revision) {
         content = null; error = null
@@ -54,6 +86,7 @@ internal fun GalleryDetail(
             TextButton(enabled = !busy, onClick = { onTask { withContext(Dispatchers.IO) { repo.favorite(item.id, !item.favorite) }; null } }) { Text(if (item.favorite) "取消收藏" else "收藏") }
             TextButton(onClick = { versions = true }) { Text("版本") }
             TextButton(onClick = { raw = !raw }) { Text(if (raw) "预览" else "原文") }
+            TextButton(enabled = content != null && !busy, onClick = { exportFormat = GalleryExportFormat.HTML; exportDialogOpen = true }) { Text("导出") }
             TextButton(enabled = !busy, onClick = { remove = true }) { Text("删除") }
         }
         Row {
@@ -129,6 +162,64 @@ internal fun GalleryDetail(
             items(response.questions) { q -> Column(Modifier.padding(vertical = 8.dp)) { Text(q.text); SelectionContainer { Text(response.answers[q.id].orEmpty().joinToString("；").ifBlank { "未填写" }, style = MaterialTheme.typography.bodySmall) } } }
         }
     }, confirmButton = { TextButton(onClick = { onReturn(galleryAnswerChatText(item.title, response.ref)); result = null }) { Text("带回聊天") } }, dismissButton = { TextButton(onClick = { result = null }) { Text("关闭") } }) }
+    if (exportDialogOpen) {
+        GalleryExportFormatDialog(
+            title = "导出这件作品",
+            subtitle = "默认导出 HTML（礼物网页原样保留，文字与问卷会生成离线可读网页）；也可切换纯文本、Markdown 或原样 JSON。",
+            selected = exportFormat,
+            onSelect = { exportFormat = it },
+            onDismiss = { exportDialogOpen = false },
+            onConfirm = { chosen ->
+                exportDialogOpen = false
+                pendingExportFormat = chosen
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = chosen.mimeType
+                    putExtra(Intent.EXTRA_TITLE, gallerySuggestedSingleFileName(item.title, chosen))
+                }
+                exportLauncher.launch(intent)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GalleryExportFormatDialog(
+    title: String,
+    subtitle: String,
+    selected: GalleryExportFormat,
+    onSelect: (GalleryExportFormat) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (GalleryExportFormat) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    GalleryExportFormat.entries.forEach { format ->
+                        FilterChip(
+                            selected = selected == format,
+                            onClick = { onSelect(format) },
+                            label = { Text(format.label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(selected) }) { Text("选择保存位置") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 internal fun galleryAnswerChatText(title: String, ref: GalleryAnswerRef) =

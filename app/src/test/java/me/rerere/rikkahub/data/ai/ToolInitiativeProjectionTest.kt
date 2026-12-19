@@ -32,22 +32,49 @@ class ToolInitiativeProjectionTest {
         assertEquals(1, hints(previous.last().parts))
     }
 
-    @Test fun latestHumanCarrierSkipsSyntheticEventsCallSummariesAndTransportTools() {
+    @Test fun latestCarrierSkipsSyntheticCallSummariesAndTransportToolsButUsesRealEventWake() {
         val older = UIMessage.user("older")
         val latest = UIMessage.user("latest human")
         val synthetic = UIMessage.user("automatic time reminder").copy(isSynthetic = true)
         val event = UIMessage.user("external payload").copy(orbisEvent =
-            OrbisEventMetadata("record", "external.synthetic", "event", 1L))
+            OrbisEventMetadata("record", "native_sentinel.rule-1", "event", 1L))
         val callSummary = UIMessage.user("call summary").copy(orbisVoiceCallKind = "summary")
         val toolTransport = UIMessage(role = MessageRole.USER, parts = listOf(done("transport")))
         val history = listOf(older, latest, synthetic, event, callSummary, toolTransport)
         val projected = projectToolInitiative(history, ToolInitiative.LOW.prompt)
         assertEquals(history.map { it.id }, projected.map { it.id })
         assertEquals(history.map { it.role }, projected.map { it.role })
-        assertEquals(latest.parts, projected[1].parts.dropLast(1))
-        assertTrue(projected[1].parts.last().isToolInitiativeHint())
-        history.indices.filter { it != 1 }.forEach { assertSame(history[it], projected[it]) }
-        assertEquals(1, latest.parts.size)
+        // Real event wake owns the current carrier; older human turn stays byte-identical.
+        assertEquals(event.parts, projected[3].parts.dropLast(1))
+        assertTrue(projected[3].parts.last().isToolInitiativeHint())
+        assertSame(latest, projected[1])
+        history.indices.filter { it != 3 }.forEach { assertSame(history[it], projected[it]) }
+        assertEquals(1, event.parts.size)
+    }
+
+    @Test fun humanSentinelHumanSequenceNeverReachesBackToMutateEarlierHumanTurn() {
+        val human1 = UIMessage.user("first human turn")
+        val reply1 = UIMessage.assistant("first assistant reply")
+        val sentinel = UIMessage.user("位置播报：合成围栏事件").copy(
+            orbisEvent = OrbisEventMetadata("rec-1", "native_sentinel.geo-1", "ev-1", 2L),
+        )
+        val reply2 = UIMessage.assistant("sentinel reply")
+        val human2 = UIMessage.user("second human turn")
+
+        val duringSentinel = projectToolInitiative(listOf(human1, reply1, sentinel), ToolInitiative.HIGH.prompt)
+        assertSame(human1, duringSentinel[0])
+        assertSame(reply1, duringSentinel[1])
+        assertTrue(duringSentinel[2].parts.last().isToolInitiativeHint())
+
+        val duringHuman2 = projectToolInitiative(
+            listOf(human1, reply1, sentinel, reply2, human2),
+            ToolInitiative.HIGH.prompt,
+        )
+        assertSame(human1, duringHuman2[0])
+        assertSame(reply1, duringHuman2[1])
+        assertSame(sentinel, duringHuman2[2])
+        assertSame(reply2, duringHuman2[3])
+        assertTrue(duringHuman2[4].parts.last().isToolInitiativeHint())
     }
 
     @Test fun prefixAndIncompleteOrAlteredMetadataCannotClaimBusinessText() {

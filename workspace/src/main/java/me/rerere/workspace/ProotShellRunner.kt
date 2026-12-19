@@ -15,6 +15,7 @@ data class WorkspaceBindMount(
 class ProotShellRunner(
     private val nativeLibraryDir: File,
     private val patcher: RootfsPatcher = RootfsPatcher(),
+    private val nameserversProvider: () -> List<String> = { emptyList() },
 ) : WorkspaceShellRunner {
     override fun startProcess(context: WorkspaceShellContext): Process {
         check(context.linuxDir.hasUsableRootfs()) { "workspace_rootfs_missing" }
@@ -22,7 +23,7 @@ class ProotShellRunner(
         val loader = File(nativeLibraryDir, PROOT_LOADER)
         check(proot.isFile && loader.isFile) { "workspace_proot_missing" }
         context.tempDir.mkdirs()
-        patcher.patch(context.linuxDir)
+        patcher.patch(context.linuxDir, RootfsPatchOptions(nameservers = nameserversProvider()))
         return WorkspaceSessionProcess.start(buildCommand(context, proot), context.filesDir, mapOf(
             "PROOT_LOADER" to loader.absolutePath,
             "PROOT_TMP_DIR" to context.tempDir.absolutePath,
@@ -60,7 +61,7 @@ class ProotShellRunner(
         }
 
         context.tempDir.mkdirs()
-        patcher.patch(context.linuxDir)
+        patcher.patch(context.linuxDir, RootfsPatchOptions(nameservers = nameserversProvider()))
         val process = try { ProcessBuilder(buildCommand(context, proot))
             .directory(context.filesDir)
             .redirectErrorStream(false)

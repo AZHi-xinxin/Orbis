@@ -121,7 +121,7 @@ class CreationMarketToolsTest {
         val kindSchema = creationMarketToolParameters().properties["kind"]!!.jsonObject
         val kindEnum = kindSchema["enum"]!!.jsonArray.map { it.jsonPrimitive.content }
         assertFalse(kindEnum.contains(""))
-        assertEquals(listOf("design", "sticker", "asset_pack", "image", "vector", "theme", "plugin"), kindEnum)
+        assertEquals(listOf("design", "sticker", "avatar_frame", "asset_pack", "image", "vector", "theme", "plugin"), kindEnum)
 
         val requests = mutableListOf<CreationMarketRequest>()
         val tool = fixture(read = { req -> requests += req; buildJsonObject { put("overview", sheet) } })

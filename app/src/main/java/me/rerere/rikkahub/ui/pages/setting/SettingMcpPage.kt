@@ -202,6 +202,7 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                 items(mcpConfigs, key = { it.id }) { mcpConfig ->
                     McpServerItem(
                         item = mcpConfig,
+                        assistants = settings.assistants,
                         onEdit = {
                             editState.open(mcpConfig)
                         },
@@ -232,8 +233,8 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
             }
         }
     }
-    McpServerConfigModal(creationState)
-    McpServerConfigModal(editState)
+    McpServerConfigModal(creationState, settings.assistants)
+    McpServerConfigModal(editState, settings.assistants)
     if (showImportDialog) {
         McpImportModal(
             onDismiss = { showImportDialog = false },
@@ -250,6 +251,7 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
 @Composable
 private fun McpServerItem(
     item: McpServerConfig,
+    assistants: List<me.rerere.rikkahub.data.model.Assistant> = emptyList(),
     modifier: Modifier = Modifier,
     onDelete: () -> Unit,
     onEdit: (McpServerConfig) -> Unit,
@@ -259,6 +261,14 @@ private fun McpServerItem(
     val dismissBoxState = rememberSwipeToDismissBoxState()
     val scope = rememberCoroutineScope()
     var errorDetail by remember { mutableStateOf<McpStatus.Error?>(null) }
+    var quickStAuthOpen by remember { mutableStateOf(false) }
+    val stMode = remember(item) {
+        if (mcpManager.isPluginOwned(item)) null
+        else me.rerere.rikkahub.data.ai.mcp.StSelfModelDirectProtocol.detectMode(item)
+    }
+    val boundAssistants = remember(assistants, item.id) {
+        assistants.filter { item.id in it.mcpServers }
+    }
 
     errorDetail?.let { error ->
         val context = LocalContext.current
@@ -425,6 +435,35 @@ private fun McpServerItem(
                             Text("取消授权")
                         }
                     }
+                    if (stMode != null && boundAssistants.isNotEmpty()) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                if (boundAssistants.size == 1) quickStAuthOpen = true else onEdit(item)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text("模块一 · 本人授权")
+                        }
+                    }
+                }
+
+                if (quickStAuthOpen && stMode != null && boundAssistants.size == 1) {
+                    val onlyAssistant = boundAssistants.single()
+                    me.rerere.rikkahub.ui.components.ai.StSelfModelAuthDialog(
+                        assistantName = onlyAssistant.name.ifBlank { "当前助手" },
+                        serverDisplayTitle = item.commonOptions.displayTitle,
+                        endpointLabel = me.rerere.rikkahub.data.ai.mcp.StSelfModelDirectProtocol.sanitizeEndpointLabel(item),
+                        mode = stMode,
+                        showSuccessSummary = true,
+                        onSubmitPassword = { password ->
+                            mcpManager.authorizeStSelfModelDirect(
+                                assistantId = onlyAssistant.id,
+                                serverId = item.id,
+                                password = password,
+                            )
+                        },
+                        onDismiss = { quickStAuthOpen = false },
+                    )
                 }
 
                 IconButton(
@@ -440,7 +479,10 @@ private fun McpServerItem(
 }
 
 @Composable
-private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
+private fun McpServerConfigModal(
+    state: EditState<McpServerConfig>,
+    assistants: List<me.rerere.rikkahub.data.model.Assistant> = emptyList(),
+) {
     state.EditStateContent { config, updateValue ->
         val pagerState = rememberPagerState { 2 }
         val scope = rememberCoroutineScope()
@@ -494,6 +536,7 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
                         0 -> {
                             McpCommonOptionsConfigure(
                                 config = config,
+                                assistants = assistants,
                                 update = updateValue
                             )
                         }
@@ -528,6 +571,7 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
 @Composable
 private fun McpCommonOptionsConfigure(
     config: McpServerConfig,
+    assistants: List<me.rerere.rikkahub.data.model.Assistant> = emptyList(),
     update: (McpServerConfig) -> Unit
 ) {
     Column(
@@ -861,6 +905,12 @@ private fun McpCommonOptionsConfigure(
                 }
             }
         }
+
+        me.rerere.rikkahub.ui.components.ai.StSelfModelSettingsCard(
+            servers = listOf(config),
+            assistants = assistants,
+            lockedAssistant = null,
+        )
     }
 }
 

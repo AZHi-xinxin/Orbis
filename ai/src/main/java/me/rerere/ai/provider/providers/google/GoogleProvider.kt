@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.google
 
+import me.rerere.ai.util.orbisSourceHeaders
 import me.rerere.ai.util.projectCompactionPairsForProvider
 import me.rerere.ai.core.validateToolSchemaReferences
 
@@ -33,6 +34,14 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.merge
+import me.rerere.ai.provider.providers.openai.DeepSeekPrefixProbe
+import me.rerere.ai.provider.providers.openai.PrefixObservation
+import me.rerere.ai.provider.providers.openai.PrefixUsageSnapshot
+import me.rerere.ai.provider.providers.openai.googleUsageSnapshot
+import me.rerere.ai.provider.providers.openai.withStUsageId
+import me.rerere.ai.provider.providers.openai.withTurnContext
+import me.rerere.ai.provider.providers.openai.withUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -186,7 +195,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             providerSetting = providerSetting,
             request = Request.Builder()
                 .url(url)
-                .headers(params.customHeaders.toHeaders())
+                .headers(params.orbisSourceHeaders())
                 .post(
                     json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
                 )
@@ -194,7 +203,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .build()
         )
 
+        val observation = observePrefix(providerSetting, params, requestBody)
         val response = client.newCall(request).await()
+        val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
         if (!response.isSuccessful) {
             response.use { error("Google 接口请求失败（HTTP ${it.code}）。") }
         }
@@ -204,12 +215,19 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
             ?: error("No candidates in response")
+        val rawUsage = bodyJson["usageMetadata"] as? JsonObject
+        val usage = parseUsageMeta(rawUsage)
+        if (usage != null) {
+            reportPrefixUsage(params, observation, usage, listOfNotNull(rawUsage?.let(::googleUsageSnapshot)), stUsageId)
+        } else if (stUsageId != null && observation != null) {
+            try { params.onPrefixObservation?.invoke(observation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+        }
         TextGenerationResult(
             id = Uuid.random().toString(),
             model = params.model.modelId,
             message = parseMessage(candidate),
             finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
-            usage = parseUsageMeta(bodyJson["usageMetadata"] as? JsonObject),
+            usage = usage,
         )
     }
 
@@ -234,7 +252,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             providerSetting = providerSetting,
             request = Request.Builder()
                 .url(url)
-                .headers(params.customHeaders.toHeaders())
+                .headers(params.orbisSourceHeaders())
                 .post(
                     json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
                 )
@@ -244,8 +262,21 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         Log.i(TAG, "streamText: request prepared, messages=${messages.size}")
 
+        val observation = observePrefix(providerSetting, params, requestBody)
+        var recordedUsage: TokenUsage? = null
+        var stUsageId: String? = null
+        val snapshots = mutableListOf<PrefixUsageSnapshot>()
         val responseId = Uuid.random().toString()
-        val decoder = GoogleStreamDecoder(responseId, params.model.modelId)
+        val decoder = GoogleStreamDecoder(
+            responseId = responseId,
+            model = params.model.modelId,
+            onUsage = if (observation == null) null else { usage, raw ->
+                recordedUsage = recordedUsage.merge(usage)
+                if (snapshots.size == 8) snapshots.removeAt(1)
+                snapshots.add(googleUsageSnapshot(raw))
+                reportPrefixUsage(params, observation, requireNotNull(recordedUsage), snapshots, stUsageId)
+            },
+        )
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
@@ -256,6 +287,20 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         val listener = object : EventSourceListener() {
+            override fun onOpen(eventSource: EventSource, response: Response) {
+                val parsed = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+                if (parsed != null) {
+                    stUsageId = parsed
+                    if (observation != null) {
+                        try {
+                            val updated = recordedUsage?.let { observation.withUsage(it, snapshots, parsed) }
+                                ?: observation.withStUsageId(parsed)
+                            params.onPrefixObservation?.invoke(updated)
+                        } catch (_: Exception) { }
+                    }
+                }
+            }
+
             override fun onEvent(
                 eventSource: EventSource,
                 id: String?,
@@ -377,7 +422,12 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         // Contents (user messages)
         put(
             "contents",
-            buildContents(messages)
+            buildContents(
+                messages = messages,
+                targetModelId = params.model.modelId,
+                targetModelUuid = params.model.id,
+                modelIdByUuid = params.modelIdByUuid,
+            )
         )
 
         // Client function tools and model built-in tools share the same array.
@@ -391,22 +441,24 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 if (useFunctionTools) {
                     add(buildJsonObject {
                         putJsonArray("functionDeclarations") {
-                            params.tools.forEach { tool ->
+                            params.tools.sortedBy { it.name }.forEach { tool ->
                                 add(buildJsonObject {
                                     put("name", JsonPrimitive(tool.name))
                                     put("description", JsonPrimitive(tool.description))
                                     put(
                                         key = "parameters",
-                                        element = json.encodeToJsonElement(tool.parameters())
-                                            .validateToolSchemaReferences(tool.name)
-                                            .forGoogleToolParameters()
+                                        element = me.rerere.ai.util.stableSchemaObjects(
+                                            json.encodeToJsonElement(tool.parameters())
+                                                .validateToolSchemaReferences(tool.name)
+                                                .forGoogleToolParameters()
+                                        )
                                     )
                                 })
                             }
                         }
                     })
                 }
-                params.model.tools.forEach { builtInTool ->
+                params.model.tools.sortedBy { it::class.simpleName ?: it.toString() }.forEach { builtInTool ->
                     when (builtInTool) {
                         BuiltInTools.Search -> {
                             add(buildJsonObject {
@@ -642,28 +694,51 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
     }
 
-    private fun buildContents(messages: List<UIMessage>): JsonArray {
+    private fun buildContents(messages: List<UIMessage>): JsonArray =
+        buildContents(messages, targetModelId = null, targetModelUuid = null, modelIdByUuid = emptyMap())
+
+    private fun buildContents(
+        messages: List<UIMessage>,
+        targetModelId: String?,
+        targetModelUuid: kotlin.uuid.Uuid?,
+        modelIdByUuid: Map<kotlin.uuid.Uuid, String>,
+    ): JsonArray {
+        val filtered = messages.projectCompactionPairsForProvider(native = false)
+            .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
+        val activeTurnUserIndex = me.rerere.ai.util.lastActiveTurnUserIndex(filtered)
         return buildJsonArray {
-            messages.projectCompactionPairsForProvider(native = false)
-                .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
-                .forEach { message ->
-                    if (message.role == MessageRole.ASSISTANT) {
-                        addModelMessage(message)
-                    } else {
-                        addUserMessage(message)
-                    }
+            filtered.forEachIndexed { idx, message ->
+                if (message.role == MessageRole.ASSISTANT) {
+                    val includeReasoning = idx >= activeTurnUserIndex ||
+                        me.rerere.ai.util.shouldIncludeHistoricalReasoningForTarget(
+                            message = message,
+                            targetModelId = targetModelId,
+                            targetModelUuid = targetModelUuid,
+                            targetProviderHint = "google",
+                            modelIdLookup = modelIdByUuid::get,
+                        )
+                    addModelMessage(message, includeReasoning = includeReasoning)
+                } else {
+                    addUserMessage(message)
                 }
+            }
         }
     }
 
-    private fun JsonArrayBuilder.addModelMessage(message: UIMessage) {
+    private fun JsonArrayBuilder.addModelMessage(
+        message: UIMessage,
+        includeReasoning: Boolean = true,
+    ) {
         val groups = groupPartsByToolBoundary(message.parts)
         val partsBuffer = mutableListOf<JsonObject>()
 
         for (group in groups) {
             when (group) {
                 is PartGroup.Content -> {
-                    group.parts.flatMap { it.toGoogleParts() }.forEach { partsBuffer.add(it) }
+                    group.parts
+                        .filter { includeReasoning || it !is UIMessagePart.Reasoning }
+                        .flatMap { it.toGoogleParts() }
+                        .forEach { partsBuffer.add(it) }
                 }
 
                 is PartGroup.Tools -> {
@@ -893,5 +968,53 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             cachedTokens = cachedTokens,
             cachedTokensReported = jsonObject["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull != null,
         )
+    }
+
+    private fun observePrefix(
+        provider: ProviderSetting.Google,
+        params: TextGenerationParams,
+        body: JsonObject,
+    ): PrefixObservation? {
+        if (!provider.cacheDiagnostics) return null
+        val callback = params.onPrefixObservation ?: return null
+        val session = params.orbisConversationId ?: return null
+        return try {
+            val normalizedMessages = buildJsonArray {
+                body["systemInstruction"]?.let { sys ->
+                    add(buildJsonObject { put("role", "system"); put("content", sys) })
+                }
+                (body["contents"] as? JsonArray).orEmpty().forEach { content ->
+                    val obj = content as? JsonObject ?: return@forEach
+                    val role = when (obj["role"]?.jsonPrimitive?.contentOrNull) {
+                        "model" -> "assistant"
+                        else -> "user"
+                    }
+                    add(buildJsonObject { put("role", role); put("content", obj["parts"] ?: JsonArray(emptyList())) })
+                }
+            }
+            val syntheticBody = buildJsonObject {
+                put("model", params.model.modelId)
+                put("messages", normalizedMessages)
+                body["tools"]?.let { put("tools", it) }
+                body["generationConfig"]?.let { put("generationConfig", it) }
+                body["cachedContent"]?.let { put("cachedContent", it) }
+            }
+            DeepSeekPrefixProbe.shared.observe("${provider.id}|$session|${params.model.modelId}", syntheticBody)
+                .copy(protocol = "google_generate_content")
+                .withTurnContext(params)
+                .also(callback)
+        } catch (_: Exception) { null }
+    }
+
+    private fun reportPrefixUsage(
+        params: TextGenerationParams,
+        observation: PrefixObservation?,
+        usage: TokenUsage,
+        snapshots: List<PrefixUsageSnapshot>,
+        stUsageId: String? = null,
+    ) {
+        if (observation == null) return
+        try { params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots, stUsageId)) }
+        catch (_: Exception) { }
     }
 }

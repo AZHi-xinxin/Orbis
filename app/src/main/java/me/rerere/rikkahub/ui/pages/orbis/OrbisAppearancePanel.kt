@@ -25,11 +25,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +49,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import com.lover.connect.ui.components.StarSwitch as Switch
@@ -52,6 +57,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -98,8 +106,17 @@ import me.rerere.rikkahub.data.model.OrbisBubbleStyle
 import me.rerere.rikkahub.data.model.shouldAnimateOrbisStars
 import me.rerere.rikkahub.data.model.copyOrbisImage
 import me.rerere.rikkahub.data.model.ORBIS_IMAGE_MAX_BYTES
+import me.rerere.rikkahub.data.orbis.market.CreationLocalLibrary
+import me.rerere.rikkahub.data.orbis.market.CreationLocalManagement
+import me.rerere.rikkahub.data.orbis.theme.ORBIS_BUILTIN_AVATAR_FRAME_PRESETS
+import me.rerere.rikkahub.data.orbis.theme.ThemeAvatarFrame
+import me.rerere.rikkahub.data.orbis.theme.ThemeState
+import me.rerere.rikkahub.data.orbis.theme.openThemes
 import me.rerere.rikkahub.ui.components.ai.useCropLauncher
+import me.rerere.rikkahub.ui.components.message.LocalAvatarFrames
+import me.rerere.rikkahub.ui.components.message.OrbisAvatarWithFrame
 import me.rerere.rikkahub.ui.components.message.OrbisMessageBubble
+import me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.rememberColorMode
@@ -151,16 +168,24 @@ fun OrbisAppearancePanel(
         labelLarge = typography.labelLarge.copy(fontSize = 12.sp, lineHeight = 17.sp),
     )) {
     CompositionLocalProvider(LocalInlineAppearance provides embedded) {
-    Surface(modifier = modifier, color = colors.panel, contentColor = colors.ink,
-        shape = RoundedCornerShape(18.dp), border = if (embedded) BorderStroke(1.dp, colors.border) else null) {
+    val panelBody: @Composable () -> Unit = {
     Column(
-        modifier = if (embedded) Modifier.padding(12.dp) else Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = if (embedded) {
+            Modifier.padding(12.dp)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (!embedded) TextButton(onClick = onBack) { Text("‹ 回到会话") }
-            Text(if (embedded) "外观 DIY · 即时预览" else "外观 DIY", style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
+        if (embedded || showDoneButton) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (!embedded) TextButton(onClick = onBack) { Text("‹ 回到会话") }
+                Text(if (embedded) "外观 DIY · 即时预览" else "外观 DIY", style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
+            }
         }
         Text("外观更改即时保存；昵称与系统注入称呼需分别保存。头像与背景不改变聊天、模型或身份。", style = MaterialTheme.typography.bodySmall,
             color = colors.mutedInk)
@@ -191,6 +216,15 @@ fun OrbisAppearancePanel(
         }
 
         assistant?.let { ThemePackageManager(it.id.toString()) }
+        assistant?.let {
+            AvatarFrameAppearanceCard(
+                owner = it.id.toString(),
+                assistantName = assistantName,
+                assistantAvatar = it.avatar,
+                userName = userName,
+                userAvatar = it.effectiveUserAvatar(displaySetting.userAvatar),
+            )
+        }
 
         AppearanceCard("个人设置 · 昵称与头像") {
             OrbisNicknameSetting(displaySetting.userNickname, onUpdateUserNickname)
@@ -336,6 +370,79 @@ fun OrbisAppearancePanel(
                         onClick = { updateAppearance { it.copy(bubbleStyle = style) } }, label = { Text(style.label()) })
                 }
             }
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+            AppearanceToggle("将气泡功能改为长按", displaySetting.longPressBubbleActions) { checked ->
+                onUpdateDisplay { it.copy(longPressBubbleActions = checked) }
+            }
+            Text(
+                "开启后隐藏气泡下方操作图标与用量栏，改为长按消息气泡弹出横排快捷菜单；需要复制局部文字时可点菜单里的「选择文字」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+            AppearanceToggle("气泡上方单行收起思考与工具", displaySetting.compactThinkingAndTools) { checked ->
+                onUpdateDisplay { it.copy(compactThinkingAndTools = checked) }
+            }
+            Text(
+                "开启后将思考与已完成工具（含工作区命令）收起为气泡上方窄条，头像对齐首段正文；点开随时查看完整步骤，待审批或报错时仍自动展开。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
+            if (displaySetting.compactThinkingAndTools) {
+                Text("折叠框风格", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        me.rerere.rikkahub.data.model.OrbisProcessCardStyle.MATCH_BUBBLE to "同款气泡框",
+                        me.rerere.rikkahub.data.model.OrbisProcessCardStyle.FROSTED to "柔和磨砂",
+                        me.rerere.rikkahub.data.model.OrbisProcessCardStyle.MINIMAL to "极简轻透",
+                        me.rerere.rikkahub.data.model.OrbisProcessCardStyle.BORDERLESS to "无边框",
+                    ).forEach { (style, label) ->
+                        FilterChip(
+                            selected = appearance.processCardStyle == style,
+                            onClick = { updateAppearance { it.copy(processCardStyle = style) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = appearance.processCardOpacity?.let {
+                            val pct = (it * 100).roundToInt()
+                            if (pct == 0) "折叠框底色透明度 0%（全透明无框）" else "折叠框底色透明度 $pct%"
+                        } ?: "折叠框底色透明度 自动随主题",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.ink,
+                    )
+                    if (appearance.processCardOpacity != null) {
+                        TextButton(onClick = { updateAppearance { it.copy(processCardOpacity = null) } }) {
+                            Text("恢复自动", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                Slider(
+                    value = appearance.processCardOpacity ?: 0.5f,
+                    onValueChange = { v -> updateAppearance { it.copy(processCardOpacity = v.coerceIn(0f, 1f)) } },
+                    valueRange = 0f..1f,
+                    steps = 19,
+                    modifier = Modifier.semantics { contentDescription = "思考与工具折叠框底色透明度" },
+                )
+                Text(
+                    "思考与工具文字深浅 ${(appearance.reasoningTextAlpha * 100).roundToInt()}%（支持自动对比度防看不清；独立字色见“外观高级”）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedInk,
+                )
+                Slider(
+                    value = appearance.reasoningTextAlpha,
+                    onValueChange = { v -> updateAppearance { it.copy(reasoningTextAlpha = v.coerceIn(0.35f, 1f)) } },
+                    valueRange = 0.35f..1f,
+                    steps = 12,
+                    modifier = Modifier.semantics { contentDescription = "思考与工具折叠区文字深浅" },
+                )
+            }
         }
         AppearanceCard("星光与动效") {
             AppearanceToggle(if (LocalOrbisSeason.current == OrbisSeason.NONE) "向上漂浮的星光" else "季节漂浮物", appearance.floatingStars) { checked ->
@@ -407,6 +514,28 @@ fun OrbisAppearancePanel(
         if (showDoneButton) Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(if (embedded) "完成预览" else "完成，回到会话") }
     }
     }
+    if (embedded) {
+        OrbisInterfaceSurface(
+            role = "card",
+            modifier = modifier,
+            shape = RoundedCornerShape(18.dp),
+            radius = 18,
+            color = colors.panel,
+            contentColor = colors.ink,
+            border = BorderStroke(1.dp, colors.border),
+            content = panelBody,
+        )
+    } else if (LocalInterfaceTheme.current != null) {
+        Box(modifier = modifier.fillMaxSize()) { panelBody() }
+    } else {
+        Surface(
+            modifier = modifier,
+            color = colors.panel,
+            contentColor = colors.ink,
+            shape = androidx.compose.ui.graphics.RectangleShape,
+            content = panelBody,
+        )
+    }
     }
     }
 }
@@ -423,8 +552,15 @@ private fun AppearanceCard(title: String, content: @Composable ColumnScope.() ->
         }
         return
     }
-    Surface(color = colors.panel, contentColor = colors.ink, shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, colors.border), modifier = Modifier.fillMaxWidth()) {
+    OrbisInterfaceSurface(
+        role = "card",
+        color = colors.panel,
+        contentColor = colors.ink,
+        shape = RoundedCornerShape(20.dp),
+        radius = 20,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.semantics { heading() })
@@ -691,4 +827,297 @@ private fun rememberStarAnimationAllowed(appearance: OrbisAppearance, isVisible:
         }
     }
     return shouldAnimateOrbisStars(appearance, isVisible, resumed, powerSave, animations && monitoringReady)
+}
+
+private data class LocalMarketAvatarFrameChoice(
+    val id: String,
+    val title: String,
+    val frame: ThemeAvatarFrame,
+    val assets: Map<String, String>,
+)
+
+@Composable
+private fun AvatarFrameAppearanceCard(
+    owner: String,
+    assistantName: String,
+    assistantAvatar: Avatar,
+    userName: String,
+    userAvatar: Avatar,
+) {
+    val context = LocalContext.current
+    val colors = OrbisTheme.colors
+    val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
+    val store = remember(context, owner) { openThemes(context, owner) }
+    val signal by store.changes.collectAsState()
+    val activeResolved = LocalAvatarFrames.current
+    var themeState by remember(owner) { mutableStateOf<ThemeState?>(null) }
+    var marketChoices by remember(owner) { mutableStateOf<List<LocalMarketAvatarFrameChoice>>(emptyList()) }
+    var target by remember(owner) { mutableStateOf("assistant") }
+    var showMarket by remember(owner) { mutableStateOf(false) }
+    var marketRefreshTick by remember(owner) { mutableIntStateOf(0) }
+
+    LaunchedEffect(owner, signal, marketRefreshTick) {
+        val loaded = withContext(Dispatchers.IO) {
+            val state = runCatching { store.snapshot() }.getOrNull()
+            val installed = runCatching {
+                val library = CreationLocalLibrary(context, owner)
+                val management = CreationLocalManagement(library)
+                management.installed()
+                    .filter { it.installation.kind == "avatar_frame" && it.present }
+                    .mapNotNull { row ->
+                        val frame = runCatching {
+                            management.avatarFrameDefinition(row.installation.id, row.expectedSnapshot)
+                        }.getOrNull() ?: return@mapNotNull null
+                        val assets = frame.asset?.let { name ->
+                            store.asset(name).takeIf { it.isFile }?.let { mapOf(name to it.toURI().toString()) }
+                        }.orEmpty()
+                        LocalMarketAvatarFrameChoice(
+                            id = row.installation.id,
+                            title = row.installation.metadata.title,
+                            frame = frame,
+                            assets = assets,
+                        )
+                    }
+            }.getOrDefault(emptyList())
+            state to installed
+        }
+        themeState = loaded.first
+        marketChoices = loaded.second
+    }
+
+    val standalone = themeState?.standaloneAvatarFrames
+    val pending = themeState?.pendingAvatarFrames
+    val effectiveAssistantFrame = standalone?.assistant ?: activeResolved.assistant
+    val effectiveUserFrame = standalone?.user ?: activeResolved.user
+    val resolvedAssetMap = remember(themeState, marketChoices, activeResolved.assets) {
+        buildMap {
+            putAll(activeResolved.assets)
+            marketChoices.forEach { putAll(it.assets) }
+            listOfNotNull(
+                standalone?.assistant?.asset,
+                standalone?.user?.asset,
+                pending?.assistant?.asset,
+                pending?.user?.asset,
+            ).forEach { name ->
+                store.asset(name).takeIf { it.isFile }?.let { put(name, it.toURI().toString()) }
+            }
+        }
+    }
+
+    fun applyChoice(frame: ThemeAvatarFrame?, label: String) {
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { store.setStandaloneAvatarFrame(target, frame) }
+            }.onSuccess {
+                toaster.show("已更新头像框：$label", type = ToastType.Success)
+            }.onFailure {
+                toaster.show(it.message ?: "未能应用头像框", type = ToastType.Error)
+            }
+        }
+    }
+
+    AppearanceCard("头像框装扮") {
+        Text(
+            "支持静态与动态头像框，独立佩戴或跟随主题。开启「交给 AI 自由装扮」后，AI 也可帮你定制或从市场挑选头像框。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedInk,
+        )
+        // Live side-by-side preview of AI & User avatars with active frames
+        Surface(
+            color = colors.page.copy(alpha = 0.72f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(66.dp), contentAlignment = Alignment.Center) {
+                        OrbisAvatarWithFrame(40.dp, effectiveAssistantFrame, resolvedAssetMap) { clipMod ->
+                            Box(clipMod) { UIAvatar(name = assistantName, value = assistantAvatar, modifier = Modifier.size(40.dp)) }
+                        }
+                    }
+                    Text(assistantName, style = MaterialTheme.typography.bodySmall, color = colors.ink, maxLines = 1)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(66.dp), contentAlignment = Alignment.Center) {
+                        OrbisAvatarWithFrame(40.dp, effectiveUserFrame, resolvedAssetMap) { clipMod ->
+                            Box(clipMod) { UIAvatar(name = userName, value = userAvatar, modifier = Modifier.size(40.dp)) }
+                        }
+                    }
+                    Text(userName, style = MaterialTheme.typography.bodySmall, color = colors.ink, maxLines = 1)
+                }
+            }
+        }
+
+        if (pending != null) {
+            Surface(
+                color = colors.accent.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("AI 建议的新头像框（待你确认）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.ink)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        pending.assistant?.let { proposed ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                                    OrbisAvatarWithFrame(36.dp, proposed, resolvedAssetMap) { clipMod ->
+                                        Box(clipMod) { UIAvatar(name = assistantName, value = assistantAvatar, modifier = Modifier.size(36.dp)) }
+                                    }
+                                }
+                                Text("AI 预览", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                            }
+                        }
+                        pending.user?.let { proposed ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                                    OrbisAvatarWithFrame(36.dp, proposed, resolvedAssetMap) { clipMod ->
+                                        Box(clipMod) { UIAvatar(name = userName, value = userAvatar, modifier = Modifier.size(36.dp)) }
+                                    }
+                                }
+                                Text("我的预览", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    runCatching { withContext(Dispatchers.IO) { store.confirmPendingAvatarFrames() } }
+                                        .onSuccess { toaster.show("已确认佩戴 AI 头像框", type = ToastType.Success) }
+                                        .onFailure { toaster.show(it.message ?: "确认失败", type = ToastType.Error) }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) { Text("确认佩戴") }
+                        TextButton(onClick = {
+                            scope.launch {
+                                runCatching { withContext(Dispatchers.IO) { store.dismissPendingAvatarFrames() } }
+                            }
+                        }) { Text("忽略") }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("assistant" to "AI 头像", "user" to "我的头像", "both" to "双方同款").forEach { (id, label) ->
+                    FilterChip(selected = target == id, onClick = { target = id }, label = { Text(label) })
+                }
+            }
+        }
+
+        val currentTargetFrame = when (target) {
+            "user" -> standalone?.user
+            "both" -> standalone?.assistant?.takeIf { it == standalone.user }
+            else -> standalone?.assistant
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AvatarFrameChoiceTile(
+                label = "无 / 随主题",
+                selected = currentTargetFrame == null,
+                frame = null,
+                assets = resolvedAssetMap,
+                previewAvatar = if (target == "user") userAvatar else assistantAvatar,
+                previewName = if (target == "user") userName else assistantName,
+                onClick = { applyChoice(null, "跟随主题") },
+            )
+            ORBIS_BUILTIN_AVATAR_FRAME_PRESETS.forEach { preset ->
+                AvatarFrameChoiceTile(
+                    label = preset.name,
+                    selected = currentTargetFrame == preset.frame,
+                    frame = preset.frame,
+                    assets = resolvedAssetMap,
+                    previewAvatar = if (target == "user") userAvatar else assistantAvatar,
+                    previewName = if (target == "user") userName else assistantName,
+                    onClick = { applyChoice(preset.frame, preset.name) },
+                )
+            }
+            marketChoices.forEach { item ->
+                AvatarFrameChoiceTile(
+                    label = item.title,
+                    selected = currentTargetFrame == item.frame,
+                    frame = item.frame,
+                    assets = item.assets + resolvedAssetMap,
+                    previewAvatar = if (target == "user") userAvatar else assistantAvatar,
+                    previewName = if (target == "user") userName else assistantName,
+                    onClick = { applyChoice(item.frame, item.title) },
+                )
+            }
+        }
+
+        OutlinedButton(
+            onClick = { showMarket = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("去 Orbis 市场逛更多头像框 ›")
+        }
+    }
+
+    if (showMarket) {
+        OrbisMarketPage(
+            owner = owner,
+            conversation = null,
+            initialCategory = "avatar_frame",
+            close = {
+                showMarket = false
+                marketRefreshTick++
+            },
+        )
+    }
+}
+
+@Composable
+private fun AvatarFrameChoiceTile(
+    label: String,
+    selected: Boolean,
+    frame: ThemeAvatarFrame?,
+    assets: Map<String, String>,
+    previewAvatar: Avatar,
+    previewName: String,
+    onClick: () -> Unit,
+) {
+    val colors = OrbisTheme.colors
+    Surface(
+        modifier = Modifier
+            .width(84.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        color = if (selected) colors.accent.copy(alpha = 0.14f) else colors.page.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) colors.accent else colors.border),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                OrbisAvatarWithFrame(32.dp, frame, assets) { clipMod ->
+                    Box(clipMod) { UIAvatar(name = previewName, value = previewAvatar, modifier = Modifier.size(32.dp)) }
+                }
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (selected) colors.accent else colors.ink,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+            )
+        }
+    }
 }

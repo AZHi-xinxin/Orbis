@@ -36,6 +36,7 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.merge
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -92,6 +93,7 @@ class ResponseAPI(
             params = params,
             stream = false,
         )
+        val prefixObservation = observePrefix(providerSetting, params, requestBody)
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}${providerSetting.responsesPath}")
             .headers(params.orbisSourceHeaders())
@@ -109,6 +111,7 @@ class ResponseAPI(
         // Cancellation owns both the request and its body read, not only the header wait.
         client.newCall(request).awaitAndUse { response ->
             request.observeOrbisGatewayResponse(response)
+            val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
             if (!response.isSuccessful) {
                 throw openAIStreamFailure(null, response)
             }
@@ -116,7 +119,14 @@ class ResponseAPI(
             val bodyStr = response.body.string()
             Log.i(TAG, "generateText: response received, chars=${bodyStr.length}")
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-            parseResponseOutput(bodyJson)
+            val result = parseResponseOutput(bodyJson)
+            val rawUsage = bodyJson["usage"] as? JsonObject
+            if (result.usage != null && rawUsage != null) {
+                reportPrefixUsage(params, prefixObservation, result.usage, listOf(prefixUsageSnapshot(rawUsage)), stUsageId)
+            } else if (stUsageId != null && prefixObservation != null) {
+                try { params.onPrefixObservation?.invoke(prefixObservation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+            }
+            result
         }
     }
 
@@ -132,6 +142,7 @@ class ResponseAPI(
             params = params,
             stream = true,
         )
+        val prefixObservation = observePrefix(providerSetting, params, requestBody)
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}${providerSetting.responsesPath}")
             .headers(params.orbisSourceHeaders())
@@ -145,7 +156,15 @@ class ResponseAPI(
 
         Log.i(TAG, "streamText: request prepared, messages=${messages.size}")
 
-        val decoder = ResponseApiStreamDecoder()
+        var prefixUsage: TokenUsage? = null
+        var stUsageId: String? = null
+        val usageSnapshots = mutableListOf<PrefixUsageSnapshot>()
+        val decoder = ResponseApiStreamDecoder(onUsage = if (prefixObservation == null) null else { usage, raw ->
+            prefixUsage = prefixUsage.merge(usage)
+            if (usageSnapshots.size == 8) usageSnapshots.removeAt(1)
+            usageSnapshots.add(prefixUsageSnapshot(raw))
+            reportPrefixUsage(params, prefixObservation, requireNotNull(prefixUsage), usageSnapshots, stUsageId)
+        })
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
@@ -155,7 +174,20 @@ class ResponseAPI(
             }
         }
 
-        val listener = OpenAIStreamListener(decoder, ::sendChunks, request::observeOrbisGatewayResponse) { error -> close(error) }
+        val listener = OpenAIStreamListener(decoder, ::sendChunks, { response ->
+            request.observeOrbisGatewayResponse(response)
+            val parsed = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+            if (parsed != null) {
+                stUsageId = parsed
+                if (prefixObservation != null) {
+                    try {
+                        val updated = prefixUsage?.let { prefixObservation.withUsage(it, usageSnapshots, parsed) }
+                            ?: prefixObservation.withStUsageId(parsed)
+                        params.onPrefixObservation?.invoke(updated)
+                    } catch (_: Exception) { }
+                }
+            }
+        }) { error -> close(error) }
 
         val eventSource = EventSources.createFactory(client)
             .newEventSource(request, listener)
@@ -197,7 +229,16 @@ class ResponseAPI(
             }
 
             // messages
-            put("input", buildMessages(messages))
+            put(
+                "input",
+                buildMessages(
+                    messages = messages,
+                    includeHistoryReasoning = providerSetting.includeHistoryReasoning,
+                    targetModelId = params.model.modelId,
+                    targetModelUuid = params.model.id,
+                    modelIdByUuid = params.modelIdByUuid,
+                )
+            )
 
             // reasoning
             if (params.model.abilities.contains(ModelAbility.REASONING)) {
@@ -225,22 +266,24 @@ class ResponseAPI(
             if (useFunctionTools || params.model.tools.isNotEmpty()) {
                 putJsonArray("tools") {
                     if (useFunctionTools) {
-                        params.tools.forEach { tool ->
+                        params.tools.sortedBy { it.name }.forEach { tool ->
                             add(buildJsonObject {
                                 put("type", "function")
                                 put("name", tool.name)
                                 put("description", tool.description)
                                 put(
                                     "parameters",
-                                    json.encodeToJsonElement(
-                                        tool.parameters()
-                                    ).validateToolSchemaReferences(tool.name)
+                                    me.rerere.ai.util.stableSchemaObjects(
+                                        json.encodeToJsonElement(
+                                            tool.parameters()
+                                        ).validateToolSchemaReferences(tool.name)
+                                    )
                                 )
                             })
                         }
                     }
                     // built-in tools
-                    params.model.tools.forEach { builtInTool ->
+                    params.model.tools.sortedBy { it::class.simpleName ?: it.toString() }.forEach { builtInTool ->
                         when (builtInTool) {
                             BuiltInTools.Search -> {
                                 add(buildJsonObject {
@@ -263,8 +306,80 @@ class ResponseAPI(
         }.mergeCustomBody(params.customBody)
     }
 
-    internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
-        messages.projectCompactionPairsForProvider(native = false)
+    private fun observePrefix(
+        provider: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+        body: JsonObject,
+    ): PrefixObservation? {
+        if (!provider.cacheDiagnostics) return null
+        val callback = params.onPrefixObservation ?: return null
+        val session = params.orbisConversationId ?: return null
+        return try {
+            val normalizedMessages = buildJsonArray {
+                (body["instructions"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { inst ->
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", inst)
+                    })
+                }
+                (body["input"] as? kotlinx.serialization.json.JsonArray).orEmpty().forEach { element ->
+                    val obj = element as? JsonObject
+                    val role = when {
+                        obj?.get("role") is JsonPrimitive -> obj["role"]!!.jsonPrimitive.content
+                        obj?.get("type")?.jsonPrimitive?.contentOrNull == "function_call_output" -> "tool"
+                        obj?.get("type")?.jsonPrimitive?.contentOrNull in setOf("function_call", "reasoning") -> "assistant"
+                        else -> "unknown"
+                    }
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", element)
+                    })
+                }
+            }
+            val normalizedBody = JsonObject(
+                body.filterKeys { it !in setOf("instructions", "input") } +
+                    ("messages" to normalizedMessages)
+            )
+            DeepSeekPrefixProbe.shared
+                .observe("${provider.id}|$session|${body["model"]}|responses", normalizedBody)
+                .copy(protocol = "openai_responses")
+                .withTurnContext(params)
+                .also(callback)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun reportPrefixUsage(
+        params: TextGenerationParams,
+        observation: PrefixObservation?,
+        usage: TokenUsage,
+        snapshots: List<PrefixUsageSnapshot> = emptyList(),
+        stUsageId: String? = null,
+    ) {
+        if (observation == null) return
+        try {
+            params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots, stUsageId))
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun buildMessages(messages: List<UIMessage>) = buildMessages(
+        messages = messages,
+        includeHistoryReasoning = true,
+        targetModelId = null,
+        targetModelUuid = null,
+        modelIdByUuid = emptyMap(),
+    )
+
+    internal fun buildMessages(
+        messages: List<UIMessage>,
+        includeHistoryReasoning: Boolean = true,
+        targetModelId: String? = null,
+        targetModelUuid: kotlin.uuid.Uuid? = null,
+        modelIdByUuid: Map<kotlin.uuid.Uuid, String> = emptyMap(),
+    ) = buildJsonArray {
+        val filtered = messages.projectCompactionPairsForProvider(native = false)
             .filter { message ->
                 message.role != MessageRole.SYSTEM && (
                     message.isValidToUpload() || message.parts.any { part ->
@@ -273,16 +388,37 @@ class ResponseAPI(
                     }
                 )
             }
-            .forEach { message ->
-                if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantItems(message)
+        val activeTurnUserIndex = me.rerere.ai.util.lastActiveTurnUserIndex(filtered)
+        filtered.forEachIndexed { idx, message ->
+            if (message.role == MessageRole.ASSISTANT) {
+                val isHistorical = idx < activeTurnUserIndex
+                val includeReasoning = if (!isHistorical) {
+                    true
                 } else {
-                    addUserItems(message)
+                    includeHistoryReasoning && me.rerere.ai.util.shouldIncludeHistoricalReasoningForTarget(
+                        message = message,
+                        targetModelId = targetModelId,
+                        targetModelUuid = targetModelUuid,
+                        targetProviderHint = "openai",
+                        modelIdLookup = modelIdByUuid::get,
+                    )
                 }
+                addAssistantItems(
+                    message = message,
+                    includeReasoning = includeReasoning,
+                    requireOpenAiMetadata = targetModelId != null && isHistorical,
+                )
+            } else {
+                addUserItems(message)
             }
+        }
     }
 
-    private fun JsonArrayBuilder.addAssistantItems(message: UIMessage) {
+    private fun JsonArrayBuilder.addAssistantItems(
+        message: UIMessage,
+        includeReasoning: Boolean = true,
+        requireOpenAiMetadata: Boolean = false,
+    ) {
         val groups = groupPartsByToolBoundary(message.parts)
         val contentBuffer = mutableListOf<UIMessagePart>()
 
@@ -293,7 +429,14 @@ class ResponseAPI(
                     group.parts.forEach { part ->
                         when (part) {
                             is UIMessagePart.Reasoning -> {
+                                if (!includeReasoning) return@forEach
                                 val reasoningMetadata = part.metadataAs<OpenAIReasoningMetadata>()
+                                if (requireOpenAiMetadata &&
+                                    reasoningMetadata?.encryptedContent == null &&
+                                    reasoningMetadata?.reasoningId == null
+                                ) {
+                                    return@forEach
+                                }
                                 val reasoningId = reasoningMetadata?.reasoningId
                                 if (reasoningId != null && !emittedReasoningIds.add(reasoningId)) {
                                     return@forEach

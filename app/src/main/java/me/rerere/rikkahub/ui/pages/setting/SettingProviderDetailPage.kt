@@ -484,7 +484,10 @@ private fun ModelList(
     onUpdateProvider: (ProviderSetting) -> Unit
 ) {
     val providerManager = koinInject<ProviderManager>()
-    val modelList by produceState(emptyList(), providerSetting) {
+    var refreshNonce by remember { mutableStateOf(0) }
+    var refreshingModels by remember { mutableStateOf(false) }
+    val modelList by produceState(emptyList(), providerSetting, refreshNonce) {
+        refreshingModels = true
         runCatching {
             println("loading models...")
             value = providerManager.getProviderByType(providerSetting)
@@ -494,6 +497,7 @@ private fun ModelList(
         }.onFailure {
             it.printStackTrace()
         }
+        refreshingModels = false
     }
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
@@ -585,7 +589,9 @@ private fun ModelList(
                 },
                 expanded = expanded,
                 parentProvider = providerSetting,
-                onUpdateProvider = onUpdateProvider
+                onUpdateProvider = onUpdateProvider,
+                refreshingModels = refreshingModels,
+                onRefreshModels = { refreshNonce++ },
             )
         }
     }
@@ -824,7 +830,9 @@ private fun AddModelButton(
     onAddModel: (Model) -> Unit,
     onRemoveModel: (Model) -> Unit,
     parentProvider: ProviderSetting,
-    onUpdateProvider: (ProviderSetting) -> Unit
+    onUpdateProvider: (ProviderSetting) -> Unit,
+    refreshingModels: Boolean = false,
+    onRefreshModels: (() -> Unit)? = null,
 ) {
     val dialogState = useEditState<Model> { onAddModel(it) }
     val scope = rememberCoroutineScope()
@@ -874,7 +882,9 @@ private fun AddModelButton(
                         }
                     )
                 )
-            }
+            },
+            refreshingModels = refreshingModels,
+            onRefreshModels = onRefreshModels,
         )
 
         Button(
@@ -984,7 +994,9 @@ private fun ModelPicker(
     onModelSelected: (Model) -> Unit,
     onModelDeselected: (Model) -> Unit,
     onAllModelSelected: (List<Model>) -> Unit,
-    onAllModelDeselected: (List<Model>) -> Unit
+    onAllModelDeselected: (List<Model>) -> Unit,
+    refreshingModels: Boolean = false,
+    onRefreshModels: (() -> Unit)? = null,
 ) {
     var showModal by remember { mutableStateOf(false) }
     if (showModal) {
@@ -1029,21 +1041,31 @@ private fun ModelPicker(
                         selectedModels.none { it.modelId == model.modelId }
                     }
 
-                    TextButton(
-                        onClick = {
-                            if (unselectedCount > 0) {
-                                onAllModelSelected(filteredModels)
-                            } else {
-                                onAllModelDeselected(filteredModels)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onRefreshModels != null) {
+                            TextButton(
+                                enabled = !refreshingModels,
+                                onClick = onRefreshModels,
+                            ) {
+                                Text(if (refreshingModels) "刷新中…" else "刷新目录")
                             }
-                        },
-                    ) {
-                        Text(
-                            if (unselectedCount > 0) stringResource(
-                                R.string.setting_provider_page_select_all,
-                                unselectedCount
-                            ) else stringResource(R.string.setting_provider_page_deselect_models)
-                        )
+                        }
+                        TextButton(
+                            onClick = {
+                                if (unselectedCount > 0) {
+                                    onAllModelSelected(filteredModels)
+                                } else {
+                                    onAllModelDeselected(filteredModels)
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (unselectedCount > 0) stringResource(
+                                    R.string.setting_provider_page_select_all,
+                                    unselectedCount
+                                ) else stringResource(R.string.setting_provider_page_deselect_models)
+                            )
+                        }
                     }
                 }
 

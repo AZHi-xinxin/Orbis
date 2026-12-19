@@ -40,15 +40,16 @@ fun createOrbisSegmentArchiveTool(
     description = "把当前对话里的任意一段完整旧回合局部归档为「本助手整理」的自写摘要，别的话不动，聊天原文完整保留且随时可回查或恢复。" +
         "用法：1) action=preview 省略起止位置可列出所有可归档回合的位置、字数、工具数与媒体提醒；传 start_position 与 end_position 核验区间并取得 source_digest。" +
         "2) action=archive 传入 start_position、end_position、source_digest、title、summary（须由你阅读原文后以本人视角亲手撰写，留住取舍与理由，切勿只复制最后一句）与幂等 request_id；经人类批准后从下一独立轮生效。" +
-        "3) action=list 查看本窗全部局部归档及投影状态；action=read 传 archive_id 与 offset/limit 分页回查归档原文；action=restore 传 archive_id 恢复原文进上下文。" +
+        "3) action=list 查看本窗全部局部归档及投影状态；action=read 传 archive_id 与 offset/limit 分页回查归档原文；action=restore 传 archive_id 恢复原文进上下文；" +
+        "4) 长对话省费阶梯冷归档：action=cold_archive 传单个 archive_id 或批量 keep_recent_archives（保留最新 K 条暖摘要，其余更早归档一次移入冷归档，0 token 发送给模型、本机卡片与原文仍 100% 保留可查）；action=warm_archive 传 archive_id 将冷归档移回摘要上下文。" +
         "注意：保护最近两轮对话；抽改中间区间会让其后的提示词前缀缓存失效一次，适合一件事（如一次下单/排障/长调研）收尾后整理，不要频繁抽段。",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 put("action", buildJsonObject {
                     put("type", "string")
-                    put("enum", JsonArray(listOf("preview", "archive", "list", "read", "restore").map(::JsonPrimitive)))
-                    put("description", "操作类型：preview 预览回合或区间、archive 提交局部归档、list 列本窗归档、read 分页回查原文、restore 恢复进上下文。")
+                    put("enum", JsonArray(listOf("preview", "archive", "list", "read", "restore", "cold_archive", "warm_archive").map(::JsonPrimitive)))
+                    put("description", "操作类型：preview 预览回合或区间、archive 提交局部归档、list 列本窗归档、read 分页回查原文、restore 恢复进上下文、cold_archive 移入冷归档（不占上下文）、warm_archive 移回摘要上下文。")
                 })
                 put("start_position", buildJsonObject {
                     put("type", "integer")
@@ -83,7 +84,13 @@ fun createOrbisSegmentArchiveTool(
                 put("archive_id", buildJsonObject {
                     put("type", "string")
                     put("maxLength", 64)
-                    put("description", "read / restore 使用的归档编号（如 seg_xxxxxxxxxxxx）。")
+                    put("description", "read / restore / cold_archive / warm_archive 使用的归档编号（如 seg_xxxxxxxxxxxx）。")
+                })
+                put("keep_recent_archives", buildJsonObject {
+                    put("type", "integer")
+                    put("minimum", 0)
+                    put("maximum", 64)
+                    put("description", "cold_archive 阶梯批量模式：保留最近 K 条暖摘要在上下文中，将其余更早的活跃局部归档一次移入冷归档。")
                 })
                 put("offset", buildJsonObject {
                     put("type", "integer")
@@ -100,7 +107,7 @@ fun createOrbisSegmentArchiveTool(
             required = listOf("action"),
         )
     },
-    needsApproval = { (it as? JsonObject)?.segString("action") in setOf("archive", "restore") },
+    needsApproval = { (it as? JsonObject)?.segString("action") in setOf("archive", "restore", "cold_archive", "warm_archive") },
     hostApproval = HostToolApproval(
         stableId = "orbis:segment_archive",
         revision = "segment-archive-v1",
@@ -135,7 +142,12 @@ fun createOrbisSegmentArchiveTool(
                                         put("archive_id", record.id)
                                         put("title", record.title)
                                         put("archive_author", record.authorLabel)
-                                        put("state", if (record.restored) "restored" else "active")
+                                        put("state", when {
+                                            record.restored -> "restored"
+                                            record.coldArchived -> "cold_archived"
+                                            else -> "active"
+                                        })
+                                        put("cold_archived", record.coldArchived)
                                         put("projection_status", segmentArchiveProjectionStatus(messages, record))
                                         put("message_count", record.sourceMessageIds.size)
                                         put("tool_pairs", record.toolCallCount)
@@ -291,6 +303,46 @@ fun createOrbisSegmentArchiveTool(
                             put("source_preserved", true)
                             put("effective_from", "next_independent_generation")
                             put("note", "已恢复该段原文；下一独立轮起原文将重新进入上下文。")
+                        }
+                    }
+
+                    "cold_archive" -> {
+                        val keepRecent = args.segInt("keep_recent_archives")
+                        if (keepRecent != null) {
+                            val moved = repository.coldArchiveKeepingRecent(keepRecent)
+                            buildJsonObject {
+                                put("status", "cold_archived_batch")
+                                put("keep_recent_archives", keepRecent)
+                                put("moved_count", moved.size)
+                                put("moved_archive_ids", JsonArray(moved.map { JsonPrimitive(it.id) }))
+                                put("source_preserved", true)
+                                put("effective_from", "next_independent_generation")
+                                put("note", "已将较早的 ${moved.size} 条局部归档移入本地冷归档（不占后续上下文 token，聊天卡片与原文均完整保留，随时可 read 或 warm_archive/restore）。")
+                            }
+                        } else {
+                            val archiveId = args.segString("archive_id") ?: error("segment_archive_missing_id")
+                            val updated = repository.setColdArchived(archiveId, coldArchived = true)
+                            buildJsonObject {
+                                put("status", "cold_archived")
+                                put("archive_id", updated.id)
+                                put("title", updated.title)
+                                put("source_preserved", true)
+                                put("effective_from", "next_independent_generation")
+                                put("note", "已移入本地冷归档：下一独立轮起该段不再占用上下文，聊天卡片与原文均完整保留，随时可回查或恢复。")
+                            }
+                        }
+                    }
+
+                    "warm_archive" -> {
+                        val archiveId = args.segString("archive_id") ?: error("segment_archive_missing_id")
+                        val updated = repository.setColdArchived(archiveId, coldArchived = false)
+                        buildJsonObject {
+                            put("status", "warm_archived")
+                            put("archive_id", updated.id)
+                            put("title", updated.title)
+                            put("source_preserved", true)
+                            put("effective_from", "next_independent_generation")
+                            put("note", "已移回暖摘要状态：下一独立轮起该段摘要将重新出现在上下文中。")
                         }
                     }
 

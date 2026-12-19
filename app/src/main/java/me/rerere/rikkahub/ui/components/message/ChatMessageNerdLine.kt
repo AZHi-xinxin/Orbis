@@ -42,6 +42,28 @@ import me.rerere.rikkahub.data.model.MessageUsagePresentation
 import me.rerere.rikkahub.ui.context.LocalSettings
 import java.time.Duration
 
+@Composable
+internal fun rememberMessageUsagePresentation(message: UIMessage): MessageUsagePresentation? =
+    remember(message.usage, message.turnUsage, message.createdAt, message.finishedAt) {
+        val millis = message.finishedAt?.let { finished ->
+            runCatching { Duration.between(message.createdAt.toJavaLocalDateTime(), finished.toJavaLocalDateTime()).toMillis() }.getOrNull()
+        }
+        presentMessageUsage(message.usage, millis, message.turnUsage)
+    }
+
+@Composable
+internal fun OrbisMessageUsageDialog(
+    presentation: MessageUsagePresentation,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("用量记录") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { MessageUsageDetails(presentation) } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
 /** A plain-language summary, with optional detail. The persisted display switch never deletes usage. */
 @Composable
 fun ChatMessageNerdLine(
@@ -52,12 +74,7 @@ fun ChatMessageNerdLine(
 ) {
     val settings = LocalSettings.current.displaySetting
     var expanded by rememberSaveable(message.id.toString()) { mutableStateOf(false) }
-    val presentation = remember(message.usage, message.createdAt, message.finishedAt) {
-        val millis = message.finishedAt?.let { finished ->
-            runCatching { Duration.between(message.createdAt.toJavaLocalDateTime(), finished.toJavaLocalDateTime()).toMillis() }.getOrNull()
-        }
-        presentMessageUsage(message.usage, millis)
-    }
+    val presentation = rememberMessageUsagePresentation(message)
     if (!settings.showTokenUsage || presentation == null) return
 
     if (compact) {
@@ -70,12 +87,7 @@ fun ChatMessageNerdLine(
             contentAlignment = Alignment.Center) {
             Text("用量", fontSize = 11.sp, lineHeight = 17.sp, color = color)
         }
-        if (expanded) AlertDialog(
-            onDismissRequest = { expanded = false },
-            title = { Text("用量记录") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) { MessageUsageDetails(presentation) } },
-            confirmButton = { TextButton(onClick = { expanded = false }) { Text("关闭") } },
-        )
+        if (expanded) OrbisMessageUsageDialog(presentation = presentation, onDismiss = { expanded = false })
         return
     }
 

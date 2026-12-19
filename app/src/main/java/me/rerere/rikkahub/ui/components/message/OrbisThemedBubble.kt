@@ -35,7 +35,7 @@ import me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme
 import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
 
 @Composable internal fun OrbisThemedBubble(user: Boolean, custom: ThemeBubble, modifier: Modifier,
-    contentPadding: Int = custom.padding, content: @Composable ColumnScope.() -> Unit) {
+    contentPadding: Int = custom.padding, continuation: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val theme = LocalChatTheme.current
     val glassDetails = rememberLiquidGlassDetails(custom.material?.type == "liquid")
     val drawing = custom.drawing
@@ -113,13 +113,15 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
     val foreground = Color(themeArgb(custom.text))
     val texture = themeTextureModifier(custom.texture, theme, custom.bg, custom.opacity,
         optical = custom.material != null && LocalBubbleBackdrop.current != null && android.os.Build.VERSION.SDK_INT >= 33)
-    val topBand = (custom.stickers.filter { it.anchor.startsWith("top") }.maxOfOrNull { it.size - it.inset * 2 } ?: 0).dp / 2
-    val bottomBand = (custom.stickers.filter { it.anchor.startsWith("bottom") }.maxOfOrNull { it.size - it.inset * 2 } ?: 0).dp / 2
-    val innerTopBand = (custom.stickers.filter { it.anchor.startsWith("top") }.maxOfOrNull { it.size / 2f + it.inset } ?: 0f).dp
-    val innerBottomBand = (custom.stickers.filter { it.anchor.startsWith("bottom") }.maxOfOrNull { it.size / 2f + it.inset } ?: 0f).dp
-    // Image frames already reserve paper around the text; decorations share that space.
-    val topContentInset = if (custom.imageFrame != null) maxOf(contentPadding.dp, innerTopBand) else contentPadding.dp + innerTopBand
-    val bottomContentInset = if (custom.imageFrame != null) maxOf(contentPadding.dp, innerBottomBand) else contentPadding.dp + innerBottomBand
+    val visibleStickers = remember(custom.stickers, continuation) {
+        if (continuation) custom.stickers.filter { it.travel == null } else custom.stickers
+    }
+    val insets = computeThemedBubbleVerticalInsets(custom, contentPadding, continuation = continuation)
+    val topBand = insets.topBandDp.dp
+    val bottomBand = insets.bottomBandDp.dp
+    val topContentInset = insets.topContentInsetDp.dp
+    val bottomContentInset = insets.bottomContentInsetDp.dp
+    val extraDecorationBottom = insets.extraDecorationBottomDp.dp
     CompositionLocalProvider(LocalLiquidGlassDetails provides glassDetails) {
     BoxWithConstraints(modifier, contentAlignment = if(user) Alignment.TopEnd else Alignment.TopStart) {
         SafeDecorationBox(Modifier.widthIn(max = maxWidth * custom.maxWidthRatio)) {
@@ -161,15 +163,24 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
             if (!user) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene("message", "back", Modifier.matchParentSize().clip(shape))
             Box(Modifier.then(if (custom.imageFrame == null) Modifier.clip(shape) else Modifier)) {
                 CompositionLocalProvider(LocalContentColor provides foreground, LocalOrbisChatTextColor provides foreground) {
-                    Column(Modifier.widthIn(min = if(custom.stickers.isEmpty()) 0.dp else 112.dp).padding(start = contentPadding.dp, end = contentPadding.dp,
-                        top = topContentInset + top, bottom = bottomContentInset + tailHeight + (if(custom.decoration != "none" || custom.decorationAsset != null) 8.dp else 0.dp)),
+                    Column(Modifier.widthIn(min = if(visibleStickers.isEmpty()) 0.dp else 112.dp).padding(start = contentPadding.dp, end = contentPadding.dp,
+                        top = topContentInset + top, bottom = bottomContentInset + tailHeight + extraDecorationBottom),
                         verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
                 }
             }
             if (!user) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene("message", "front", Modifier.matchParentSize().clip(shape))
           }
-            custom.stickers.forEach { sticker -> ThemeBubbleSticker(sticker, theme, clock,
-                (if (sticker.anchor.startsWith("top")) topBand.value * 2 else bottomBand.value * 2).toInt()) }
+            visibleStickers.forEach { sticker ->
+                val band = if (sticker.anchor.startsWith("top")) insets.topBandDp else insets.bottomBandDp
+                val edgeOffset = band + computeStickerEffectiveRelEdgeDp(sticker)
+                ThemeBubbleSticker(
+                    sticker = sticker,
+                    theme = theme,
+                    clock = clock,
+                    bandSize = (band * 2f).toInt(),
+                    edgeOffsetOverrideDp = edgeOffset,
+                )
+            }
             val asset = custom.decorationAsset?.let { theme?.assets?.get(it) }
             if(asset != null) {
                 val ready = rememberThemeImageReady(asset)
@@ -182,4 +193,81 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
         }
     }
     }
+}
+
+internal data class ThemedBubbleVerticalInsets(
+    val topBandDp: Float,
+    val bottomBandDp: Float,
+    val topContentInsetDp: Float,
+    val bottomContentInsetDp: Float,
+    val extraDecorationBottomDp: Float,
+)
+
+private const val MAX_STATIC_CORNER_PROTRUSION_DP = 8f
+private const val MAX_EDGE_TRAVEL_PROTRUSION_DP = 26f
+
+/**
+ * Signed distance in dp from the bubble's outer edge to the sticker's outer edge (negative means
+ * protruding outside the bubble rim, positive means tucked inside the bubble).
+ * Clamps static corner stickers (such as corner flowers) so they sit snugly on the corner instead
+ * of floating high above the bubble, and bounds traveling/center overhang to avoid giant gaps.
+ */
+internal fun computeStickerEffectiveRelEdgeDp(sticker: me.rerere.rikkahub.data.orbis.theme.ThemeSticker): Float {
+    val rawRelEdge = sticker.inset - sticker.size / 2f
+    val maxProtrusion = if (sticker.travel == null && !sticker.anchor.endsWith("Center")) {
+        MAX_STATIC_CORNER_PROTRUSION_DP
+    } else {
+        MAX_EDGE_TRAVEL_PROTRUSION_DP
+    }
+    return maxOf(rawRelEdge, -maxProtrusion)
+}
+
+internal fun computeThemedBubbleAvatarTopOffsetDp(custom: ThemeBubble?): Float {
+    if (custom == null) return 3f
+    val insets = computeThemedBubbleVerticalInsets(custom, continuation = false)
+    val shapeRise = if (custom.drawing?.outline != null) 0f else when (custom.shape) {
+        "cat" -> 12f
+        "rabbit" -> 20f
+        else -> 0f
+    }
+    return (insets.topBandDp + shapeRise + 4f).coerceAtLeast(3f)
+}
+
+internal fun computeThemedBubbleVerticalInsets(
+    custom: ThemeBubble,
+    contentPadding: Int = custom.padding,
+    continuation: Boolean = false,
+): ThemedBubbleVerticalInsets {
+    val activeStickers = if (continuation) custom.stickers.filter { it.travel == null } else custom.stickers
+    val topStickers = activeStickers.filter { it.anchor.startsWith("top") }
+    val bottomStickers = activeStickers.filter { it.anchor.startsWith("bottom") }
+    val topBand = topStickers.maxOfOrNull { (-computeStickerEffectiveRelEdgeDp(it)).coerceAtLeast(0f) } ?: 0f
+    val bottomBand = bottomStickers.maxOfOrNull { (-computeStickerEffectiveRelEdgeDp(it)).coerceAtLeast(0f) } ?: 0f
+
+    fun innerClearance(sticker: me.rerere.rikkahub.data.orbis.theme.ThemeSticker): Float {
+        val full = sticker.size / 2f + sticker.inset
+        // Center or traveling edge stickers span across the middle where prose sits; preserve full clearance.
+        if (sticker.anchor.endsWith("Center") || sticker.travel != null) return full
+        // Static corner stickers tuck into outer corners rather than claiming a full-width horizontal strip.
+        return if (custom.imageFrame != null) {
+            minOf(full, (contentPadding + 4).toFloat(), 16f)
+        } else {
+            minOf(full, 12f)
+        }
+    }
+
+    val innerTop = topStickers.maxOfOrNull(::innerClearance) ?: 0f
+    val innerBottom = bottomStickers.maxOfOrNull(::innerClearance) ?: 0f
+    val pad = contentPadding.toFloat()
+    val topContentInset = if (custom.imageFrame != null) maxOf(pad, innerTop) else pad + innerTop
+    val bottomContentInset = if (custom.imageFrame != null) maxOf(pad, innerBottom) else pad + innerBottom
+    val hasDecoration = custom.decoration != "none" || custom.decorationAsset != null
+    val extraDecorationBottom = if (hasDecoration && custom.imageFrame == null && innerBottom < 8f) 8f else 0f
+    return ThemedBubbleVerticalInsets(
+        topBandDp = topBand,
+        bottomBandDp = bottomBand,
+        topContentInsetDp = topContentInset,
+        bottomContentInsetDp = bottomContentInset,
+        extraDecorationBottomDp = extraDecorationBottom,
+    )
 }

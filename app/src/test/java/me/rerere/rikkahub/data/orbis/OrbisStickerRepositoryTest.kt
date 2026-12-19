@@ -248,4 +248,30 @@ class OrbisStickerRepositoryTest {
         val exhausted = repository(storage)
         fails("sticker_library_full") { exhausted.importImage(png(), listOf("x")) }
     }
+    @Test fun `aiNote and sendNoteWithImage persist validate and decode legacy manifests`() {
+        val storage = MemoryStorage()
+        val repo = repository(storage)
+        val entry = repo.importImage(png(), listOf("摸头"), aiNote = "这是你自己的形象：黑发少年", sendNoteWithImage = true)
+        assertEquals("这是你自己的形象：黑发少年", entry.aiNote)
+        assertTrue(entry.sendNoteWithImage)
+        // Legacy updateTags(id, tags) preserves existing aiNote & sendNoteWithImage
+        repo.updateTags(entry.id, listOf("摸头", "温柔"))
+        val afterTagsOnly = repo.readSnapshot().stickers.single()
+        assertEquals("这是你自己的形象：黑发少年", afterTagsOnly.aiNote)
+        assertTrue(afterTagsOnly.sendNoteWithImage)
+        // Explicit update updates aiNote and rejects invalid aiNote
+        repo.updateTags(entry.id, listOf("摸头"), aiNote = "更新后的角色备注", sendNoteWithImage = false)
+        val updated = repository(storage).readSnapshot().stickers.single()
+        assertEquals("更新后的角色备注", updated.aiNote)
+        assertFalse(updated.sendNoteWithImage)
+        fails("sticker_invalid_ai_note") { repo.updateTags(entry.id, listOf("摸头"), aiNote = "a".repeat(161)) }
+        fails("sticker_invalid_ai_note") { repo.updateTags(entry.id, listOf("摸头"), aiNote = "bad\u0007ctrl") }
+
+        // Legacy manifest JSON without aiNote / sendNoteWithImage decodes seamlessly with safe defaults
+        val legacyManifest = """{"version":1,"nextNumber":2,"stickers":[{"id":"st000001","tags":["旧表情"],"format":"png","width":1,"height":1,"byteSize":${entry.byteSize},"sha256":"${entry.sha256}","createdAt":10}]}"""
+        storage.manifest = legacyManifest
+        val loaded = repository(storage).readSnapshot().stickers.single()
+        assertEquals("", loaded.aiNote)
+        assertFalse(loaded.sendNoteWithImage)
+    }
 }

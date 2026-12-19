@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.ui.components.richtext
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,6 +28,7 @@ import me.rerere.rikkahub.ui.components.ui.LocalExportContext
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ZoomableAsyncImage(
     model: String?,
@@ -32,6 +37,7 @@ fun ZoomableAsyncImage(
     alignment: Alignment = Alignment.Center,
     contentScale: ContentScale = ContentScale.Fit,
     alpha: Float = DefaultAlpha,
+    onLongClick: (() -> Unit)? = null,
 ) {
     var loadImportedImage by remember(model) { mutableStateOf(false) }
     if (LocalImportedHistory.current && !loadImportedImage) {
@@ -51,14 +57,25 @@ fun ZoomableAsyncImage(
         .allowHardware(!export)
         .build()
     var loading by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     AsyncImage(
         model = coilModel,
         contentDescription = contentDescription,
         modifier = modifier
             .shimmer(isLoading = loading)
-            .clickable {
-                showImageViewer = true
-            },
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = { showImageViewer = true },
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClick()
+                        },
+                    )
+                } else {
+                    Modifier.clickable { showImageViewer = true }
+                }
+            ),
         contentScale = contentScale,
         alpha = alpha,
         alignment = alignment,

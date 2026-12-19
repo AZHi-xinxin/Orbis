@@ -26,10 +26,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.orbis.market.*
+import me.rerere.rikkahub.data.orbis.theme.openThemes
 import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
 
 internal fun creationKindLabel(kind: String) = when (kind) {
-    "sticker" -> "贴纸"; "asset_pack" -> "素材包"; "theme" -> "整套主题"; "plugin" -> "插件"; else -> "贴纸美化"
+    "sticker" -> "贴纸"; "avatar_frame" -> "头像框"; "asset_pack" -> "素材包"; "theme" -> "整套主题"; "plugin" -> "插件"; else -> "贴纸美化"
 }
 internal fun creationStatusLabel(status: String) = when (status) {
     "pending" -> "待审核"; "approved" -> "已通过审核"; "published" -> "已发布"; "rejected" -> "未通过"; "withdrawn" -> "已撤回"; "removed" -> "已下架"; else -> status
@@ -71,7 +72,7 @@ internal fun creationStatusLabel(status: String) = when (status) {
             OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth(), label = { Text("搜索作品") }, singleLine = true,
                 trailingIcon = { TextButton(onClick = { query = search; page = 0; revision = null; reload++ }) { Text("搜索") } })
             if (kind != "plugin") Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("design" to "全部美化", "sticker" to "贴纸", "asset_pack" to "素材包", "theme" to "主题").forEach { (id, label) ->
+                listOf("design" to "全部美化", "sticker" to "贴纸", "avatar_frame" to "头像框", "asset_pack" to "素材包", "theme" to "主题").forEach { (id, label) ->
                     FilterChip(selectedKind == id, { selectedKind = id; page = 0; revision = null }, label = { Text(label) })
                 }
             }
@@ -163,7 +164,7 @@ internal fun creationStatusLabel(status: String) = when (status) {
     } }
     LaunchedEffect(api, id, version) { run {
         detail = api.detail(id, version)
-        detail?.ms("kind")?.takeIf { it in setOf("theme", "plugin") }?.let { selected = setOf(it) }
+        detail?.ms("kind")?.takeIf { it in setOf("theme", "plugin", "avatar_frame") }?.let { selected = setOf(it) }
     } }
     LaunchedEffect(api, id, version, page) {
         try { overview = api.overview(id, version, page) } catch (cancel: CancellationException) { throw cancel }
@@ -197,7 +198,7 @@ internal fun creationStatusLabel(status: String) = when (status) {
             }
             (overview?.get("overview") as? JsonObject)?.let { CreationOverview(api, it, "作品编号缩略概览") }
             val type = entry.ms("kind")
-            val rows = if (type in setOf("theme", "plugin")) entry.ma("items").filter { it.ms("id") == type } else overview?.ma("items") ?: entry.ma("items").take(24)
+            val rows = if (type in setOf("theme", "plugin", "avatar_frame")) entry.ma("items").filter { it.ms("id") == type } else overview?.ma("items") ?: entry.ma("items").take(24)
             rows.forEach { item ->
                 Row(Modifier.fillMaxWidth()) {
                     Checkbox(item.ms("id") in selected, modifier = Modifier.testTag("creation-select-${item.ms("id")}"), enabled = !busy, onCheckedChange = { on -> selected = if (on) selected + item.ms("id") else selected - item.ms("id") })
@@ -205,6 +206,7 @@ internal fun creationStatusLabel(status: String) = when (status) {
                 }
             }
             if (type == "theme") Text("主题下载包含定义和它实际使用的图片；导入为本机副本，当前外观和人类偏好保留。")
+            if (type == "avatar_frame") Text("头像框下载包含定义与它使用的透明图素（如有）；保存后可在「外观 DIY → 头像框装扮」或「我下载的」中佩戴，当前 AI 也可查看使用。")
             if (type == "plugin") Text("下载到这台手机后，核对功能、权限与代码即可安装到 Orbis 插件库，再选择授权和启用。")
             if (type in setOf("sticker", "asset_pack")) Text("所选素材会保存到这台手机上当前 AI 的素材库，AI 可查看并用于设计。")
             Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -216,13 +218,13 @@ internal fun creationStatusLabel(status: String) = when (status) {
                 val source = CreationSourceRef(id, version, selected.singleOrNull() ?: "*", entry.ms("package_sha256"), entry.ms("display_number").ifBlank { null }, entry.ms("author_ref").ifBlank { null })
                 val library = CreationLocalLibrary(context, owner)
                 val local = withContext(Dispatchers.IO) { library.prepareDownloaded(
-                    manifest ?: error("作品清单缺失"), files, if (type == "theme") null else selected, source) }
+                    manifest ?: error("作品清单缺失"), files, if (type in setOf("theme", "avatar_frame")) null else selected, source) }
                 if (type in setOf("sticker", "asset_pack")) {
                     check(MarketClient(context).communityOwner() == api.account) { "市场账号已改变，请从我下载的继续保存" }
                     withContext(Dispatchers.IO) { val importer = CreationImporter(library); importer.importNew(importer.inspect(local)) }
                     notice = "已保存 ${local.items.size} 项到本机素材库，当前 AI 可以查看和使用。"
                 } else prepared = local
-            } }) { Text(when (type) { "plugin" -> "下载并安装到 Orbis"; "theme" -> "下载主题 · 查看导入确认"; else -> "下载选中的 ${selected.size} 项到本机" }) }
+            } }) { Text(when (type) { "plugin" -> "下载并安装到 Orbis"; "theme" -> "下载主题 · 查看导入确认"; "avatar_frame" -> "下载头像框 · 预览并保存"; else -> "下载选中的 ${selected.size} 项到本机" }) }
             TextButton(enabled = !busy, onClick = { run { api.favorite(id, version, !entry.mb("favorite")); detail = api.detail(id, version) } }) { Text(if (entry.mb("favorite")) "取消收藏" else "收藏作品") }
             TextButton(onClick = { report = true }) { Text("举报这个版本") }
             if (entry.mb("mine")) {
@@ -272,7 +274,29 @@ internal fun creationStatusLabel(status: String) = when (status) {
             if (current.localChanged) Text("本机副本已经修改，不能直接覆盖。可保留原件另存。")
             if (prepared.kind == "plugin") OutlinedTextField(alias, { alias = it.take(80) }, Modifier.fillMaxWidth(), label = { Text("另存插件名称（同名时填写）") })
             if (done) {
-                Text(if (prepared.kind == "plugin") "已安装到这台手机的 Orbis 插件库，可继续选择授权和启用。" else "已保存到本机库，AI 可以用于后续设计；当前主题保持。", Modifier.testTag("creation-import-complete"))
+                var equippedNotice by remember(prepared.sha256) { mutableStateOf("") }
+                Text(when (prepared.kind) {
+                    "plugin" -> "已安装到这台手机的 Orbis 插件库，可继续选择授权和启用。"
+                    "avatar_frame" -> "已保存到本机头像框库，当前 AI 也可查看使用；可直接佩戴，或稍后在外观 DIY 切换。"
+                    else -> "已保存到本机库，AI 可以用于后续设计；当前主题保持。"
+                }, Modifier.testTag("creation-import-complete"))
+                if (prepared.kind == "avatar_frame") {
+                    prepared.avatarFrame?.let { frame ->
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("assistant" to "设为 AI 头像框", "user" to "设为我的头像框", "both" to "双方同款").forEach { (role, label) ->
+                                OutlinedButton(enabled = !busy, onClick = {
+                                    scope.launch {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) { openThemes(context, owner).setStandaloneAvatarFrame(role, frame) }
+                                        }.onSuccess { equippedNotice = "已佩戴：$label" }
+                                            .onFailure { error = it.message.orEmpty() }
+                                    }
+                                }) { Text(label) }
+                            }
+                        }
+                        if (equippedNotice.isNotBlank()) Text(equippedNotice, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 if (prepared.kind == "plugin") Button(onClick = { pluginLibrary = true }) { Text("前往插件库") }
                 TextButton(close) { Text("完成") }
             }

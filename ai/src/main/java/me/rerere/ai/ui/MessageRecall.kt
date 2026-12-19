@@ -12,7 +12,7 @@ fun UIMessage.recallNotice(): String = if (role == MessageRole.ASSISTANT) AI_REC
 /** Disposable presentation only. The owning assistant retains its recalled reply. */
 fun UIMessage.recallPresentation(): UIMessage = if (orbisRecalled) copy(
     parts = listOf(UIMessagePart.Text(recallNotice())), annotations = emptyList(), translation = null,
-    orbisQuote = null, orbisEvent = null, deletedToolRecords = emptyList(), usage = null,
+    orbisQuote = null, orbisEvent = null, deletedToolRecords = emptyList(), usage = null, turnUsage = null,
     orbisPreparedContextUsage = null, configuredModelReceipt = null,
     orbisContentFilterReason = null,
     privateRoomContentHidden = false, privateRoomPendingPresentation = false,

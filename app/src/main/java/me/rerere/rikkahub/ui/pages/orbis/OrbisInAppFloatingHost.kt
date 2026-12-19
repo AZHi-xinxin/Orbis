@@ -290,7 +290,12 @@ internal fun OrbisTransformableWindowContainer(
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
 
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                val floatingInsetsModifier = if (mode == OrbisHostedContainerMode.FLOATING) {
+                    Modifier.consumeWindowInsets(WindowInsets.safeDrawing.union(WindowInsets.ime))
+                } else {
+                    Modifier
+                }
+                Box(Modifier.weight(1f).fillMaxWidth().then(floatingInsetsModifier)) {
                     content(
                         mode == OrbisHostedContainerMode.FLOATING,
                         mode != OrbisHostedContainerMode.BACKGROUND,
@@ -1115,6 +1120,7 @@ internal fun OrbisInAppWorkspaceHost(
     isMainChatVisible: Boolean,
     isOnMainChatRoute: Boolean = isMainChatVisible,
     isAppReady: Boolean = true,
+    isImmersiveFullscreen: Boolean = false,
     onReturnToChat: () -> Unit,
     onOpenChatFullscreen: (conversationId: String) -> Unit,
 ) {
@@ -1278,7 +1284,7 @@ internal fun OrbisInAppWorkspaceHost(
 
         // 4. Right-edge pull arrow inside any Fullscreen Hosted Game OR globally on ANY non-chat screen
         //    (Settings, Assistant Config, MCP, Lorebook, Garden, Memory Atlas, Backup, Schedule, etc.)
-        val showGlobalChatHandle = !isOnMainChatRoute && isAppReady &&
+        val showGlobalChatHandle = !isOnMainChatRoute && !isImmersiveFullscreen && isAppReady &&
             settings.displaySetting.enableInAppGlobalFloatingChat
         if ((fullscreenGame != null || showGlobalChatHandle) && !hasFloatingWindow && workspace.pickerMode == null) {
             OrbisFloatingEdgeHandle(

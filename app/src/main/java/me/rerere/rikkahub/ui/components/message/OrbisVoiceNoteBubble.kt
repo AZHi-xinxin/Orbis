@@ -124,6 +124,63 @@ private object VoiceNotePlayback {
     }
 }
 
+internal sealed interface OrbisVoiceRenderedRow {
+    data class Content(
+        val row: OrbisVoiceNoteDisplayItem.Content,
+        val leadingSteps: List<ThinkingStep> = emptyList(),
+        val bodyParts: List<UIMessagePart> = row.parts,
+        val processOnlySteps: List<ThinkingStep> = emptyList(),
+    ) : OrbisVoiceRenderedRow
+
+    data class Voice(
+        val row: OrbisVoiceNoteDisplayItem.Voice,
+        val leadingSteps: List<ThinkingStep> = emptyList(),
+    ) : OrbisVoiceRenderedRow
+}
+
+internal fun buildOrbisVoiceRenderedRows(
+    rows: List<OrbisVoiceNoteDisplayItem>,
+    liftProcessHeaders: Boolean,
+): List<OrbisVoiceRenderedRow> {
+    if (!liftProcessHeaders) {
+        return rows.map { row ->
+            when (row) {
+                is OrbisVoiceNoteDisplayItem.Content -> OrbisVoiceRenderedRow.Content(row)
+                is OrbisVoiceNoteDisplayItem.Voice -> OrbisVoiceRenderedRow.Voice(row)
+            }
+        }
+    }
+    val result = mutableListOf<OrbisVoiceRenderedRow>()
+    var pendingStepsForVoice: List<ThinkingStep> = emptyList()
+    rows.forEachIndexed { index, row ->
+        when (row) {
+            is OrbisVoiceNoteDisplayItem.Content -> {
+                val visible = row.parts.humanVisibleAudioParts()
+                val processOnly = extractOrbisProcessOnlySteps(visible)
+                if (processOnly.isNotEmpty() && rows.getOrNull(index + 1) is OrbisVoiceNoteDisplayItem.Voice) {
+                    pendingStepsForVoice = pendingStepsForVoice + processOnly
+                } else if (processOnly.isNotEmpty()) {
+                    result.add(OrbisVoiceRenderedRow.Content(row, processOnlySteps = processOnly))
+                } else {
+                    val split = splitLeadingOrbisProcessParts(visible)
+                    result.add(
+                        OrbisVoiceRenderedRow.Content(
+                            row = row,
+                            leadingSteps = split.leadingSteps,
+                            bodyParts = if (split.leadingSteps.isNotEmpty()) split.bodyParts else row.parts,
+                        ),
+                    )
+                }
+            }
+            is OrbisVoiceNoteDisplayItem.Voice -> {
+                result.add(OrbisVoiceRenderedRow.Voice(row, leadingSteps = pendingStepsForVoice))
+                pendingStepsForVoice = emptyList()
+            }
+        }
+    }
+    return result
+}
+
 /** Shared main/drawer display path; rows are not database messages or provider requests. */
 @Composable
 internal fun OrbisVoiceNoteRows(
@@ -135,31 +192,128 @@ internal fun OrbisVoiceNoteRows(
     segmentedReply: Boolean,
     onPlayed: ((OrbisVoiceNoteDisplayItem.Voice) -> Unit)? = null,
     saveFavorite: (suspend (UIMessagePart.Audio, String, String) -> Boolean)? = null,
+    onBubbleLongClick: (() -> Unit)? = null,
+    compactThinkingAndTools: Boolean = false,
+    onToolApproval: ((String, Boolean, String, Boolean) -> Unit)? = null,
+    onToolAnswer: ((String, String) -> Unit)? = null,
+    onDeleteToolRecord: ((String) -> Unit)? = null,
     renderParts: @Composable (List<UIMessagePart>) -> Unit,
 ) {
+    val liftProcessHeaders = BuildConfig.ORBIS_ENABLED &&
+        message.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
+        compactThinkingAndTools
+    val renderedRows = remember(rows, liftProcessHeaders) {
+        buildOrbisVoiceRenderedRows(rows, liftProcessHeaders)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        rows.forEach { row ->
-            when (row) {
-                is OrbisVoiceNoteDisplayItem.Content -> key("voice-prose", row.startIndex) {
+        renderedRows.forEachIndexed { displayIndex, rendered ->
+            val isLastRow = displayIndex == renderedRows.lastIndex
+            when (rendered) {
+                is OrbisVoiceRenderedRow.Content -> key("voice-prose", rendered.row.startIndex) {
                     Column(Modifier.testTag("orbis-voice-prose-row")) {
-                        if (BuildConfig.ORBIS_ENABLED) {
-                            OrbisChatMessageLayout(message.copy(parts = row.parts), model, assistant, loading, segmentedReply) {
-                                renderParts(row.parts)
+                        if (BuildConfig.ORBIS_ENABLED && rendered.processOnlySteps.isNotEmpty()) {
+                            var expanded by remember(message.id, rendered.row.startIndex) { mutableStateOf(false) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.Start),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                OrbisChatMessageAvatar(message, model, assistant, loading)
+                                Column(
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    OrbisLeadingProcessHeader(
+                                        steps = rendered.processOnlySteps,
+                                        expanded = expanded,
+                                        onExpandedChange = { expanded = it },
+                                        model = model,
+                                        assistant = assistant,
+                                        loading = loading,
+                                        onToolApproval = onToolApproval,
+                                        onToolAnswer = onToolAnswer,
+                                        onDeleteToolRecord = onDeleteToolRecord,
+                                    )
+                                }
                             }
-                        } else renderParts(row.parts)
+                        } else if (BuildConfig.ORBIS_ENABLED) {
+                            var expanded by remember(message.id, rendered.row.startIndex) { mutableStateOf(false) }
+                            val mustExpand = remember(rendered.leadingSteps) {
+                                hasPendingApprovalProcessStep(rendered.leadingSteps)
+                            }
+                            OrbisChatMessageLayout(
+                                message = message.copy(parts = rendered.bodyParts),
+                                model = model,
+                                assistant = assistant,
+                                loading = loading,
+                                segmentedReply = segmentedReply,
+                                onBubbleLongClick = onBubbleLongClick,
+                                overlayHeaderOverTopBand = rendered.leadingSteps.isNotEmpty() && !expanded && !mustExpand,
+                                showDateTime = isLastRow,
+                                headerContent = if (rendered.leadingSteps.isNotEmpty()) {
+                                    {
+                                        OrbisLeadingProcessHeader(
+                                            steps = rendered.leadingSteps,
+                                            expanded = expanded,
+                                            onExpandedChange = { expanded = it },
+                                            model = model,
+                                            assistant = assistant,
+                                            loading = loading,
+                                            onToolApproval = onToolApproval,
+                                            onToolAnswer = onToolAnswer,
+                                            onDeleteToolRecord = onDeleteToolRecord,
+                                        )
+                                    }
+                                } else null,
+                            ) {
+                                renderParts(rendered.bodyParts)
+                            }
+                        } else renderParts(rendered.row.parts)
                     }
                 }
-                is OrbisVoiceNoteDisplayItem.Voice -> key("voice-note", row.occurrenceKey) {
+                is OrbisVoiceRenderedRow.Voice -> key("voice-note", rendered.row.occurrenceKey) {
+                    val row = rendered.row
                     val voiceContent = @Composable {
                         OrbisVoiceNoteBubble(row.audio, message.id.toString(), row.occurrenceKey, row.details,
                             user = message.role == me.rerere.ai.core.MessageRole.USER,
-                            createdAt = message.createdAt, saveFavorite = saveFavorite, onPlayed = onPlayed?.let { callback -> { callback(row) } })
+                            createdAt = message.createdAt, saveFavorite = saveFavorite,
+                            onPlayed = onPlayed?.let { callback -> { callback(row) } },
+                            onOpenMessageMenu = onBubbleLongClick)
                     }
                     Column(Modifier.testTag("orbis-voice-independent-row")) {
                         if (BuildConfig.ORBIS_ENABLED) {
+                            var expanded by remember(message.id, row.occurrenceKey) { mutableStateOf(false) }
+                            val mustExpand = remember(rendered.leadingSteps) {
+                                hasPendingApprovalProcessStep(rendered.leadingSteps)
+                            }
                             // The native voice Surface is already a bubble. Never wrap it in a prose bubble.
-                            OrbisChatMessageLayout(message.copy(parts = listOf(row.audio)), model, assistant, loading,
-                                segmentedReply = true, content = voiceContent)
+                            OrbisChatMessageLayout(
+                                message = message.copy(parts = listOf(row.audio)),
+                                model = model,
+                                assistant = assistant,
+                                loading = loading,
+                                segmentedReply = true,
+                                onBubbleLongClick = onBubbleLongClick,
+                                overlayHeaderOverTopBand = rendered.leadingSteps.isNotEmpty() && !expanded && !mustExpand,
+                                isVoiceNoteRow = true,
+                                showDateTime = isLastRow,
+                                headerContent = if (rendered.leadingSteps.isNotEmpty()) {
+                                    {
+                                        OrbisLeadingProcessHeader(
+                                            steps = rendered.leadingSteps,
+                                            expanded = expanded,
+                                            onExpandedChange = { expanded = it },
+                                            model = model,
+                                            assistant = assistant,
+                                            loading = loading,
+                                            onToolApproval = onToolApproval,
+                                            onToolAnswer = onToolAnswer,
+                                            onDeleteToolRecord = onDeleteToolRecord,
+                                        )
+                                    }
+                                } else null,
+                                content = voiceContent,
+                            )
                         } else voiceContent()
                     }
                 }
@@ -178,6 +332,7 @@ internal fun OrbisVoiceNoteBubble(
     user: Boolean = false,
     createdAt: LocalDateTime? = null,
     saveFavorite: (suspend (UIMessagePart.Audio, String, String) -> Boolean)? = null,
+    onOpenMessageMenu: (() -> Unit)? = null,
 ) {
     if (audio.isHiddenAudioObservation()) return
     val context = LocalContext.current.applicationContext
@@ -306,6 +461,8 @@ internal fun OrbisVoiceNoteBubble(
                     onClick = { menu = false; transcriptVisible = !transcriptVisible })
                 if (details.isNotEmpty()) DropdownMenuItem(text = { Text("生成详情") },
                     onClick = { menu = false; detailsVisible = true })
+                if (onOpenMessageMenu != null) DropdownMenuItem(text = { Text("消息操作") },
+                    onClick = { menu = false; onOpenMessageMenu() })
             }
         }
         if (favoriting) Text("正在收藏语音条…", Modifier.testTag("orbis-voice-favorite-progress"),

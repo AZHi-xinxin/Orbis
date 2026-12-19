@@ -97,8 +97,10 @@ internal fun OrbisIntegrationSettingsDialog(kind: OrbisIntegration, onDismiss: (
 private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
     val connections = koinInject<OrbisIntegrationConnections>()
     val bootstrap = connections.atlasBootstrap
+    val summaryStore = connections.atlasSummary
     val managed by bootstrap.state.collectAsStateWithLifecycle()
     val connection by connections[OrbisIntegration.ST_ATLAS].state.collectAsStateWithLifecycle()
+    val summary by summaryStore.state.collectAsStateWithLifecycle()
     val settingsStore = koinInject<SettingsStore>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -107,6 +109,9 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
     var revokeConfirm by remember { mutableStateOf(false) }
     var forgetConfirm by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
+    var summaryEnableDialog by remember { mutableStateOf(false) }
+    var summaryManualKeyMode by remember { mutableStateOf(false) }
+    var summaryKeyDraft by remember { mutableStateOf("") }
     var advanced by remember { mutableStateOf(false) }
     var address by remember(connection.revision) { mutableStateOf(connection.baseUrl) }
     var token by remember { mutableStateOf("") }
@@ -114,11 +119,29 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
     val providers = settings.providers.filterIsInstance<ProviderSetting.OpenAI>().filter { it.enabled }
     val selectedSource = providers.singleOrNull { it.id.toString() == selected }
         ?.let { runCatching { atlasBootstrapSource(it) }.getOrNull() }
-    val idle = managed.loaded && !managed.busy
+    val activeRoot = when {
+        managed.phase == OrbisAtlasBootstrapPhase.ACTIVE -> managed.root
+        managed.phase == OrbisAtlasBootstrapPhase.NONE && connection.available -> connection.baseUrl
+        else -> ""
+    }
+    val matchingSummaryProvider = remember(providers, managed.providerId, activeRoot) {
+        if (activeRoot.isBlank()) null
+        else {
+            val byId = providers.singleOrNull { it.id.toString() == managed.providerId }
+                ?.takeIf { runCatching { atlasBootstrapSource(it).root == activeRoot }.getOrDefault(false) }
+            byId ?: providers.firstOrNull {
+                runCatching { atlasBootstrapSource(it).root == activeRoot }.getOrDefault(false)
+            }
+        }
+    }
+    val busy = managed.busy || summary.busy
+    val idle = managed.loaded && !busy
+    val canConfigureSummary = connection.available && managed.readAllowed &&
+        (managed.phase == OrbisAtlasBootstrapPhase.ACTIVE || managed.phase == OrbisAtlasBootstrapPhase.NONE)
     fun launch(action: suspend () -> Unit) { if (idle) scope.launch { action() } }
-    AlertDialog(onDismissRequest = { if (!managed.busy) onDismiss() }, title = { Text("ST 星图连接") }, text = {
+    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("ST 星图连接") }, text = {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("只查看记忆类型、存入时间和真实关联，不读取正文、不修改记忆。不会更换聊天模型或 ST 身份。")
+            Text("默认只查看记忆类型、存入时间和真实关联，不修改记忆；若另行开启下方单星一句话，仅在点星时按需向 ST 读取该星一句短文。不会更换聊天模型或 ST 身份。")
             Text("打开此页不会联网。授权加密保存在此手机，不随普通设置导出。优先 HTTPS；局域网明文 HTTP 不具备加密保护。")
             OrbisStModelSettingsEntry(settings.providers, selected ?: managed.providerId, idle, onDismiss)
             when (managed.phase) {
@@ -143,7 +166,7 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
                     Button(onClick = { confirm = true }, enabled = idle && selectedSource != null && connection.canEdit) {
                         Text("连接星图")
                     }
-                    TextButton(onClick = { advanced = !advanced }, enabled = !managed.busy) { Text("高级：手动填写专用只读连接") }
+                    TextButton(onClick = { advanced = !advanced }, enabled = !busy) { Text("高级：手动填写专用只读连接") }
                     if (advanced) {
                         Text("此处不是聊天密钥。只填写星图只读服务根地址与独立 Token；保存不测试连接。")
                         OutlinedTextField(address, { address = it }, label = { Text("只读服务基础地址") }, singleLine = true, enabled = idle)
@@ -176,18 +199,124 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
                 OrbisAtlasBootstrapPhase.REVOKED -> Text("服务器已确认撤销。这次请求不会复活；清理本机记录后可重新明确登记。")
                 OrbisAtlasBootstrapPhase.UNREADABLE -> Text("本机授权文件无法安全读取；没有覆盖或自动联网。")
             }
+            if (canConfigureSummary || summary.stored) {
+                HorizontalDivider()
+                Text("星海漫游 · 单星一句话摘要", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "默认关闭。开启后，在「星海漫游」点进一颗记忆星时按需向 ST 读取这一颗星的一句话（最多 58 字）：优先取已有摘要，缺摘要时由 ST 返回原文首句加省略号，受限或无内容时留空。不批量拉取、不修改记忆；凭据加密保存在本机，关闭立即清除。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (summary.enabled) "已开启单星一句话摘要" else "开启单星一句话摘要")
+                    Switch(
+                        checked = summary.enabled,
+                        onCheckedChange = { want ->
+                            if (want) {
+                                summaryKeyDraft = ""
+                                summaryManualKeyMode = matchingSummaryProvider == null
+                                scope.launch { summaryStore.clearError() }
+                                summaryEnableDialog = true
+                            } else {
+                                launch { summaryStore.disable() }
+                            }
+                        },
+                        enabled = idle && summary.loaded && (summary.enabled || canConfigureSummary),
+                    )
+                }
+                if (summary.stored && !summary.enabled) {
+                    TextButton(onClick = { launch { summaryStore.disable() } }, enabled = idle) {
+                        Text("清除本机摘要凭据")
+                    }
+                }
+                summary.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
             if (managed.phase in setOf(OrbisAtlasBootstrapPhase.PENDING, OrbisAtlasBootstrapPhase.ACTIVE,
                     OrbisAtlasBootstrapPhase.REVOKING))
                 TextButton(onClick = { revokeConfirm = true }, enabled = idle) { Text(if (managed.phase == OrbisAtlasBootstrapPhase.REVOKING) "重试撤销" else "撤销本机这份授权") }
             if (managed.managed && managed.loaded)
                 TextButton(onClick = { forgetConfirm = true }, enabled = idle) { Text(if (managed.phase == OrbisAtlasBootstrapPhase.REVOKED) "清理已撤销的本机记录" else "仅忘记本机记录…") }
-            if (managed.phase == OrbisAtlasBootstrapPhase.UNREADABLE || connection.error != null)
-                TextButton(onClick = { launch { connections[OrbisIntegration.ST_ATLAS].reload(); bootstrap.reload() } }, enabled = idle) { Text("重新读取本机配置") }
+            if (managed.phase == OrbisAtlasBootstrapPhase.UNREADABLE || connection.error != null || summary.unreadable)
+                TextButton(onClick = { launch { connections[OrbisIntegration.ST_ATLAS].reload(); bootstrap.reload(); summaryStore.reload() } }, enabled = idle) { Text("重新读取本机配置") }
             managed.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             connection.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (managed.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在确认，请稍候…") }
+            if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(if (summary.busy) "正在确认摘要授权，请稍候…" else "正在确认，请稍候…") }
         }
-    }, confirmButton = { TextButton(onClick = onDismiss, enabled = !managed.busy) { Text("关闭") } })
+    }, confirmButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") } })
+    if (summaryEnableDialog) AlertDialog(
+        onDismissRequest = {
+            if (!summary.busy) {
+                summaryKeyDraft = ""
+                summaryEnableDialog = false
+            }
+        },
+        title = { Text("开启单星一句话摘要？") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("目标网关：$activeRoot", style = MaterialTheme.typography.bodySmall)
+                Text("仅在「星海漫游」点星抵达时按需取一句（最多 58 字，优先已有摘要，缺摘要时返回原文首句加省略号，受限或无内容留空），不批量拉取、不改写原星盘。开启前会向 ST 发送一次空探测以核验版本与授权。")
+                if (!summaryManualKeyMode && matchingSummaryProvider != null) {
+                    Text(
+                        "将使用本机 ST 连接「${matchingSummaryProvider.name.take(80)}」的网关密钥在本机派生该设备的摘要凭据，不会重复保存网关密钥。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(
+                        onClick = { summaryManualKeyMode = true; summaryKeyDraft = "" },
+                        enabled = !summary.busy,
+                    ) { Text("改用手动粘贴网关密钥") }
+                } else {
+                    OutlinedTextField(
+                        value = summaryKeyDraft,
+                        onValueChange = { summaryKeyDraft = it },
+                        label = { Text("ST 网关密钥") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !summary.busy,
+                    )
+                    Text("密钥仅在本机生成此设备的摘要凭据，使用后即清；凭据加密保存，关闭时删除。", style = MaterialTheme.typography.bodySmall)
+                    if (matchingSummaryProvider != null) {
+                        TextButton(
+                            onClick = { summaryManualKeyMode = false; summaryKeyDraft = "" },
+                            enabled = !summary.busy,
+                        ) { Text("改用本机已配 ST 连接密钥") }
+                    }
+                }
+                summary.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (summary.busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("正在探测 ST 摘要接口…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val useProvider = !summaryManualKeyMode && matchingSummaryProvider != null
+                    val providerId = matchingSummaryProvider?.id?.toString()
+                    val pastedKey = summaryKeyDraft.trim()
+                    summaryKeyDraft = ""
+                    scope.launch {
+                        val ok = if (useProvider && providerId != null) {
+                            summaryStore.enableWithProvider(providerId) { settingsStore.settingsFlow.value.providers }
+                        } else {
+                            summaryStore.enableWithKey(pastedKey)
+                        }
+                        if (ok) summaryEnableDialog = false
+                    }
+                },
+                enabled = !summary.busy && (
+                    (!summaryManualKeyMode && matchingSummaryProvider != null) ||
+                        summaryKeyDraft.trim().isNotEmpty()
+                ),
+            ) { Text("确认开启") }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { summaryKeyDraft = ""; summaryEnableDialog = false },
+                enabled = !summary.busy,
+            ) { Text("取消") }
+        },
+    )
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("连接只读星图？") },
         text = { Text("向所选连接 ${selectedSource?.root.orEmpty()} 申请独立星图只读授权；只取类型、时间、关联。确认成功后替换本机原星图连接，不更改聊天设置。") },
         confirmButton = { TextButton(onClick = {
