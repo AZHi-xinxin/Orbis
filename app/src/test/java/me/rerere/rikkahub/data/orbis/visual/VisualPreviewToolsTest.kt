@@ -68,4 +68,16 @@ class VisualPreviewToolsTest {
         }
         assertEquals(1,writes)
     }
+    @Test fun visualRendererTimeoutDoesNotCancelCallerOrRepeatWrite() = runBlocking {
+        var writes = 0
+        val original = UIMessagePart.Text("""{"ok":true,"item":{"id":"art","revision":3}}""")
+        val tool = Tool("orbis_gallery_patch", "", execute = { writes++; listOf(original) })
+        val wrapped = withVisualPreview(tool, true) { throw IllegalStateException("visual_renderer_timeout") }
+        val result = wrapped.execute(JsonObject(emptyMap()))
+        assertEquals(1, writes)
+        assertEquals(original, result.first())
+        val text = (result.last() as UIMessagePart.Text).text
+        assertTrue(text.contains("可视预览超时"))
+        assertTrue(text.contains("不要重复写入"))
+    }
 }

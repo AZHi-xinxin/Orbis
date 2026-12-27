@@ -44,6 +44,7 @@ nav svg{width:18px;height:18px}
 .links{display:flex;gap:12px;align-items:center;color:#dddfedc9;font-size:13px}
 .links button{background:#1318268c;border:1px solid #dce2f23c;color:#fff6ea;padding:7px 14px;border-radius:18px;backdrop-filter:blur(8px)}
 .links button:hover{background:#292b3ab3;border-color:var(--gold)}
+#copyMemoryRef{color:var(--gold);padding:8px 0;margin-top:4px;font-size:13px;letter-spacing:.06em}
 .popup,dialog{position:absolute;pointer-events:auto;padding:21px 24px;color:var(--paper);border:1px solid #ebe8fb29;background:#0a0c17eb;border-radius:20px;box-shadow:0 22px 80px #0006;backdrop-filter:blur(21px);max-height:80vh;overflow:auto}
 .popup{left:var(--edge);bottom:calc(6.2vh + 60px);width:min(310px,90vw)}
 .heading{display:flex;align-items:center;justify-content:space-between;font:18px var(--serif);letter-spacing:.15em;margin-bottom:12px}
@@ -555,6 +556,7 @@ nav button svg{width:19px;height:19px;stroke-width:1.28}
   <h1></h1>
   <p id="line"></p>
   <div class="links"><span>关联记忆</span><div id="connections"></div></div>
+  <button id="copyMemoryRef" type="button" hidden>复制记忆引用</button>
   <button id="replayMerge" hidden></button>
  </section>
  <div id="movePad" role="group" aria-label="自由视角移动" hidden>
@@ -3131,9 +3133,12 @@ function dropLineAccess(){
 if(hosted){
  document.addEventListener('visibilitychange',()=>{if(document.hidden)dropLineAccess()});
  window.addEventListener('pagehide',dropLineAccess);
- window.orbisAtlas=input=>{
+ const copyRef=$('#copyMemoryRef');
+ window.orbisAtlas=(input,epoch)=>{
   dropLineAccess();
   live=false;
+  copyRef.hidden=true;
+  copyRef.onclick=null;
   try{
    if(!input||Object.keys(input).sort().join(',')!=='links,nodes'||input.nodes?.length>2000||input.links?.length>5000)throw Error();
    const data=readMap(input);
@@ -3143,6 +3148,15 @@ if(hosted){
      label(amount?withCommas(amount)+' 颗记忆星':'星图暂时为空',1600)
    }
    live=true;
+   if(Number.isSafeInteger(epoch)&&epoch>0){
+    copyRef.hidden=false;
+    copyRef.onclick=e=>{
+     const m=atlas?.[current];
+     if(!e.isTrusted||!live||document.hidden||panel.hidden||flight||!Number.isInteger(m?.ix))return;
+     const ok=window.prompt('spectrum.copyRef',m.ix+':'+epoch)==='ok';
+     label(ok?'已复制记忆引用':'请刷新星图后重试',1600);
+    }
+   }
    return true
   }catch{
    queuedMap=null;

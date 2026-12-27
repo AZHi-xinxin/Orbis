@@ -42,7 +42,15 @@ fun isBodyDriveEventSource(source: String): Boolean = source.startsWith("body_dr
 fun isHumanPatEventSource(source: String): Boolean = source.startsWith("human_pat.") && runCatching {
     UUID.fromString(source.removePrefix("human_pat.")).toString() == source.removePrefix("human_pat.")
 }.getOrDefault(false)
-private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isHumanPatEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
+fun isAppLockUnlockEventSource(source: String): Boolean = source.startsWith("app_lock_unlock.") &&
+    source.removePrefix("app_lock_unlock.").split('.').let { ids ->
+        ids.size == 2 && ids.all { id ->
+            runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
+        }
+    }
+private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isHumanPatEventSource(source) || isAppLockUnlockEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
+
+class OrbisEventCancelledBeforeAcceptException : IllegalStateException("event_cancelled_before_accept")
 
 @Serializable
 data class OrbisEventBinding(val assistantId: String, val conversationId: String, val enabled: Boolean = true)
@@ -121,7 +129,12 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         }
     } ?: OrbisInboxState())
     val state = mutable.asStateFlow()
+    private val statusListeners = java.util.concurrent.CopyOnWriteArrayList<(OrbisInboxEvent) -> Unit>()
     private var recoveryNeeded = false
+
+    fun addStatusListener(listener: (OrbisInboxEvent) -> Unit) {
+        statusListeners.addIfAbsent(listener)
+    }
 
     /** A failed read-back blocks mutations until the committed disk state can be recovered. */
     private fun ensureReadable() {
@@ -151,7 +164,8 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
 
     @Synchronized
     fun accept(input: OrbisIncomingEvent, expected: OrbisEventBinding, now: Long, sentinelGeneration: Long? = null,
-        independentDelivery: Boolean = false): Pair<OrbisInboxEvent, Boolean> {
+        independentDelivery: Boolean = false,
+        beforeCommitNew: (((String, String) -> OrbisInboxEvent?) -> Boolean)? = null): Pair<OrbisInboxEvent, Boolean> {
         ensureReadable()
         require(validEventSource(input.source)) { "invalid_event_source" }
         require((input.externalChat != null) == isExternalChatSource(input.source)) { "invalid_external_chat_payload" }
@@ -183,6 +197,9 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         }
         require(binding(input.source) == expected) { "event_target_changed" }
         require(isExternalChatSource(input.source) || state.value.events.size < 2000) { "event_inbox_full" }
+        if (beforeCommitNew != null && !beforeCommitNew { src, eid -> receipt(src, eid) }) {
+            throw OrbisEventCancelledBeforeAcceptException()
+        }
         val event = OrbisInboxEvent(eventId = input.event_id, source = input.source,
             text = input.text, wake = input.wake, assistantId = expected.assistantId,
             conversationId = expected.conversationId, receivedAt = now, occurredAt = input.occurred_at,
@@ -265,11 +282,19 @@ class OrbisEventInbox(private val read: () -> String?, private val write: (Strin
         check(state.value.events.any { it.id == id }) { "event_missing" }
         // A late cancelled/completed coroutine must not overwrite an explicit human suppression.
         if (state.value.events.first { it.id == id }.state in setOf("suppressed", "skipped")) return
+        var updatedEvent: OrbisInboxEvent? = null
         commit(state.value.copy(events = state.value.events.map {
-            if (it.id == id) it.copy(state = status, error = error, updatedAt = maxOf(now, it.receivedAt, it.updatedAt ?: 0),
-                historyCommitted = it.historyCommitted || it.independentDelivery &&
-                    status in setOf("displayed", "generating", "replied", "pending_tool")) else it
+            if (it.id == id) {
+                it.copy(state = status, error = error, updatedAt = maxOf(now, it.receivedAt, it.updatedAt ?: 0),
+                    historyCommitted = it.historyCommitted || it.independentDelivery &&
+                        status in setOf("displayed", "generating", "replied", "pending_tool")).also { next ->
+                    updatedEvent = next
+                }
+            } else it
         }))
+        updatedEvent?.let { ev ->
+            statusListeners.forEach { listener -> runCatching { listener(ev) } }
+        }
     }
 
     @Synchronized

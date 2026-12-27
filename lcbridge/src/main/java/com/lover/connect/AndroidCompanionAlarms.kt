@@ -16,9 +16,19 @@ class AndroidCompanionAlarms(private val context: Context) {
     private val controller = CompanionAlarmController(store, AndroidAlarmGateway(context))
 
     fun query(args: JSONObject): String = controller.query(args.optBoolean("include_history", true), args.optInt("limit", 30), args.optInt("offset", 0)).toString()
+    fun querySnapshot(includeHistory: Boolean = true): JSONObject = controller.query(includeHistory = includeHistory, limit = 100, offset = 0)
     fun set(args: JSONObject): String = controller.set(args.getInt("hour"), args.getInt("minute"),
         args.optString("message", "Orbis 陪伴闹钟")).toString()
     fun cancel(args: JSONObject): String = controller.cancel(args.getInt("hour"), args.getInt("minute")).toString()
+    fun cancelDirect(hour: Int, minute: Int): JSONObject = controller.cancel(hour, minute)
+    fun cancelById(alarmId: String): JSONObject = controller.cancelById(alarmId)
+    fun stopRingingById(alarmId: String): Boolean {
+        val active = AlarmRingService.activeAlarm.value ?: return false
+        if (active.alarmId != alarmId || active.generation <= 0L) return false
+        AlarmRingService.requestStop(context, expectedGeneration = active.generation)
+        return true
+    }
+    fun clearHistory(expectedIds: Set<String>? = null): JSONObject = controller.clearHistory(expectedIds)
     fun receive(id: String): CompanionAlarmRecord? = controller.receive(id)
     fun record(id: String?, state: String, reason: String) {
         if (id == null) return
@@ -58,11 +68,23 @@ private class AndroidAlarmGateway(private val context: Context) : CompanionAlarm
         check(LcExternalRecoveryGate.isAllowed()) { "isolated_process" }
         check(record.triggerAt > System.currentTimeMillis()) { "alarm_already_due" }
         if (Build.VERSION.SDK_INT >= 31 && !manager.canScheduleExactAlarms()) throw SecurityException("exact_alarm_permission_required")
+        // Pre-create the alarm channel on schedule so notification settings and stop actions are ready before first ring.
+        AlarmRingService.ensureChannel(context)
         // Keep the existing component + HHmm identity, so replacing an old alarm cannot double-ring.
-        val pending = PendingIntent.getBroadcast(context, record.hour * 100 + record.minute,
+        val requestCode = record.hour * 100 + record.minute
+        val pending = PendingIntent.getBroadcast(context, requestCode,
             intent().putExtra("message", record.message).putExtra(AndroidCompanionAlarms.EXTRA_ID, record.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, record.triggerAt, pending)
+        val showPending = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+            PendingIntent.getActivity(
+                context,
+                requestCode,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        // Use Doze-exempt setAlarmClock instead of setExactAndAllowWhileIdle so deep Doze cannot delay alarms by minutes.
+        manager.setAlarmClock(AlarmManager.AlarmClockInfo(record.triggerAt, showPending), pending)
     }
 
     override fun cancel(hour: Int, minute: Int): Boolean {

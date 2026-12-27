@@ -92,11 +92,19 @@ internal class ManualSummaryController(context: Context, private val scope: Coro
         withContext(Dispatchers.IO) { store.write(next) }
         draft = next; preview = null
     }
-    fun preview() = action { preview = previewDraft(checkNotNull(draft)) }
+    fun preview() = action {
+        preview = null
+        preview = previewDraft(checkNotNull(draft))
+    }
     fun apply() = action {
         val approved = checkNotNull(preview)
-        archiveId = commit(approved)
-        preview = null
+        try {
+            archiveId = commit(approved)
+            preview = null
+        } catch (failure: Exception) {
+            preview = null
+            throw failure
+        }
         // A cleanup failure must not turn an already committed archive into an apparent failed commit.
         try { withContext(Dispatchers.IO) { store.clear(id.toString()) } }
         catch (_: Exception) { error = "整理已完成；旧草稿清理失败，勿重复应用。" }

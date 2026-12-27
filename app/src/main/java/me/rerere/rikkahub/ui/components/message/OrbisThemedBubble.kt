@@ -41,6 +41,8 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
     val drawing = custom.drawing
     val outline = remember(drawing?.outline) { drawing?.outline?.let(::parseThemePath) }
     val layers = remember(drawing?.layers) { drawing?.layers.orEmpty().map { parseThemePath(it.path).asThemePath() } }
+    val drawingHasMotion = remember(drawing?.layers) { drawing?.layers?.any { it.motion != null } == true }
+    val drawingHasAudio = remember(drawing?.layers) { drawing?.layers?.any { it.audioResponse != null } == true }
     val clock = LocalThemeMotionClock.current
     val audio = LocalThemeAudioLevel.current
     val transition = themeVisualTransitionModifier()
@@ -155,8 +157,8 @@ import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
                         y += step
                     }
                 }
-                if(drawing!=null) drawThemeLayers(drawing,layers,clock?.value ?: 0,custom.opacity,
-                    audioLevel=audio?.value ?: 0f, edgeInset=custom.padding.dp.toPx())
+                if(drawing!=null) drawThemeLayers(drawing,layers,if (drawingHasMotion) clock?.value ?: 0L else 0L,custom.opacity,
+                    audioLevel=if (drawingHasAudio) audio?.value ?: 0f else 0f, edgeInset=custom.padding.dp.toPx())
             }.then(texture).then(if(drawing?.stroke!=null && drawing.strokeWidth>0) Modifier.border(drawing.strokeWidth.dp,
                 Color(themeArgb(drawing.stroke)).copy(alpha=custom.opacity),shape) else Modifier))
             }

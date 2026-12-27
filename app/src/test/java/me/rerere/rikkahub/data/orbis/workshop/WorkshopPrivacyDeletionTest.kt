@@ -114,4 +114,37 @@ class WorkshopPrivacyDeletionTest {
         val reloaded = open(); reloaded.cleanDeletedFiles { true }
         assertTrue(open().state.value.pendingFileDeletes.isEmpty()); assertNull(reloaded.claim(entry.id))
     }
+
+    @Test fun removeOneDuplicateHashAssetByIndexRetainsSiblingSlotAndDiskFileUntilLastRemoved() {
+        val ledger = open()
+        val firstSlot = a.copy(label = "pose_calm")
+        val secondSlot = a.copy(label = "pose_smile")
+        val accepted = ledger.submit(job())
+        val entry = ledger.update(accepted.id) {
+            it.copy(status = WorkshopStatus.COMPLETE, assets = listOf(firstSlot, secondSlot, b))
+        }
+
+        // Wrong index or mismatched file must fail without modifying assets.
+        assertEquals(
+            "workshop_asset_missing",
+            runCatching { ledger.delete(entry.id, owner, b.file, assetIndex = 0) }.exceptionOrNull()?.message,
+        )
+        assertEquals(3, open().get(entry.id)!!.assets.size)
+
+        // Deleting slot 0 removes only pose_calm; pose_smile keeps the same hash file inUse on disk!
+        ledger.delete(entry.id, owner, firstSlot.file, assetIndex = 0)
+        val afterFirst = open().get(entry.id)!!
+        assertEquals(listOf(secondSlot, b), afterFirst.assets)
+        val removedFirst = mutableListOf<String>()
+        ledger.cleanDeletedFiles { removedFirst += it; true }
+        assertTrue("File still referenced by sibling duplicate slot must not be unlinked", removedFirst.isEmpty())
+
+        // Deleting the remaining duplicate slot allows the file to be unlinked cleanly.
+        ledger.delete(entry.id, owner, secondSlot.file, assetIndex = 0)
+        val afterSecond = open().get(entry.id)!!
+        assertEquals(listOf(b), afterSecond.assets)
+        val removedSecond = mutableListOf<String>()
+        ledger.cleanDeletedFiles { removedSecond += it; true }
+        assertEquals(listOf(a.file), removedSecond)
+    }
 }

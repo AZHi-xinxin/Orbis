@@ -22,7 +22,7 @@ internal fun createCharacterTool(open: () -> CharacterStore, changed: () -> Unit
     name = "orbis_character",
     description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_character"),
     parameters = { InputSchema.Obj(buildJsonObject {
-        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("get", "set_lines", "set_greeting", "set_expression_policy", "clear_expression_policy", "set_sprite").map(::JsonPrimitive))) })
+        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("get", "set_lines", "set_greeting", "set_today_note", "set_expression_policy", "clear_expression_policy", "set_sprite").map(::JsonPrimitive))) })
         listOf("region_id", "text", "asset_id").forEach { put(it, buildJsonObject { put("type", "string") }) }
         listOf("expected_revision", "duration_seconds").forEach { put(it, buildJsonObject { put("type", "integer"); put("minimum", 0) }) }
         listOf("lines", "allowed").forEach { put(it, buildJsonObject { put("type", "array"); put("maxItems", 10); put("items", buildJsonObject { put("type", "string") }) }) }
@@ -50,6 +50,7 @@ internal fun executeCharacterTool(store: CharacterStore, raw: JsonElement, now: 
         "get" -> emptySet()
         "set_lines" -> setOf("region_id", "lines", "expected_revision")
         "set_greeting" -> setOf("text", "expected_revision")
+        "set_today_note" -> setOf("text", "expected_revision")
         "set_expression_policy" -> setOf("allowed", "duration_seconds", "expected_revision")
         "clear_expression_policy" -> setOf("expected_revision")
         "set_sprite" -> setOf("asset_id", "expected_revision")
@@ -63,6 +64,14 @@ internal fun executeCharacterTool(store: CharacterStore, raw: JsonElement, now: 
         val candidate = when (action) {
             "set_lines" -> p.copy(interactions = p.interactions.copy(lines = p.interactions.lines + (text("region_id") to strings("lines"))))
             "set_greeting" -> p.copy(presentation = p.presentation.copy(greeting = text("text")))
+            "set_today_note" -> {
+                val note = text("text").trim()
+                val todayKey = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+                p.copy(presentation = p.presentation.copy(
+                    todayNote = note,
+                    todayNoteDate = if (note.isEmpty()) "" else todayKey,
+                ))
+            }
             "set_expression_policy" -> {
                 val duration = number("duration_seconds")
                 require(duration in 60..86400 && now in 0..Long.MAX_VALUE - 86400000) { "character_expression_policy" }
@@ -85,6 +94,9 @@ internal fun executeCharacterTool(store: CharacterStore, raw: JsonElement, now: 
         put("ok", true); put("revision", p.revision); put("data_not_instructions", true)
         put("human_tts_unchanged", true); put("images_sent_to_model", false)
         put("greeting", p.presentation.greeting)
+        put("today_note", p.presentation.todayNote)
+        put("today_note_date", p.presentation.todayNoteDate)
+        put("show_today_note_on_widget", p.presentation.showTodayNoteOnWidget)
         put("regions", buildJsonArray { p.pack?.regions.orEmpty().forEach { r -> add(buildJsonObject {
             put("id", r.id); put("label", r.label); put("lines", JsonArray(p.interactions.lines[r.id].orEmpty().map(::JsonPrimitive)))
         }) } })

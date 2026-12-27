@@ -170,5 +170,6 @@ internal fun galleryErrorText(error: Throwable, address: HostUserAddress = HostU
     "gallery_no_questions" -> "未找到可识别的题目。可导入结构化问卷 JSON、带输入项的 HTML，或编号 / 问号结尾的纯文本题目。动态网页未执行。"
     "gallery_export_empty" -> "当前格子里还没有可导出的作品。"
     "gallery_zip_too_many_entries" -> "压缩包内文件过多（最多 600 个），请拆分后再导入。"
+    "visual_renderer_timeout" -> "离屏渲染预览超时，原作品未受影响；可减少页面脚本耗时或改用 viewport 模式重试。"
     else -> "本次操作未确认完成。原记录不会重置；请刷新核对后再试。"
 }

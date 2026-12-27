@@ -9,6 +9,8 @@ import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -63,6 +65,7 @@ class ConversationRepository(
     private val voiceCalls: me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository? = null,
     private val onMessagesDeleted: (Long) -> Unit = {},
     private val onConversationDeleted: (assistantId: Uuid, conversationId: Uuid) -> Unit = { _, _ -> },
+    private val onMessageIdsDeleted: suspend (assistantId: Uuid, messageIds: Set<String>?) -> Unit = { _, _ -> },
 ) {
     private val historyCache = me.rerere.rikkahub.data.orbis.history.ConversationHistoryCache(database)
 
@@ -138,6 +141,12 @@ class ConversationRepository(
     suspend fun hasFileReference(fileUrl: String): Boolean =
         messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl)) ||
             database.orbisCompactionDao().hasFileReference(JsonInstant.encodeToString(fileUrl)) || hasVoiceFileReference(fileUrl)
+
+    suspend fun hasMessageIdReference(messageId: String): Boolean {
+        val needle = JsonInstant.encodeToString(messageId)
+        return messageNodeDAO.hasFileReference(needle) ||
+            database.orbisCompactionDao().hasMessageReference(needle)
+    }
 
     suspend fun observationWindows(owner: String, limit: Int, offset: Int) =
         conversationDAO.observationWindows(owner, limit.coerceIn(1, 101), offset.coerceAtLeast(0))
@@ -586,6 +595,35 @@ class ConversationRepository(
         getConversationById(expected.id)
     }
 
+    /**
+     * Transactional compare-and-append for sentinel silent PAT. Never inserts/resurrects a deleted
+     * conversation, never crosses owners or consultations, and never overwrites concurrent edits.
+     * Re-checks cancellation and [verifyBeforeCommit] AFTER acquiring the Room SQLite transaction
+     * and BEFORE writing, so rule/master disable or timeout during DB transaction queuing aborts
+     * with zero writes.
+     */
+    suspend fun appendSentinelSilentPatIfUnchanged(
+        expected: Conversation,
+        patNode: MessageNode,
+        verifyBeforeCommit: () -> String? = { null },
+    ): SentinelSilentPatCommitResult = database.withTransaction {
+        executeSentinelPatTransaction(
+            expected = expected,
+            patNode = patNode,
+            verifyBeforeCommit = verifyBeforeCommit,
+            loadCurrent = {
+                conversationDAO.getConversationById(expected.id.toString())?.let { entity ->
+                    conversationEntityToConversation(entity, loadMessageNodes(entity.id))
+                }
+            },
+            writeCandidate = { candidate ->
+                // Preserve updateAt so silent pat never reorders the conversation list.
+                updateConversation(candidate, requireExistingOwner = expected.assistantId)
+                checkNotNull(getConversationById(expected.id))
+            },
+        )
+    }
+
     /** The session edit mutex serializes live writers; the session owns message contents. */
     suspend fun commitLiveConversation(updated: Conversation): Conversation = database.withTransaction {
         val entity = checkNotNull(conversationDAO.getConversationById(updated.id.toString())) { "聊天已不存在" }
@@ -804,6 +842,9 @@ class ConversationRepository(
         }
         if (deletedMessageCount > 0L) runCatching { onMessagesDeleted(deletedMessageCount) }
         runCatching { onConversationDeleted(fullConversation.assistantId, fullConversation.id) }
+        // Pass null candidate set so every note key stored for this assistant (<=256) is checked
+        // against remaining live nodes, rollback slots, and original archives (catches unloaded/compacted nodes too).
+        runCatching { onMessageIdsDeleted(fullConversation.assistantId, null) }
         val candidates = (fullConversation.files.map { it.toString() } + archivedFiles).distinct()
         filesManager.deleteChatFiles(candidates.filterNot { hasFileReference(it) }.map { android.net.Uri.parse(it) })
     }
@@ -813,7 +854,18 @@ class ConversationRepository(
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         assistantId: Uuid? = null,
         includeConsultations: Boolean = false,
-    ) = messageFtsManager.search(keyword, sort, assistantId?.toString(), includeConsultations)
+        timeFrom: Instant? = null,
+        timeTo: Instant? = null,
+        maxResults: Int = 50,
+    ) = messageFtsManager.search(
+        keyword = keyword,
+        sort = sort,
+        assistantId = assistantId?.toString(),
+        includeConsultations = includeConsultations,
+        timeFrom = timeFrom,
+        timeTo = timeTo,
+        maxResults = maxResults,
+    )
 
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
         messageFtsManager.deleteAll()
@@ -1227,3 +1279,101 @@ internal fun matchesGeneratedSuggestionSnapshot(expected: Conversation, current:
     current.id == expected.id && current.assistantId == expected.assistantId &&
         current.compactionEpoch == expected.compactionEpoch && current.updateAt == expected.updateAt &&
         current.messageNodes == expected.messageNodes
+
+sealed interface SentinelSilentPatCommitResult {
+    data class Committed(val conversation: Conversation) : SentinelSilentPatCommitResult
+    data class AlreadyPresent(val conversation: Conversation) : SentinelSilentPatCommitResult
+    data class Refused(val code: String) : SentinelSilentPatCommitResult
+}
+
+/**
+ * Strip stream-only transient presentation fields (`providerResponseStartIndex`,
+ * `taggedReasoningTiming`) that never serialize to Room while retaining `isSynthetic` and every
+ * persisted message/tool field.
+ */
+private fun UIMessage.normalizedForSentinelSnapshot(): UIMessage =
+    if (providerResponseStartIndex == 0 && taggedReasoningTiming == null) this
+    else copy(providerResponseStartIndex = 0, taggedReasoningTiming = null)
+
+private fun matchesSentinelMessageList(expected: List<UIMessage>, current: List<UIMessage>): Boolean =
+    current.size == expected.size &&
+        current.zip(expected).all { (a, b) ->
+            a.normalizedForSentinelSnapshot() == b.normalizedForSentinelSnapshot()
+        }
+
+/**
+ * Persisted-semantic equality shared across sentinel fingerprint, pre/post checks, hot-session
+ * validation, and transactional silent-PAT append.
+ *
+ * Allows pure display/UI/transient diffs (`isPinned`, `title`, `chatSuggestions`, `folderId`,
+ * `newConversation`, `MessageNode.isFavorite`, stream-only `UIMessage.providerResponseStartIndex`
+ * and `UIMessage.taggedReasoningTiming`, and sub-millisecond `Instant` truncation across Room
+ * millisecond storage), while strictly protecting identity, ownership, consultation binding,
+ * compaction epoch, millisecond `updateAt`, message nodes (`id`, `selectIndex`, persisted
+ * `messages` including tool outputs and `isSynthetic`), and model-input settings
+ * (`customSystemPrompt`, `orbisPrompt`, `modeInjectionIds`, `lorebookIds`, `workspaceCwd`).
+ */
+internal fun matchesSentinelPersistedSnapshot(expected: Conversation, current: Conversation): Boolean =
+    current.id == expected.id &&
+        current.assistantId == expected.assistantId &&
+        current.consultation == expected.consultation &&
+        current.compactionEpoch == expected.compactionEpoch &&
+        current.updateAt.toEpochMilli() == expected.updateAt.toEpochMilli() &&
+        (current.customSystemPrompt ?: "") == (expected.customSystemPrompt ?: "") &&
+        current.orbisPrompt == expected.orbisPrompt &&
+        current.modeInjectionIds == expected.modeInjectionIds &&
+        current.lorebookIds == expected.lorebookIds &&
+        (current.workspaceCwd ?: "") == (expected.workspaceCwd ?: "") &&
+        current.messageNodes.size == expected.messageNodes.size &&
+        current.messageNodes.zip(expected.messageNodes).all { (a, b) ->
+            a.id == b.id && a.selectIndex == b.selectIndex && matchesSentinelMessageList(b.messages, a.messages)
+        }
+
+/**
+ * Pure transaction body shared by [ConversationRepository.appendSentinelSilentPatIfUnchanged] and
+ * unit tests simulating Room transaction-queue contention.
+ */
+internal suspend fun executeSentinelPatTransaction(
+    expected: Conversation,
+    patNode: MessageNode,
+    verifyBeforeCommit: () -> String?,
+    loadCurrent: suspend () -> Conversation?,
+    writeCandidate: suspend (Conversation) -> Conversation,
+): SentinelSilentPatCommitResult {
+    currentCoroutineContext().ensureActive()
+    verifyBeforeCommit()?.let { return SentinelSilentPatCommitResult.Refused(it) }
+    val current = loadCurrent() ?: return SentinelSilentPatCommitResult.Refused("pat_target_deleted")
+    val patId = patNode.currentMessage.orbisPat?.patId
+    if (patId != null && current.id == expected.id && current.assistantId == expected.assistantId &&
+        !current.isConsultation && !expected.isConsultation && current.consultation == expected.consultation &&
+        current.messageNodes.any { it.currentMessage.orbisPat?.patId == patId }
+    ) {
+        return SentinelSilentPatCommitResult.AlreadyPresent(current)
+    }
+    validateSentinelPatTargetMatch(expected, current, patId)?.let { refusal ->
+        return SentinelSilentPatCommitResult.Refused(refusal)
+    }
+    currentCoroutineContext().ensureActive()
+    verifyBeforeCommit()?.let { return SentinelSilentPatCommitResult.Refused(it) }
+    val candidate = current.copy(messageNodes = current.messageNodes + patNode)
+    return SentinelSilentPatCommitResult.Committed(writeCandidate(candidate))
+}
+
+/**
+ * Pure target validation for transactional sentinel silent PAT append.
+ * Returns null if [current] exists, matches [expected] owner/consultation/persisted-semantic
+ * snapshot (or already contains [patId]), or returns a sanitized refusal code without permitting
+ * insert/overwrite.
+ */
+internal fun validateSentinelPatTargetMatch(
+    expected: Conversation,
+    current: Conversation?,
+    patId: String?,
+): String? = when {
+    current == null -> "pat_target_deleted"
+    current.id != expected.id || current.assistantId != expected.assistantId -> "pat_target_owner_changed"
+    current.isConsultation || expected.isConsultation || current.consultation != expected.consultation -> "pat_target_owner_changed"
+    patId != null && current.messageNodes.any { it.currentMessage.orbisPat?.patId == patId } -> null
+    !matchesSentinelPersistedSnapshot(expected, current) -> "pat_target_concurrent_edit"
+    else -> null
+}

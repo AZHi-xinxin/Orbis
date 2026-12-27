@@ -582,4 +582,274 @@ class VoiceCallAudioRoutingTest {
         runCurrent()
         assertFalse(waiting.await())
     }
+
+    @Test fun manualSelectSpeakerOverridesConnectedBluetoothAndSurvivesRefreshAndRestoreAuto() {
+        val bt = VoiceCallAudioDevice(10, VoiceCallAudioDeviceKind.EXTERNAL, VoiceCallAudioDeviceRole.BLUETOOTH, "AirPods")
+        val spk = VoiceCallAudioDevice(11, VoiceCallAudioDeviceKind.SPEAKER, VoiceCallAudioDeviceRole.SPEAKER)
+        val ear = VoiceCallAudioDevice(12, VoiceCallAudioDeviceKind.OTHER, VoiceCallAudioDeviceRole.EARPIECE)
+        val backend = Backend().apply {
+            availableDevices = listOf(bt, spk, ear)
+            currentDevice = ear
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertTrue(lease.isConfirmed())
+        assertEquals(bt, backend.currentDevice)
+        assertFalse(lease.snapshot().manualSelection)
+
+        // User manually switches output from Bluetooth to built-in speaker.
+        assertTrue(lease.selectManualDevice(spk.id))
+        assertTrue(lease.isPreferredAndConfirmed())
+        assertEquals(spk, backend.currentDevice)
+        val manualSnap = lease.snapshot()
+        assertTrue(manualSnap.manualSelection)
+        assertEquals(spk.id, manualSnap.selectedDeviceId)
+        assertEquals(spk, manualSnap.activeOutput)
+        assertTrue(manualSnap.confirmed)
+
+        // Background refresh / idle mode release does not fight manual speaker choice.
+        assertTrue(lease.refresh(allowSpeakerFallback = false))
+        assertEquals(spk, backend.currentDevice)
+        backend.mode = VoiceCallAudioMode.NORMAL
+        backend.currentDevice = ear
+        assertTrue(lease.isMutedSpeakerIdleRelease(true))
+        assertTrue(lease.resume(allowSpeakerFallback = false))
+        assertEquals(spk, backend.currentDevice)
+
+        // Restoring automatic routing switches back to connected Bluetooth.
+        assertTrue(lease.restoreAutoRoute())
+        assertTrue(lease.isPreferredAndConfirmed())
+        assertEquals(bt, backend.currentDevice)
+        assertFalse(lease.snapshot().manualSelection)
+        assertNull(lease.snapshot().selectedDeviceId)
+
+        lease.close()
+        assertEquals(VoiceCallAudioMode.NORMAL, backend.mode)
+        assertFalse(lease.snapshot().manualSelection)
+    }
+
+    @Test fun manualSelectEarpieceAndUnknownDeviceRejectionPreserveState() {
+        val spk = VoiceCallAudioDevice(11, VoiceCallAudioDeviceKind.SPEAKER, VoiceCallAudioDeviceRole.SPEAKER)
+        val ear = VoiceCallAudioDevice(12, VoiceCallAudioDeviceKind.OTHER, VoiceCallAudioDeviceRole.EARPIECE)
+        val backend = Backend().apply {
+            availableDevices = listOf(spk, ear)
+            currentDevice = ear
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertEquals(spk, backend.currentDevice)
+
+        // Reject unknown device without disturbing active speaker route.
+        assertFalse(lease.canSelectManualDevice(999))
+        assertFalse(lease.selectManualDevice(999))
+        assertEquals(spk, backend.currentDevice)
+        assertFalse(lease.snapshot().manualSelection)
+
+        // Manually pick earpiece.
+        assertTrue(lease.selectManualDevice(ear.id))
+        assertTrue(lease.isPreferredAndConfirmed())
+        assertEquals(ear, backend.currentDevice)
+        assertTrue(lease.snapshot().manualSelection)
+
+        // Rejected backend switch rolls back manualDeviceId and requestedDevice cleanly.
+        backend.acceptSelection = false
+        assertFalse(lease.selectManualDevice(spk.id))
+        assertEquals(ear.id, lease.snapshot().selectedDeviceId)
+        assertTrue(lease.isConfirmed())
+
+        lease.close()
+    }
+
+    @Test fun manuallySelectedBluetoothDisconnectingBlocksSilentSpeakerFallbackUntilExplicitResume() {
+        val bt = VoiceCallAudioDevice(20, VoiceCallAudioDeviceKind.EXTERNAL, VoiceCallAudioDeviceRole.BLUETOOTH, "Headset")
+        val spk = VoiceCallAudioDevice(21, VoiceCallAudioDeviceKind.SPEAKER, VoiceCallAudioDeviceRole.SPEAKER)
+        val ear = VoiceCallAudioDevice(22, VoiceCallAudioDeviceKind.OTHER, VoiceCallAudioDeviceRole.EARPIECE)
+        val backend = Backend().apply {
+            availableDevices = listOf(bt, spk, ear)
+            currentDevice = spk
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertTrue(lease.selectManualDevice(bt.id))
+        assertTrue(lease.isConfirmed())
+        assertEquals(bt, backend.currentDevice)
+
+        // Bluetooth disconnects while call is active.
+        backend.availableDevices = listOf(spk, ear)
+        backend.currentDevice = ear
+        assertFalse(lease.isPreferredAndConfirmed())
+        // Auto-recovery with allowSpeakerFallback=false must NOT blast private audio onto speaker,
+        // and must clear the stale manual pin.
+        assertFalse(lease.refresh(allowSpeakerFallback = false))
+        assertFalse(lease.snapshot().manualSelection)
+        assertEquals(ear, backend.currentDevice)
+
+        // Explicit human choice (selectManualDevice or resume) recovers speaker cleanly.
+        backend.mode = VoiceCallAudioMode.NORMAL
+        assertTrue(lease.selectManualDevice(spk.id))
+        assertTrue(lease.isPreferredAndConfirmed())
+        assertEquals(spk, backend.currentDevice)
+
+        lease.close()
+        assertEquals(VoiceCallAudioMode.NORMAL, backend.mode)
+    }
+
+    @Test fun manualSelectAsyncBluetoothStillRequiresActualReadbackConfirmation() = runTest {
+        val bt = VoiceCallAudioDevice(30, VoiceCallAudioDeviceKind.EXTERNAL, VoiceCallAudioDeviceRole.BLUETOOTH, "BT")
+        val spk = VoiceCallAudioDevice(31, VoiceCallAudioDeviceKind.SPEAKER, VoiceCallAudioDeviceRole.SPEAKER)
+        val backend = Backend().apply {
+            availableDevices = listOf(spk, bt)
+            currentDevice = spk
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertTrue(lease.selectManualDevice(spk.id))
+        assertTrue(lease.isConfirmed())
+
+        backend.completeSelectionImmediately = false
+        assertTrue(lease.selectManualDevice(bt.id))
+        assertFalse("Acceptance alone is not confirmation", lease.isConfirmed())
+        assertFalse(lease.snapshot().confirmed)
+
+        val signal = VoiceCallRouteConfirmation()
+        val waiting = async { signal.awaitReady(lease::isConfirmed) }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        backend.currentDevice = bt
+        signal.changed()
+        assertTrue(waiting.await())
+        assertTrue(lease.snapshot().confirmed)
+        assertEquals(bt, lease.snapshot().activeOutput)
+        lease.close()
+    }
+
+    @Test fun legacyManualSpeakerSwitchRespectsUnconfirmedBluetoothAndRestoresOnClose() {
+        val backend = Backend(modernRouting = false).apply {
+            legacyHeadsetConnected = true
+            speakerphoneOn = false
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertTrue(lease.isConfirmed())
+        assertFalse(backend.speakerphoneOn)
+
+        // User manually forces speaker even while wired headset is plugged in.
+        assertTrue(lease.selectLegacySpeaker(true))
+        assertTrue(lease.isConfirmed())
+        assertTrue(backend.speakerphoneOn)
+        assertTrue(lease.snapshot().manualSelection)
+
+        // Restore auto goes back to wired headset.
+        assertTrue(lease.restoreAutoRoute())
+        assertTrue(lease.isConfirmed())
+        assertFalse(backend.speakerphoneOn)
+        assertFalse(lease.snapshot().manualSelection)
+
+        // Unconfirmed A2DP Bluetooth rejects switching to non-speaker.
+        backend.legacyHeadsetConnected = false
+        backend.legacyUnconfirmedBluetooth = true
+        assertFalse(lease.selectLegacySpeaker(false))
+        // Explicit manual speaker still works when user chooses speaker.
+        assertTrue(lease.selectLegacySpeaker(true))
+        assertTrue(lease.isConfirmed())
+        assertTrue(backend.speakerphoneOn)
+
+        lease.close()
+        assertFalse(backend.speakerphoneOn)
+        assertEquals(VoiceCallAudioMode.NORMAL, backend.mode)
+    }
+
+    @Test fun confirmedIdleModeReleasePreservesBluetoothAndEarpieceWithoutWeakeningUnplugSafety() {
+        val bt = VoiceCallAudioDevice(40, VoiceCallAudioDeviceKind.EXTERNAL, VoiceCallAudioDeviceRole.BLUETOOTH, "TWS")
+        val spk = VoiceCallAudioDevice(41, VoiceCallAudioDeviceKind.SPEAKER, VoiceCallAudioDeviceRole.SPEAKER)
+        val ear = VoiceCallAudioDevice(42, VoiceCallAudioDeviceKind.OTHER, VoiceCallAudioDeviceRole.EARPIECE)
+        val backend = Backend().apply {
+            availableDevices = listOf(bt, spk, ear)
+            currentDevice = ear
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertFalse(lease.isConfirmedIdleModeRelease()) // Must have confirmed at least once.
+        assertTrue(lease.isConfirmed())
+        assertEquals(bt, backend.currentDevice)
+
+        // Android 15/16 releases idle MODE_IN_COMMUNICATION every 6s on Bluetooth SCO even while TTS synthesizes.
+        backend.mode = VoiceCallAudioMode.NORMAL
+        backend.currentDevice = ear
+        assertTrue(lease.isConfirmedIdleModeRelease())
+        assertTrue(lease.mayPreserveConfirmedIdleOutput())
+        assertTrue(lease.resume(allowSpeakerFallback = false))
+        assertTrue(lease.isConfirmed())
+        assertEquals(bt, backend.currentDevice)
+
+        // Manual Bluetooth pin also survives periodic idle mode release.
+        assertTrue(lease.selectManualDevice(bt.id))
+        assertTrue(lease.isConfirmed())
+        backend.mode = VoiceCallAudioMode.NORMAL
+        backend.currentDevice = ear
+        assertTrue(lease.isConfirmedIdleModeRelease())
+        assertTrue(lease.resume(allowSpeakerFallback = false))
+        assertEquals(bt, backend.currentDevice)
+
+        // Bluetooth HFP ~30s idle SCO sleep drops currentDevice to earpiece while mode stays COMMUNICATION
+        // and bt_sco_hs stays present in availableDevices -> must preserve TTS and quietly re-wake SCO.
+        assertEquals(VoiceCallAudioMode.COMMUNICATION, backend.mode)
+        assertFalse(lease.isConfirmedIdleModeRelease()) // Already on bt -> false.
+        backend.currentDevice = ear
+        assertTrue(lease.isConfirmedIdleModeRelease())
+        assertTrue(lease.resume(allowSpeakerFallback = false))
+        assertTrue(lease.isConfirmed())
+        assertEquals(bt, backend.currentDevice)
+
+        // Unplugging Bluetooth during idle mode release immediately invalidates preservation and blocks speaker fallback!
+        backend.mode = VoiceCallAudioMode.NORMAL
+        backend.availableDevices = listOf(spk, ear)
+        backend.currentDevice = ear
+        assertFalse(lease.mayPreserveConfirmedIdleOutput())
+        assertFalse(lease.isConfirmedIdleModeRelease())
+        assertFalse(lease.resume(allowSpeakerFallback = false))
+
+        // Recover manually to earpiece: earpiece must also survive periodic idle mode release (muted or half-duplex).
+        assertTrue(lease.selectManualDevice(ear.id))
+        assertTrue(lease.isConfirmed())
+        assertEquals(ear, backend.currentDevice)
+        backend.mode = VoiceCallAudioMode.NORMAL
+        assertTrue(lease.isConfirmedIdleModeRelease())
+        assertTrue(lease.resume(allowSpeakerFallback = false))
+        assertTrue(lease.isConfirmed())
+        assertEquals(ear, backend.currentDevice)
+
+        // Another phone call taking OTHER mode immediately stops preservation.
+        backend.mode = VoiceCallAudioMode.OTHER
+        assertFalse(lease.mayPreserveConfirmedIdleOutput())
+        assertFalse(lease.isConfirmedIdleModeRelease())
+
+        lease.close()
+        assertEquals(VoiceCallAudioMode.OTHER, backend.mode)
+    }
+
+    @Test fun confirmedIdleModeReleaseDoesNotPreserveAutoSpeakerWhenNewHeadsetAppears() {
+        val wiredDev = VoiceCallAudioDevice(50, VoiceCallAudioDeviceKind.EXTERNAL, VoiceCallAudioDeviceRole.WIRED)
+        val spk = VoiceCallAudioDevice(51, VoiceCallAudioDeviceKind.SPEAKER, VoiceCallAudioDeviceRole.SPEAKER)
+        val ear = VoiceCallAudioDevice(52, VoiceCallAudioDeviceKind.OTHER, VoiceCallAudioDeviceRole.EARPIECE)
+        val backend = Backend().apply {
+            availableDevices = listOf(spk, ear)
+            currentDevice = ear
+        }
+        val lease = VoiceCallAudioRouting(backend)
+        assertTrue(lease.start())
+        assertTrue(lease.isConfirmed())
+
+        // Same speaker idle release -> preserved.
+        backend.mode = VoiceCallAudioMode.NORMAL
+        backend.currentDevice = ear
+        assertTrue(lease.isConfirmedIdleModeRelease())
+
+        // Plugging in wired headset changes desired device -> must pause and switch instead of preserving speaker.
+        backend.availableDevices = listOf(wiredDev, spk, ear)
+        assertFalse(lease.mayPreserveConfirmedIdleOutput())
+        assertFalse(lease.isConfirmedIdleModeRelease())
+
+        lease.close()
+    }
 }

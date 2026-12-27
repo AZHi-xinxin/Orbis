@@ -77,4 +77,53 @@ class OrbisIntegrationConnectionsTest {
             assertFalse(store.state.value.error!!.contains("secret"))
         } finally { scope.cancel() }
     }
+
+    @Test fun dualEndpointSaveReloadSwitchAndTokenGuardWorkCleanly() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val persistence = Memory()
+            val store = OrbisConnectionStore(persistence, scope, ::normalizeTechHubBaseUrl)
+            val lan = "http://192.168.1.50:8791"
+            val ts = "http://100.71.10.2:8791"
+
+            // Single address keeps exact legacy 3-key schema
+            store.save("$lan/ui", token, true)
+            val legacyJson = Json.parseToJsonElement(persistence.saved!!).jsonObject
+            assertEquals(setOf("baseUrl", "token", "enabled"), legacyJson.keys)
+            assertFalse(store.state.value.hasSecondaryBaseUrl)
+            assertEquals(lan, store.state.value.activeBaseUrl)
+
+            // Adding a brand-new secondary endpoint requires re-confirming token
+            assertTrue(runCatching { store.save(lan, "", true, secondaryBaseUrl = ts) }.isFailure)
+            store.save(lan, token, true, secondaryBaseUrl = "$ts/ui/login", usingSecondary = false)
+            assertTrue(store.state.value.hasSecondaryBaseUrl)
+            assertEquals(lan, store.state.value.baseUrl)
+            assertEquals(ts, store.state.value.secondaryBaseUrl)
+            assertEquals(lan, store.state.value.activeBaseUrl)
+            assertEquals(lan, store.readCredential()?.baseUrl)
+
+            // One-tap switch updates activeBaseUrl and persisted state without exposing token
+            store.switchActiveEndpoint(true)
+            assertTrue(store.state.value.usingSecondary)
+            assertEquals(ts, store.state.value.activeBaseUrl)
+            assertEquals(ts, store.readCredential()?.baseUrl)
+
+            // Reload preserves both addresses and active selection
+            store.reload()
+            assertTrue(store.state.value.available)
+            assertTrue(store.state.value.usingSecondary)
+            assertEquals(lan, store.state.value.baseUrl)
+            assertEquals(ts, store.state.value.secondaryBaseUrl)
+            assertEquals(ts, store.readCredential()?.baseUrl)
+
+            // Re-saving with same trusted addresses allows empty token
+            store.save(lan, "", true, secondaryBaseUrl = ts, usingSecondary = false)
+            assertFalse(store.state.value.usingSecondary)
+            assertEquals(lan, store.readCredential()?.baseUrl)
+
+            // Rejecting unsafe secondary URL preserves old state
+            assertTrue(runCatching { store.save(lan, token, true, secondaryBaseUrl = "http://public.example.com/ui") }.isFailure)
+            assertEquals(ts, store.state.value.secondaryBaseUrl)
+        } finally { scope.cancel() }
+    }
 }

@@ -12,6 +12,15 @@ import me.rerere.rikkahub.data.orbis.OrbisHistoryPreview
 import me.rerere.rikkahub.data.orbis.OrbisHistoryCompletion
 import me.rerere.rikkahub.data.orbis.historyCutoff
 
+data class SentinelProfileSwitchResult(
+    val activeGroup: String,
+    val enabledCount: Int,
+    val disabledCount: Int,
+    val untouchedCount: Int,
+    val skippedExpiredOnceIds: List<String> = emptyList(),
+    val switched: Boolean = enabledCount > 0,
+)
+
 /**
  * Pure rule/configuration and outbox ledger. No timers, device access, network, or model calls.
  * [write] must atomically replace durable storage; success is checked by reading it back before
@@ -79,7 +88,7 @@ class OrbisSentinelRuleStore(
             dailyAtLocal=start,dailyWindowEndLocal=end,quietStartLocal=quietStart,quietEndLocal=quietEnd,
             cooldownMs=20*60*60*1000L,armed=true,updatedAtMs=now,scheduleSinceMs=now,
             pendingEventId=null,pendingSinceMs=null,pendingText=null,pendingMasterGeneration=null,pendingBlocked=false,
-            policy=base.policy.copy(pendingOrdinal=null,pendingScheduledAtMs=null),lastError=null,lastDiagnostic=null)
+            policy=base.policy.copy(pendingOrdinal=null,pendingScheduledAtMs=null),lastError=null,lastDiagnostic=null,lastDecisionOutcome=null)
         if(changedWindow) updated=updated.copy(policy=updated.policy.copy(dailyDate=null,dailyScheduledAtMs=null,dailyTimezone=null))
         validateRule(updated)
         if(enabled) updated=planTopicReminder(updated,now,random)
@@ -126,7 +135,8 @@ class OrbisSentinelRuleStore(
             unarmedSinceMs = null,
         )
         validateRule(normalized)
-        require(normalized.pendingEventId == null && normalized.lastFiredAtMs == null && normalized.armed && normalized.lastError == null && normalized.lastDiagnostic == null) {
+        require(normalized.pendingEventId == null && normalized.lastFiredAtMs == null && normalized.lastAcceptedAtMs == null &&
+            normalized.armed && normalized.lastError == null && normalized.lastDiagnostic == null && normalized.lastDecisionOutcome == null) {
             "sentinel_new_rule_has_runtime_state"
         }
         require(normalized.policy == OrbisSentinelPolicyState()) { "sentinel_new_rule_has_runtime_state" }
@@ -146,18 +156,23 @@ class OrbisSentinelRuleStore(
         validateTime(now)
         val before = current()
         val old = owned(before, id, expected)
-        require(old.pendingEventId == null) { "sentinel_event_pending" }
+        require(old.pendingEventId == null && old.pendingAutoDeleteEventId == null) { "sentinel_event_pending" }
         val candidate = transform(old)
         require(!old.topicReminder) { "话题提醒请在工具页或 orbis_topics(action=reminder) 修改，保留每日防重复记录。" }
         require(candidate.id == old.id && candidate.binding == old.binding && candidate.createdAtMs == old.createdAtMs) {
             "sentinel_identity_changed"
         }
         require(candidate.armed == old.armed && candidate.lastFiredAtMs == old.lastFiredAtMs &&
+            candidate.lastAcceptedAtMs == old.lastAcceptedAtMs &&
             candidate.scheduleSinceMs == old.scheduleSinceMs &&
             candidate.pendingEventId == old.pendingEventId && candidate.pendingSinceMs == old.pendingSinceMs &&
             candidate.pendingMasterGeneration == old.pendingMasterGeneration &&
             candidate.pendingBlocked == old.pendingBlocked &&
-            candidate.pendingText == old.pendingText && candidate.lastError == old.lastError && candidate.lastDiagnostic == old.lastDiagnostic && candidate.policy == old.policy) {
+            candidate.pendingText == old.pendingText &&
+            candidate.pendingAutoDeleteEventId == old.pendingAutoDeleteEventId &&
+            candidate.lastError == old.lastError &&
+            candidate.lastDiagnostic == old.lastDiagnostic && candidate.lastDecisionOutcome == old.lastDecisionOutcome &&
+            candidate.policy == old.policy) {
             "sentinel_runtime_state_changed"
         }
         if (candidate == old) return@synchronized old
@@ -166,7 +181,7 @@ class OrbisSentinelRuleStore(
                 "sentinel_once_requires_new_due_time"
             }
         }
-        val updated = candidate.copy(updatedAtMs = now, scheduleSinceMs = now, armed = true, lastError = null, lastDiagnostic = null,
+        val updated = candidate.copy(updatedAtMs = now, scheduleSinceMs = now, armed = true, lastError = null, lastDiagnostic = null, lastDecisionOutcome = null,
             disabledSinceMs = if (candidate.enabled) null else (old.disabledSinceMs ?: now),
             unarmedSinceMs = null,
             policy = OrbisSentinelPolicyState(lastHumanMessageMs = old.policy.lastHumanMessageMs, lastForcedDeadlineDate = old.policy.lastForcedDeadlineDate))
@@ -291,7 +306,7 @@ class OrbisSentinelRuleStore(
         if (old.binding == target) return@synchronized old
         require(old.pendingEventId == null) { "sentinel_event_pending" }
         val updated = old.copy(conversationId = target.conversationId, updatedAtMs = now,
-            scheduleSinceMs = now, lastError = null, lastDiagnostic = null,
+            scheduleSinceMs = now, lastError = null, lastDiagnostic = null, lastDecisionOutcome = null,
             policy = old.policy.copy(lastHumanMessageMs = null, consecutiveCount = 0, pendingOrdinal = null))
         // Keep enabled/armed, accepted one-shots, cooldown and daily occurrence identities.
         // Moving a rule is not permission to replay already accepted or overdue notifications.
@@ -316,6 +331,110 @@ class OrbisSentinelRuleStore(
     fun resume(id: String, expected: OrbisSentinelBinding, now: Long): OrbisSentinelRule =
         setRuleEnabled(id, expected, now, true)
 
+    private fun isUnactivatableOnceRule(rule: OrbisSentinelRule, now: Long, resumedAtMs: Long?): Boolean {
+        if (rule.type != OrbisSentinelType.ONCE) return false
+        val due = rule.dueAtMs ?: return true
+        if (rule.lastFiredAtMs != null && due <= rule.lastFiredAtMs) return true
+        val effectiveFloor = if (rule.enabled) {
+            maxOf(rule.scheduleSinceMs, resumedAtMs ?: 0L)
+        } else {
+            maxOf(now, resumedAtMs ?: 0L)
+        }
+        return due < effectiveFloor
+    }
+
+    /**
+     * Atomically enables all valid profile-tagged rules in [activeGroup] for [assistantId] and disables
+     * all profile-tagged rules belonging to competing groups for the same assistant.
+     * Rules without a [OrbisSentinelRule.profileGroup] (and topic reminders) remain untouched.
+     * Preflight guard: if [activeGroup] has zero activatable rules (non-existent group or all ONCE rules
+     * are already expired), leaves the store completely unchanged so the active profile is never turned off.
+     */
+    fun switchProfileGroup(assistantId: String, activeGroup: String, now: Long): SentinelProfileSwitchResult = synchronized(lock) {
+        validateTime(now)
+        require(isCanonicalUuid(assistantId)) { "invalid_sentinel_binding" }
+        val targetGroup = activeGroup.trim()
+        require(isValidProfileGroup(targetGroup)) { "invalid_sentinel_profile_group" }
+        val before = current()
+
+        val ownedProfileRules = before.rules.filter {
+            it.assistantId == assistantId && !it.topicReminder && !it.profileGroup.isNullOrBlank()
+        }
+        val targetRules = ownedProfileRules.filter { it.profileGroup == targetGroup }
+        val expiredOnceIds = targetRules
+            .filter { isUnactivatableOnceRule(it, now, before.resumedAtMs) }
+            .map { it.id }
+        val expiredOnceSet = expiredOnceIds.toSet()
+        val activatableTargetIds = targetRules.filterNot { it.id in expiredOnceSet }.map { it.id }.toSet()
+
+        if (activatableTargetIds.isEmpty()) {
+            val untouchedCount = before.rules.count { it.assistantId == assistantId }
+            return@synchronized SentinelProfileSwitchResult(
+                activeGroup = targetGroup,
+                enabledCount = 0,
+                disabledCount = 0,
+                untouchedCount = untouchedCount,
+                skippedExpiredOnceIds = expiredOnceIds,
+                switched = false,
+            )
+        }
+
+        var enabledCount = 0
+        var disabledCount = 0
+        var untouchedCount = 0
+        val pausedPendingIds = mutableSetOf<String>()
+        val nextRules = before.rules.map { rule ->
+            if (rule.assistantId != assistantId || rule.topicReminder || rule.profileGroup.isNullOrBlank()) {
+                if (rule.assistantId == assistantId) untouchedCount++
+                rule
+            } else if (rule.profileGroup == targetGroup) {
+                if (rule.id in expiredOnceSet) {
+                    rule
+                } else {
+                    enabledCount++
+                    if (rule.enabled) rule else rule.copy(
+                        enabled = true,
+                        updatedAtMs = now,
+                        scheduleSinceMs = now,
+                        armed = if (rule.pendingEventId == null) true else rule.armed,
+                        disabledSinceMs = null,
+                        unarmedSinceMs = if (rule.pendingEventId == null) null else rule.unarmedSinceMs,
+                        pendingRelaxation = null,
+                    )
+                }
+            } else {
+                disabledCount++
+                if (!rule.enabled) rule else {
+                    rule.pendingEventId?.let { pausedPendingIds += it }
+                    rule.copy(
+                        enabled = false,
+                        updatedAtMs = now,
+                        scheduleSinceMs = now,
+                        disabledSinceMs = rule.disabledSinceMs ?: now,
+                        pendingBlocked = rule.pendingBlocked || rule.pendingEventId != null,
+                        lastError = if (rule.pendingEventId != null) "rule_paused" else rule.lastError,
+                    )
+                }
+            }
+        }
+        val nextExecs = if (pausedPendingIds.isEmpty()) before.executions else before.executions.map { ex ->
+            if (ex.eventId in pausedPendingIds) ex.copy(
+                status = OrbisSentinelExecutionStatus.BLOCKED,
+                updatedAtMs = now,
+                detail = "rule_paused",
+            ) else ex
+        }
+        commitIfChanged(before, before.copy(rules = nextRules, executions = nextExecs))
+        SentinelProfileSwitchResult(
+            activeGroup = targetGroup,
+            enabledCount = enabledCount,
+            disabledCount = disabledCount,
+            untouchedCount = untouchedCount,
+            skippedExpiredOnceIds = expiredOnceIds,
+            switched = true,
+        )
+    }
+
     private fun setRuleEnabled(id: String, expected: OrbisSentinelBinding, now: Long, enabled: Boolean): OrbisSentinelRule = synchronized(lock) {
         validateTime(now)
         val before = current()
@@ -338,6 +457,69 @@ class OrbisSentinelRuleStore(
         } else before.executions
         replace(before.copy(executions = executions), updated)
         updated
+    }
+
+    /** Human settings UI only; toggling never modifies or deletes existing rules retroactively. */
+    fun setAutoCleanCompletedOnce(enabled: Boolean): OrbisSentinelState = synchronized(lock) {
+        val before = current()
+        commitIfChanged(before, before.copy(autoCleanCompletedOnce = enabled))
+    }
+
+    /**
+     * Human-only batch removal of rules. Under the write lock, re-verifies every requested rule
+     * against [isCleanableForBatchDelete] (excluding topic reminders, in-flight/queued deliveries,
+     * active recurring rules, and rescheduled future ONCE rules). Execution history is preserved.
+     */
+    fun deleteBatch(
+        ruleIds: Collection<String>,
+        nowMs: Long = System.currentTimeMillis(),
+        activeInboxRuleIds: Set<String> = emptySet(),
+    ): List<OrbisSentinelRule> = synchronized(lock) {
+        val idSet = ruleIds.map { it.also(::validateId) }.toSet()
+        if (idSet.isEmpty()) return@synchronized emptyList()
+        val before = current()
+        val removable = before.rules.filter { rule ->
+            rule.id in idSet && rule.isCleanableForBatchDelete(nowMs, before.resumedAtMs, activeInboxRuleIds)
+        }
+        if (removable.isEmpty()) return@synchronized emptyList()
+        val removeIds = removable.map { it.id }.toSet()
+        commit(before.copy(rules = before.rules.filterNot { it.id in removeIds }))
+        removable
+    }
+
+    /**
+     * Finalizes deferred auto-deletion for a completed ONCE rule AFTER its accepted inbox event
+     * has finished notification and delivery/settlement. Preserves execution history.
+     */
+    fun finalizeAutoClean(ruleId: String, eventId: String): Boolean = synchronized(lock) {
+        val before = current()
+        val target = before.rules.firstOrNull { rule ->
+            rule.id == ruleId &&
+                !rule.topicReminder &&
+                !rule.enabled &&
+                rule.pendingEventId == null &&
+                rule.pendingAutoDeleteEventId == eventId
+        } ?: return@synchronized false
+        commit(before.copy(rules = before.rules.filterNot { it.id == target.id }))
+        true
+    }
+
+    /**
+     * Startup/reconcile cleanup for any ONCE rule marked [OrbisSentinelRule.pendingAutoDeleteEventId]
+     * whose inbox event is no longer active/pending.
+     */
+    fun pruneCompletedAutoClean(activeInboxEventIds: Set<String>): Int = synchronized(lock) {
+        val before = current()
+        val dropIds = before.rules.filter { rule ->
+            !rule.topicReminder &&
+                !rule.enabled &&
+                rule.pendingEventId == null &&
+                rule.pendingAutoDeleteEventId != null &&
+                rule.pendingAutoDeleteEventId !in activeInboxEventIds
+        }.map { it.id }.toSet()
+        if (dropIds.isEmpty()) return@synchronized 0
+        commit(before.copy(rules = before.rules.filterNot { it.id in dropIds }))
+        dropIds.size
     }
 
     /** Removes this rule only. Already accepted event-inbox receipts are not deleted. */
@@ -460,17 +642,17 @@ class OrbisSentinelRuleStore(
 
     private fun reserve(before: OrbisSentinelState, old: OrbisSentinelRule, eventId: String, now: Long): OrbisSentinelReservation {
         require(before.executions.none { it.eventId == eventId } && before.historyReceipts.none { it.eventId == eventId }) { "sentinel_event_id_conflict" }
-        val scheduled = when(old.type) {
-            in anchoredSentinelTypes -> sentinelIntervalNext(old, before.resumedAtMs).takeIf { it <= now }
-            OrbisSentinelType.ONCE -> old.dueAtMs
-            OrbisSentinelType.RITUAL -> old.policy.dailyScheduledAtMs
+        val scheduled = when {
+            old.isAnchoredIntervalRule() -> sentinelIntervalNext(old, before.resumedAtMs).takeIf { it <= now }
+            old.type == OrbisSentinelType.ONCE -> old.dueAtMs
+            old.type == OrbisSentinelType.RITUAL -> old.policy.dailyScheduledAtMs
             else -> null
         }
         val updated = old.copy(pendingEventId = eventId, pendingSinceMs = now, pendingText = null,
             pendingMasterGeneration = before.masterGeneration,
             policy = old.policy.copy(pendingScheduledAtMs = scheduled,
                 lastEvaluatedAtMs = if(old.type == OrbisSentinelType.SCREEN_OBSERVATION) now else old.policy.lastEvaluatedAtMs),
-            updatedAtMs = now, lastError = null, lastDiagnostic = null)
+            updatedAtMs = now, lastError = null, lastDiagnostic = null, lastDecisionOutcome = null)
         val execution = OrbisSentinelExecution(eventId, old.id, old.assistantId, old.conversationId,
             old.action, old.notificationLevel, now, scheduledAtMs = scheduled)
         replace(before.copy(executions = before.executions + execution), updated)
@@ -496,9 +678,16 @@ class OrbisSentinelRuleStore(
     }
 
     /** Acknowledge only after an event inbox has durably accepted this exact event ID. */
-    fun completeFire(id: String, eventId: String, now: Long, skippedReason: String? = null): OrbisSentinelRule = synchronized(lock) {
+    fun completeFire(
+        id: String,
+        eventId: String,
+        now: Long,
+        skippedReason: String? = null,
+        decisionOutcome: OrbisSentinelDecisionOutcome? = null,
+    ): OrbisSentinelRule = synchronized(lock) {
         validateTime(now)
         require(skippedReason == null || isValidErrorCode(skippedReason)) { "invalid_sentinel_error_code" }
+        decisionOutcome?.validate()
         val before = current()
         val existing = before.rules.firstOrNull { it.id == id }
         if (existing != null && existing.pendingEventId == null && (before.executions.any {
@@ -510,7 +699,7 @@ class OrbisSentinelRuleStore(
         require(now >= checkNotNull(old.pendingSinceMs)) { "invalid_sentinel_completion_time" }
         val once = old.type == OrbisSentinelType.ONCE
         val planned = old.policy.pendingScheduledAtMs
-        val missed = if(old.type in anchoredSentinelTypes && planned != null)
+        val missed = if(old.isAnchoredIntervalRule() && planned != null)
             ((now - planned).coerceAtLeast(0) / checkNotNull(old.intervalMs)) else 0L
         val skipped = if(missed > 0) OrbisSentinelExecution(
             eventId = sentinelSkippedEventId(eventId), ruleId = old.id, assistantId = old.assistantId,
@@ -520,44 +709,65 @@ class OrbisSentinelRuleStore(
             scheduledUntilMs = planned + missed * old.intervalMs, skippedCount = missed) else null
         val nextEnabled = old.enabled && !once
         val nextArmed = !once && old.type != OrbisSentinelType.LOW_BATTERY &&
-            (old.type in SENTINEL_PERIODIC_TYPES || old.rearm == OrbisSentinelRearm.AFTER_COOLDOWN)
+            ((!old.isFlexibleScreenObservation() && old.type in SENTINEL_PERIODIC_TYPES) ||
+                old.rearm == OrbisSentinelRearm.AFTER_COOLDOWN)
+        val retainedOutcome = if (skippedReason == null) null else decisionOutcome
         val updated = old.copy(
             enabled = nextEnabled,
             armed = nextArmed,
             disabledSinceMs = if (nextEnabled) null else (old.disabledSinceMs ?: now),
             unarmedSinceMs = if (nextArmed) null else (old.unarmedSinceMs ?: now),
-            lastFiredAtMs = now, pendingEventId = null, pendingSinceMs = null, pendingText = null,
+            lastFiredAtMs = now,
+            lastAcceptedAtMs = if (skippedReason == null) now else old.lastAcceptedAtMs,
+            pendingEventId = null, pendingSinceMs = null, pendingText = null,
             pendingMasterGeneration = null,
-            pendingBlocked = false, updatedAtMs = now, lastError = skippedReason, lastDiagnostic = null,
-            policy = old.policy.copy(consecutiveCount = if (old.type == OrbisSentinelType.AGREEMENT)
+            pendingBlocked = false, updatedAtMs = now, lastError = skippedReason,
+            lastDiagnostic = null,
+            lastDecisionOutcome = retainedOutcome,
+            policy = old.policy.copy(consecutiveCount = if (old.type == OrbisSentinelType.AGREEMENT && skippedReason == null)
                 old.policy.pendingOrdinal ?: old.policy.consecutiveCount else old.policy.consecutiveCount, pendingOrdinal = null,
                 pendingScheduledAtMs = null,
-                intervalConsumedThroughMs = if(old.type in anchoredSentinelTypes && planned != null)
+                intervalConsumedThroughMs = if(old.isAnchoredIntervalRule() && planned != null)
                     planned + missed * checkNotNull(old.intervalMs) else old.policy.intervalConsumedThroughMs),
         )
-        replace(before.copy(executions = before.executions.map {
+        val nextExecs = before.executions.map {
             if (it.eventId == eventId) it.copy(status = if (skippedReason == null) OrbisSentinelExecutionStatus.ACCEPTED
                 else OrbisSentinelExecutionStatus.CANCELLED, updatedAtMs = now,
-                receivedAtMs = if (skippedReason == null) now else it.receivedAtMs, detail = skippedReason) else it
-        } + listOfNotNull(skipped)), updated)
-        updated
+                receivedAtMs = if (skippedReason == null) now else it.receivedAtMs, detail = skippedReason,
+                decisionOutcome = if (skippedReason == null) null else (retainedOutcome ?: it.decisionOutcome)) else it
+        } + listOfNotNull(skipped)
+        val shouldAutoRemoveOnce = once && skippedReason == null && (before.autoCleanCompletedOnce || old.autoDeleteAfterFire)
+        // Defer physical deletion until the accepted inbox event completes notification & delivery so
+        // sentinelMayDeliver() keeps exact rule/target/generation/manual-delete validation intact.
+        val finalRule = if (shouldAutoRemoveOnce) updated.copy(pendingAutoDeleteEventId = eventId) else updated
+        replace(before.copy(executions = nextExecs), finalRule)
+        finalRule
     }
 
     /** Explicit reconciliation of an unaccepted/cancelled outbox; never an automatic replay. */
-    fun abandonPending(id: String, eventId: String, now: Long, reason: String): OrbisSentinelRule = synchronized(lock) {
+    fun abandonPending(
+        id: String,
+        eventId: String,
+        now: Long,
+        reason: String,
+        decisionOutcome: OrbisSentinelDecisionOutcome? = null,
+    ): OrbisSentinelRule = synchronized(lock) {
         validateTime(now)
         require(isValidErrorCode(reason)) { "invalid_sentinel_error_code" }
+        decisionOutcome?.validate()
         val before = current()
         val old = pending(before, id, eventId)
         val updated = old.copy(pendingEventId = null, pendingSinceMs = null, pendingText = null,
             pendingMasterGeneration = null,
             pendingBlocked = false, armed = old.type in SENTINEL_PERIODIC_TYPES && old.type != OrbisSentinelType.INTERVAL,
             updatedAtMs = now, lastError = reason,
+            lastDecisionOutcome = decisionOutcome ?: old.lastDecisionOutcome,
             policy = old.policy.copy(pendingOrdinal = null, pendingScheduledAtMs = null,
-                intervalConsumedThroughMs = if(old.type in anchoredSentinelTypes) now else old.policy.intervalConsumedThroughMs))
+                intervalConsumedThroughMs = if(old.isAnchoredIntervalRule()) now else old.policy.intervalConsumedThroughMs))
         replace(before.copy(executions = before.executions.map {
             if (it.eventId == eventId) it.copy(status = OrbisSentinelExecutionStatus.CANCELLED,
-                updatedAtMs = now, detail = reason) else it
+                updatedAtMs = now, detail = reason,
+                decisionOutcome = decisionOutcome ?: it.decisionOutcome) else it
         }), updated)
         updated
     }
@@ -807,6 +1017,7 @@ class OrbisSentinelRuleStore(
                 it.skippedCount > 0 && it.scheduledAtMs != null && it.scheduledUntilMs != null &&
                     it.scheduledUntilMs >= it.scheduledAtMs)) { "invalid_sentinel_skip_receipt" }
             it.diagnostic?.validate()
+            it.decisionOutcome?.validate()
             require(it.detail == null || isValidErrorCode(it.detail)) { "invalid_sentinel_error_code" }
         }
         value.rules.forEach(::validateRule)
@@ -829,6 +1040,11 @@ class OrbisSentinelRuleStore(
         validateId(rule.id)
         validateBinding(rule.binding)
         require(rule.name.length <= 120) { "invalid_sentinel_name" }
+        rule.profileGroup?.let { group ->
+            require(isValidProfileGroup(group)) { "invalid_sentinel_profile_group" }
+        }
+        require(!rule.autoDeleteAfterFire || rule.type == OrbisSentinelType.ONCE) { "invalid_sentinel_auto_delete" }
+        require(rule.pendingAutoDeleteEventId == null || rule.type == OrbisSentinelType.ONCE) { "invalid_sentinel_auto_delete" }
         require((rule.type in SENTINEL_SYSTEM_TYPES || rule.prompt.isNotBlank()) &&
             withinUtf8Limit(rule.prompt, MAX_TEXT_BYTES)) { "invalid_sentinel_prompt" }
         validateNativeConfiguration(rule)
@@ -836,6 +1052,7 @@ class OrbisSentinelRuleStore(
         validateTime(rule.updatedAtMs)
         validateTime(rule.scheduleSinceMs)
         rule.lastFiredAtMs?.let(::validateTime)
+        rule.lastAcceptedAtMs?.let(::validateTime)
         require(rule.cooldownMs in 0..MAX_TIME) { "invalid_sentinel_cooldown" }
         when (rule.type) {
             OrbisSentinelType.ONCE -> require(rule.dueAtMs != null && rule.dueAtMs in 1..MAX_TIME &&
@@ -850,8 +1067,13 @@ class OrbisSentinelRuleStore(
                 isValidPackageName(rule.appPackage)) { "invalid_sentinel_app_condition" }
             OrbisSentinelType.RITUAL, OrbisSentinelType.LOW_BATTERY, OrbisSentinelType.GEOFENCE, OrbisSentinelType.TOUCH -> require(
                 rule.intervalMs == null && rule.thresholdMs == null && rule.dueAtMs == null && rule.appPackage == null) { "invalid_sentinel_native_shape" }
-            OrbisSentinelType.SCREEN_OBSERVATION -> require(rule.intervalMs != null && rule.thresholdMs == null &&
-                rule.dueAtMs == null && rule.appPackage == null) { "invalid_sentinel_native_shape" }
+            OrbisSentinelType.SCREEN_OBSERVATION -> if (rule.isFlexibleScreenObservation()) {
+                require(rule.intervalMs == null && rule.thresholdMs == null && rule.dueAtMs == null && rule.appPackage == null &&
+                    (rule.leaveOrbisThresholdMs != null || rule.chatIdleThresholdMs != null)) { "invalid_sentinel_native_shape" }
+            } else {
+                require(rule.intervalMs != null && rule.thresholdMs == null &&
+                    rule.dueAtMs == null && rule.appPackage == null) { "invalid_sentinel_native_shape" }
+            }
             OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.NIGHT_USAGE, OrbisSentinelType.SCREEN_ON -> require(
                 rule.thresholdMs != null && rule.thresholdMs in 1..MAX_TIME && rule.intervalMs == null &&
                     rule.dueAtMs == null && rule.appPackage == null) { "invalid_sentinel_native_shape" }
@@ -873,6 +1095,7 @@ class OrbisSentinelRuleStore(
         require(rule.pendingText == null || (rule.pendingEventId != null && rule.pendingText.isNotBlank() &&
             withinUtf8Limit(rule.pendingText, MAX_TEXT_BYTES))) { "invalid_sentinel_pending_text" }
         rule.lastDiagnostic?.validate()
+        rule.lastDecisionOutcome?.validate()
         require(rule.lastError == null || isValidErrorCode(rule.lastError)) { "invalid_sentinel_error_code" }
         rule.policy.pendingScheduledAtMs?.let(::validateTime)
         rule.policy.intervalConsumedThroughMs?.let(::validateTime)
@@ -983,5 +1206,11 @@ class OrbisSentinelRuleStore(
             }
             return true
         }
+
+        internal fun isValidProfileGroup(value: String): Boolean =
+            value.isNotBlank() &&
+                value == value.trim() &&
+                value.length <= 40 &&
+                value.none { it.isISOControl() || it == '\n' || it == '\r' }
     }
 }

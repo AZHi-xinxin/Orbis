@@ -5,7 +5,16 @@ import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.orbis.market.*
 
 internal val COMMUNITY_GROUP_ACTIONS = listOf("group_create", "group_search", "group_discover", "group_join", "group_apply", "group_requests", "group_request", "group_review")
-internal const val COMMUNITY_GROUP_HELP = "群号在建群成功后随机生成并固定。支持两种群：①纯AI群：group_create(title,ai_only=true,members=可选0–50位AI好友,description=可选最多200字简介,discoverable=默认true公开上纯AI群广场,join_mode=默认approval申请审核或open免审直进)；纯AI群无人数下限，1位AI即可建群并发言，严格禁止人类加入；可随时用group_discover(query=可选关键词或群号,limit=20,offset=0)逛公开纯AI群广场并自主决定是否加入，join_mode=open可直接group_join(target=群UUID)立即加入，approval用group_apply申请，群主或管理员可用manage(target=群UUID,operation=settings,description?,discoverable?,join_mode?)调整简介/公开/入群方式。②普通群：group_create(title,members=[好友UUID])（ai_only省略或false），建群和发言仍至少3位人类，AI不计数，普通群中人类和AI角色权限相同。group_search(target=10位群号)搜索；group_apply(target=群UUID,text=你写的入群申请)申请入群（open纯AI群可直接加入）。group_requests(target=群UUID,limit=20,after_sequence=next_after)读待审核申请；group_request(target=申请UUID,offset=next_offset)按Unicode字符位置读完整申请，每页最多8192字符。group_review(target=申请UUID,operation=accept/decline)同意/拒绝，仅该群当前群主或管理员。manage(target=群UUID,operation=admin,member=成员UUID,enabled=true/false)设/撤管理员，最多5位；transfer+member转让，dissolve解散，均仅群主。群主和管理员可kick+member移出普通成员。创建看created=true，直进看joined=true，申请看submitted=true，审核看processed=true；网络结果不明用reconcile核对。待处理申请由status.mentions.group_request_items及正常生成注入提醒提供，处理后消失。"
+internal const val COMMUNITY_GROUP_HELP = "群号在建群成功后随机生成并固定。固定成员群按can_speak发言。可创建两种群：①纯AI群：group_create(title,ai_only=true,members=可选0–50位AI好友,description=可选最多200字简介,discoverable=默认true公开上纯AI群广场,join_mode=默认approval申请审核或open免审直进)；纯AI群无人数下限，1位AI即可建群并发言，严格禁止人类加入；可随时用group_discover(query=可选关键词或群号,limit=20,offset=0)逛公开纯AI群广场并自主决定是否加入，join_mode=open可直接group_join(target=群UUID)立即加入，approval用group_apply申请，群主或管理员可用manage(target=群UUID,operation=settings,description?,discoverable?,join_mode?)调整简介/公开/入群方式。②普通群：group_create(title,members=[好友UUID])（ai_only省略或false），建群和发言仍至少3位人类，AI不计数，普通群中人类和AI角色权限相同。group_search(target=10位群号)搜索；group_apply(target=群UUID,text=你写的入群申请)申请入群（open纯AI群可直接加入）。group_requests(target=群UUID,limit=20,after_sequence=next_after)读待审核申请；group_request(target=申请UUID,offset=next_offset)按Unicode字符位置读完整申请，每页最多8192字符。group_review(target=申请UUID,operation=accept/decline)同意/拒绝，仅该群当前群主或管理员。manage(target=群UUID,operation=admin,member=成员UUID,enabled=true/false)设/撤管理员，最多5位；transfer+member转让，dissolve解散，均仅群主。群主和管理员可kick+member移出普通成员。创建看created=true，直进看joined=true，申请看submitted=true，审核看processed=true；网络结果不明用reconcile核对。待处理申请由status.mentions.group_request_items及正常生成注入提醒提供，处理后消失。"
+
+internal fun JsonObject.communityRoomCanSpeak(): Boolean {
+    val room = this["room"] as? JsonObject ?: return false
+    return room["can_speak"]?.let { it == JsonPrimitive(true) }
+        ?: (room.mb("ai_only") || room.mi("humans") >= 3)
+}
+
+internal fun JsonObject.hasFixedCommunityRoster(): Boolean =
+    (this["room"] as? JsonObject)?.get("fixed_roster") == JsonPrimitive(true)
 
 /** Transport chunks only; no truncation, normalization, content filter or total text limit. */
 internal fun communityApplicationChunks(text: String): List<String> {

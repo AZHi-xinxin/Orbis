@@ -71,7 +71,7 @@ class ImageWorkshopWorker(context: Context, parameters: WorkerParameters) : Coro
                 .retryOnConnectionFailure(false)
                 .build()
             val provider = ProviderManager(imageClient, applicationContext).getProviderByType(config, me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(applicationContext).requestContext(job.assistantId, job.conversationId).check)
-            val variants = if (job.widgetKit) WIDGET_KIT_VARIANTS else listOf("image" to job.prompt)
+            val variants = resolveWorkshopJobVariants(job)
             for ((label, variant) in variants) {
                 // Every image is a new billable call. Re-check changes made while earlier
                 // images were rendering, not only the configuration captured at job start.
@@ -91,7 +91,9 @@ class ImageWorkshopWorker(context: Context, parameters: WorkerParameters) : Coro
                 workshop.ledger.validateReferences(job.assistantId, job.byAi, job.namedReferences)
                 val first = workshop.ledger.get(id)?.assets?.firstOrNull()?.file
                 // Retain every selected person; only the optional kit anchor may be omitted.
-                val refs = (listOfNotNull(first.takeIf { job.widgetKit && job.references.size < 4 }) + job.references).distinct()
+                // Resumed missing-sprite jobs already carry the original job's first sprite in job.references.
+                val useFirstAsAnchor = job.widgetKit && job.references.size < 4 && (job.resumeSourceJobId == null || job.references.isEmpty())
+                val refs = (listOfNotNull(first.takeIf { useFirstAsAnchor }) + job.references).distinct()
                 val prompt = workshopReferencePrompt(
                     if (job.widgetKit) widgetKitPrompt(job.prompt, variant) else job.prompt, refs, job.namedReferences)
                 var received = false
@@ -104,11 +106,17 @@ class ImageWorkshopWorker(context: Context, parameters: WorkerParameters) : Coro
                     }
                     received = true
                 }
+                val preparedRefs = prepareWorkshopUploadReferences(
+                    context = applicationContext,
+                    originals = refs.map { workshop.assetFile(it) },
+                    mode = workshop.state.value.referenceUploadCompression,
+                )
+                try {
                 withTimeout(5 * 60_000L) {
                 if (config is ProviderSetting.Google) {
                     val messages = listOf(UIMessage(role = MessageRole.USER, parts = buildList {
                         add(UIMessagePart.Text(prompt))
-                        refs.forEach { add(UIMessagePart.Image(android.net.Uri.fromFile(workshop.assetFile(it)).toString())) }
+                        preparedRefs.files.forEach { add(UIMessagePart.Image(android.net.Uri.fromFile(it).toString())) }
                     }))
                     val result = provider.generateText(config, messages, TextGenerationParams(
                         model = model.copy(outputModalities = listOf(Modality.TEXT, Modality.IMAGE)),
@@ -123,17 +131,20 @@ class ImageWorkshopWorker(context: Context, parameters: WorkerParameters) : Coro
                         model.customBodies.filterNot { it.key == "background" || it.key == "output_format" } +
                             listOf(CustomBody("background", JsonPrimitive("transparent")), CustomBody("output_format", JsonPrimitive("png")))
                     else model.customBodies
-                    val flow = if (refs.isEmpty()) provider.generateImage(config, ImageGenerationParams(
+                    val flow = if (preparedRefs.files.isEmpty()) provider.generateImage(config, ImageGenerationParams(
                         model = model, prompt = prompt, numOfImages = 1, partialImages = 0,
                         customHeaders = model.customHeaders, customBody = body))
                     else provider.editImage(config, ImageEditParams(model = model, prompt = prompt,
-                        images = refs.map { workshop.assetFile(it).absolutePath }, numOfImages = 1, partialImages = 0,
+                        images = preparedRefs.files.map { it.absolutePath }, numOfImages = 1, partialImages = 0,
                         customHeaders = model.customHeaders, customBody = if (me.rerere.ai.provider.providers.openai.NovelAiImageApi.isConnection(config))
                             body.filterNot { it.key in setOf("reference_mode", "strength") } + listOf(
                                 CustomBody("reference_mode", JsonPrimitive(job.referenceMode)), CustomBody("strength", JsonPrimitive(job.referenceStrength)))
                         else body))
                     flow.collect { if (!it.partial) save(it.data) }
                 }
+                }
+                } finally {
+                    preparedRefs.cleanup()
                 }
                 require(received) { "workshop_empty_result" }
             }

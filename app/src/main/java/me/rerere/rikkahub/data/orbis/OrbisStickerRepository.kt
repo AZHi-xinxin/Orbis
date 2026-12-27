@@ -377,6 +377,37 @@ class OrbisStickerRepository(private val storage: OrbisStickerStorage, private v
             } else it
         }))
     }
+    /** Human management only. Reorders the catalogue list without altering image files or IDs. */
+    @Synchronized fun moveToFront(id: String): Boolean = safe {
+        ensureAvailable()
+        stickerCheck(validId(id), "sticker_invalid_id")
+        val list = state.value.stickers
+        val index = list.indexOfFirst { it.id == id }
+        stickerCheck(index >= 0, "sticker_not_found")
+        if (index == 0) return@safe false
+        val reordered = buildList(list.size) {
+            add(list[index])
+            list.forEachIndexed { i, item -> if (i != index) add(item) }
+        }
+        commit(state.value.copy(stickers = reordered))
+        true
+    }
+    /** Human management only. Shifts one sticker forward (delta < 0) or backward (delta > 0) in display order. */
+    @Synchronized fun moveBy(id: String, delta: Int): Boolean = safe {
+        ensureAvailable()
+        stickerCheck(validId(id), "sticker_invalid_id")
+        val list = state.value.stickers
+        val index = list.indexOfFirst { it.id == id }
+        stickerCheck(index >= 0, "sticker_not_found")
+        if (delta == 0 || list.size <= 1) return@safe false
+        val target = (index + delta).coerceIn(0, list.lastIndex)
+        if (target == index) return@safe false
+        val reordered = list.toMutableList()
+        val item = reordered.removeAt(index)
+        reordered.add(target, item)
+        commit(state.value.copy(stickers = reordered))
+        true
+    }
     /** Human management only. Remove the catalogue entry, never a historical image or attachment. */
     @Synchronized fun removeFromLibrary(id: String) = safe {
         ensureAvailable()

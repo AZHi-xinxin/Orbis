@@ -271,8 +271,37 @@ class GeofenceStateMachineTest {
         val transition = machine.process(snapshot, sample(0.0, -0.02, 120_000L))
 
         assertFalse(transition.accepted)
+        assertEquals("out_of_order_sample", transition.rejectReason)
         assertEquals(snapshot, transition.snapshot)
         assertTrue(transition.events.isEmpty())
+    }
+
+    @Test
+    fun `rejected samples distinguish inaccuracy dual provider burst and spacing throttle`() {
+        val snapshot = calibratedInside()
+
+        val inaccurate = machine.process(snapshot, LocationSample(0.0, 0.0, 250f, 200_000L))
+        assertFalse(inaccurate.accepted)
+        assertEquals("inaccurate_location", inaccurate.rejectReason)
+
+        val burst = machine.process(snapshot, sample(0.0, 0.0, 121_002L))
+        assertFalse(burst.accepted)
+        assertEquals("duplicate_provider_burst", burst.rejectReason)
+
+        val throttled = machine.process(snapshot, sample(0.0, 0.0, 136_000L))
+        assertFalse(throttled.accepted)
+        assertEquals("spacing_throttled", throttled.rejectReason)
+    }
+
+    @Test
+    fun `enter radius preserves 150m hysteresis gap without halving 200m fences`() {
+        val small = SafetyZone("small", "学校", 0.0, 0.0, 200)
+        assertEquals(150.0, small.enterRadiusMeters, 0.01)
+        assertEquals(300.0, small.exitRadiusMeters, 0.01)
+
+        val medium = SafetyZone("medium", "家", 0.0, 0.0, 500)
+        assertEquals(450.0, medium.enterRadiusMeters, 0.01)
+        assertEquals(600.0, medium.exitRadiusMeters, 0.01)
     }
 
     @Test

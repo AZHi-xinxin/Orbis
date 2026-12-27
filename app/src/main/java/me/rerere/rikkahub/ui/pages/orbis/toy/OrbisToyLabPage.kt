@@ -50,6 +50,8 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
     val context = LocalContext.current
     val state by controller.state.collectAsState()
     val running by controller.runState.collectAsState()
+    val directToyController = remember(context) { OrbisToyController.get(context) }
+    val directToyState by directToyController.state.collectAsState()
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var actionId by remember { mutableStateOf("") }
@@ -135,8 +137,36 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
                         Text(state.archive?.report?.name ?: "尚未选择设备",style = MaterialTheme.typography.titleMedium)
                         Text(if (state.connecting) "◌ 正在连接" else if (state.connected) "● 已连接 · 只读检查完成" else "○ 未连接", color = MaterialTheme.colorScheme.primary)
                         Text(state.message,style = MaterialTheme.typography.bodySmall)
+                        if (running.trial?.writeUncertain == true) {
+                            Text(
+                                "上次蓝牙写入未收到系统确认，已主动断开防盲发；请先检查设备实体开关确认停机，再点下方重新连接。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         if (state.archive != null && !state.connected && !state.connecting) {
                             TextButton(onClick = { launch { controller.reconnect() } }) { Text("重新连接已选设备") }
+                        }
+                    }
+                }
+                if (directToyState.connected) {
+                    item("direct_toy_handoff") {
+                        LabCard {
+                            Text("原直连入口正在占用蓝牙", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                            Text(
+                                "当前原直连已连接：${directToyState.deviceName ?: "蓝牙设备"}。独立调试台与原直连不能同时连接蓝牙，可一键停止原直连后切到调试台。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(
+                                enabled = !state.connecting && !running.busy,
+                                onClick = {
+                                    launch {
+                                        directToyController.stopAndDisconnectNow("已停止原直连，切换至自定义设备调试台。")
+                                        controller.message("已断开原直连，现在可以在调试台扫描或重连设备。")
+                                    }
+                                },
+                                modifier = Modifier.testTag("toy_lab_handoff_direct"),
+                            ) { Text("停止原直连并切到调试台") }
                         }
                     }
                 }
@@ -248,7 +278,24 @@ internal fun ToyLabScreen(controller: ToyLabController, assistantId: String?, as
                                     else confirmRun = true
                                 }) { Text(if (continuousActive) (if (running.busy) "切换档位" else "开始运行") else "开始试调") }
                                 if (continuousActive && state.connected) {
-                                    OutlinedButton(onClick = { launch { controller.pauseOutput() } }) { Text("暂停输出") }
+                                    OutlinedButton(onClick = { launch { controller.pauseOutput() } }) {
+                                        Text(if (running.activeChannels.size > 1) "全部暂停" else "暂停输出")
+                                    }
+                                }
+                            }
+                            if (continuousActive && state.connected && running.activeChannels.isNotEmpty()) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    running.activeChannels.forEach { active ->
+                                        val paramSummary = if (active.params.isEmpty()) "" else " " + active.params.entries.joinToString(",") { "${it.value}" }
+                                        val canPauseSolo = active.channel.isNotBlank() &&
+                                            rev.profile.actions.any { it.id == active.actionId && it.stopPackets.isNotEmpty() }
+                                        if (canPauseSolo) {
+                                            AssistChip(
+                                                onClick = { launch { controller.pauseOutput(actionId = active.actionId, channel = active.channel) } },
+                                                label = { Text("停 ${active.label}$paramSummary") },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             Text(running.message,style = MaterialTheme.typography.bodySmall)

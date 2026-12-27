@@ -74,11 +74,17 @@ internal class ExpressionPlayheads {
 }
 
 internal val LocalExpressionPlayheads = staticCompositionLocalOf<ExpressionPlayheads?> { null }
-private data class ExpressionSample(val effects: ThemeExpression?, val elapsed: Long)
-private val LocalExpressionSample = staticCompositionLocalOf<ExpressionSample?> { null }
+private data class ExpressionPlaybackScope(
+    val effects: ThemeExpression?,
+    val eligible: Boolean,
+    val playhead: ExpressionPlayhead,
+)
+private val LocalExpressionPlaybackScope = staticCompositionLocalOf<ExpressionPlaybackScope?> { null }
 private val LocalMessageSceneAllowed = staticCompositionLocalOf { true }
 
-/** Same sampled time for every paragraph and both scene planes in one message. */
+/** Same sampled time for every paragraph and both scene planes in one message.
+ * Never reads the 30Hz motion clock in composition: static messages stay 0 recompositions/sec,
+ * and only active expression consumers sample the shared playhead on demand. */
 @Composable internal fun EmotionMessagePlayback(
     id: String, assistant: Boolean, latest: Boolean, visible: Boolean, content: @Composable () -> Unit,
 ) {
@@ -88,16 +94,37 @@ private val LocalMessageSceneAllowed = staticCompositionLocalOf { true }
     val registry = LocalExpressionPlayheads.current
     val playhead = remember(registry, id, effects) { registry?.get(id, effects) ?: ExpressionPlayhead() }
     DisposableEffect(playhead) { onDispose { playhead.leave() } }
-    val preview = LocalThemePreviewTime.current
-    val now = LocalThemeMotionClock.current?.value ?: 0L
-    val elapsed = when {
-        effects?.animate == false -> 0L
-        preview != null -> expressionPlaybackTime(preview, effects?.playback)
-        else -> playhead.sample(now, eligible, effects?.playback)
+    SideEffect { if (!eligible) playhead.leave() }
+    val playbackScope = remember(effects, eligible, playhead) {
+        ExpressionPlaybackScope(effects, eligible, playhead)
     }
     CompositionLocalProvider(LocalEmotionAnimate provides eligible,
         LocalMessageSceneAllowed provides assistant,
-        LocalExpressionSample provides ExpressionSample(effects, elapsed), content = content)
+        LocalExpressionPlaybackScope provides playbackScope, content = content)
+}
+
+/** Draw-phase friendly sampler: returns a lambda that reads the clock only when invoked. */
+@Composable internal fun rememberExpressionElapsedSampler(
+    effects: ThemeExpression?,
+    eligible: Boolean = true,
+): () -> Long {
+    val preview = LocalThemePreviewTime.current
+    val motionActive = LocalThemeMotionActive.current
+    val shared = LocalExpressionPlaybackScope.current?.takeIf { it.effects == effects }
+    val ownPlayhead = remember(effects) { ExpressionPlayhead() }
+    val clock = LocalThemeMotionClock.current
+    val active = eligible && motionActive && (shared?.eligible ?: true)
+    SideEffect { if (!active) (shared?.playhead ?: ownPlayhead).leave() }
+    return remember(effects, preview, active, shared, ownPlayhead, clock) {
+        {
+            when {
+                effects?.animate == false -> 0L
+                preview != null -> expressionPlaybackTime(preview, effects?.playback)
+                !active -> 0L
+                else -> (shared?.playhead ?: ownPlayhead).sample(clock?.value ?: 0L, true, effects?.playback)
+            }
+        }
+    }
 }
 
 /** No timer here: the chat clock is already suspended while hidden/backgrounded. */
@@ -105,9 +132,13 @@ private val LocalMessageSceneAllowed = staticCompositionLocalOf { true }
     if (effects?.animate == false) return 0L
     LocalThemePreviewTime.current?.let { return expressionPlaybackTime(it, effects?.playback) }
     val active = eligible && LocalThemeMotionActive.current
-    LocalExpressionSample.current?.takeIf { it.effects == effects }?.let { return if (active) it.elapsed else 0L }
-    val playhead = remember(effects) { ExpressionPlayhead() }
-    return playhead.sample(LocalThemeMotionClock.current?.value ?: 0L, active, effects?.playback)
+    val shared = LocalExpressionPlaybackScope.current?.takeIf { it.effects == effects }
+    if (!active || shared?.eligible == false) {
+        shared?.playhead?.leave()
+        return 0L
+    }
+    val playhead = shared?.playhead ?: remember(effects) { ExpressionPlayhead() }
+    return playhead.sample(LocalThemeMotionClock.current?.value ?: 0L, true, effects?.playback)
 }
 
 /** Code points avoid splitting emoji/supplementary characters in authored alphabets. */
@@ -126,11 +157,16 @@ internal fun expressionNoise(noise: ThemeNoiseText, elapsed: Long): String {
     if (scope == "message" && !LocalMessageSceneAllowed.current) return
     val layers = remember(effects.scene, scope, plane) { effects.scene.filter { it.scope == scope && it.plane == plane } }
     if (layers.isEmpty()) return
-    val elapsed = expressionElapsedMillis(effects, scope != "message" || LocalEmotionAnimate.current)
+    val hasDynamicLayer = remember(layers) { layers.any { it.motion != null || it.noise != null } }
+    val sampleElapsed = rememberExpressionElapsedSampler(
+        effects = effects,
+        eligible = hasDynamicLayer && (scope != "message" || LocalEmotionAnimate.current),
+    )
     val density = LocalDensity.current
     val painter = remember(layers, density) { SceneTextPainter() }
     DisposableEffect(painter) { onDispose { painter.clear() } }
     Canvas(modifier.clipToBounds()) {
+        val elapsed = if (hasDynamicLayer) sampleElapsed() else 0L
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             layers.forEach { layer ->

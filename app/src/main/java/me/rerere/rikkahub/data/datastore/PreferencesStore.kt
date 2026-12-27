@@ -17,6 +17,7 @@ import io.pebbletemplates.pebble.PebbleEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.SerialName
@@ -541,6 +542,22 @@ class SettingsStore(
             transform = fn,
             transaction = { transform ->
                 updatePersistedSettings(dataStore, transform) { previous, settings ->
+                    val addedPlanIds = newlyAddedChatGptPlanAccountIds(previous, settings)
+                    if (addedPlanIds.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val planAccounts = me.rerere.ai.provider.chatgpt.ChatGptPlanAccounts(context)
+                            for (addedId in addedPlanIds) {
+                                // Isolate external vault IO failures so SettingsReadProtection does not
+                                // misclassify a vault error as a corrupted Settings DataStore.
+                                val exists = try {
+                                    planAccounts.hasRegistration(addedId)
+                                } catch (io: java.io.IOException) {
+                                    throw IllegalStateException("siwc_vault_invalid", io)
+                                }
+                                check(exists) { "siwc_registration_missing" }
+                            }
+                        }
+                    }
                     if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && previous.aiGlobalObservation != settings.aiGlobalObservation)
                         withContext(Dispatchers.IO) {
                             // Revoke queued/frozen UI notices before publishing off. The revision
@@ -564,6 +581,19 @@ class SettingsStore(
         if (!saved) Log.w(TAG, "Ignored stale settings snapshot; current settings retained")
         return saved
     }
+
+    /**
+     * Runs [action] under the same [SettingsReadProtection] write mutex as [update], using
+     * `dataStore.updateData { it }` as a write-barrier read so any already-accepted DataStore
+     * write (even if its caller coroutine was cancelled during disk flush) completes before
+     * returning the authoritative persisted [Settings] without advancing `readRevision`.
+     */
+    internal suspend fun <T> withSettingsWriteLock(action: suspend (latest: Settings) -> T): T =
+        settingsReadProtection.withWriteLock(
+            readLatest = { readSettings(dataStore.updateData { it }) },
+            publish = { settingsFlow.value = it },
+            action = action,
+        )
 
     /** Human-confirmed ST model alias only; persisted revision check and two-field merge. */
     internal suspend fun updateGatewayModelBinding(
@@ -943,6 +973,22 @@ data class BackupReminderConfig(
 )
 
 fun Settings.isNotConfigured() = providers.all { it.models.isEmpty() }
+
+/** Returns ChatGPT Plan registration IDs newly introduced in [next] compared to [previous]. */
+internal fun newlyAddedChatGptPlanAccountIds(previous: Settings, next: Settings): Set<String> {
+    fun collect(settings: Settings): Set<String> = buildSet {
+        for (provider in settings.providers) {
+            if (provider is ProviderSetting.OpenAI) {
+                provider.chatGptAccountId?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            for (model in provider.models) {
+                (model.providerOverwrite as? ProviderSetting.OpenAI)
+                    ?.chatGptAccountId?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+    }
+    return collect(next) - collect(previous)
+}
 
 fun Settings.findModelById(uuid: Uuid?, fallback: Uuid? = null): Model? {
     if (uuid == null && fallback == null) return null

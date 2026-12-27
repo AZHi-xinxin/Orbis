@@ -38,6 +38,62 @@ internal fun Settings.withAssistantCallAudioAnalysis(ownerId: Uuid, enabled: Boo
     })
 }
 
+internal fun Settings.withAssistantCallNativeAudio(ownerId: Uuid, enabled: Boolean): Settings {
+    check(!init && assistants.any { it.id == ownerId }) { "audio_assistant_unavailable" }
+    return copy(assistants = assistants.map {
+        if (it.id == ownerId) it.copy(orbisCallNativeAudioEnabled = enabled) else it
+    })
+}
+
+internal fun Settings.withAssistantVideoCallBurstFrames(ownerId: Uuid, enabled: Boolean): Settings {
+    check(!init && assistants.any { it.id == ownerId }) { "audio_assistant_unavailable" }
+    return copy(assistants = assistants.map {
+        if (it.id == ownerId) it.copy(orbisVideoCallBurstFramesEnabled = enabled) else it
+    })
+}
+
+internal fun Assistant.canUseCallNativeAudio(
+    model: Model?,
+    provider: ProviderSetting?,
+    stAudioEnabled: Boolean? = null,
+    isStRoute: Boolean = false,
+): Boolean {
+    if (model?.supportsAudioInput != true || model.type != ModelType.CHAT || provider?.enabled != true) return false
+    val bodies = customBodies + model.customBodies
+    return when (provider) {
+        is ProviderSetting.Google -> bodies.none { it.key == "contents" }
+        is ProviderSetting.OpenAI -> (if (isStRoute) stAudioEnabled == true else stAudioEnabled != false) &&
+            !provider.useResponseApi && provider.chatGptAccountId == null &&
+            bodies.none { it.key == "messages" } &&
+            bodies.lastOrNull { it.key == "model" }?.let { it.value == JsonPrimitive(model.modelId) } != false
+        else -> false
+    }
+}
+
+internal fun Assistant.callNativeAudioActive(
+    model: Model?,
+    provider: ProviderSetting?,
+    stAudioEnabled: Boolean? = null,
+    isStRoute: Boolean = false,
+): Boolean = orbisCallNativeAudioEnabled && canUseCallNativeAudio(model, provider, stAudioEnabled, isStRoute)
+
+internal fun Assistant.canUseVideoCallBurstFrames(
+    model: Model?,
+    provider: ProviderSetting?,
+): Boolean = model != null &&
+    me.rerere.ai.provider.Modality.IMAGE in model.inputModalities &&
+    model.type == ModelType.CHAT &&
+    provider?.enabled == true
+
+internal fun Settings.callNativeAudioEligible(assistantId: String): Boolean {
+    if (init) return false
+    val assistant = assistants.firstOrNull { it.id.toString() == assistantId } ?: return false
+    if (!assistant.orbisCallNativeAudioEnabled) return false
+    val model = findModelById(assistant.chatModelId ?: chatModelId) ?: return false
+    val provider = model.providerOverwrite ?: providers.firstOrNull { p -> p.models.any { it.id == model.id } }
+    return assistant.canUseCallNativeAudio(model, provider)
+}
+
 internal fun Settings.callAudioAnalysisEnabled(assistantId: String): Boolean = !init &&
     assistants.any { it.id.toString() == assistantId && it.orbisAudioAnalysisEnabled && it.orbisCallAudioAnalysisEnabled }
 

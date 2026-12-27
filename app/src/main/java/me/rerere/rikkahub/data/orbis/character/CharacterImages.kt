@@ -7,12 +7,25 @@ import android.graphics.Matrix
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import kotlin.math.max
 
 /** Call on IO, only for a human-picked URI; re-encode to preserve alpha and strip EXIF/location. */
 fun importCharacterImage(context: Context, uri: Uri): CharacterDraft {
     require(uri.scheme == "content") { "character_image" }
     val bytes = context.contentResolver.openInputStream(uri)?.use { it.characterReadBounded(CharacterRules.IMAGE_BYTES) } ?: error("character_image")
+    return decodeAndNormalizeCharacterImage(bytes)
+}
+
+/** Call on IO for an app-owned local file (e.g. AI Image Workshop output); rejects symlinks and oversized files. */
+fun importCharacterImageFile(file: File): CharacterDraft {
+    require(file.isFile && !Files.isSymbolicLink(file.toPath())) { "character_image" }
+    val bytes = file.inputStream().use { it.characterReadBounded(CharacterRules.IMAGE_BYTES) }
+    return decodeAndNormalizeCharacterImage(bytes)
+}
+
+internal fun decodeAndNormalizeCharacterImage(bytes: ByteArray): CharacterDraft {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     require(bounds.outWidth in 1..32000 && bounds.outHeight in 1..32000) { "character_image" }
@@ -81,11 +94,12 @@ fun characterError(error: Exception): String = when (error.message) {
     "character_regions" -> "触摸区域无效，请检查区域名称、大小和位置。"
     "character_lines" -> "台词不符合要求：每区最多 10 条，每条最多 240 字。"
     "character_assets" -> "素材清单不完整或尺寸无效；原设置没有改变。"
+    "character_assets_full" -> "小部件素材已达 64 张上限，请先在「小部件设置 → 人物与素材」删除不需要的素材后再导入；原有素材未改动。"
     "character_colors" -> "配色无效，请重新选择发色和瞳色。"
     "character_expression_policy" -> "表情范围无效，请至少选择一种允许的表情。"
     "character_face_anchor" -> "请先在高级设置给动作与表情配置同组面部区域，再切换表情。"
     "character_expression_assets_missing" -> "当前限时表情范围没有兼容此动作的素材；可在高级设置解除范围。"
-    "character_archive", "character_format" -> "角色包格式不支持或不完整；旧角色没有被替换。"
+    "character_archive", "character_format" -> "角色包格式不支持或不完整（旧角色未改动）。提示：这里仅支持本页「导出角色包」生成的标准 ZIP；AI 生图工坊导出的普通原图 ZIP 请在工坊内点「一键导入小部件」，或解压后点「＋ 添加动作 / 表情」逐张导入。"
     "character_image" -> "图片无法完整读取，或与角色包描述不符；请重选图片。"
     else -> "操作未完成，请检查文件与剩余空间；原角色和聊天不会被清空。"
 }

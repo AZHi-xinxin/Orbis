@@ -36,6 +36,8 @@ data class QueuedMessage(
     // Frozen only for a newly accepted human audio input; never serialized with credentials.
     val audioAnalysisConfig: me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig? = null,
     val originalVoiceAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null,
+    // Automated game co-play turn: never retained into paused MessageQueue on preflight error or early cancellation.
+    val automatedCoPlayTurn: Boolean = false,
 )
 
 data class MessageQueueState(
@@ -83,7 +85,8 @@ class MessageQueue(
         orbisUserMessageTime: OrbisUserMessageTime? = null, orbisQuote: OrbisMessageQuote? = null,
         freshHumanInputPermit: FreshHumanInputPermit? = null,
         audioAnalysisConfig: me.rerere.rikkahub.data.orbis.audioanalysis.AudioAnalysisConfig? = null,
-        originalVoiceAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null) {
+        originalVoiceAudio: me.rerere.rikkahub.data.orbis.voice.VoiceUtteranceAudio? = null,
+        automatedCoPlayTurn: Boolean = false) {
         if (state.value.messages.any { it.id == id }) {
             reply?.completeExceptionally(IllegalStateException("duplicate_queue_id"))
             return
@@ -104,9 +107,10 @@ class MessageQueue(
                 orbisUserMessageTime = orbisUserMessageTime,
                 orbisQuote = orbisQuote,
                 freshHumanInputPermit = freshHumanInputPermit,
-                acknowledgeSafetyHold = freshHumanInputPermit == null,
+                acknowledgeSafetyHold = freshHumanInputPermit == null && !automatedCoPlayTurn,
                 audioAnalysisConfig = audioAnalysisConfig,
                 originalVoiceAudio = originalVoiceAudio,
+                automatedCoPlayTurn = automatedCoPlayTurn,
             ),
         )
     }
@@ -170,6 +174,21 @@ class MessageQueue(
             mutableState.value = state.value.copy(messages = listOf(message) + state.value.messages)
         }
         pause() // explicit review, never an immediate replay loop
+    }
+
+    /**
+     * Retains manual human drafts on preflight error / early cancellation, while dropping
+     * ephemeral automated game co-play turns without pausing or polluting the queue so resuming
+     * the queue can never replay a stale board state.
+     */
+    @Synchronized
+    internal fun retainUndispatchedIfHumanInput(message: QueuedMessage): Boolean {
+        if (message.automatedCoPlayTurn) {
+            message.reply?.complete(null)
+            return false
+        }
+        retainUndispatched(message)
+        return true
     }
 
     @Synchronized

@@ -11,6 +11,7 @@ import me.rerere.ai.util.observeOrbisGatewayResponse
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.onFailure
@@ -19,7 +20,10 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -58,6 +62,9 @@ import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.singleSystemMessageWithHostNotices
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
+import me.rerere.ai.util.embeddedHttp200ErrorOrNull
+import me.rerere.ai.util.executeWithOrderedKeyFailover
+import me.rerere.ai.util.streamWithOrderedKeyFailover
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
@@ -73,6 +80,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.sse.EventSources
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Clock
 
 private const val TAG = "ResponseAPI"
@@ -81,6 +89,33 @@ class ResponseAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette = KeyRoulette.default()
 ) : OpenAIImpl {
+    private fun allowOrderedKeyFailover(
+        providerSetting: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+    ): Boolean {
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.responsesPath}".toHttpUrl()
+        if (me.rerere.ai.util.GatewayImagePeers.known(endpoint)) return false
+        if (params.gatewayImageTurn?.hasStGatewaySignal == true) return false
+        if (params.customHeaders.any {
+                it.name.equals("X-ST-Source-Kind", ignoreCase = true) ||
+                    it.name.equals("X-ST-Execution-Profile", ignoreCase = true)
+            }) return false
+        if (KeyRoulette.splitKeys(providerSetting.apiKey).any {
+                me.rerere.ai.util.StGatewayPeers.known(endpoint, "Bearer $it")
+            }) return false
+        return true
+    }
+
+    private fun resolvePinnedStGatewayKey(
+        providerSetting: ProviderSetting.OpenAI,
+    ): String {
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.responsesPath}".toHttpUrl()
+        val keys = KeyRoulette.splitKeys(providerSetting.apiKey)
+        return keys.firstOrNull { me.rerere.ai.util.StGatewayPeers.known(endpoint, "Bearer $it") }
+            ?: keys.firstOrNull()
+            ?: providerSetting.apiKey.trim()
+    }
+
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
@@ -93,40 +128,48 @@ class ResponseAPI(
             params = params,
             stream = false,
         )
-        val prefixObservation = observePrefix(providerSetting, params, requestBody)
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.responsesPath}")
-            .headers(params.orbisSourceHeaders())
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader(
-                "Authorization",
-                "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())}"
-            )
-            .addHeader("Content-Type", "application/json")
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build().observeOrbisGatewayRequest(params, requestBody["model"]?.jsonPrimitive?.contentOrNull)
+        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
+        executeWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+            allowFailover = allowOrderedKeyFailover(providerSetting, params),
+            pinnedKey = resolvePinnedStGatewayKey(providerSetting),
+        ) { selectedKey ->
+            val request = Request.Builder()
+                .url("${providerSetting.baseUrl}${providerSetting.responsesPath}")
+                .headers(params.orbisSourceHeaders())
+                .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+                .addHeader("Authorization", "Bearer $selectedKey")
+                .addHeader("Content-Type", "application/json")
+                .configureReferHeaders(providerSetting.baseUrl)
+                .build().observeOrbisGatewayRequest(params, requestBody["model"]?.jsonPrimitive?.contentOrNull)
 
-        Log.i(TAG, "generateText: request prepared, messages=${messages.size}")
+            Log.i(TAG, "generateText: request prepared, messages=${messages.size}")
 
-        // Cancellation owns both the request and its body read, not only the header wait.
-        client.newCall(request).awaitAndUse { response ->
-            request.observeOrbisGatewayResponse(response)
-            val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
-            if (!response.isSuccessful) {
-                throw openAIStreamFailure(null, response)
+            // Cancellation owns both the request and its body read, not only the header wait.
+            client.newCall(request).awaitAndUse { response ->
+                request.observeOrbisGatewayResponse(response)
+                val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+                if (!response.isSuccessful) {
+                    throw openAIStreamFailure(null, response)
+                }
+
+                val bodyStr = response.body.string()
+                Log.i(TAG, "generateText: response received, chars=${bodyStr.length}")
+                val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+                val hasOutput = (bodyJson["output"] as? JsonArray)?.isNotEmpty() == true
+                bodyJson.embeddedHttp200ErrorOrNull(response, hasValidOutput = hasOutput)?.let { throw it }
+                val result = parseResponseOutput(bodyJson)
+                val rawUsage = bodyJson["usage"] as? JsonObject
+                if (result.usage != null && rawUsage != null) {
+                    reportPrefixUsage(params, prefixObservation, result.usage, listOf(prefixUsageSnapshot(rawUsage)), stUsageId)
+                } else if (stUsageId != null && prefixObservation != null) {
+                    try { params.onPrefixObservation?.invoke(prefixObservation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+                }
+                result
             }
-
-            val bodyStr = response.body.string()
-            Log.i(TAG, "generateText: response received, chars=${bodyStr.length}")
-            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-            val result = parseResponseOutput(bodyJson)
-            val rawUsage = bodyJson["usage"] as? JsonObject
-            if (result.usage != null && rawUsage != null) {
-                reportPrefixUsage(params, prefixObservation, result.usage, listOf(prefixUsageSnapshot(rawUsage)), stUsageId)
-            } else if (stUsageId != null && prefixObservation != null) {
-                try { params.onPrefixObservation?.invoke(prefixObservation.withStUsageId(stUsageId)) } catch (_: Exception) { }
-            }
-            result
         }
     }
 
@@ -134,7 +177,7 @@ class ResponseAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> {
         me.rerere.ai.provider.requireModelAccess(params.model)
         val requestBody = buildRequestBody(
             providerSetting = providerSetting,
@@ -142,15 +185,42 @@ class ResponseAPI(
             params = params,
             stream = true,
         )
-        val prefixObservation = observePrefix(providerSetting, params, requestBody)
+        return streamWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+            allowFailover = allowOrderedKeyFailover(providerSetting, params),
+            pinnedKey = resolvePinnedStGatewayKey(providerSetting),
+        ) { selectedKey ->
+            streamTextOnce(providerSetting, messages, params, requestBody, selectedKey)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    private fun streamTextOnce(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestBody: JsonObject,
+        selectedKey: String,
+    ): Flow<StreamChunk> = callbackFlow {
+        val cancelled = AtomicBoolean(false)
+        fun isStreamLive(): Boolean = !cancelled.get() && !isClosedForSend && isActive
+        if (!isStreamLive()) {
+            awaitClose { cancelled.set(true) }
+            return@callbackFlow
+        }
+        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
+        if (!isStreamLive()) {
+            awaitClose { cancelled.set(true) }
+            return@callbackFlow
+        }
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}${providerSetting.responsesPath}")
             .headers(params.orbisSourceHeaders())
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader(
-                "Authorization",
-                "Bearer ${keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())}"
-            )
+            .addHeader("Authorization", "Bearer $selectedKey")
             .configureReferHeaders(providerSetting.baseUrl)
             .build().observeOrbisGatewayRequest(params, requestBody["model"]?.jsonPrimitive?.contentOrNull)
 
@@ -159,27 +229,52 @@ class ResponseAPI(
         var prefixUsage: TokenUsage? = null
         var stUsageId: String? = null
         val usageSnapshots = mutableListOf<PrefixUsageSnapshot>()
+        val stagedUsages = mutableListOf<Pair<TokenUsage, JsonObject>>()
         val decoder = ResponseApiStreamDecoder(onUsage = if (prefixObservation == null) null else { usage, raw ->
-            prefixUsage = prefixUsage.merge(usage)
-            if (usageSnapshots.size == 8) usageSnapshots.removeAt(1)
-            usageSnapshots.add(prefixUsageSnapshot(raw))
-            reportPrefixUsage(params, prefixObservation, requireNotNull(prefixUsage), usageSnapshots, stUsageId)
+            stagedUsages += usage to raw
         })
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped, error=${e?.javaClass?.simpleName}")
+            if (cancelled.get() || isClosedForSend) {
+                stagedUsages.clear()
+                return
+            }
+            var finishDelivered = false
+            for (chunk in chunks) {
+                if (cancelled.get() || isClosedForSend) {
+                    stagedUsages.clear()
+                    return
                 }
+                val result = trySend(chunk)
+                if (result.isSuccess) {
+                    if (chunk is StreamChunk.Finish) finishDelivered = true
+                } else {
+                    Log.w(TAG, "onEvent: chunk dropped, error=${result.exceptionOrNull()?.javaClass?.simpleName}")
+                }
+            }
+            if (finishDelivered && stagedUsages.isNotEmpty() && !cancelled.get() && !isClosedForSend && prefixObservation != null) {
+                val verified = stagedUsages.toList()
+                stagedUsages.clear()
+                verified.forEach { (usage, raw) ->
+                    if (!cancelled.get() && !isClosedForSend) {
+                        prefixUsage = prefixUsage.merge(usage)
+                        if (usageSnapshots.size == 8) usageSnapshots.removeAt(1)
+                        usageSnapshots.add(prefixUsageSnapshot(raw))
+                        reportPrefixUsage(params, prefixObservation, requireNotNull(prefixUsage), usageSnapshots, stUsageId)
+                    }
+                }
+            } else {
+                stagedUsages.clear()
             }
         }
 
-        val listener = OpenAIStreamListener(decoder, ::sendChunks, { response ->
+        val listener = OpenAIStreamListener(decoder, ::sendChunks, observeResponse@{ response ->
+            if (cancelled.get() || isClosedForSend) return@observeResponse
             request.observeOrbisGatewayResponse(response)
             val parsed = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
             if (parsed != null) {
                 stUsageId = parsed
-                if (prefixObservation != null) {
+                if (prefixObservation != null && !cancelled.get() && !isClosedForSend) {
                     try {
                         val updated = prefixUsage?.let { prefixObservation.withUsage(it, usageSnapshots, parsed) }
                             ?: prefixObservation.withStUsageId(parsed)
@@ -191,8 +286,10 @@ class ResponseAPI(
 
         val eventSource = EventSources.createFactory(client)
             .newEventSource(request, listener)
+        if (cancelled.get() || isClosedForSend) eventSource.cancel()
 
         awaitClose {
+            cancelled.set(true)
             println("[awaitClose] 关闭eventSource ")
             eventSource.cancel()
         }
@@ -310,45 +407,15 @@ class ResponseAPI(
         provider: ProviderSetting.OpenAI,
         params: TextGenerationParams,
         body: JsonObject,
-    ): PrefixObservation? {
-        if (!provider.cacheDiagnostics) return null
-        val callback = params.onPrefixObservation ?: return null
-        val session = params.orbisConversationId ?: return null
-        return try {
-            val normalizedMessages = buildJsonArray {
-                (body["instructions"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { inst ->
-                    add(buildJsonObject {
-                        put("role", "system")
-                        put("content", inst)
-                    })
-                }
-                (body["input"] as? kotlinx.serialization.json.JsonArray).orEmpty().forEach { element ->
-                    val obj = element as? JsonObject
-                    val role = when {
-                        obj?.get("role") is JsonPrimitive -> obj["role"]!!.jsonPrimitive.content
-                        obj?.get("type")?.jsonPrimitive?.contentOrNull == "function_call_output" -> "tool"
-                        obj?.get("type")?.jsonPrimitive?.contentOrNull in setOf("function_call", "reasoning") -> "assistant"
-                        else -> "unknown"
-                    }
-                    add(buildJsonObject {
-                        put("role", role)
-                        put("content", element)
-                    })
-                }
-            }
-            val normalizedBody = JsonObject(
-                body.filterKeys { it !in setOf("instructions", "input") } +
-                    ("messages" to normalizedMessages)
-            )
-            DeepSeekPrefixProbe.shared
-                .observe("${provider.id}|$session|${body["model"]}|responses", normalizedBody)
-                .copy(protocol = "openai_responses")
-                .withTurnContext(params)
-                .also(callback)
-        } catch (_: Exception) {
-            null
-        }
-    }
+        messages: List<UIMessage>,
+    ): PrefixObservation? = observeResponsesPrefix(
+        provider = provider,
+        params = params,
+        body = body,
+        messages = messages,
+        protocol = "openai_responses",
+        slotSuffix = "responses",
+    )
 
     private fun reportPrefixUsage(
         params: TextGenerationParams,
@@ -356,13 +423,7 @@ class ResponseAPI(
         usage: TokenUsage,
         snapshots: List<PrefixUsageSnapshot> = emptyList(),
         stUsageId: String? = null,
-    ) {
-        if (observation == null) return
-        try {
-            params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots, stUsageId))
-        } catch (_: Exception) {
-        }
-    }
+    ) = reportResponsesPrefixUsage(params, observation, usage, snapshots, stUsageId)
 
     internal fun buildMessages(messages: List<UIMessage>) = buildMessages(
         messages = messages,
@@ -842,5 +903,95 @@ internal fun resolveResponseProviderCapabilities(host: String): ResponseProvider
         )
 
         else -> ResponseProviderCapabilities()
+    }
+}
+
+private fun normalizeResponsesInputElement(element: JsonElement): JsonObject {
+    val obj = element as? JsonObject
+    val role = when {
+        obj?.get("role") is JsonPrimitive -> obj["role"]!!.jsonPrimitive.content
+        obj?.get("type")?.jsonPrimitive?.contentOrNull == "function_call_output" -> "tool"
+        obj?.get("type")?.jsonPrimitive?.contentOrNull in setOf("function_call", "reasoning") -> "assistant"
+        else -> "unknown"
+    }
+    return buildJsonObject {
+        put("role", role)
+        put("content", element)
+    }
+}
+
+internal fun observeResponsesPrefix(
+    provider: ProviderSetting.OpenAI,
+    params: TextGenerationParams,
+    body: JsonObject,
+    messages: List<UIMessage>,
+    protocol: String = "openai_responses",
+    slotSuffix: String = "responses",
+    probe: DeepSeekPrefixProbe = DeepSeekPrefixProbe.shared,
+): PrefixObservation? {
+    if (!provider.cacheDiagnostics) return null
+    val callback = params.onPrefixObservation ?: return null
+    val session = params.orbisConversationId ?: return null
+    return try {
+        val rawInstructions = body["instructions"]
+        val instructionsText = (rawInstructions as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+        val rawInput = body["input"]
+        val normalizedMessages = buildJsonArray {
+            if (instructionsText != null) {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", instructionsText)
+                })
+            }
+            when {
+                rawInput is JsonArray -> rawInput.forEach { element ->
+                    add(normalizeResponsesInputElement(element))
+                }
+                rawInput is JsonPrimitive && rawInput.isString -> add(buildJsonObject {
+                    put("role", "user")
+                    put("content", rawInput)
+                })
+                rawInput != null && rawInput !is JsonNull -> add(normalizeResponsesInputElement(rawInput))
+            }
+        }
+        val stripInstructions = instructionsText != null || rawInstructions == null || rawInstructions is JsonNull ||
+            ((rawInstructions as? JsonPrimitive)?.takeIf { it.isString }?.content?.isEmpty() == true)
+        val normalizedBody = JsonObject(
+            body.filterKeys { key -> key != "input" && (!stripInstructions || key != "instructions") } +
+                ("messages" to normalizedMessages)
+        )
+        // A custom input array can swap two photos with identical text and part types.
+        // Plan requests discard customBody when composing the wire request.
+        val inputOverridden = protocol == "openai_responses" && params.customBody.any { it.key == "input" }
+        val indexedSourceHints = prefixResponsesSourceHints(messages, instructionsText, rawInput.takeUnless { inputOverridden })
+        val observation = probe
+            .observe(
+                key = "${provider.id}|$session|${body["model"]}|$slotSuffix",
+                body = normalizedBody,
+                indexedSourceHints = indexedSourceHints,
+            )
+            .copy(protocol = protocol)
+            .withTurnContext(params)
+        try {
+            callback(observation)
+        } catch (_: Exception) {
+        }
+        observation
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal fun reportResponsesPrefixUsage(
+    params: TextGenerationParams,
+    observation: PrefixObservation?,
+    usage: TokenUsage,
+    snapshots: List<PrefixUsageSnapshot> = emptyList(),
+    stUsageId: String? = null,
+) {
+    if (observation == null) return
+    try {
+        params.onPrefixObservation?.invoke(observation.withUsage(usage, snapshots, stUsageId))
+    } catch (_: Exception) {
     }
 }

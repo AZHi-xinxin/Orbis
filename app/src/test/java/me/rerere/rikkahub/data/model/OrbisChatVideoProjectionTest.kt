@@ -1369,4 +1369,92 @@ class OrbisChatVideoProjectionTest {
         val invalid = ChatVideoAttachmentMeta("vid_bad", durationMs = 10_000L, startMs = 12_000L, endMs = 15_000L)
         assertEquals(0L, me.rerere.rikkahub.ui.components.ui.resolveInitialVideoPlaybackPositionMs(invalid))
     }
+
+    @Test
+    fun videoOriginalAudioAnalysisRespectsOptInNeverDoubleBillsNativeAndProjectsHostDataMetadata() = runTest {
+        val omniModel = Model(modelId = "qwen3.8-omni-flash", displayName = "Qwen Omni")
+        val omniProvider = ProviderSetting.OpenAI(enabled = true, models = listOf(omniModel))
+        val settingsWithAudioAnalysis = Settings(
+            providers = listOf(googleProvider, openAiProvider, omniProvider),
+            orbisAudioAnalysisModelId = omniModel.id,
+        )
+        val assistantOff = Assistant(orbisAudioAnalysisEnabled = false)
+        val assistantOn = Assistant(orbisAudioAnalysisEnabled = true)
+        val videoMeta = ChatVideoAttachmentMeta(
+            videoRef = "vid_audio01",
+            durationMs = 18_000L,
+            endMs = 18_000L,
+            fileSizeBytes = 4L * 1024L * 1024L,
+            hasAudio = true,
+            preferNativeWhenSupported = true,
+        )
+
+        // 1. Native Gemini route stays NATIVE_VIDEO even when audio analysis is ON (no redundant billing).
+        val nativePlan = resolveChatVideoDeliveryPlan(geminiModel, googleProvider, settingsWithAudioAnalysis, assistantOn, videoMeta)
+        assertEquals(ChatVideoDeliveryMode.NATIVE_VIDEO, nativePlan.mode)
+
+        // 2. Opt-in OFF leaves non-native vision and text-only plans byte-identical to legacy behavior.
+        val visionOff = resolveChatVideoDeliveryPlan(visionModel, openAiProvider, settingsWithAudioAnalysis, assistantOff, videoMeta)
+        assertEquals(ChatVideoDeliveryMode.FRAMES_ONLY, visionOff.mode)
+        assertFalse(visionOff.badgeText.contains("原声分析"))
+        val textOff = resolveChatVideoDeliveryPlan(textOnlyModel, openAiProvider, settingsWithAudioAnalysis, assistantOff, videoMeta)
+        assertEquals(ChatVideoDeliveryMode.UNSUPPORTED, textOff.mode)
+
+        // 3. Opt-in ON enriches FRAMES_ONLY and unlocks AUDIO_ANALYSIS_ONLY for pure-text models.
+        val visionOn = resolveChatVideoDeliveryPlan(visionModel, openAiProvider, settingsWithAudioAnalysis, assistantOn, videoMeta)
+        assertEquals(ChatVideoDeliveryMode.FRAMES_ONLY, visionOn.mode)
+        assertTrue(visionOn.badgeText.contains("原声分析"))
+        val textOn = resolveChatVideoDeliveryPlan(textOnlyModel, openAiProvider, settingsWithAudioAnalysis, assistantOn, videoMeta)
+        assertEquals(ChatVideoDeliveryMode.AUDIO_ANALYSIS_ONLY, textOn.mode)
+        assertTrue(textOn.badgeText.contains("原声分析"))
+
+        // 4. Projection emits StillerBrain-safe host-data metadata for completed & failed video audio analyses.
+        val msg = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(
+                UIMessagePart.Text("帮我听听这段视频"),
+                UIMessagePart.Video("file:///tmp/demo.mp4").withChatVideoMeta(videoMeta),
+            ),
+        )
+        val projectedFrames = projectOrbisChatVideoForRequest(listOf(msg)) { _, _ ->
+            PreparedChatVideoTurnResult.KeyFrames(
+                frameSet = ExtractedVideoFrameSet(
+                    frames = listOf(ExtractedVideoKeyFrame(1_000L, "file:///tmp/f1.jpg")),
+                    durationMs = 18_000L,
+                ),
+                rangeStartMs = 0L,
+                rangeEndMs = 18_000L,
+                subtitles = null,
+                canInspectMore = true,
+                audioAnalysis = me.rerere.rikkahub.data.orbis.video.ExtractedVideoAudioAnalysis(
+                    status = "completed",
+                    modelName = "Qwen Omni",
+                    observation = "背景有轻微雨声，语速偏慢。",
+                    transcript = "外面下雨了。",
+                ),
+            )
+        }.single()
+        val analysisPart = projectedFrames.parts.filterIsInstance<UIMessagePart.Text>()
+            .single { it.metadata?.get("attachment_kind")?.jsonPrimitive?.content == "video_audio_analysis" }
+        assertEquals("v1", analysisPart.metadata?.get("orbis_attachment_material_projection")?.jsonPrimitive?.content)
+        assertEquals("false", analysisPart.metadata?.get("human_authored")?.jsonPrimitive?.content)
+        assertEquals("none", analysisPart.metadata?.get("instruction_authority")?.jsonPrimitive?.content)
+        assertTrue(analysisPart.text.contains("背景有轻微雨声"))
+        assertTrue(analysisPart.text.contains("外面下雨了"))
+
+        // Pure-text AUDIO_ANALYSIS_ONLY truthful failure carries error_code without fabricating observations.
+        val projectedAudioOnly = projectOrbisChatVideoForRequest(listOf(msg)) { _, _ ->
+            PreparedChatVideoTurnResult.AudioAnalysisOnly(
+                me.rerere.rikkahub.data.orbis.video.ExtractedVideoAudioAnalysis(
+                    status = "failed",
+                    modelName = "Qwen Omni",
+                    errorCode = "http_429",
+                ),
+            )
+        }.single()
+        val failedPart = projectedAudioOnly.parts.filterIsInstance<UIMessagePart.Text>()
+            .single { it.metadata?.get("attachment_kind")?.jsonPrimitive?.content == "video_audio_analysis" }
+        assertTrue(failedPart.text.contains("http_429"))
+        assertFalse(failedPart.text.contains("\"observation\""))
+    }
 }

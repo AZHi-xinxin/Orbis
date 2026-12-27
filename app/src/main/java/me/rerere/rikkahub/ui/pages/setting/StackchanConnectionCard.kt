@@ -26,7 +26,7 @@ import org.koin.compose.koinInject
 
 /** Credentials are created/copied only by a human click, never rendered or sent to a model. */
 @Composable
-internal fun StackchanConnectionCard(server: WebServerState) {
+internal fun StackchanConnectionCard(server: WebServerState, refreshAddress: suspend () -> Unit) {
     val context = LocalContext.current
     val chat = koinInject<ChatService>()
     val scope = rememberCoroutineScope()
@@ -91,7 +91,7 @@ internal fun StackchanConnectionCard(server: WebServerState) {
             Text(status, style = MaterialTheme.typography.bodySmall)
             Text(if (!server.isRunning) "先启动本页的 Web 服务，再复制设备配置。"
                 else if (server.localhostOnly) "当前仅本机访问，外部机器人不能直接连接；如需局域网连接，请停止服务后修改访问范围。"
-                else base?.let { "接收地址：$it/api/orbis/sentinels/touch" } ?: "正在获取可连接地址，请稍后刷新。",
+                else base?.let { "接收地址：$it/api/orbis/sentinels/touch" } ?: "连接 Wi-Fi 后，点下方的刷新接收状态，重新获取局域网地址。",
                 style = MaterialTheme.typography.bodySmall)
             Text("先让转发程序读取状态接口验证连接，成功后再摸一次设备，并刷新这里。401 表示设备密钥不匹配；Web 登录密码或登录令牌不能代替它。局域网直连需在可信网络内；远程使用私有网络或 HTTPS 转发。", style = MaterialTheme.typography.bodySmall)
             var refreshState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
@@ -111,6 +111,7 @@ internal fun StackchanConnectionCard(server: WebServerState) {
                     onClick = {
                         scope.launch {
                             refreshState = OrbisActionState.Working("刷新中…")
+                            refreshAddress()
                             refresh()
                             refreshState = OrbisActionState.Success("已刷新")
                         }

@@ -31,6 +31,17 @@ internal object MessageNodeBudget {
         return output.count
     }
 
+    /**
+     * Measures the exact UTF-8 JSON size using the same streaming codec as [encodeNode].
+     * Returns the exact byte count when <= [limit], or null if it exceeds [limit].
+     * Never allocates the encoded JSON buffer.
+     */
+    fun measureNodeOrNull(messages: List<UIMessage>, limit: Int = MAX_NODE_BYTES): Int? = try {
+        measureNode(messages, limit)
+    } catch (_: MessageNodeCapacityException) {
+        null
+    }
+
     fun encodeNode(messages: List<UIMessage>, limit: Int = MAX_NODE_BYTES): String {
         val output = BoundedBytes(limit)
         JsonInstant.encodeToStream(messages, output)

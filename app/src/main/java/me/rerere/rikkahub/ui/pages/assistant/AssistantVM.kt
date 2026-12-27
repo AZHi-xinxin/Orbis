@@ -33,9 +33,10 @@ class AssistantVM(
     fun addAssistant(assistant: Assistant) {
         viewModelScope.launch {
             val settings = settings.value
+            val sanitized = assistant.copy(allowAtlasRefSummary = false)
             settingsStore.update(
                 settings.copy(
-                    assistants = settings.assistants.plus(assistant)
+                    assistants = settings.assistants.plus(sanitized)
                 )
             )
         }
@@ -68,11 +69,7 @@ class AssistantVM(
     fun copyAssistant(assistant: Assistant) {
         viewModelScope.launch {
             val settings = settings.value
-            val copiedAssistant = assistant.copy(
-                id = kotlin.uuid.Uuid.random(),
-                name = "${assistant.name} (Clone)",
-                avatar = if(assistant.avatar is Avatar.Image) Avatar.Dummy else assistant.avatar,
-            )
+            val copiedAssistant = cloneAssistantResettingPrivateGrants(assistant)
             settingsStore.update(
                 settings.copy(
                     assistants = settings.assistants.plus(copiedAssistant)
@@ -88,3 +85,10 @@ class AssistantVM(
             memoryRepository.getMemoriesOfAssistantFlow(assistant.id.toString())
         }
 }
+
+internal fun cloneAssistantResettingPrivateGrants(assistant: Assistant): Assistant = assistant.copy(
+    id = kotlin.uuid.Uuid.random(),
+    name = "${assistant.name} (Clone)",
+    avatar = if (assistant.avatar is Avatar.Image) Avatar.Dummy else assistant.avatar,
+    allowAtlasRefSummary = false,
+)

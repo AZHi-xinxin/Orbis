@@ -239,6 +239,10 @@ class ChatVM(
         chatService.deleteCompactionHistory(_conversationId, eventId).getOrThrow()
     }
 
+    fun deleteCompactionEventsBatch(eventIds: List<Uuid>) = runCompactionUiAction {
+        chatService.deleteCompactionHistoryBatch(_conversationId, eventIds).getOrThrow()
+    }
+
     fun rollbackLatestCompaction() = runCompactionUiAction {
         chatService.rollbackLatestCompaction(_conversationId).getOrThrow()
     }
@@ -656,6 +660,78 @@ class ChatVM(
     /** Explicit tap only. The existing draft (including edits and attachments) is untouched. */
     suspend fun sendOrbisSticker(id: String, isRecording: () -> Boolean = { false }): Boolean =
         sendOrbisStickerOutcome(id, isRecording) != me.rerere.rikkahub.data.model.OrbisStickerSendOutcome.IGNORED
+
+    /**
+     * Attaches a local sticker to the current composer draft so it sends together with typed text
+     * as one message: vision models attach an isolated upload image copy (+ optional hidden AI caption);
+     * text-only models append a standalone validated "(表情包:stXXXXXX)" reference snippet.
+     */
+    internal suspend fun attachOrbisStickerToDraft(
+        id: String,
+    ): me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome {
+        if (!stickerSendMutex.tryLock()) return me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome.IGNORED
+        var attachment: android.net.Uri? = null
+        var attached = false
+        try {
+            val model = stickerChatModel()
+                ?: throw OrbisStickerSendNotice("请先选择聊天模型，再将表情加入输入框。")
+            val includeGlobalTags = settingsStore.settingsFlow.value.displaySetting.orbisStickerSendTagsWithImage
+            val sendMode = me.rerere.rikkahub.data.model.resolveOrbisStickerSendMode(Modality.IMAGE in model.inputModalities)
+            if (sendMode == me.rerere.rikkahub.data.model.OrbisStickerSendMode.TEXT_REFERENCE) {
+                val sticker = withContext(Dispatchers.IO) { OrbisStickers.open(context).stickerForReferenceSend(id) }
+                currentCoroutineContext().ensureActive()
+                if (stickerChatModel() != model) throw OrbisStickerSendNotice(
+                    "聊天模型已切换，本次未加入表情；请确认模型后重试。",
+                )
+                val attachSnapshot = includeGlobalTags || sticker.sendNoteWithImage || sticker.aiNote.isNotBlank()
+                val snippet = me.rerere.rikkahub.data.model.orbisStickerDraftSnippet(
+                    id = id,
+                    tags = if (attachSnapshot) sticker.tags else null,
+                    aiNote = if (attachSnapshot) sticker.aiNote else "",
+                )
+                val updatedDraft = me.rerere.rikkahub.data.model.appendOrbisStickerDraftText(
+                    existing = inputState.textContent.text.toString(),
+                    stickerText = snippet,
+                )
+                inputState.setMessageText(updatedDraft)
+                attached = true
+                return me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome.TEXT_REFERENCE_ATTACHED
+            }
+            val image = withContext(Dispatchers.IO) { OrbisStickers.open(context).imageForSend(id) }
+            val mime = "image/${image.sticker.format}"
+            withContext(NonCancellable) {
+                val file = filesManager.saveManagedFromBytes(
+                    FileFolders.UPLOAD,
+                    image.bytes,
+                    "${image.sticker.id}.${image.sticker.format}",
+                    mime,
+                )
+                attachment = filesManager.getFile(file).toUri()
+            }
+            currentCoroutineContext().ensureActive()
+            if (stickerChatModel() != model) throw OrbisStickerSendNotice(
+                "聊天模型已切换，本次未加入表情；请确认模型后重试。",
+            )
+            val captionText = me.rerere.rikkahub.data.model.buildOrbisStickerCaptionText(
+                sticker = image.sticker,
+                includeGlobalTags = includeGlobalTags,
+            )
+            val parts = orbisStickerImageParts(
+                imageUrl = attachment.toString(),
+                captionText = captionText,
+                stickerId = image.sticker.id,
+            )
+            inputState.addStickerParts(parts)
+            attached = true
+            return me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome.IMAGE_ATTACHED
+        } finally {
+            try {
+                if (!attached) attachment?.let { filesManager.deleteChatFiles(listOf(it)) }
+            } finally {
+                stickerSendMutex.unlock()
+            }
+        }
+    }
 
     suspend fun clearStuckQueueAndTools(): ChatService.ConversationCleanupResult =
         chatService.clearStuckQueueAndTools(_conversationId)
@@ -1127,12 +1203,15 @@ class ChatVM(
             me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
         includeAllHistory: Boolean = false,
         specificMessageIds: Collection<Uuid> = emptyList(),
+        targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS,
     ): me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan =
         chatService.previewReasoningOptimization(
             conversationId = _conversationId,
             scope = scope,
             includeAllHistory = includeAllHistory,
             specificMessageIds = specificMessageIds,
+            targetModelFilter = targetModelFilter,
         )
 
     fun startReasoningOptimization(
@@ -1140,12 +1219,15 @@ class ChatVM(
             me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
         includeAllHistory: Boolean = false,
         specificMessageIds: List<Uuid> = emptyList(),
+        targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS,
     ): Result<Unit> =
         chatService.startReasoningOptimization(
             conversationId = _conversationId,
             scope = scope,
             includeAllHistory = includeAllHistory,
             specificMessageIds = specificMessageIds,
+            targetModelFilter = targetModelFilter,
         )
 
     fun cancelReasoningOptimization() {
@@ -1158,8 +1240,23 @@ class ChatVM(
     fun retryLastReasoningOptimization(): Result<Unit> =
         chatService.retryLastReasoningOptimization(_conversationId)
 
+    fun resumeReasoningOptimization(): Result<Unit> =
+        chatService.resumeReasoningOptimization(_conversationId)
+
     fun dismissReasoningOptimizationBanner() {
         chatService.dismissReasoningOptimizationBanner(_conversationId)
+    }
+
+    fun discardReasoningResumeCheckpoint() {
+        chatService.discardReasoningResumeCheckpoint(_conversationId)
+    }
+
+    fun retryRestoreReasoningResumeCheckpoint() {
+        chatService.retryRestoreReasoningResumeCheckpoint(_conversationId)
+    }
+
+    fun retryClearReasoningCheckpointFile() {
+        chatService.retryClearReasoningCheckpointFile(_conversationId)
     }
 
     fun setSustainedReasoningOptimization(enabled: Boolean) {

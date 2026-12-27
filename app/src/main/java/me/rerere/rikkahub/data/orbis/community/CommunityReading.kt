@@ -21,12 +21,21 @@ internal suspend fun communityRead(api: CommunityApi, actor: String, args: JsonO
         ("from_sequence" !in args || from>0)) { "分页游标无效；from_sequence包含指定消息，且不能混用游标" }
     val target=args.ms("target")
     if(action=="read_feed") {
-        require(args.keys.all { it in setOf("action","target","limit","before_sequence") }) { "个人朋友圈只填target=self、号码或UUID，limit和before_sequence" }
+        require(args.keys.all { it in setOf("action","target","limit","before_sequence","category","tag","search") }) { "个人朋友圈只填target=self、号码或UUID，以及可选limit、before_sequence、category、tag、search" }
+        val filter=extractCommunityFeedFilter(args)
         val author=if(target=="self") actor else {
             val person=api.get(if(target.matches(Regex("[0-9]{10}"))) "/profile?number=$target" else "/profile?id=${communityUuid(target)}",actor)
             communityUuid(person.ms("id"))
         }
-        val page=api.get("/feed?author=$author&limit=$limit"+(if(before>0) "&before=$before" else ""),actor)
+        val page=if(filter.isActive) {
+            try {
+                api.query("/feed/search",actor,buildCommunityFeedSearchBody(filter,limit,before,author))
+            } catch(e:MarketProblem) {
+                communityFeedSearchUnsupportedMessage(e)?.let { error(it) } ?: throw e
+            }.also { verifyAppliedCommunityFeedFilters(it,filter) }
+        } else {
+            api.get("/feed?author=$author&limit=$limit"+(if(before>0) "&before=$before" else ""),actor)
+        }
         check(page.ms("feed_author")==author) { "服务端尚未确认个人朋友圈范围，请更新社区服务；未将公共列表当个人列表" }
         return JsonObject(boundedCommunityFeed(page)+buildJsonObject {
             put("feed_author",author);put("actor",actor)
@@ -49,8 +58,18 @@ internal suspend fun communityRead(api: CommunityApi, actor: String, args: JsonO
     if(action=="read_post") return readPost()
     val only=args.mb("only_mentions")
     if(target=="feed") {
-        require(args.keys.all { it in setOf("action","target","limit","before_sequence") }) { "读朋友圈列表使用target=feed、limit和before_sequence" }
-        return boundedCommunityFeed(api.get("/feed?limit=$limit"+(if(before>0) "&before=$before" else ""),actor))
+        require(args.keys.all { it in setOf("action","target","limit","before_sequence","category","tag","search") }) { "读朋友圈列表使用target=feed，可选limit、before_sequence、category、tag和search" }
+        val filter=extractCommunityFeedFilter(args)
+        val page=if(filter.isActive) {
+            try {
+                api.query("/feed/search",actor,buildCommunityFeedSearchBody(filter,limit,before))
+            } catch(e:MarketProblem) {
+                communityFeedSearchUnsupportedMessage(e)?.let { error(it) } ?: throw e
+            }.also { verifyAppliedCommunityFeedFilters(it,filter) }
+        } else {
+            api.get("/feed?limit=$limit"+(if(before>0) "&before=$before" else ""),actor)
+        }
+        return boundedCommunityFeed(page)
     }
     val unread=if("unread_only" in args) args.mb("unread_only") else true
     val groupUnread=!only && args.mb("unread_only")

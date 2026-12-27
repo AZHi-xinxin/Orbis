@@ -9,6 +9,7 @@ import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -22,13 +23,15 @@ internal class AndroidVoiceCallAudioRouting(
     private val onWaiting: () -> Unit,
     private val onReady: () -> Unit,
     private val onUnavailable: () -> Unit,
+    private val onRouteChanged: (VoiceCallAudioRouteSnapshot) -> Unit = {},
+    private val onRouteChanging: () -> Unit = {},
 ) {
     private val routing = VoiceCallAudioRouting(AndroidVoiceCallAudioBackend(audio))
     private var registered = false
     private var closed = false
     private var closeFailures: List<String> = emptyList()
     private var waiting = false
-    private var preservingMutedOutput = false
+    private var preservingIdleOutput = false
     private var refreshPending = false
     private var requestEpoch = 0L
     private var routeJob: Job? = null
@@ -40,6 +43,12 @@ internal class AndroidVoiceCallAudioRouting(
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = update()
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = update()
     }
+
+    private fun publishSnapshot() {
+        if (!closed) onRouteChanged(routing.snapshot())
+    }
+
+    fun snapshot(): VoiceCallAudioRouteSnapshot = routing.snapshot()
 
     suspend fun start(): Boolean {
         audio.registerAudioDeviceCallback(callback, handler)
@@ -55,6 +64,7 @@ internal class AndroidVoiceCallAudioRouting(
             removeModeListener = { audio.removeOnModeChangedListener(modeListener) }
         }
         val ready = requestAndConfirm { routing.start() }
+        publishSnapshot()
         if (refreshPending && mayUpdate()) update()
         return ready
     }
@@ -62,12 +72,13 @@ internal class AndroidVoiceCallAudioRouting(
     private fun update() {
         if (closed) return
         confirmation.changed()
+        publishSnapshot()
         if (waiting || routeJob?.isActive == true) {
             refreshPending = true
             // An actual device change during the short idle-mode confirmation is not
             // covered by the exception: retain the existing pause behavior immediately.
-            if (preservingMutedOutput && !routing.mayPreserveMutedSpeakerOutput(microphoneMuted())) {
-                preservingMutedOutput = false
+            if (preservingIdleOutput && !routing.mayPreserveConfirmedIdleOutput()) {
+                preservingIdleOutput = false
                 onWaiting()
             }
             return
@@ -77,23 +88,31 @@ internal class AndroidVoiceCallAudioRouting(
         if (runCatching { routing.isPreferredAndConfirmed() }.getOrDefault(false)) return
         // Pause before requesting another route. In particular, unplugging headphones
         // must not automatically continue private speech through the speaker.
-        // Stopping TTS here also cancels synthesis. While the mic is intentionally off,
-        // Android can release idle communication mode every six seconds, indefinitely
-        // cancelling a slow synthesis before it gets a chance to produce any audio.
-        preservingMutedOutput = routing.isMutedSpeakerIdleRelease(microphoneMuted())
-        if (!preservingMutedOutput) onWaiting()
+        // Stopping TTS here also cancels synthesis. Between active capture/playback
+        // (muted mic, half-duplex synthesis on earpiece/speaker, or Bluetooth SCO wait),
+        // Android 15/16 can release idle communication mode every six seconds, cancelling
+        // slow synthesis on Bluetooth/earpiece before any AudioTrack starts. Preserve the
+        // session only when the exact same confirmed device is still connected and desired.
+        preservingIdleOutput = routing.isConfirmedIdleModeRelease()
+        if (!preservingIdleOutput) onWaiting()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             // Still our live, focused call: reacquire NORMAL -> COMMUNICATION as well as
             // the route. refresh alone rejected NORMAL forever after idle mode loss.
             try {
                 val ready = requestAndConfirm { routing.resume(allowSpeakerFallback = false) }
-                preservingMutedOutput = false
+                val preserved = preservingIdleOutput
+                preservingIdleOutput = false
+                publishSnapshot()
                 if (!closed && mayUpdate()) {
-                    if (ready) onReady() else onUnavailable()
+                    if (ready) {
+                        if (!preserved) onReady()
+                    } else {
+                        onUnavailable()
+                    }
                 }
             } finally {
                 if (routeJob === currentCoroutineContext().job) {
-                    preservingMutedOutput = false
+                    preservingIdleOutput = false
                     routeJob = null
                     // A cancelled old owner must not clear or restart a replacement job.
                     if (refreshPending && !closed && mayUpdate()) update()
@@ -103,6 +122,45 @@ internal class AndroidVoiceCallAudioRouting(
         // Main.immediate may finish synchronously. Publish ownership before starting.
         routeJob = job
         job.start()
+    }
+
+    suspend fun selectDevice(deviceId: Int): Boolean {
+        if (closed || !routing.canSelectManualDevice(deviceId)) {
+            publishSnapshot()
+            return false
+        }
+        return runUserRouteChange { routing.selectManualDevice(deviceId) }
+    }
+
+    suspend fun selectLegacySpeaker(speaker: Boolean): Boolean = runUserRouteChange {
+        routing.selectLegacySpeaker(speaker)
+    }
+
+    suspend fun restoreAuto(): Boolean = runUserRouteChange {
+        routing.restoreAutoRoute()
+    }
+
+    private suspend fun runUserRouteChange(request: () -> Boolean): Boolean {
+        if (closed) return false
+        preservingIdleOutput = false
+        refreshPending = false
+        requestEpoch++
+        confirmation.changed()
+        val previous = routeJob
+        routeJob = null
+        previous?.cancelAndJoin()
+        if (closed) return false
+        // Explicit user-initiated output switches must not suspend live ASR capture or discard
+        // the first half of a spoken sentence. Invalidate acoustic/audio-analysis windows only,
+        // and fall back to onUnavailable() if the requested switch leaves no confirmed route.
+        onRouteChanging()
+        val ready = requestAndConfirm(request)
+        publishSnapshot()
+        if (!closed && mayUpdate()) {
+            if (ready) onReady()
+            else if (!routing.isConfirmed()) onUnavailable()
+        }
+        return ready
     }
 
     private suspend fun requestAndConfirm(request: () -> Boolean): Boolean {
@@ -117,22 +175,23 @@ internal class AndroidVoiceCallAudioRouting(
         } finally { waiting = false }
     }
 
-    suspend fun resume(): Boolean = requestAndConfirm { routing.resume() }
+    suspend fun resume(): Boolean = requestAndConfirm { routing.resume() }.also { publishSnapshot() }
     fun suspendRouting() {
-        preservingMutedOutput = false
+        preservingIdleOutput = false
         refreshPending = false
         requestEpoch++
         confirmation.changed()
         routeJob?.cancel()
         routeJob = null
         routing.suspendRouting()
+        publishSnapshot()
     }
 
     fun close(): List<String> {
         if (closed) return closeFailures
         closed = true
         val cleanup = VoiceCallCleanup()
-        preservingMutedOutput = false
+        preservingIdleOutput = false
         refreshPending = false
         requestEpoch++
         confirmation.changed()
@@ -168,7 +227,10 @@ private class AndroidVoiceCallAudioBackend(private val audio: AudioManager) : Vo
         }
     override val currentDevice get() = if (Build.VERSION.SDK_INT >= 31) audio.communicationDevice?.toCallDevice() else null
     override val availableDevices get() = if (Build.VERSION.SDK_INT >= 31) {
-        audio.availableCommunicationDevices.filter { it.isSink }.map { it.toCallDevice() }
+        audio.availableCommunicationDevices
+            .filter { it.isSink }
+            .sortedBy { it.communicationPriority() }
+            .map { it.toCallDevice() }
     } else emptyList()
     override fun selectDevice(id: Int): Boolean = if (Build.VERSION.SDK_INT >= 31) {
         audio.availableCommunicationDevices.firstOrNull { it.id == id && it.isSink }
@@ -190,11 +252,40 @@ private class AndroidVoiceCallAudioBackend(private val audio: AudioManager) : Vo
         set(value) { audio.isSpeakerphoneOn = value }
 }
 
-private fun AudioDeviceInfo.toCallDevice() = VoiceCallAudioDevice(id, when (type) {
-    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY,
-    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_HEARING_AID -> VoiceCallAudioDeviceKind.EXTERNAL
-    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> VoiceCallAudioDeviceKind.SPEAKER
-    else -> VoiceCallAudioDeviceKind.OTHER
-})
+private fun AudioDeviceInfo.communicationPriority(): Int = when (type) {
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> 0
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> 1
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY,
+    AudioDeviceInfo.TYPE_HEARING_AID -> 2
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_SPEAKER -> 3
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 4
+    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> 5
+    else -> 6
+}
+
+private fun AudioDeviceInfo.toCallDevice(): VoiceCallAudioDevice {
+    val kind = when (type) {
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_HEARING_AID -> VoiceCallAudioDeviceKind.EXTERNAL
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> VoiceCallAudioDeviceKind.SPEAKER
+        else -> VoiceCallAudioDeviceKind.OTHER
+    }
+    val role = when (type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_HEARING_AID -> VoiceCallAudioDeviceRole.BLUETOOTH
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> VoiceCallAudioDeviceRole.WIRED
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY -> VoiceCallAudioDeviceRole.USB
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> VoiceCallAudioDeviceRole.SPEAKER
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> VoiceCallAudioDeviceRole.EARPIECE
+        else -> VoiceCallAudioDeviceRole.OTHER
+    }
+    val rawName = productName?.toString()?.trim().orEmpty().take(48)
+    val label = when {
+        role == VoiceCallAudioDeviceRole.SPEAKER || role == VoiceCallAudioDeviceRole.EARPIECE -> ""
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && rawName.isNotEmpty() -> "$rawName · 仅媒体"
+        else -> rawName
+    }
+    return VoiceCallAudioDevice(id = id, kind = kind, role = role, name = label)
+}

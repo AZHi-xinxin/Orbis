@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -36,10 +37,14 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.rememberSharedPreferenceBoolean
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
+import me.rerere.rikkahub.ui.pages.orbis.orbisSectionHighlight
 import org.koin.compose.koinInject
 
 @Composable
-internal fun OrbisChatPreferencesPage(vm: SettingVM) {
+internal fun OrbisChatPreferencesPage(
+    vm: SettingVM,
+    initialSection: String? = null,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val store = koinInject<SettingsStore>()
     val scope = rememberCoroutineScope()
@@ -87,6 +92,7 @@ internal fun OrbisChatPreferencesPage(vm: SettingVM) {
             onModelTimelineAwarenessChange = { checked -> updateSettings { it.copy(aiModelTimelineAwareness = checked) } },
             toolTimingHintsEnabled = settings.toolTimingHintsEnabled,
             onToolTimingHintsChange = { checked -> updateSettings { it.copy(toolTimingHintsEnabled = checked) } },
+            initialSection = initialSection,
             modifier = Modifier.fillMaxSize().padding(padding),
         )
     }
@@ -111,11 +117,26 @@ internal fun OrbisChatPreferencesGrid(
     onModelTimelineAwarenessChange: (Boolean) -> Unit = {},
     toolTimingHintsEnabled: Boolean = true,
     onToolTimingHintsChange: (Boolean) -> Unit = {},
+    initialSection: String? = null,
 ) {
     val colors = OrbisTheme.colors
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(initialSection) {
+        val targetIndex = when (initialSection) {
+            "start_new" -> 1
+            "suggestions" -> 2
+            "tool_timing" -> 3
+            "observation", "model_timeline" -> 4
+            else -> null
+        }
+        if (targetIndex != null) {
+            gridState.animateScrollToItem(targetIndex)
+        }
+    }
     BoxWithConstraints(modifier) {
         val columns = orbisChatPreferenceColumns(maxWidth.value, LocalDensity.current.fontScale)
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(columns), modifier = Modifier.fillMaxSize().testTag("orbis-chat-preferences-grid"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -130,27 +151,27 @@ internal fun OrbisChatPreferencesGrid(
             }
             item("start-new") {
                 OrbisPreferenceTile("启动时新建对话", "打开应用时准备一个新窗口", startNew, enabled,
-                    onStartNew, Modifier.testTag("chat-preference-start-new"))
+                    onStartNew, Modifier.testTag("chat-preference-start-new").orbisSectionHighlight(initialSection == "start_new", cornerRadius = 22.dp))
             }
             item("chat-suggestions") {
                 OrbisPreferenceTile("AI 建议回复", "聊天底部的预制回复。关闭后立即隐藏，并停止后续生成；X 只收起当前一组。",
                     suggestionsEnabled, enabled, onSuggestionsChange,
-                    Modifier.testTag("chat-preference-suggestions"))
+                    Modifier.testTag("chat-preference-suggestions").orbisSectionHighlight(initialSection == "suggestions", cornerRadius = 22.dp))
             }
             item("tool-timing-hints") {
                 OrbisPreferenceTile("工具计时提示", "工具完成后，向 AI 提供调用用时、本轮经过时间和回执时间。",
                     toolTimingHintsEnabled, enabled, onToolTimingHintsChange,
-                    Modifier.testTag("chat-preference-tool-timing"))
+                    Modifier.testTag("chat-preference-tool-timing").orbisSectionHighlight(initialSection == "tool_timing", cornerRadius = 22.dp))
             }
             item("ai-observation", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OrbisPreferenceTile("开启 AI 全局观测", "每轮告知窗口、助手、模型与使用情况。开启期间记录重刷、删除数量和窗口使用时长。",
                         observationEnabled, enabled, onObservationChange,
-                        Modifier.testTag("chat-preference-observation"), compact = true)
+                        Modifier.testTag("chat-preference-observation").orbisSectionHighlight(initialSection == "observation", cornerRadius = 22.dp), compact = true)
                     OrbisPreferenceTile("AI知晓时间线",
                         "每轮告知本窗口可见上下文的模型使用区间；不含压缩前历史。关闭后仍可在全局观测开启时按需查询。",
                         modelTimelineAwareness, enabled && observationEnabled, onModelTimelineAwarenessChange,
-                        Modifier.testTag("chat-preference-model-timeline"), compact = true)
+                        Modifier.testTag("chat-preference-model-timeline").orbisSectionHighlight(initialSection == "model_timeline", cornerRadius = 22.dp), compact = true)
                 }
             }
             items(OrbisChatPreference.entries.filter {

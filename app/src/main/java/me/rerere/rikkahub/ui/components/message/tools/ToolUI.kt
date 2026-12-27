@@ -181,6 +181,11 @@ fun DefaultToolPreview(
                 }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val toolPreviewUrls = context.tool.output
+                        .filterIsInstance<UIMessagePart.Image>()
+                        .filterNot { it.url.startsWith("orbis-video-frame://") }
+                        .map { it.url }
+                    var previewCursor = 0
                     context.tool.output.fastForEach { part ->
                         when (part) {
                             is UIMessagePart.Text -> HighlightCodeBlock(
@@ -195,11 +200,16 @@ fun DefaultToolPreview(
 
                             is UIMessagePart.Image -> if (part.url.startsWith("orbis-video-frame://")) {
                                 Text("视频临时画面 · 已按通话权限提供给助手；到期自动清理，保留的图片可在照片墙查看。")
-                            } else ZoomableAsyncImage(
-                                model = part.url,
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            } else {
+                                val currentPage = previewCursor++
+                                ZoomableAsyncImage(
+                                    model = part.url,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    previewImages = toolPreviewUrls.takeIf { it.isNotEmpty() },
+                                    previewIndex = currentPage,
+                                )
+                            }
 
                             else -> {}
                         }

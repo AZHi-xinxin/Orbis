@@ -164,4 +164,35 @@ class ChatGptPlanRecoveryDeviceTest {
             assertEquals(0, f.modelCount)
         } finally { f.close() }
     }
+
+    @Test fun removeSignedOutRegistrationPreservesSameEmailSiblingRejectsReauthAndPersistsOnReopen() = runBlocking {
+        val f = Fixture()
+        try {
+            val first = f.signIn(client = "oaiapp_first")
+            val second = f.signIn(client = "oaiapp_second")
+            f.accounts.signOut(first.id)
+            assertTrue(f.accounts.accounts().single { it.id == first.id }.removable)
+            assertFalse(f.accounts.accounts().single { it.id == second.id }.removable)
+
+            // Re-authorized before removal -> removal rejected and credential kept intact.
+            f.signIn(first.id, "oaiapp_first")
+            assertTrue(runCatching { f.accounts.removeRegistration(first.id) {} }.isFailure)
+            assertEquals(2, f.accounts.accounts().size)
+
+            // Sign out again; still referenced callback -> rejected without removing.
+            f.accounts.signOut(first.id)
+            assertTrue(runCatching {
+                f.accounts.removeRegistration(first.id) { error("siwc_registration_in_use") }
+            }.isFailure)
+            assertEquals(2, f.accounts.accounts().size)
+
+            // Remove strictly first.id -> sibling stays, reopen stays removed.
+            f.accounts.removeRegistration(first.id) {}
+            assertEquals(listOf(second.id), f.accounts.accounts().map { it.id })
+
+            val reopened = ChatGptPlanAccounts(f.context)
+            assertEquals(listOf(second.id), reopened.accounts().map { it.id })
+            assertTrue(reopened.accounts().single().signedIn)
+        } finally { f.close() }
+    }
 }

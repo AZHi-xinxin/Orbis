@@ -138,6 +138,87 @@ class CompanionAlarmStore internal constructor(
         updated
     }
 
+    /**
+     * Removes completed/expired/cancelled alarm history while preserving:
+     * 1) every active/uncertain head (scheduled/scheduling/schedule_unknown/cancel_unknown/ringing), and
+     * 2) any recent missed_unconfirmed head still inside [graceWindowMs] so an in-flight broadcast
+     *    cannot be mishandled.
+     * Terminal slots are cleared as a whole slot so removing a terminal head can never expose an
+     * older superseded generation. Never creates a file when storage does not exist.
+     */
+    fun clearTerminalHistory(now: Long, graceWindowMs: Long, expectedIds: Set<String>? = null): Int = synchronized(LOCK) {
+        require(now >= 0 && graceWindowMs >= 0) { "alarm_timestamp_invalid" }
+        if (!file.exists()) return@synchronized 0
+        val previous = load()
+        if (previous.isEmpty()) return@synchronized 0
+        val clearableIds = clearableHistoryIds(previous, now, graceWindowMs)
+        val effectiveDropIds = if (expectedIds != null) clearableIds.intersect(expectedIds) else clearableIds
+        if (effectiveDropIds.isEmpty()) return@synchronized 0
+        val kept = previous.filterNot { it.id in effectiveDropIds }
+        val removed = previous.size - kept.size
+        if (removed > 0) {
+            write(kept)
+        }
+        removed
+    }
+
+    fun clearTerminalHistory(now: Long, graceWindowMs: Long): Int =
+        clearTerminalHistory(now, graceWindowMs, expectedIds = null)
+
+    fun clearableHistoryCount(now: Long, graceWindowMs: Long): Int = synchronized(LOCK) {
+        if (!file.exists()) return@synchronized 0
+        clearableHistoryIds(load(), now, graceWindowMs).size
+    }
+
+    /**
+     * Computes the exact set of alarm record IDs eligible for terminal history cleanup under [LOCK]:
+     * - Preserves every active/uncertain head (`scheduled` in future or inside [graceWindowMs],
+     *   `scheduling`, `schedule_unknown`, `cancel_unknown`, `ringing`) and any `missed_unconfirmed`
+     *   head still inside [graceWindowMs].
+     * - Treats overdue `scheduled` heads strictly past [graceWindowMs] (displayed as `overdue_unconfirmed`
+     *   in query) as terminal history and drops their whole slot atomically so old generations never resurface.
+     */
+    internal fun clearableHistoryIds(
+        records: List<CompanionAlarmRecord>,
+        now: Long,
+        graceWindowMs: Long,
+    ): Set<String> {
+        if (records.isEmpty()) return emptySet()
+        val heads = records.associateBy { it.hour * 100 + it.minute }
+        val dropSlots = mutableSetOf<Int>()
+        heads.forEach { (slot, head) ->
+            val overdueScheduledPastGrace = head.status == "scheduled" &&
+                now > head.triggerAt &&
+                now - head.triggerAt > graceWindowMs
+            if (overdueScheduledPastGrace) {
+                dropSlots += slot
+            } else if (head.status in historyStatuses) {
+                val withinGraceMissed = head.status == "missed_unconfirmed" &&
+                    now >= head.triggerAt &&
+                    now - head.triggerAt <= graceWindowMs
+                if (!withinGraceMissed) {
+                    dropSlots += slot
+                }
+            }
+        }
+        val dropIds = linkedSetOf<String>()
+        records.forEach { record ->
+            val slot = record.hour * 100 + record.minute
+            if (slot in dropSlots) {
+                dropIds += record.id
+                return@forEach
+            }
+            val head = heads.getValue(slot)
+            if (record.id == head.id) return@forEach
+            if (record.status in historyStatuses) {
+                dropIds += record.id
+            } else if (head.status in setOf("scheduled", "ringing") && record.status == "scheduled") {
+                dropIds += record.id
+            }
+        }
+        return dropIds
+    }
+
     private fun pruneHistory(records: List<CompanionAlarmRecord>): List<CompanionAlarmRecord> {
         // A terminal head is a durable tombstone, not disposable audit history. Losing it can
         // expose an older still-active generation after an interrupted superseded receipt.

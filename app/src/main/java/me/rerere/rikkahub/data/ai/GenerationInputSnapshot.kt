@@ -35,6 +35,7 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
     private val modelTimeline: me.rerere.rikkahub.data.orbis.observation.ModelTimelineTurn? = null,
     private val toolInitiative: String? = null,
     private val voiceCallPrompt: me.rerere.rikkahub.data.orbis.voice.VoiceCallPromptTurn? = null,
+    internal val hasVoiceCallPrompt: Boolean = voiceCallPrompt != null,
     private val address: HostUserAddress = HostUserAddress(),
     private val hostAddressProjection: (List<UIMessage>) -> List<UIMessage> = { it },
     private val initialToolNoticeProjection: (List<UIMessage>) -> List<UIMessage> = { it }) {

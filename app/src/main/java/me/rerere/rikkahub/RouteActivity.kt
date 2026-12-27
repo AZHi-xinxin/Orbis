@@ -56,6 +56,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -563,6 +564,13 @@ class RouteActivity : ComponentActivity() {
                         )
                     }
                     if (migrationState !is MigrationState.Migrating) OrbisStartupCover(startup)
+                    if (BuildConfig.ORBIS_ENABLED) {
+                        me.rerere.rikkahub.ui.pages.orbis.OrbisActiveCompanionAlarmBanner(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .zIndex(40f),
+                        )
+                    }
                     AnimatedVisibility(
                         visible = migrationState is MigrationState.Migrating,
                         enter = fadeIn(),
@@ -770,7 +778,7 @@ private fun orbisAppEntryProvider(
     }
 
     entry<Screen.AssistantRequest> { key ->
-        AssistantRequestPage(key.id)
+        AssistantRequestPage(key.id, initialSection = key.initialSection)
     }
 
     entry<Screen.AssistantMcp> { key ->
@@ -778,11 +786,15 @@ private fun orbisAppEntryProvider(
     }
 
     entry<Screen.AssistantLocalTool> { key ->
-        AssistantLocalToolPage(key.id)
+        AssistantLocalToolPage(key.id, initialSection = key.initialSection)
     }
 
     entry<Screen.AssistantInjections> { key ->
-        AssistantExtensionsPage(key.id)
+        AssistantExtensionsPage(
+            id = key.id,
+            initialTab = key.initialTab,
+            highlightPerConversationSwitch = key.highlightPerConversationSwitch,
+        )
     }
 
     entry<Screen.Translator> {
@@ -817,7 +829,10 @@ private fun orbisAppEntryProvider(
     }
     entry<Screen.OrbisAppearance> { key ->
         if (BuildConfig.ORBIS_ENABLED) {
-            me.rerere.rikkahub.ui.pages.orbis.OrbisAppearancePage(assistantId = key.assistantId)
+            me.rerere.rikkahub.ui.pages.orbis.OrbisAppearancePage(
+                assistantId = key.assistantId,
+                initialSection = key.initialSection,
+            )
         } else SettingThemePage()
     }
 
@@ -861,6 +876,12 @@ private fun orbisAppEntryProvider(
     }
     entry<Screen.OrbisMemoryAtlas> {
         OrbisMemoryAtlasPage(hostVisible = embeddedInFloatingWindow || !orbisVisible())
+    }
+    entry<Screen.OrbisCapabilityAtlas> { key ->
+        me.rerere.rikkahub.ui.pages.orbis.OrbisCapabilityAtlasPage(
+            ownerAssistantId = key.ownerAssistantId,
+            conversationId = key.conversationId,
+        )
     }
     entry<Screen.OrbisGroups> {
         me.rerere.rikkahub.ui.pages.orbis.OrbisGroupLandingPage()
@@ -920,6 +941,10 @@ private fun orbisAppEntryProvider(
 
     entry<Screen.SettingPreferencesGeneral> {
         SettingPreferencesGeneralPage()
+    }
+
+    entry<Screen.SettingChatPreferencesTarget> { key ->
+        SettingPreferencesGeneralPage(initialSection = key.initialSection)
     }
 
     entry<Screen.SettingPreferencesUI> {
@@ -1086,16 +1111,20 @@ sealed interface Screen : NavKey {
     data class AssistantMemory(val id: String) : Screen
 
     @Serializable
-    data class AssistantRequest(val id: String) : Screen
+    data class AssistantRequest(val id: String, val initialSection: String? = null) : Screen
 
     @Serializable
     data class AssistantMcp(val id: String) : Screen
 
     @Serializable
-    data class AssistantLocalTool(val id: String) : Screen
+    data class AssistantLocalTool(val id: String, val initialSection: String? = null) : Screen
 
     @Serializable
-    data class AssistantInjections(val id: String) : Screen
+    data class AssistantInjections(
+        val id: String,
+        val initialTab: Int = 0,
+        val highlightPerConversationSwitch: Boolean = false,
+    ) : Screen
 
     @Serializable
     data object Translator : Screen
@@ -1118,7 +1147,10 @@ sealed interface Screen : NavKey {
     ) : Screen
 
     @Serializable
-    data class OrbisAppearance(val assistantId: String? = null) : Screen
+    data class OrbisAppearance(
+        val assistantId: String? = null,
+        val initialSection: String? = null,
+    ) : Screen
 
     @Serializable
     data object OrbisTools : Screen
@@ -1151,6 +1183,12 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object OrbisMemoryAtlas : Screen
+
+    @Serializable
+    data class OrbisCapabilityAtlas(
+        val ownerAssistantId: String? = null,
+        val conversationId: String? = null,
+    ) : Screen
 
     @Serializable
     data object OrbisGroups : Screen
@@ -1190,6 +1228,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingPreferencesGeneral : Screen
+
+    @Serializable
+    data class SettingChatPreferencesTarget(val initialSection: String) : Screen
 
     @Serializable
     data object SettingPreferencesUI : Screen

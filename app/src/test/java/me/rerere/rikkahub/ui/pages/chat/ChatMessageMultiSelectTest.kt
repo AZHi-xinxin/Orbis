@@ -120,8 +120,8 @@ class ChatMessageMultiSelectTest {
         val summary = summarizeSelectedMessages(allNodes, setOf(nUser.id, nPlainDs.id, nSignedGemini.id))
 
         assertEquals(3, summary.selectedCount)
-        // Only plain DS reasoning is safely optimizable (user has none, Gemini signed is protected)
-        assertEquals(listOf(nPlainDs.currentMessage.id), summary.optimizableMessageIds)
+        // Both finished assistant messages with reasoning (including signed Gemini) are optimizable; signatures are safely backed up & stripped on edit
+        assertEquals(listOf(nPlainDs.currentMessage.id, nSignedGemini.currentMessage.id), summary.optimizableMessageIds)
         // Scrub toggleable includes both finished assistant messages with reasoning
         assertEquals(listOf(nPlainDs.currentMessage.id, nSignedGemini.currentMessage.id), summary.scrubToggleableMessageIds)
         assertFalse(summary.allScrubExcluded)

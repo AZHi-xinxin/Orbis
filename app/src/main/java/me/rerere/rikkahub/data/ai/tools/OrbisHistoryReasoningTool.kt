@@ -40,6 +40,20 @@ internal const val ORBIS_REASONING_EDITED_KEY = MODEL_REASONING_EDITED_KEY
 internal const val ORBIS_REASONING_EDITED_BY_KEY = MODEL_REASONING_EDITED_BY_KEY
 internal const val ORBIS_REASONING_EDIT_REASON_KEY = MODEL_REASONING_EDIT_REASON_KEY
 
+/**
+ * Cryptographic or opaque upstream reasoning metadata keys that become invalid once the
+ * reasoning text is edited. All of them are backed up inside `orbis_original_reasoning_metadata`
+ * before stripping so undo/restore recovers the exact original provider metadata losslessly.
+ */
+internal val CRYPTOGRAPHIC_REASONING_METADATA_KEYS = setOf(
+    "thoughtSignature",
+    "google_chat_completions_thought_signature",
+    "signature",
+    "encrypted_content",
+    "reasoning_id",
+    "openrouter_reasoning_details",
+)
+
 private const val MAX_REASONING_EDIT_CHARS = 32_000
 private const val MAX_EDIT_REASON_CHARS = 200
 private const val MAX_MULTI_CONVERSATIONS = 20
@@ -78,6 +92,7 @@ internal fun applyHistoricalReasoningReplace(
     newReasoning: String,
     editedByModel: String? = null,
     reason: String? = null,
+    optimizeRunId: String? = null,
 ): UIMessage {
     if (message.role != MessageRole.ASSISTANT) {
         throw HistoricalReasoningToolRejected("not_assistant_message", "只能修改助手回复里的历史思考链。")
@@ -118,15 +133,17 @@ internal fun applyHistoricalReasoningReplace(
                 }
             }
         }
-        // Strip cryptographic provider signatures (now invalid for revised text) and clear manual scrub flag.
-        existingMeta.remove("thoughtSignature")
-        existingMeta.remove("signature")
+        // Strip cryptographic/opaque provider metadata (now invalid for revised text) and clear manual scrub flag.
+        existingMeta.keys.removeAll(CRYPTOGRAPHIC_REASONING_METADATA_KEYS)
         existingMeta.remove(REASONING_SCRUB_EXCLUDED_KEY)
         existingMeta[ORBIS_REASONING_EDITED_KEY] = JsonPrimitive(true)
         existingMeta[ORBIS_REASONING_EDIT_REVISION_KEY] = JsonPrimitive(nextRevision)
         if (cleanEditor != null) existingMeta[ORBIS_REASONING_EDITED_BY_KEY] = JsonPrimitive(cleanEditor)
         if (cleanReason != null) existingMeta[ORBIS_REASONING_EDIT_REASON_KEY] = JsonPrimitive(cleanReason)
         else existingMeta.remove(ORBIS_REASONING_EDIT_REASON_KEY)
+        val cleanRunId = optimizeRunId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanRunId != null) existingMeta[me.rerere.rikkahub.data.model.ORBIS_REASONING_OPTIMIZE_RUN_ID_KEY] = JsonPrimitive(cleanRunId)
+        else existingMeta.remove(me.rerere.rikkahub.data.model.ORBIS_REASONING_OPTIMIZE_RUN_ID_KEY)
         part.copy(
             reasoning = cleaned,
             metadata = JsonObject(existingMeta),
@@ -172,6 +189,7 @@ internal fun applyHistoricalReasoningRestore(
                 remove(ORBIS_REASONING_EDITED_BY_KEY)
                 remove(ORBIS_REASONING_EDIT_REASON_KEY)
                 remove(ORBIS_REASONING_EDIT_REVISION_KEY)
+                remove(me.rerere.rikkahub.data.model.ORBIS_REASONING_OPTIMIZE_RUN_ID_KEY)
             }
         }
         // Keep a strictly higher revision on restore so stale pre-restore snapshots never undo it.

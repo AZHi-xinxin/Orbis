@@ -51,6 +51,7 @@ import me.rerere.rikkahub.data.orbis.OrbisSpectrumLineCoordinator
 import me.rerere.rikkahub.data.orbis.OrbisSpectrumOrientationController
 import me.rerere.rikkahub.data.orbis.SPECTRUM_EXIT_MESSAGE
 import me.rerere.rikkahub.data.orbis.SPECTRUM_ORIENTATION_MESSAGE
+import me.rerere.rikkahub.data.orbis.copyRefForPrompt
 import me.rerere.rikkahub.data.orbis.formatSpectrumHostChromeScript
 import me.rerere.rikkahub.data.orbis.integration.OrbisAtlasSummaryLookupResult
 import me.rerere.rikkahub.data.orbis.parseSpectrumExitPrompt
@@ -392,7 +393,7 @@ private class SpectrumFrame(
         val epoch = ++generation
         lineCoordinator.detach()
         sent = true
-        view.evaluateJavascript("typeof window.orbisAtlas==='function' && window.orbisAtlas($payload)===true") { result ->
+        view.evaluateJavascript("typeof window.orbisAtlas==='function' && window.orbisAtlas($payload,$epoch)===true") { result ->
             if (released || view !== page || generation != epoch) return@evaluateJavascript
             removeCallbacks(timeLimit)
             if (result != "true" || !authorized() || view.url != SPECTRUM_URL) {
@@ -471,6 +472,11 @@ private class SpectrumFrame(
                     return true
                 }
                 when (message) {
+                    "spectrum.copyRef" -> {
+                        val ref = currentSnapshot?.copyRefForPrompt(defaultValue, generation)
+                        if (copyAtlasReference(context, ref)) result.confirm("ok") else result.cancel()
+                        return true
+                    }
                     "spectrum.line" -> {
                         val snap = currentSnapshot
                         val parsed = snap?.let { parseSpectrumLinePrompt(defaultValue, it.stars.size) }

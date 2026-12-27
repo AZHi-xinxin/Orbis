@@ -165,4 +165,57 @@ class AudioAnalysisCoordinatorTest {
         assertEquals("source_changed", metadata(core.prepare(config(), "c", input))["error_code"]!!.jsonPrimitive.content)
         assertEquals(0, requests)
     }
+
+    @Test fun videoAudioAnalysisReusesDurableLedgerWithoutDoubleBillingAndIsolatesFromVoiceSlot() = runBlocking {
+        val root = temp.newFolder(); val tasks = temp.newFolder()
+        val videoWav = File(root, "orbis-audio-analysis-input/video_clip.wav").also {
+            it.parentFile.mkdirs()
+            it.writeBytes(pcm16MonoWav(ByteArray(3200).also { b -> b[12] = 7 }, 16000))
+        }
+        val silentWav = File(root, "orbis-audio-analysis-input/video_silent.wav").also {
+            it.writeBytes(pcm16MonoWav(ByteArray(3200), 16000))
+        }
+        var requests = 0
+        val coordinator = AudioAnalysisCoordinator(tasks, root, AudioAnalysisTransport { _, audio ->
+            assertEquals("wav", audio.format)
+            requests++
+            AudioAnalysisResult("视频原声里有清晰轻笑和背景风声。", "你看这个窗外。")
+        })
+        assertNull(coordinator.analyzeManagedVideoAudio(null, "conv-1", "msg-1", 0, videoWav))
+        assertEquals(0, requests)
+
+        val first = coordinator.analyzeManagedVideoAudio(config(), "conv-1", "msg-1", 0, videoWav, truncatedByDurationCap = true)!!
+        assertEquals("completed", first.status)
+        assertEquals("视频原声里有清晰轻笑和背景风声。", first.observation)
+        assertEquals("你看这个窗外。", first.transcript)
+        assertTrue(first.truncatedByDurationCap)
+        assertEquals(1, requests)
+
+        // Retry / continuation with a different config MUST reuse durable ledger without billing again.
+        val second = AudioAnalysisCoordinator(tasks, root, AudioAnalysisTransport { _, _ -> error("must not double-bill") })
+            .analyzeManagedVideoAudio(config("other-model"), "conv-1", "msg-1", 0, videoWav, truncatedByDurationCap = true)!!
+        assertEquals(first, second)
+        assertEquals(1, requests)
+
+        // All-zero PCM WAV short-circuits locally without calling upstream model.
+        val silent = AudioAnalysisCoordinator(tasks, root, AudioAnalysisTransport { _, _ -> error("must skip zero PCM") })
+            .analyzeManagedVideoAudio(config(), "conv-1", "msg-2", 0, silentWav)!!
+        assertEquals("completed", silent.status)
+        assertEquals("pcm_zero_test", silent.origin)
+
+        // Voice-note audio attachment at partIndex=0 on the SAME message has its own independent task key.
+        val voiceFile = wav(root, "voice_same_msg.wav")
+        val sameMsgVoice = UIMessage(
+            id = kotlin.uuid.Uuid.random(),
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Audio(voiceFile.toURI().toString())),
+        )
+        var voiceCalls = 0
+        val voiceCoord = AudioAnalysisCoordinator(tasks, root, AudioAnalysisTransport { _, _ ->
+            voiceCalls++; AudioAnalysisResult("语音条独立观察。", "语音条原文。")
+        })
+        voiceCoord.analyzeManagedVideoAudio(config(), "conv-same", sameMsgVoice.id.toString(), 0, videoWav)
+        voiceCoord.prepare(config(), "conv-same", sameMsgVoice)
+        assertEquals(2, voiceCalls)
+    }
 }

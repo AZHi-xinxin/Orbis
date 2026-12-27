@@ -60,7 +60,7 @@ internal fun OrbisConnectionProposals(owner: String, onClose: () -> Unit, store:
                 notice = if (ok) success else "这次没有保存，原配置和输入的密钥保留，请重试。"
                 if (ok) afterSave()
             } catch(c: CancellationException) { throw c }
-            catch(_: Exception) { notice = "未保存：请检查密钥或建议版本。原有设置和聊天仍保留。" }
+            catch(e: Exception) { notice = connectionProposalSaveErrorMessage(e) }
             finally { busy = false }
         }
     }
@@ -73,13 +73,14 @@ internal fun OrbisConnectionProposals(owner: String, onClose: () -> Unit, store:
     ConnectionProposalSheet(entries, selected, busy || settings.init, notice, onClose,
         onSelect = { if (!busy) { selectedId = it.id; notice = null } },
         enabled = selected?.let { p -> settings.mcpServers.any { it.id.toString() == p.id && it.commonOptions.enable } } == true,
-        onSave = { p, key, allow, enable ->
+        onSave = { p, rawKey, allow, enable ->
             selectedId = p.id
+            val cleanedKey = rawKey?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf { it.isNotEmpty() }
             apply(
             success = if (p.draft.auth == "bearer") "密钥已保存。输入框留空会保留已存密钥。" else "设置已保存。这个服务无需密钥。",
             afterSave = { savedVersion++ }) { latest ->
             check(latest.connectionProposals.single { it.owner == owner && it.id == p.id }.draft == p.draft)
-            val next = ConnectionProposalRules.approve(latest, p.id, key, allow, enableMcp = enable)
+            val next = ConnectionProposalRules.approve(latest, p.id, cleanedKey, allow, enableMcp = enable)
             if (p.draft.kind.startsWith("mcp_")) ConnectionProposalRules.setMcpEnabled(next, owner, p.id, enable) else next
         } },
         onToggle = { p, enabled -> apply { ConnectionProposalRules.setMcpEnabled(it, owner, p.id, enabled) } },
@@ -232,4 +233,11 @@ internal fun OrbisConnectionProposals(owner: String, onClose: () -> Unit, store:
             }
         }
     }
+}
+
+internal fun connectionProposalSaveErrorMessage(error: Exception): String = when (error.message) {
+    "changed_in_settings" -> "这条连接你已经在「设置 → 模型服务 / MCP」里手动改过了，这里不会覆盖你的改动；请直接去对应设置页修改密钥。原有设置和聊天仍保留。"
+    "invalid credential" -> "密钥里带有非法控制字符或过长，请重新复制纯密钥文本粘贴。原有设置和聊天仍保留。"
+    "waiting_for_native_key" -> "请先填写访问密钥再保存。原有设置和聊天仍保留。"
+    else -> "未保存：请检查密钥或建议版本。原有设置和聊天仍保留。"
 }

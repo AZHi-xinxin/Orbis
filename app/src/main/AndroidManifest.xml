@@ -110,6 +110,11 @@
     </service>
     <service android:name=".service.OrbisScreenShareService" android:exported="false"
       android:foregroundServiceType="mediaProjection" />
+    <service android:name=".service.CharacterFloatingPetService" android:exported="false"
+      android:stopWithTask="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="User-launched draggable desktop companion floating out of the character widget, with visible dock-back stop control" />
+    </service>
     <!-- Ordinary launcher first: also works in hosts exposing only one package launch entry.
          This native process must never contain app providers, receivers, services or data writers. -->
     <activity

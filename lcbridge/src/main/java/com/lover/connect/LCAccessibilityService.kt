@@ -54,6 +54,7 @@ class LCAccessibilityService : AccessibilityService() {
     private var lastHandledPackage: String? = null
     private var lastHandledAt = 0L
     private var lockOverlay: View? = null
+    private var lockOverlayCleanup: (() -> Unit)? = null
 
     private fun diagnostics() =
         getSharedPreferences("lc_diagnostics", Context.MODE_PRIVATE)
@@ -178,65 +179,52 @@ class LCAccessibilityService : AccessibilityService() {
         if (interventionMode != DeviceCompatibility.AppInterventionMode.ACTIVE) return
         removeLockOverlay()
         val windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(64, 64, 64, 64)
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(25, 22, 35))
-                cornerRadius = 0f
-            }
-        }
-        val title = TextView(this).apply {
-            text = AppLockManager.getMessage(this@LCAccessibilityService, pkg)
-            textSize = 26f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
-        val detail = TextView(this).apply {
-            val until = AppLockManager.getUnlockAt(this@LCAccessibilityService, pkg)
-            text = if (until > 0L) {
-                "Unlocks at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(until))}"
-            } else {
-                "Locked until manually released"
-            }
-            textSize = 15f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 36)
-        }
-        val home = Button(this).apply {
-            text = "Back to home"
-            setOnClickListener {
+        val handle = buildAppLockOverlayView(
+            context = this,
+            packageName = pkg,
+            lockMessage = AppLockManager.getMessage(this, pkg),
+            unlockAtMs = AppLockManager.getUnlockAt(this, pkg),
+            lockerName = AppLockManager.getLockerName(this, pkg),
+            lockerAvatarPath = AppLockManager.getLockerAvatarPath(this, pkg),
+            onReturnToOrbis = {
+                removeLockOverlay()
+                launchRikkaOrHome()
+            },
+            onBackToHome = {
                 removeLockOverlay()
                 performGlobalAction(GLOBAL_ACTION_HOME)
-            }
-        }
-        val emergency = Button(this).apply {
-            text = "Emergency unlock all"
-            setOnClickListener {
-                AppLockManager.clearAll(this@LCAccessibilityService)
+            },
+            onEmergencyUnlockConfirmed = {
+                AppLockManager.emergencyClearAll(
+                    context = this,
+                    triggerPackageName = pkg,
+                    unlockSource = "overlay_double_tap",
+                )
                 removeLockOverlay()
                 performGlobalAction(GLOBAL_ACTION_HOME)
-            }
-        }
-        root.addView(title)
-        root.addView(detail)
-        root.addView(home, LinearLayout.LayoutParams(-1, -2))
-        root.addView(emergency, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 20 })
-
+            },
+        )
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
             android.graphics.PixelFormat.TRANSLUCENT,
-        )
-        windowManager.addView(root, params)
-        lockOverlay = root
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        windowManager.addView(handle.rootView, params)
+        lockOverlay = handle.rootView
+        lockOverlayCleanup = handle.cleanup
     }
 
     private fun removeLockOverlay() {
+        lockOverlayCleanup?.invoke()
+        lockOverlayCleanup = null
         val view = lockOverlay ?: return
         try {
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(view)
@@ -276,15 +264,17 @@ class LCAccessibilityService : AccessibilityService() {
             @Suppress("DEPRECATION")
             android.app.Notification.Builder(this)
         }
+        val appLabel = resolveLockedAppDisplayLabel(this, pkg)
+        val lockerName = AppLockManager.getLockerName(this, pkg)
         manager.notify(
             4102,
             builder.setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-                .setContentTitle("App is locked")
-                .setContentText(pkg)
+                .setContentTitle(if (lockerName != null) "$lockerName 已暂锁「$appLabel」" else "应用已暂时锁定")
+                .setContentText(AppLockManager.getMessage(this, pkg))
                 .setAutoCancel(true)
                 .addAction(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "Emergency unlock all",
+                    "紧急解除全部锁定",
                     pending,
                 )
                 .build(),

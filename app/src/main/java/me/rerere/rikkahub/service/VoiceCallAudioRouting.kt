@@ -6,8 +6,31 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 
 internal enum class VoiceCallAudioMode { NORMAL, COMMUNICATION, OTHER }
-internal enum class VoiceCallAudioDeviceKind { EXTERNAL, SPEAKER, OTHER }
-internal data class VoiceCallAudioDevice(val id: Int, val kind: VoiceCallAudioDeviceKind)
+enum class VoiceCallAudioDeviceKind { EXTERNAL, SPEAKER, OTHER }
+enum class VoiceCallAudioDeviceRole { BLUETOOTH, WIRED, USB, SPEAKER, EARPIECE, OTHER }
+
+data class VoiceCallAudioDevice(
+    val id: Int,
+    val kind: VoiceCallAudioDeviceKind,
+    val role: VoiceCallAudioDeviceRole = when (kind) {
+        VoiceCallAudioDeviceKind.SPEAKER -> VoiceCallAudioDeviceRole.SPEAKER
+        VoiceCallAudioDeviceKind.EXTERNAL -> VoiceCallAudioDeviceRole.OTHER
+        VoiceCallAudioDeviceKind.OTHER -> VoiceCallAudioDeviceRole.EARPIECE
+    },
+    val name: String = "",
+)
+
+data class VoiceCallAudioRouteSnapshot(
+    val activeOutput: VoiceCallAudioDevice? = null,
+    val availableOutputs: List<VoiceCallAudioDevice> = emptyList(),
+    val manualSelection: Boolean = false,
+    val selectedDeviceId: Int? = null,
+    val confirmed: Boolean = false,
+    val modernRouting: Boolean = true,
+    val legacySpeakerOn: Boolean? = null,
+    val legacyHeadsetConnected: Boolean = false,
+    val legacyUnconfirmedBluetooth: Boolean = false,
+)
 
 /** No volume-index/gain API belongs here. Only the human's volume keys change volume. */
 internal interface VoiceCallAudioBackend {
@@ -46,7 +69,87 @@ internal class VoiceCallAudioRouting(private val backend: VoiceCallAudioBackend)
     private var lastConfirmedExternal = false
     private var lastConfirmedDevice: VoiceCallAudioDevice? = null
     private var requestedLegacySpeaker: Boolean? = null
+    private var manualDeviceId: Int? = null
+    private var legacyManualSpeaker: Boolean? = null
     private var closeFailures: List<String> = emptyList()
+
+    private fun peekDesiredModernDevice(
+        available: List<VoiceCallAudioDevice>,
+        current: VoiceCallAudioDevice?,
+    ): VoiceCallAudioDevice? {
+        val manual = manualDeviceId
+        if (manual != null) {
+            available.firstOrNull { it.id == manual }?.let { return it }
+        }
+        return preferredVoiceCallDevice(available, current)
+    }
+
+    fun canSelectManualDevice(deviceId: Int): Boolean = runCatching {
+        started && !closed && backend.modernRouting && backend.mode != VoiceCallAudioMode.OTHER &&
+            backend.availableDevices.any { it.id == deviceId }
+    }.getOrDefault(false)
+
+    fun selectManualDevice(deviceId: Int): Boolean {
+        if (!canSelectManualDevice(deviceId)) return false
+        val previousManual = manualDeviceId
+        val previousRequested = requestedDevice
+        manualDeviceId = deviceId
+        val ok = resume(allowSpeakerFallback = true)
+        if (!ok) {
+            manualDeviceId = previousManual
+            requestedDevice = previousRequested
+        }
+        return ok
+    }
+
+    fun selectLegacySpeaker(speaker: Boolean): Boolean {
+        if (!started || closed || backend.modernRouting || backend.mode == VoiceCallAudioMode.OTHER) return false
+        if (!speaker && !backend.legacyHeadsetConnected && backend.legacyUnconfirmedBluetooth) return false
+        val previousManual = legacyManualSpeaker
+        val previousRequested = requestedLegacySpeaker
+        legacyManualSpeaker = speaker
+        val ok = resume(allowSpeakerFallback = true)
+        if (!ok) {
+            legacyManualSpeaker = previousManual
+            requestedLegacySpeaker = previousRequested
+        }
+        return ok
+    }
+
+    fun restoreAutoRoute(): Boolean {
+        if (!started || closed || backend.mode == VoiceCallAudioMode.OTHER) return false
+        val previousManual = manualDeviceId
+        val previousLegacy = legacyManualSpeaker
+        val previousRequested = requestedDevice
+        val previousLegacyRequested = requestedLegacySpeaker
+        manualDeviceId = null
+        legacyManualSpeaker = null
+        val ok = resume(allowSpeakerFallback = true)
+        if (!ok) {
+            manualDeviceId = previousManual
+            legacyManualSpeaker = previousLegacy
+            requestedDevice = previousRequested
+            requestedLegacySpeaker = previousLegacyRequested
+        }
+        return ok
+    }
+
+    fun snapshot(): VoiceCallAudioRouteSnapshot = runCatching {
+        val modern = backend.modernRouting
+        val available = if (modern) backend.availableDevices else emptyList()
+        val active = if (modern) backend.currentDevice else null
+        VoiceCallAudioRouteSnapshot(
+            activeOutput = active,
+            availableOutputs = available,
+            manualSelection = manualDeviceId != null || legacyManualSpeaker != null,
+            selectedDeviceId = manualDeviceId,
+            confirmed = isConfirmed(),
+            modernRouting = modern,
+            legacySpeakerOn = if (!modern && started && !closed) backend.speakerphoneOn else null,
+            legacyHeadsetConnected = !modern && backend.legacyHeadsetConnected,
+            legacyUnconfirmedBluetooth = !modern && backend.legacyUnconfirmedBluetooth,
+        )
+    }.getOrDefault(VoiceCallAudioRouteSnapshot())
 
     fun start(): Boolean {
         if (started || closed || backend.mode != VoiceCallAudioMode.NORMAL) return false
@@ -71,7 +174,15 @@ internal class VoiceCallAudioRouting(private val backend: VoiceCallAudioBackend)
         if (!started || closed || backend.mode != VoiceCallAudioMode.COMMUNICATION) return false
         return runCatching {
             if (backend.modernRouting) {
-                val desired = preferredVoiceCallDevice(backend.availableDevices, backend.currentDevice)
+                val available = backend.availableDevices
+                val manual = manualDeviceId
+                val manualTarget = manual?.let { id -> available.firstOrNull { it.id == id } }
+                if (manual != null && manualTarget == null) {
+                    // Manually chosen external device disconnected: clear stale pin, then
+                    // enforce allowSpeakerFallback so unplugging never blasts private audio.
+                    manualDeviceId = null
+                }
+                val desired = manualTarget ?: preferredVoiceCallDevice(available, backend.currentDevice)
                     ?: return false
                 if (!allowSpeakerFallback && desired.kind == VoiceCallAudioDeviceKind.SPEAKER &&
                     (lastConfirmedExternal || requestedDevice?.kind == VoiceCallAudioDeviceKind.EXTERNAL)) return false
@@ -84,10 +195,12 @@ internal class VoiceCallAudioRouting(private val backend: VoiceCallAudioBackend)
                 // API 26–30: do not force speaker over a wired or Bluetooth route. Do not
                 // invent an SCO connection from device presence or mutate global SCO state.
                 val headset = backend.legacyHeadsetConnected
+                val manualLegacy = legacyManualSpeaker
                 // A2DP presence is not SCO. Do not silently substitute earpiece or speaker.
-                if (!headset && backend.legacyUnconfirmedBluetooth) return false
-                val speaker = !headset
-                if (speaker && !allowSpeakerFallback && lastConfirmedExternal) return false
+                if (manualLegacy == null && !headset && backend.legacyUnconfirmedBluetooth) return false
+                if (manualLegacy == false && !headset && backend.legacyUnconfirmedBluetooth) return false
+                val speaker = manualLegacy ?: !headset
+                if (speaker && !allowSpeakerFallback && lastConfirmedExternal && manualLegacy != true) return false
                 requestedLegacySpeaker = speaker
                 if (backend.speakerphoneOn != speaker) {
                     lastSpeaker = speaker
@@ -112,27 +225,57 @@ internal class VoiceCallAudioRouting(private val backend: VoiceCallAudioBackend)
             ready
         } else {
             val speaker = requestedLegacySpeaker ?: return false
-            val ready = backend.speakerphoneOn == speaker && if (speaker) {
-                !backend.legacyHeadsetConnected && !backend.legacyUnconfirmedBluetooth
-            } else backend.legacyHeadsetConnected
-            if (ready) lastConfirmedExternal = !speaker
+            val ready = backend.speakerphoneOn == speaker && when {
+                legacyManualSpeaker == true -> true
+                legacyManualSpeaker == false -> !backend.legacyUnconfirmedBluetooth || backend.legacyHeadsetConnected
+                speaker -> !backend.legacyHeadsetConnected && !backend.legacyUnconfirmedBluetooth
+                else -> backend.legacyHeadsetConnected
+            }
+            if (ready) lastConfirmedExternal = !speaker && backend.legacyHeadsetConnected
             ready
         }
     }.getOrDefault(false)
 
     fun isPreferredAndConfirmed(): Boolean = isConfirmed() && (!backend.modernRouting ||
-        preferredVoiceCallDevice(backend.availableDevices, backend.currentDevice)?.id == requestedDevice?.id)
+        peekDesiredModernDevice(backend.availableDevices, backend.currentDevice)?.id == requestedDevice?.id)
+
+    /**
+     * Any already-confirmed modern communication route (speaker, earpiece, Bluetooth, wired/USB)
+     * can survive Android 15/16's periodic idle communication-mode release without cancelling
+     * in-flight TTS synthesis or ASR turn handoffs, provided the exact same device is still
+     * available and remains the desired route (never covering headset unplug, new-device takeover,
+     * or another phone call taking AudioMode.OTHER).
+     * Re-checked during confirmation so a real device change still pauses playback promptly.
+     */
+    fun mayPreserveConfirmedIdleOutput(): Boolean = runCatching {
+        if (!started || closed || !ownsMode || !backend.modernRouting ||
+            backend.mode == VoiceCallAudioMode.OTHER) return false
+        val confirmed = lastConfirmedDevice ?: return false
+        val available = backend.availableDevices
+        requestedDevice == confirmed &&
+            available.any { it.id == confirmed.id } &&
+            peekDesiredModernDevice(available, backend.currentDevice) == confirmed
+    }.getOrDefault(false)
+
+    /**
+     * True when Android transiently released either idle communication mode (`NORMAL`, e.g.
+     * Android 15/16's 6s idle timeout) OR an idle communication device route (e.g. Bluetooth HFP
+     * SCO sleep via `onBluetoothHfpAudioDisconnected` while mode remains `COMMUNICATION`) even
+     * though the exact same confirmed device is still connected in `availableDevices` and remains
+     * the desired route.
+     */
+    fun isConfirmedIdleModeRelease(): Boolean = runCatching {
+        mayPreserveConfirmedIdleOutput() &&
+            (backend.mode == VoiceCallAudioMode.NORMAL || backend.currentDevice?.id != lastConfirmedDevice?.id)
+    }.getOrDefault(false)
 
     /** A muted, already-confirmed built-in speaker can survive Android's idle mode release.
      * This does not permit switching from headphones to speaker or accepting a new route.
      * Used again during confirmation so a real device change still stops playback promptly.
      */
     fun mayPreserveMutedSpeakerOutput(microphoneMuted: Boolean): Boolean = runCatching {
-        if (!microphoneMuted || !started || closed || !ownsMode || !backend.modernRouting ||
-            backend.mode == VoiceCallAudioMode.OTHER) return false
-        val confirmed = lastConfirmedDevice ?: return false
-        confirmed.kind == VoiceCallAudioDeviceKind.SPEAKER && requestedDevice == confirmed &&
-            preferredVoiceCallDevice(backend.availableDevices, backend.currentDevice) == confirmed
+        microphoneMuted && mayPreserveConfirmedIdleOutput() &&
+            lastConfirmedDevice?.kind == VoiceCallAudioDeviceKind.SPEAKER
     }.getOrDefault(false)
 
     fun isMutedSpeakerIdleRelease(microphoneMuted: Boolean): Boolean = runCatching {
@@ -169,6 +312,8 @@ internal class VoiceCallAudioRouting(private val backend: VoiceCallAudioBackend)
         // Fence synchronous platform callbacks before any release can trigger them. An old
         // lease never retries later and cannot reset the mode of a subsequent Orbis call.
         closed = true
+        manualDeviceId = null
+        legacyManualSpeaker = null
         val cleanup = VoiceCallCleanup()
         cleanup.include(releaseDevice())
         if (ownsMode) cleanup.attempt("AUDIO_MODE_RELEASE") {

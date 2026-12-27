@@ -191,4 +191,25 @@ class CompanionToolsTest {
             fail("Cancellation must propagate")
         } catch (_: CancellationException) { }
     }
+
+    @Test fun setAnniversarySupportsRememberableApprovalAndWorksWithoutCompanionService() = runTest {
+        val descriptor = CompanionNativeTools.descriptors().single { it.name == "set_anniversary" }
+        var called = 0
+        val tool = buildCompanionTools(listOf(descriptor), setOf("set_anniversary"), { "anniv-v1" }) { name, _, _ ->
+            assertEquals("set_anniversary", name)
+            called++
+            CompanionToolResult(true, """{"ok":true,"outcome":"completed","changed":true}""")
+        }.single()
+        val args = Json.parseToJsonElement("""{"name":"纪念日","date":"2026-07-10","repeat_yearly":true,"reminder_days":[7,1,0]}""").jsonObject
+        assertEquals("companion_set_anniversary", tool.name)
+        assertTrue(tool.needsApproval(args))
+        assertFalse(tool.requiresFreshApproval(args))
+        assertTrue(tool.hostApproval!!.rememberable)
+        assertFalse(descriptor.requiresService)
+        assertTrue(tool.description.contains("服务停止也可用"))
+        assertFalse(tool.description.contains("离线记忆库"))
+        val out = (tool.execute(args).single() as UIMessagePart.Text).text
+        assertTrue(Json.parseToJsonElement(out).jsonObject.getValue("ok").jsonPrimitive.boolean)
+        assertEquals(1, called)
+    }
 }

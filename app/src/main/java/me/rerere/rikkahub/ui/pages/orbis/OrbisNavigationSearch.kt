@@ -317,6 +317,22 @@ internal fun buildOrbisNavigationCatalog(
         icon = OrbisNavigationIcon.SETTINGS,
         destination = OrbisNavigationDestination.Route(Screen.Setting),
     )
+    items += OrbisNavigationSearchItem(
+        id = "capability_atlas",
+        title = "Orbis 能力图鉴",
+        subtitle = "按场景一页看懂 Orbis 全部玩法，不用背工具名",
+        category = OrbisNavigationCategory.CORE,
+        breadcrumb = "北斗导航",
+        keywords = listOf(
+            "能力图鉴", "功能图鉴", "功能大全", "都有什么功能", "能做什么", "都能干嘛",
+            "新手引导", "玩法", "说明书", "图鉴", "capability", "atlas",
+        ),
+        icon = OrbisNavigationIcon.BOOK,
+        destination = OrbisNavigationDestination.Route(
+            Screen.OrbisCapabilityAtlas(ownerAssistantId, conversationId)
+        ),
+        quickPick = true,
+    )
     if (consultationVisible) {
         items += OrbisNavigationSearchItem(
             id = "core_consultation",
@@ -350,6 +366,59 @@ internal fun buildOrbisNavigationCatalog(
         quickPick = true,
     )
     items += OrbisNavigationSearchItem(
+        id = "appearance_avatar",
+        title = "头像与允许 AI 换头像开关",
+        subtitle = "更换头像、一键开启「允许 AI 换头像」开关或撤回上一头像",
+        category = OrbisNavigationCategory.APPEARANCE,
+        breadcrumb = "美化与外观 · 头像",
+        keywords = listOf(
+            "换头像", "允许ai换头像", "允许 ai 换头像", "换头像开关", "头像开关",
+            "ai换头像", "允许更换头像", "ai头像", "我的头像", "专属人类头像", "撤回头像",
+            "头像大小", "放大头像", "缩小头像", "头像尺寸", "avatar",
+        ),
+        icon = OrbisNavigationIcon.PAINT,
+        destination = OrbisNavigationDestination.Route(
+            Screen.OrbisAppearance(settingsAssistantId ?: ownerAssistantId, initialSection = "avatar")
+        ),
+        quickPick = true,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "appearance_theme_store",
+        title = "主题包与动效装扮",
+        subtitle = "切换、导入或逛市场下载主题包（$assistantLabel）",
+        category = OrbisNavigationCategory.APPEARANCE,
+        breadcrumb = "美化与外观 · 主题包",
+        keywords = listOf("主题包", "主题商店", "主题市场", "导入主题", "皮肤", "换皮肤", "动效主题", "theme package"),
+        icon = OrbisNavigationIcon.COLORS,
+        destination = OrbisNavigationDestination.Route(
+            Screen.OrbisAppearance(settingsAssistantId ?: ownerAssistantId, initialSection = "theme")
+        ),
+    )
+    items += OrbisNavigationSearchItem(
+        id = "appearance_avatar_frame",
+        title = "动态头像框与挂件",
+        subtitle = "配置 AI 与我的专属头像框和动态特效",
+        category = OrbisNavigationCategory.APPEARANCE,
+        breadcrumb = "美化与外观 · 头像框",
+        keywords = listOf("头像框", "动态头像框", "头像挂件", "边框", "avatar frame"),
+        icon = OrbisNavigationIcon.SPARKLES,
+        destination = OrbisNavigationDestination.Route(
+            Screen.OrbisAppearance(settingsAssistantId ?: ownerAssistantId, initialSection = "frames")
+        ),
+    )
+    items += OrbisNavigationSearchItem(
+        id = "appearance_bubbles",
+        title = "气泡款式与思考折叠框样式",
+        subtitle = "调整气泡款式、无边框折叠条、长按菜单与语音转文字外观",
+        category = OrbisNavigationCategory.APPEARANCE,
+        breadcrumb = "美化与外观 · 气泡与折叠条",
+        keywords = listOf("气泡款式", "气泡样式", "无边框思考", "折叠框风格", "语音转文字样式", "语音字幕字号", "bubbles"),
+        icon = OrbisNavigationIcon.PAINT,
+        destination = OrbisNavigationDestination.Route(
+            Screen.OrbisAppearance(settingsAssistantId ?: ownerAssistantId, initialSection = "bubbles")
+        ),
+    )
+    items += OrbisNavigationSearchItem(
         id = "appearance_theme_palette",
         title = "经典主题配色",
         subtitle = "预设主题色与导入导出主题配置",
@@ -362,12 +431,12 @@ internal fun buildOrbisNavigationCatalog(
     items += OrbisNavigationSearchItem(
         id = "appearance_typography_and_reasoning_style",
         title = "字号、字体与思考链配色",
-        subtitle = "正文与思考链字号比例、聊天文字颜色、思考链颜色与深浅",
+        subtitle = "正文、思考链与语音字幕字号比例、聊天文字颜色与深浅",
         category = OrbisNavigationCategory.APPEARANCE,
         breadcrumb = "美化与外观 · 外观高级",
         keywords = listOf(
             "字号", "字体大小", "文字颜色", "字体亮度", "思考链字号", "思考链字体",
-            "思考链颜色", "思考链深浅", "思考链透明度", "界面偏好", "显示细节",
+            "思考链颜色", "思考链深浅", "思考链透明度", "语音字幕", "语音条字号", "界面偏好", "显示细节",
         ),
         icon = OrbisNavigationIcon.COLORS,
         destination = OrbisNavigationDestination.Route(Screen.SettingPreferencesUI),
@@ -460,6 +529,46 @@ internal fun buildOrbisNavigationCatalog(
         icon = OrbisNavigationIcon.SETTINGS,
         destination = OrbisNavigationDestination.Route(Screen.SettingPreferencesGeneral),
         quickPick = true,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "pref_model_timeline",
+        title = "AI 知晓时间线（模型时间线）",
+        subtitle = "每轮告知本窗口可见上下文的模型使用区间（不含压缩前历史）",
+        category = OrbisNavigationCategory.SETTINGS,
+        breadcrumb = "系统设置 · 聊天偏好 · 模型时间线",
+        keywords = listOf("模型时间线", "ai知晓时间线", "时间线", "上下文模型区间", "model timeline"),
+        icon = OrbisNavigationIcon.TIME,
+        destination = OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("model_timeline")),
+    )
+    items += OrbisNavigationSearchItem(
+        id = "pref_global_observation",
+        title = "开启 AI 全局观测",
+        subtitle = "每轮告知窗口、助手、模型与使用情况（记录重刷、删除数和时长）",
+        category = OrbisNavigationCategory.SETTINGS,
+        breadcrumb = "系统设置 · 聊天偏好 · 全局观测",
+        keywords = listOf("全局观测", "ai全局观测", "窗口使用时长", "重刷统计", "global observation"),
+        icon = OrbisNavigationIcon.INFO,
+        destination = OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("observation")),
+    )
+    items += OrbisNavigationSearchItem(
+        id = "pref_tool_timing",
+        title = "工具计时提示",
+        subtitle = "工具完成后向 AI 提供调用用时、本轮经过时间和回执时间",
+        category = OrbisNavigationCategory.SETTINGS,
+        breadcrumb = "系统设置 · 聊天偏好 · 工具计时",
+        keywords = listOf("工具计时", "调用用时", "回执时间", "tool timing"),
+        icon = OrbisNavigationIcon.TIME,
+        destination = OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("tool_timing")),
+    )
+    items += OrbisNavigationSearchItem(
+        id = "pref_ai_suggestions",
+        title = "AI 建议回复开关",
+        subtitle = "控制聊天底部预制建议回复的显示与自动生成",
+        category = OrbisNavigationCategory.SETTINGS,
+        breadcrumb = "系统设置 · 聊天偏好 · 建议回复",
+        keywords = listOf("建议回复", "预制回复", "快捷建议", "ai suggestions"),
+        icon = OrbisNavigationIcon.CHAT,
+        destination = OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("suggestions")),
     )
     items += OrbisNavigationSearchItem(
         id = "setting_thinking_translation",
@@ -682,6 +791,28 @@ internal fun buildOrbisNavigationCatalog(
         unavailableReason = assistantUnavailable,
     )
     items += OrbisNavigationSearchItem(
+        id = "assistant_history_reasoning_injection",
+        title = "历史思考链注入后续常规上下文",
+        subtitle = "中转站丢弃思考通道时的正文注入开关（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 请求设置 · 注入开关",
+        keywords = listOf("历史思考链注入", "思考链注入上下文", "注入开关", "中转站思考注入", "history reasoning injection"),
+        icon = OrbisNavigationIcon.CODE,
+        destination = assistantRoute { Screen.AssistantRequest(it, initialSection = "history_reasoning_injection") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_tool_folding",
+        title = "低频工具按需折叠（省 Token）",
+        subtitle = "配置工具折叠、精简定义与固定直出列表（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 请求设置 · 工具折叠",
+        keywords = listOf("工具折叠", "按需折叠", "省token", "全部精简", "tool folding"),
+        icon = OrbisNavigationIcon.WRENCH,
+        destination = assistantRoute { Screen.AssistantRequest(it, initialSection = "tool_folding") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
         id = "assistant_profile",
         title = "身份与角色设定",
         subtitle = "修改名称、系统提示词、人设与角色高级选项（$assistantLabel）",
@@ -701,6 +832,72 @@ internal fun buildOrbisNavigationCatalog(
         keywords = listOf("本地能力", "本地工具", "撤回", "允许ai撤回", "ai撤回", "日历权限", "工具开关"),
         icon = OrbisNavigationIcon.BOOK,
         destination = assistantRoute { Screen.AssistantLocalTool(it) },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_model_continuity",
+        title = "模型信息连续性（换模型提示）",
+        subtitle = "简短告知本轮选用模型及是否切换（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 本地工具 · 换模型提示",
+        keywords = listOf("换模型提示", "模型信息连续性", "切模型提醒", "切换模型提示", "model continuity"),
+        icon = OrbisNavigationIcon.SPARKLES,
+        destination = assistantRoute { Screen.AssistantLocalTool(it, initialSection = "model_continuity") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_message_time",
+        title = "每条消息的发送时间",
+        subtitle = "为新的人类消息附带发送日期、时间与时区（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 本地工具 · 消息时间",
+        keywords = listOf("消息时间", "发送时间", "每条消息的发送时间", "时间戳", "message time"),
+        icon = OrbisNavigationIcon.TIME,
+        destination = assistantRoute { Screen.AssistantLocalTool(it, initialSection = "message_time") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_human_thought_permission",
+        title = "允许 AI 开启人类思考链",
+        subtitle = "授权当前 AI 开启或关闭人类思考链输入栏（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 本地工具 · 人类思考链",
+        keywords = listOf("人类思考链", "允许ai开启人类思考链", "思考链权限", "human thought"),
+        icon = OrbisNavigationIcon.BRAIN,
+        destination = assistantRoute { Screen.AssistantLocalTool(it, initialSection = "human_thought") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_tool_approvals",
+        title = "已允许的工具与免确认授权",
+        subtitle = "管理免确认执行开关、撤销单个工具记住授权（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 本地工具 · 工具授权",
+        keywords = listOf("已允许的工具", "工具授权", "免确认", "始终允许", "撤销授权", "执行确认", "tool approvals"),
+        icon = OrbisNavigationIcon.SECURITY,
+        destination = assistantRoute { Screen.AssistantLocalTool(it, initialSection = "approvals") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_self_check",
+        title = "AI 自检开关",
+        subtitle = "开启或关闭当前助手的自检诊断能力（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 本地工具 · 自检",
+        keywords = listOf("自检开关", "ai自检", "自我诊断", "self check"),
+        icon = OrbisNavigationIcon.WRENCH,
+        destination = assistantRoute { Screen.AssistantLocalTool(it, initialSection = "self_check") },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_boundary_settings",
+        title = "助手边界与暂停保护",
+        subtitle = "管理当前助手的暂停边界与安全保护（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 本地工具 · 边界保护",
+        keywords = listOf("边界保护", "助手边界", "暂停保护", "boundary"),
+        icon = OrbisNavigationIcon.SECURITY,
+        destination = assistantRoute { Screen.AssistantLocalTool(it, initialSection = "boundary") },
         unavailableReason = assistantUnavailable,
     )
     items += OrbisNavigationSearchItem(
@@ -734,6 +931,43 @@ internal fun buildOrbisNavigationCatalog(
         keywords = listOf("注入", "扩展", "lorebook", "世界书", "extensions"),
         icon = OrbisNavigationIcon.PUZZLE,
         destination = assistantRoute { Screen.AssistantInjections(it) },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_extensions_mode_injections",
+        title = "模式注入与按会话注入开关",
+        subtitle = "直达模式注入页并高亮「按会话分别选择」开关（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 扩展与注入 · 模式注入",
+        keywords = listOf("模式注入", "注入开关", "按会话分别选择", "按会话注入", "mode injection"),
+        icon = OrbisNavigationIcon.PUZZLE,
+        destination = assistantRoute {
+            Screen.AssistantInjections(it, initialTab = 1, highlightPerConversationSwitch = true)
+        },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_extensions_lorebooks",
+        title = "世界书与按会话开关",
+        subtitle = "直达世界书页并高亮「按会话分别选择」开关（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 扩展与注入 · 世界书",
+        keywords = listOf("世界书注入", "世界书开关", "lorebook", "按会话世界书"),
+        icon = OrbisNavigationIcon.BOOK,
+        destination = assistantRoute {
+            Screen.AssistantInjections(it, initialTab = 2, highlightPerConversationSwitch = true)
+        },
+        unavailableReason = assistantUnavailable,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "assistant_extensions_skills",
+        title = "助手技能绑定（Skills）",
+        subtitle = "直达当前助手的技能绑定与工作区 SKILL.md 页（$assistantLabel）",
+        category = OrbisNavigationCategory.ASSISTANT,
+        breadcrumb = "当前助手 · 扩展与注入 · 技能",
+        keywords = listOf("助手技能", "绑定技能", "工作区技能", "skill绑定", "assistant skills"),
+        icon = OrbisNavigationIcon.PUZZLE,
+        destination = assistantRoute { Screen.AssistantInjections(it, initialTab = 3) },
         unavailableReason = assistantUnavailable,
     )
     items += OrbisNavigationSearchItem(
@@ -1002,6 +1236,16 @@ internal fun buildOrbisNavigationCatalog(
         unavailableReason = toolUnavailable,
     )
     items += OrbisNavigationSearchItem(
+        id = "tool_encounter",
+        title = "相遇",
+        subtitle = "双人原野 · 等待开放",
+        category = OrbisNavigationCategory.TOOLS,
+        breadcrumb = "工具与娱乐",
+        keywords = listOf("相遇", "灯火草甸", "双人同游", "原野", "等待开放"),
+        icon = OrbisNavigationIcon.HEART,
+        destination = toolTarget("ENCOUNTER", requiresAssistant = false),
+    )
+    items += OrbisNavigationSearchItem(
         id = "tool_topic_reminder",
         title = "AI 话题提醒",
         subtitle = "订阅市场话题并接收更新提醒",
@@ -1200,6 +1444,49 @@ internal fun OrbisNavigationSearchTrigger(
             if (!compact) {
                 Text(
                     text = "搜索",
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** Compact pill trigger positioned beside the "搜索" pill in the Beidou header. */
+@Composable
+internal fun OrbisNavigationAtlasTrigger(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = OrbisTheme.colors
+    val compact = LocalDensity.current.fontScale > 1.3f
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.tintedPanel.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)),
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .testTag("beidou-atlas-trigger")
+            .semantics { contentDescription = "打开能力图鉴" },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = HugeIcons.BookOpen01,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = colors.indigo,
+            )
+            if (!compact) {
+                Text(
+                    text = "能力图鉴",
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     fontWeight = FontWeight.Medium,

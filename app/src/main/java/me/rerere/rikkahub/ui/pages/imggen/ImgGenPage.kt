@@ -291,8 +291,10 @@ private fun ImageGenScreen(
                     )
 
                     if (showPreview) {
+                        val previewPaths = currentGeneratedImages.map { it.filePath }
                         ImagePreviewDialog(
-                            images = listOf(image.filePath),
+                            images = previewPaths,
+                            initialPage = index,
                             onDismissRequest = { showPreview = false },
                         )
                     }
@@ -626,16 +628,27 @@ private fun ImageGalleryScreen(
                                             onClick = {
                                                 scope.launch {
                                                     try {
-                                                        filesManager.saveMessageImage(context, "file://${it.filePath}")
-                                                        toaster.show(
-                                                            message = context.getString(R.string.imggen_page_image_saved_success),
-                                                            type = ToastType.Success
-                                                        )
-                                                    } catch (e: Exception) {
+                                                        when (filesManager.saveMessageImage(context, "file://${it.filePath}")) {
+                                                            me.rerere.rikkahub.utils.ImageExportOutcome.SAVED -> toaster.show(
+                                                                message = context.getString(R.string.imggen_page_image_saved_success),
+                                                                type = ToastType.Success
+                                                            )
+                                                            me.rerere.rikkahub.utils.ImageExportOutcome.PERMISSION_REQUESTED -> toaster.show(
+                                                                message = "请先授予存储权限后再保存",
+                                                                type = ToastType.Warning
+                                                            )
+                                                            me.rerere.rikkahub.utils.ImageExportOutcome.FAILED -> toaster.show(
+                                                                message = context.getString(R.string.imggen_page_save_failed, "写入相册失败"),
+                                                                type = ToastType.Error
+                                                            )
+                                                        }
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (_: Exception) {
                                                         toaster.show(
                                                             message = context.getString(
                                                                 R.string.imggen_page_save_failed,
-                                                                e.message
+                                                                "请稍后重试"
                                                             ),
                                                             type = ToastType.Error
                                                         )

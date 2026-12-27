@@ -19,7 +19,7 @@ data class OrbisVideoCallState(val callId: String? = null, val assistantId: Stri
     val conversationId: String? = null, val cameraEnabled: Boolean = true, val foreground: Boolean = false,
     val frontCamera: Boolean = true, val intervalSeconds: Int = 30, val capturedCount: Int = 0,
     val lastFrameId: String? = null, val notice: String? = null, val samplingPaused: Boolean = false,
-    val lastFrameAtMs: Long? = null)
+    val lastFrameAtMs: Long? = null, val cameraGeneration: Int = 0, val burstValidFromMs: Long = 0L)
 
 /** Camera only exists while a visible, RESUMED call surface owns a capture callback. */
 class OrbisVideoCallRuntime private constructor(private val context: Context) {
@@ -61,7 +61,7 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
             frames.end(assistantId, callId, System.currentTimeMillis())
             "视频通话已结束。"
         }
-        mutableState.value = OrbisVideoCallState(callId, assistantId, conversationId)
+        mutableState.value = OrbisVideoCallState(callId, assistantId, conversationId, burstValidFromMs = System.currentTimeMillis())
         lastCaptureAt = 0L
         periodic?.cancel()
         periodic = scope.launch {
@@ -70,6 +70,27 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
                 val current = mutableState.value
                 val voice = OrbisVoiceCallRuntime.get(context)
                 val audio = voice.voiceSession.state.value
+                // Lightweight speaking burst capture (#19): when vision-capable burst mode is enabled,
+                // quietly sample up to 1 frame every 4s while the human is speaking so OrbisVideoCallTransformer
+                // can attach 1..4 chronological frames with the utterance (without firing extra visual replies).
+                val burstEnabled = runCatching {
+                    GlobalContext.get().get<me.rerere.rikkahub.data.datastore.SettingsStore>()
+                        .settingsFlow.value.assistants
+                        .firstOrNull { it.id.toString() == assistantId }
+                        ?.orbisVideoCallBurstFramesEnabled == true
+                }.getOrDefault(false)
+                if (burstEnabled && audio.humanTurnInProgress && !current.samplingPaused &&
+                    current.foreground && current.cameraEnabled && !audio.audioFocusSuspended &&
+                    voice.callState.value.connectedAtMillis != null &&
+                    System.currentTimeMillis() - lastCaptureAt >= 4_000L
+                ) {
+                    runCatching {
+                        if (permitsLiveRequest(assistantId, conversationId, callId)) {
+                            captureNow(assistantId, conversationId, callId)
+                        }
+                    }
+                    continue
+                }
                 if (current.intervalSeconds == 0 || current.samplingPaused || !current.foreground || !current.cameraEnabled ||
                     audio.pendingReplies > 0 || audio.replyBlocked || audio.audioFocusSuspended ||
                     audio.humanTurnInProgress ||
@@ -132,11 +153,30 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
     }
 
     fun setCameraEnabled(enabled: Boolean) {
-        mutableState.value = mutableState.value.copy(cameraEnabled = enabled, notice = null)
+        val current = mutableState.value
+        mutableState.value = if (enabled) {
+            current.copy(cameraEnabled = true, notice = null)
+        } else {
+            current.copy(
+                cameraEnabled = false,
+                notice = null,
+                lastFrameId = null,
+                lastFrameAtMs = null,
+                cameraGeneration = current.cameraGeneration + 1,
+                burstValidFromMs = System.currentTimeMillis(),
+            )
+        }
         if (!enabled) { capture = null; captureToken = null }
     }
     fun flipCamera() {
-        mutableState.value = mutableState.value.copy(frontCamera = !mutableState.value.frontCamera, lastFrameId = null, lastFrameAtMs = null)
+        val current = mutableState.value
+        mutableState.value = current.copy(
+            frontCamera = !current.frontCamera,
+            lastFrameId = null,
+            lastFrameAtMs = null,
+            cameraGeneration = current.cameraGeneration + 1,
+            burstValidFromMs = System.currentTimeMillis(),
+        )
         lastCaptureAt = 0L
     }
     fun setInterval(seconds: Int) {
@@ -151,7 +191,14 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
     fun detachCamera(token: Any) {
         if (captureToken !== token) return
         capture = null; captureToken = null
-        mutableState.value = mutableState.value.copy(foreground = false)
+        val current = mutableState.value
+        mutableState.value = current.copy(
+            foreground = false,
+            lastFrameId = null,
+            lastFrameAtMs = null,
+            cameraGeneration = current.cameraGeneration + 1,
+            burstValidFromMs = System.currentTimeMillis(),
+        )
     }
     fun cameraFailure(message: String) { mutableState.value = mutableState.value.copy(notice = message.take(160)) }
 
@@ -182,13 +229,16 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
             }
             check(System.currentTimeMillis() - lastCaptureAt >= 3_000) { "抽帧过于频繁，请至少间隔 3 秒。" }
             val ownerToken = captureToken
+            val captureGeneration = before.cameraGeneration
             lastCaptureAt = System.currentTimeMillis()
             val jpeg = withTimeout(8_000) { checkNotNull(capture) { "摄像头尚未准备好。" }.invoke() }
             check(ownerToken != null && ownerToken === captureToken && mutableState.value.callId == callId &&
-                mutableState.value.cameraEnabled && mutableState.value.foreground) { "相机已暂停，本次画面未保存或发送。" }
-            val frame = frames.add(owner, callId, jpeg, System.currentTimeMillis())
+                mutableState.value.cameraGeneration == captureGeneration &&
+                mutableState.value.cameraEnabled && mutableState.value.foreground) { "相机已切换或暂停，本次画面未保存或发送。" }
+            val frame = frames.add(owner, callId, jpeg, System.currentTimeMillis(), cameraGeneration = captureGeneration)
             check(ownerToken === captureToken && mutableState.value.callId == callId &&
-                mutableState.value.foreground && mutableState.value.cameraEnabled) { "相机已暂停，本次画面未发送。" }
+                mutableState.value.cameraGeneration == captureGeneration &&
+                mutableState.value.foreground && mutableState.value.cameraEnabled) { "相机已切换或暂停，本次画面未发送。" }
             lastCaptureAt = System.currentTimeMillis()
             mutableState.value = mutableState.value.copy(lastFrameId = frame.id,
                 capturedCount = mutableState.value.capturedCount + 1, notice = null, lastFrameAtMs = frame.capturedAtMs)
@@ -201,6 +251,18 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
     }
 
     suspend fun listFrames(owner: String, callId: String? = null) = readableFrames.list(owner, callId)
+
+    /** Final automatic-projection guard: rejects queued frames from stale camera generations or before pause/flip. */
+    suspend fun permitsAutomaticFrame(owner: String, callId: String, frameId: String): Boolean {
+        val current = mutableState.value
+        if (current.callId != callId || current.assistantId != owner || !current.cameraEnabled || !current.foreground) {
+            return false
+        }
+        val conversationId = current.conversationId ?: return false
+        if (!permitsLiveRequest(owner, conversationId, callId)) return false
+        val frame = listFrames(owner, callId).firstOrNull()?.frames?.firstOrNull { it.id == frameId } ?: return false
+        return isAutomaticVideoFrameCurrent(frame, current.cameraGeneration, current.burstValidFromMs)
+    }
 
     suspend fun readFrame(owner: String, callId: String, frameId: String) = readableFrames.read(owner, callId, frameId)
 
@@ -219,6 +281,12 @@ class OrbisVideoCallRuntime private constructor(private val context: Context) {
         }
     }
 }
+
+internal fun isAutomaticVideoFrameCurrent(
+    frame: OrbisVideoFrame,
+    cameraGeneration: Int,
+    validFromMs: Long,
+): Boolean = frame.cameraGeneration == cameraGeneration && frame.capturedAtMs >= validFromMs
 
 /** A periodic tick cannot capture or hand off a frame across a new recovery hold. */
 internal suspend fun <T : Any> capturePeriodicFrameIfAllowed(

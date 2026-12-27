@@ -1,11 +1,12 @@
 package me.rerere.ai.provider.providers.openai
 
-import kotlinx.serialization.json.Json
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.util.HttpException
-import me.rerere.ai.util.parseRecognizedOpenAIErrorDetail
+import me.rerere.ai.util.hasStGatewayHeader
+import me.rerere.ai.util.parseBoundedStructuredError
+import me.rerere.ai.util.parseRetryAfterSeconds
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -14,30 +15,27 @@ import okhttp3.sse.EventSourceListener
 internal fun openAIStreamFailure(cause: Throwable?, response: Response?): Throwable {
     val status = response?.code
     val httpFailure = response?.isSuccessful == false
+    val retryAfterSeconds = parseRetryAfterSeconds(response?.header("Retry-After"))
+    val isStGateway = response?.hasStGatewayHeader() == true
     val fallback = if (httpFailure || cause == null) HttpException(
         message = if (status != null) "连接返回 HTTP $status，本轮未完成。" else "响应连接失败，本轮未完成。",
         code = status?.toString() ?: "stream_transport_failure",
         errorType = "openai_transport_error",
         httpStatus = status?.takeIf { httpFailure },
+        retryAfterSeconds = retryAfterSeconds,
+        isStGatewayResponse = isStGateway,
     ) else cause
-    val body = response?.body ?: return fallback
-    // Proxy HTML is never echoed into errors/logs. Keep recognized structured provider codes,
-    // but do not allocate an unbounded error body or let body-read/parsing failures hide HTTP status.
-    val detail = runCatching {
-        val source = body.source()
-        if (source.request(65_537)) return@runCatching null
-        val text = source.buffer.readUtf8()
-        if (text.isBlank()) null else {
-            Json.parseToJsonElement(text).parseRecognizedOpenAIErrorDetail()
-        }
-    }.getOrNull() ?: return fallback
+    val detail = parseBoundedStructuredError(response) ?: return fallback
     return if (httpFailure) HttpException(
         message = "HTTP $status: ${detail.message.orEmpty()}",
         code = detail.code ?: status?.toString(),
+        blocksKeyFailover = detail.blocksKeyFailover,
         errorType = detail.errorType ?: "openai_transport_error",
         httpStatus = status,
         rejectedParameter = detail.rejectedParameter,
         gatewayBusyBeforeGeneration = detail.gatewayBusyBeforeGeneration,
+        retryAfterSeconds = retryAfterSeconds,
+        isStGatewayResponse = isStGateway,
     ) else detail
 }
 

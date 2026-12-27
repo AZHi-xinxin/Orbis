@@ -14,11 +14,18 @@ class GeofenceStateMachine(private val config: LocationSafetyConfig) {
 
     fun process(snapshot: GeofenceSnapshot, sample: LocationSample): GeofenceTransition {
         if (!sample.isValid(config.validAccuracyMeters)) {
-            return GeofenceTransition(snapshot = snapshot, accepted = false)
+            return GeofenceTransition(snapshot = snapshot, accepted = false, rejectReason = "inaccurate_location")
         }
-        if (snapshot.lastAcceptedSampleAt > 0L &&
-            sample.observedAt - snapshot.lastAcceptedSampleAt < config.minimumSampleSpacingMs) {
-            return GeofenceTransition(snapshot = snapshot, accepted = false)
+        if (snapshot.lastAcceptedSampleAt > 0L) {
+            val delta = sample.observedAt - snapshot.lastAcceptedSampleAt
+            if (delta < config.minimumSampleSpacingMs) {
+                val reason = when {
+                    delta < 0L -> "out_of_order_sample"
+                    delta <= DUPLICATE_BURST_WINDOW_MS -> "duplicate_provider_burst"
+                    else -> "spacing_throttled"
+                }
+                return GeofenceTransition(snapshot = snapshot, accepted = false, rejectReason = reason)
+            }
         }
 
         val accepted = snapshot.copy(lastAcceptedSampleAt = sample.observedAt)
@@ -265,4 +272,8 @@ class GeofenceStateMachine(private val config: LocationSafetyConfig) {
         .map { it to GeoMath.distanceMeters(sample, it) }
         .filter { (zone, distance) -> distance <= threshold(zone) }
         .minByOrNull { it.second }
+
+    companion object {
+        private const val DUPLICATE_BURST_WINDOW_MS = 5_000L
+    }
 }

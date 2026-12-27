@@ -26,12 +26,26 @@ private val companionSpeechJson = Json { encodeDefaults = true }
 
 /** The host chooses one or both families. No external MCP config is read or mutated. */
 fun createCompanionTools(context: Context, enabledNames: Set<String>? = null,
-    speechScope: OrbisNotificationSpeechScope? = null): List<Tool> {
+    speechScope: OrbisNotificationSpeechScope? = null,
+    lockerIdentity: (() -> Pair<String?, String?>)? = null): List<Tool> {
     val bridge = CompanionNativeTools(context)
     return buildCompanionTools(bridge.catalog(), enabledNames, bridge::authorizationRevision,
         readNotification = speechScope?.let { scope -> { text ->
             OrbisNotificationSpeech.get(context).readNotification(text, scope.assistantId, scope.conversationId)
         } },
+        onAppLocked = { packageName ->
+            val identity = runCatching { lockerIdentity?.invoke() }.getOrNull()
+            if (identity != null || speechScope != null) {
+                com.lover.connect.AppLockManager.setLockerIdentity(
+                    context = context,
+                    packageName = packageName,
+                    lockerName = identity?.first,
+                    lockerAvatarPath = identity?.second,
+                    assistantId = speechScope?.assistantId,
+                    conversationId = speechScope?.conversationId,
+                )
+            }
+        },
         imagePart = { image ->
             val filesManager = getKoin().get<FilesManager>()
             val entity = filesManager.saveUploadFromBytes(
@@ -49,6 +63,7 @@ internal fun buildCompanionTools(
     enabledNames: Set<String>?,
     authorizationRevision: (String) -> String,
     readNotification: (suspend (String) -> OrbisNotificationSpeechReceipt)? = null,
+    onAppLocked: ((String) -> Unit)? = null,
     imagePart: suspend (CompanionToolImage) -> UIMessagePart.Image = { error("Image attachment writer is unavailable") },
     execute: suspend (String, String, String?) -> CompanionToolResult,
 ): List<Tool> = catalog.filter { enabledNames == null ||
@@ -65,6 +80,7 @@ internal fun buildCompanionTools(
             (when {
                 descriptor.name == "get_runtime_status" -> "只读运行诊断，服务停止也可用。"
                 descriptor.name == "get_alarms" -> "只读本应用闹钟台账与回执，服务停止也可用。"
+                descriptor.name == "set_anniversary" -> "写入或更新本机纪念日与提醒设置，服务停止也可用；需经工具审批。"
                 descriptor.requiresService -> "需要陪伴服务及对应系统权限；会有限恢复原先已启用的服务。"
                 else -> "复用当前 Orbis 的离线记忆库。"
             }) +
@@ -74,6 +90,10 @@ internal fun buildCompanionTools(
         needsApproval = { descriptor.effect == "write" },
         execute = { arguments ->
             val result = execute(descriptor.name, arguments.toString(), authorization)
+            if (descriptor.name == "lock_app" && result.ok) {
+                val pkg = arguments.jsonObject["package_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (pkg.isNotEmpty()) runCatching { onAppLocked?.invoke(pkg) }
+            }
             val parts = companionResultParts(result, imagePart)
             if (descriptor.name == "send_notification" && result.ok && result.outcome == "completed") {
                 val message = arguments.jsonObject["message"]?.jsonPrimitive?.contentOrNull.orEmpty()

@@ -3,10 +3,14 @@ package me.rerere.rikkahub.ui.pages.orbis
 import me.rerere.rikkahub.data.model.appearanceForStyle
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -52,6 +56,7 @@ import me.rerere.rikkahub.data.orbis.localMemoryAtlasStates
 import me.rerere.rikkahub.data.orbis.localMemoryStateLabel
 import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRepository
 import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryMetadata
+import me.rerere.rikkahub.data.orbis.memoryRefAt
 import me.rerere.rikkahub.data.orbis.integration.*
 import org.koin.compose.koinInject
 import me.rerere.rikkahub.data.orbis.OrbisMemoryAtlas as Atlas
@@ -195,18 +200,25 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
     var roaming by remember(owner, spectrumRevision, bootstrap.phase, source, hostVisible, resumed, canRead, knownOwner) {
         mutableStateOf(false)
     }
+    fun spectrumAuthorized() = spectrum != null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        store.state.value.let { it.available && it.revision == spectrumRevision && it.error == null } &&
+        connections.atlasBootstrap.state.value.readAllowed
+
+    val referenceIndex = selected
+    val copyReference: (() -> Unit)? = if (spectrum != null && referenceIndex != null) {
+        {
+            if (referenceIndex == selected && spectrum === snapshot && spectrumAuthorized()) {
+                val copied = copyAtlasReference(context, spectrum.memoryRefAt(referenceIndex))
+                Toast.makeText(context, if (copied) "已复制记忆引用" else "请刷新星图后重试", Toast.LENGTH_SHORT).show()
+            }
+        }
+    } else null
     if (roaming && spectrum != null) {
         OrbisSpectrumView(
             snapshot = spectrum,
-            authorized = {
-                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                    store.state.value.let { it.available && it.revision == spectrumRevision && it.error == null } &&
-                    connections.atlasBootstrap.state.value.readAllowed
-            },
+            authorized = ::spectrumAuthorized,
             summaryAuthorized = {
-                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                    store.state.value.let { it.available && it.revision == spectrumRevision && it.error == null } &&
-                    connections.atlasBootstrap.state.value.readAllowed &&
+                spectrumAuthorized() &&
                     connections.atlasSummary.state.value.let { it.loaded && it.enabled && !it.unreadable && !it.busy }
             },
             summaryEnabled = summaryActive,
@@ -353,7 +365,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                     if (source == OrbisAtlasSource.LOCAL && pendingDesireCount > 10)
                         Text("想要的有很多…", color = atlasSecondary(Color(0xFFFFCAD1)), fontSize = 14.sp)
                     selected?.let { index -> graph?.stars?.getOrNull(index)?.let { star ->
-                        if (!constrained) AtlasMetadata(star, showDemo, onClose = { selected = null },
+                        if (!constrained) AtlasMetadata(star, showDemo, onClose = { selected = null }, onCopyReference = copyReference,
                             local = if (source == OrbisAtlasSource.LOCAL) localSnapshot?.metadata?.getOrNull(index) else null, modifier = Modifier
                             .padding(start = 18.dp, end = 18.dp, bottom = 10.dp))
                     } }
@@ -385,7 +397,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
                 if (constrained) selected?.let { index -> graph?.stars?.getOrNull(index)?.let { star ->
                     Dialog(onDismissRequest = { selected = null }) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
-                            AtlasMetadata(star, showDemo, onClose = { selected = null },
+                            AtlasMetadata(star, showDemo, onClose = { selected = null }, onCopyReference = copyReference,
                                 local = if (source == OrbisAtlasSource.LOCAL) localSnapshot?.metadata?.getOrNull(index) else null)
                         }
                     }
@@ -393,7 +405,7 @@ fun OrbisMemoryAtlasPage(hostVisible: Boolean = true, assistantIdOverride: Strin
             }
             }
         }
-        if (configure) OrbisIntegrationSettingsDialog(OrbisIntegration.ST_ATLAS) { configure = false }
+        if (configure) OrbisIntegrationSettingsDialog(OrbisIntegration.ST_ATLAS, assistantIdOverride = owner) { configure = false }
     } }
 }
 
@@ -410,9 +422,20 @@ internal fun AtlasControl(symbol: String, label: String, enabled: Boolean = true
     }
 }
 
+internal fun copyAtlasReference(context: Context, reference: String?): Boolean {
+    if (reference == null) return false
+    return try {
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText("记忆引用", reference))
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+}
+
 @Composable
 internal fun AtlasMetadata(star: Atlas.Star, demo: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier,
-    local: OrbisMemoryMetadata? = null) {
+    local: OrbisMemoryMetadata? = null, onCopyReference: (() -> Unit)? = null) {
     val localTime = remember(star.storedAt) {
         DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(star.storedAt))
     }
@@ -439,6 +462,8 @@ internal fun AtlasMetadata(star: Atlas.Star, demo: Boolean, onClose: () -> Unit,
                     Text("标签族：${local.tags.distinct().joinToString(" · ").ifEmpty { "尚无标签" }}",
                         color = atlasInk(), fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                } else if (!demo && onCopyReference != null) {
+                    TextButton(onClick = onCopyReference) { Text("复制记忆引用", color = atlasInk()) }
                 }
             }
             IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)

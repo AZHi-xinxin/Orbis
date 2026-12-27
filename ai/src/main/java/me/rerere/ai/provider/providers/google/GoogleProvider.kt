@@ -67,13 +67,19 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.singleSystemMessageWithHostNotices
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.encodeWireAudio
 import me.rerere.ai.util.encodeWireVideo
+import me.rerere.ai.util.executeWithOrderedKeyFailover
+import me.rerere.ai.util.hasStGatewayHeader
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
+import me.rerere.ai.util.parseBoundedStructuredError
+import me.rerere.ai.util.parseRetryAfterSeconds
+import me.rerere.ai.util.streamWithOrderedKeyFailover
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
@@ -111,7 +117,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private suspend fun transformRequest(
         providerSetting: ProviderSetting.Google,
-        request: Request
+        request: Request,
+        keyOverride: String? = null,
     ): Request {
         return if (providerSetting.vertexAI && providerSetting.useServiceAccount) {
             val accessToken = serviceAccountTokenProvider.fetchAccessToken(
@@ -122,7 +129,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .addHeader("Authorization", "Bearer $accessToken")
                 .build()
         } else {
-            val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+            val key = keyOverride ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
             if (providerSetting.vertexAI) {
                 request.newBuilder()
                     .url(request.url.newBuilder().addQueryParameter("key", key).build())
@@ -190,55 +197,76 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 "models/${params.model.modelId}:generateContent"
             }
         )
-
-        val request = transformRequest(
-            providerSetting = providerSetting,
-            request = Request.Builder()
-                .url(url)
-                .headers(params.orbisSourceHeaders())
-                .post(
-                    json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
-                )
-                .configureReferHeaders(providerSetting.baseUrl)
-                .build()
-        )
-
+        val allowFailover = !(providerSetting.vertexAI && providerSetting.useServiceAccount)
         val observation = observePrefix(providerSetting, params, requestBody)
-        val response = client.newCall(request).await()
-        val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
-        if (!response.isSuccessful) {
-            response.use { error("Google 接口请求失败（HTTP ${it.code}）。") }
-        }
+        executeWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+            allowFailover = allowFailover,
+        ) { selectedKey ->
+            val request = transformRequest(
+                providerSetting = providerSetting,
+                request = Request.Builder()
+                    .url(url)
+                    .headers(params.orbisSourceHeaders())
+                    .post(
+                        json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
+                    )
+                    .configureReferHeaders(providerSetting.baseUrl)
+                    .build(),
+                keyOverride = selectedKey,
+            )
 
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            val response = client.newCall(request).await()
+            val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+            if (!response.isSuccessful) {
+                response.use {
+                    val detail = parseBoundedStructuredError(it)
+                    throw HttpException(
+                        message = "Google 接口请求失败（HTTP ${it.code}）。",
+                        code = detail?.code ?: it.code.toString(),
+                        errorType = detail?.errorType ?: "google_http_error",
+                        httpStatus = it.code,
+                        rejectedParameter = detail?.rejectedParameter,
+                        blocksKeyFailover = detail?.blocksKeyFailover == true,
+                        gatewayBusyBeforeGeneration = detail?.gatewayBusyBeforeGeneration == true,
+                        retryAfterSeconds = parseRetryAfterSeconds(it.header("Retry-After")),
+                        isStGatewayResponse = it.hasStGatewayHeader(),
+                    )
+                }
+            }
 
-        val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-            ?: error("No candidates in response")
-        val rawUsage = bodyJson["usageMetadata"] as? JsonObject
-        val usage = parseUsageMeta(rawUsage)
-        if (usage != null) {
-            reportPrefixUsage(params, observation, usage, listOfNotNull(rawUsage?.let(::googleUsageSnapshot)), stUsageId)
-        } else if (stUsageId != null && observation != null) {
-            try { params.onPrefixObservation?.invoke(observation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+            val bodyStr = response.body?.string() ?: ""
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+
+            val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?: error("No candidates in response")
+            val rawUsage = bodyJson["usageMetadata"] as? JsonObject
+            val usage = parseUsageMeta(rawUsage)
+            if (usage != null) {
+                reportPrefixUsage(params, observation, usage, listOfNotNull(rawUsage?.let(::googleUsageSnapshot)), stUsageId)
+            } else if (stUsageId != null && observation != null) {
+                try { params.onPrefixObservation?.invoke(observation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+            }
+            TextGenerationResult(
+                id = Uuid.random().toString(),
+                model = params.model.modelId,
+                message = parseMessage(candidate),
+                finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
+                usage = usage,
+            )
         }
-        TextGenerationResult(
-            id = Uuid.random().toString(),
-            model = params.model.modelId,
-            message = parseMessage(candidate),
-            finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
-            usage = usage,
-        )
     }
 
     override suspend fun streamText(
         providerSetting: ProviderSetting.Google,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> {
         me.rerere.ai.provider.requireModelAccess(params.model)
         val requestBody = buildCompletionRequestBody(messages, params)
-
         val url = buildUrl(
             providerSetting = providerSetting,
             path = if (providerSetting.vertexAI) {
@@ -247,7 +275,26 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 "models/${params.model.modelId}:streamGenerateContent"
             }
         ).newBuilder().addQueryParameter("alt", "sse").build()
+        val allowFailover = !(providerSetting.vertexAI && providerSetting.useServiceAccount)
+        return streamWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+            allowFailover = allowFailover,
+        ) { selectedKey ->
+            streamTextOnce(providerSetting, messages, params, requestBody, url, selectedKey)
+        }
+    }
 
+    private fun streamTextOnce(
+        providerSetting: ProviderSetting.Google,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestBody: JsonObject,
+        url: HttpUrl,
+        selectedKey: String,
+    ): Flow<StreamChunk> = callbackFlow {
         val request = transformRequest(
             providerSetting = providerSetting,
             request = Request.Builder()
@@ -257,7 +304,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     json.encodeToString(requestBody).toRequestBody("application/json".toMediaType())
                 )
                 .configureReferHeaders(providerSetting.baseUrl)
-                .build()
+                .build(),
+            keyOverride = selectedKey,
         )
 
         Log.i(TAG, "streamText: request prepared, messages=${messages.size}")
@@ -327,8 +375,22 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 val status = response?.code
                 Log.w(TAG, "onFailure: status=$status, error=${t?.javaClass?.simpleName}")
                 when {
-                    status != null && status !in 200..299 ->
-                        close(IllegalStateException("Google 流式请求失败（HTTP $status）。"))
+                    status != null && status !in 200..299 -> {
+                        val detail = parseBoundedStructuredError(response)
+                        close(
+                            HttpException(
+                                message = "Google 流式请求失败（HTTP $status）。",
+                                code = detail?.code ?: status.toString(),
+                                errorType = detail?.errorType ?: "google_http_error",
+                                httpStatus = status,
+                                rejectedParameter = detail?.rejectedParameter,
+                                blocksKeyFailover = detail?.blocksKeyFailover == true,
+                                gatewayBusyBeforeGeneration = detail?.gatewayBusyBeforeGeneration == true,
+                                retryAfterSeconds = parseRetryAfterSeconds(response.header("Retry-After")),
+                                isStGatewayResponse = response.hasStGatewayHeader(),
+                            )
+                        )
+                    }
                     else -> close(t ?: IllegalStateException("Google 流式连接中断。"))
                 }
             }
@@ -736,7 +798,14 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             when (group) {
                 is PartGroup.Content -> {
                     group.parts
-                        .filter { includeReasoning || it !is UIMessagePart.Reasoning }
+                        .filter { part ->
+                            if (part !is UIMessagePart.Reasoning) return@filter true
+                            if (!includeReasoning) return@filter false
+                            val isEditedWithoutSignature =
+                                part.metadata?.get("orbis_reasoning_edited") == JsonPrimitive(true) &&
+                                    part.metadataAs<GoogleThoughtMetadata>()?.thoughtSignature.isNullOrBlank()
+                            !isEditedWithoutSignature
+                        }
                         .flatMap { it.toGoogleParts() }
                         .forEach { partsBuffer.add(it) }
                 }

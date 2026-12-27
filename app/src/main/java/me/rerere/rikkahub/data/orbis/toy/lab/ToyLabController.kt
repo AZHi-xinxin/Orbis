@@ -145,7 +145,9 @@ internal class ToyLabController internal constructor(context: Context) {
     private suspend fun connect(name: String, first: Boolean) {
         if (state.value.connected) return
         check(hasConnectPermission()) { "缺少附近设备连接权限。" }
-        check(!OrbisToyController.get(context).state.value.connected) { "原直连正在连接设备，请先在原入口停止并断开，再使用独立调试台。" }
+        check(!OrbisToyController.get(context).state.value.connected) {
+            "原直连正在连接设备，独立调试台无法同时占用蓝牙。请人类在调试台顶部点「停止原直连并切到调试台」，或在蓝牙 Toy 主页点「停止并断开」后再连接。"
+        }
         val device = selected ?: error("请本人先在调试台选择设备，AI不能扫描附近设备。")
         val expected = ++epoch
         mutable.value = state.value.copy(connecting = true,message = "正在连接并只读检查…")
@@ -205,7 +207,7 @@ internal class ToyLabController internal constructor(context: Context) {
 
     fun canEnableContinuousMode(): Boolean {
         val latest = state.value.archive?.latest() ?: return false
-        val verified = localConfirmedRevisions.contains(latest.profile.digest())
+        val verified = localConfirmedRevisions.contains(latest.profile.commandSurfaceDigest())
         val hasExplicitStops = latest.profile.stopMethod == "packet_then_disconnect" &&
             (latest.profile.allStopPackets().isNotEmpty() || latest.profile.actions.all { it.stopPackets.isNotEmpty() })
         return verified && hasExplicitStops
@@ -214,7 +216,7 @@ internal class ToyLabController internal constructor(context: Context) {
     suspend fun setContinuousMode(enabled: Boolean) = withContext(Dispatchers.Main.immediate) {
         if (enabled) {
             val latest = state.value.archive?.latest() ?: error("请先安装适配方案。")
-            check(localConfirmedRevisions.contains(latest.profile.digest())) {
+            check(localConfirmedRevisions.contains(latest.profile.commandSurfaceDigest())) {
                 "请先在「调试」页试调一次，确认实物有反应且能正常停止并保存观察记录后，再开启持续控制模式。"
             }
             val hasExplicitStops = latest.profile.stopMethod == "packet_then_disconnect" &&
@@ -239,12 +241,17 @@ internal class ToyLabController internal constructor(context: Context) {
         }
     }
 
-    suspend fun pauseOutput(owner: String? = null, expectedScope: String? = null) = withContext(Dispatchers.Main.immediate) {
+    suspend fun pauseOutput(
+        owner: String? = null,
+        expectedScope: String? = null,
+        actionId: String? = null,
+        channel: String? = null,
+    ) = withContext(Dispatchers.Main.immediate) {
         if (owner != null) check(expectedScope != null && approvalScope(owner) == expectedScope) { "授权或方案已改变，请重新获取工具。" }
         val active = link ?: error("尚未连接。请先连接已选设备。")
         val profile = state.value.archive?.latest()?.profile
-        session.pauseKeepLink(active, profile)
-        mutable.value = state.value.copy(message = "已发送停止指令，蓝牙保持连接待命。")
+        session.pauseKeepLink(active, profile, targetActionId = actionId, targetChannel = channel)
+        mutable.value = state.value.copy(message = runState.value.message.ifBlank { "已发送停止指令，蓝牙保持连接待命。" })
     }
 
     suspend fun install(profile: LabProfile, owner: String? = null, expectedRevision: Int? = null) = edit {
@@ -255,12 +262,17 @@ internal class ToyLabController internal constructor(context: Context) {
         val next = archive.addProfile(profile, if (owner == null) "人类" else "AI",System.currentTimeMillis())
         persist(next)
         ++epoch
-        val stillVerified = localConfirmedRevisions.contains(next.latest()!!.profile.digest())
+        val stillVerified = localConfirmedRevisions.contains(next.latest()!!.profile.commandSurfaceDigest())
+        val keepContinuous = stillVerified && state.value.continuousEnabled
         mutable.value = state.value.copy(
             archive = next,
             latestVerified = stillVerified,
-            continuousEnabled = if (stillVerified) state.value.continuousEnabled else false,
-            message = "方案已安装为第${next.latest()!!.revision}版，尚未据此验证物理反应。",
+            continuousEnabled = keepContinuous,
+            message = if (stillVerified) {
+                "方案已安装为第${next.latest()!!.revision}版（仅修改说明或展示信息，核心蓝牙指令未变，已保留本机验证${if (keepContinuous) "与持续控制模式" else ""}）。"
+            } else {
+                "方案已安装为第${next.latest()!!.revision}版，尚未据此验证物理反应。"
+            },
         )
     }
     suspend fun start(
@@ -275,7 +287,7 @@ internal class ToyLabController internal constructor(context: Context) {
         val archive = state.value.archive ?: error("尚无设备档案")
         val revision = archive.latest() ?: error("请先安装适配方案")
         if (owner != null) check(expectedRevision == revision.revision) { "方案版本已改变，请重新读取档案。" }
-        val verifiedHere = localConfirmedRevisions.contains(revision.profile.digest())
+        val verifiedHere = localConfirmedRevisions.contains(revision.profile.commandSurfaceDigest())
         val continuousMode = state.value.continuousEnabled && verifiedHere && canEnableContinuousMode()
         if (!continuousMode) {
             check(!foregroundManaged || ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) { "请回到Orbis前台再试调。" }
@@ -312,9 +324,9 @@ internal class ToyLabController internal constructor(context: Context) {
         val next = archive.copy(observations = archive.observations.filterNot { it.trial.id == trial.id } + observation)
         next.validate(); persist(next)
         if (reaction == "有反应" && stopped == "确认已停" && trial.writeSucceeded && trial.stopRequestSucceeded) {
-            localConfirmedRevisions.add(archive.revisions.single { it.revision == trial.revision }.profile.digest())
+            localConfirmedRevisions.add(archive.revisions.single { it.revision == trial.revision }.profile.commandSurfaceDigest())
         }
-        val latestDigest = next.latest()?.profile?.digest()
+        val latestDigest = next.latest()?.profile?.commandSurfaceDigest()
         val verifiedNow = latestDigest != null && localConfirmedRevisions.contains(latestDigest)
         mutable.value = state.value.copy(
             archive = next,

@@ -27,7 +27,16 @@ data class SpacePost(
 )
 
 @Serializable
-data class SpaceMedia(val id: String, val filename: String, val mime: String, val bytes: Int, val sha256: String)
+data class SpaceMedia(
+    val id: String,
+    val filename: String,
+    val mime: String,
+    val bytes: Int,
+    val sha256: String,
+    val durationMs: Long? = null,
+) {
+    val isVideo: Boolean get() = mime.startsWith("video/")
+}
 
 @Serializable
 data class SpaceAlbum(
@@ -52,7 +61,12 @@ data class SpacePhoto(
     val sourceImageCode: String? = null,
     val albumId: String? = null,
     val sourceStickerId: String? = null,
-)
+    val videoMediaId: String? = null,
+    val videoDurationMs: Long? = null,
+    val sourceVideoCode: String? = null,
+) {
+    val isVideo: Boolean get() = videoMediaId != null
+}
 
 /** Retention receipts outlive deleting a photo: deleting must not reset the per-call allowance. */
 @Serializable
@@ -66,16 +80,22 @@ data class CompanionSpaceSnapshot(
     val coverMediaId: String? = null, val wallStyle: String = "polaroid",
     val videoReceipts: List<SpaceVideoReceipt> = emptyList(),
     val albums: List<SpaceAlbum> = emptyList(),
+    val allowAiVideoSave: Boolean = false,
 )
 
 internal object CompanionSpaceLimits {
     const val INDEX_BYTES = 12 * 1024 * 1024
     const val MEDIA_BYTES = 12 * 1024 * 1024
-    const val TOTAL_MEDIA_BYTES = 512L * 1024 * 1024
+    const val VIDEO_BYTES = 32 * 1024 * 1024
+    const val VIDEO_MAX_DURATION_MS = 90_000L
+    const val VIDEO_MAX_COUNT = 120
+    const val TOTAL_MEDIA_BYTES = 1024L * 1024 * 1024
     const val STORY_CHARS = 150_000
     const val POST_CHARS = 20_000
     const val ITEMS = 1_000
     const val ALBUMS = 100
+    val imageMimes = setOf("image/jpeg", "image/png", "image/webp")
+    val videoMimes = setOf("video/mp4", "video/webm", "video/quicktime")
     val papers = setOf("letter", "kraft", "floral", "journal", "midnight")
     val walls = setOf("polaroid", "album", "hanging", "collage")
     val albumTones = setOf("linen", "sage", "rose", "slate", "sand", "charcoal")

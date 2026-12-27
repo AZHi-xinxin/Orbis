@@ -55,6 +55,8 @@ sealed interface OrbisActiveGameSession {
         val originConversationId: String?,
         val gameKind: String,
         val roomId: String? = null,
+        val autoJoinInvite: Boolean = false,
+        val launchToken: Long = 0L,
         override val title: String = orbisGameKindTitle(gameKind),
         override val subtitle: String = orbisGameKindSubtitle(gameKind),
     ) : OrbisActiveGameSession
@@ -62,6 +64,10 @@ sealed interface OrbisActiveGameSession {
     data class GameSheet(
         override val sessionId: String = SESSION_ID,
         override val assistantId: String? = null,
+        val originConversationId: String? = null,
+        val initialGameId: String? = null,
+        val autoEnableCoPlay: Boolean = false,
+        val launchToken: Long = 0L,
         override val title: String = "游戏机",
         override val subtitle: String = "五子棋与 AI 小游戏",
     ) : OrbisActiveGameSession {

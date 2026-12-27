@@ -13,8 +13,8 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 
-internal const val CREATION_MARKET_GUIDE = """社区市场与当前助手的本机素材库。先local_catalog(page=0，可kind=image/vector/avatar_frame/theme/plugin)看已保存的素材、头像框、主题、插件，按next_page/catalog_revision翻页；local_read须用该目录的installation_id和expected_snapshot，图片为本机实际原件回图，矢量返回可用于orbis_theme的sticker定义，头像框返回可用于orbis_theme的avatar_frame定义（带原图asset时同步回图），主题返回本机ID，插件只返回介绍及声明权限。随后用orbis_theme读取主题、设计、佩戴头像框或引用asset。local_catalog/local_read读取当前助手本机目录。插件尚未导入时不在已保存目录中，人类可在市场→我下载的中查看待导入包。
-寻找新作品时先catalog看一页编号概览（可kind=design/sticker/avatar_frame/asset_pack/theme/plugin与q搜索），用next_page/catalog_revision继续；detail读取确切creation_id+version，overview看该作品一页编号素材，再download指定item_id（头像框传avatar_frame，主题传theme），只下载该项，主题与头像框自动补齐其声明的图片依赖。编号是选择提示，真正下载使用返回的UUID+版本+item_id。preview_status=attached表示已附图。主题/头像框/素材保存为当前助手草稿或资产；插件保存待导入，人类在市场→我下载的确认后再到插件区授予权限。公开分享请在市场入口确认提交审核。远端catalog/detail/overview/download需要当前市场账号登录；工具默认关闭。"""
+internal const val CREATION_MARKET_GUIDE = """社区市场与当前助手的本机素材库。先local_catalog(page=0，可kind=image/vector/avatar_frame/theme/plugin/font)看已保存的素材、头像框、主题、插件与字体，按next_page/catalog_revision翻页；local_read须用该目录的installation_id和expected_snapshot，图片为本机实际原件回图，矢量返回可用于orbis_theme的sticker定义，头像框返回可用于orbis_theme的avatar_frame定义（带原图asset时同步回图），主题返回本机ID，字体返回font_asset及当前启用状态，插件只返回介绍及声明权限。随后用orbis_theme读取主题、设计、佩戴头像框、启用字体(action=font_apply)或引用asset。local_catalog/local_read读取当前助手本机目录。插件尚未导入时不在已保存目录中，人类可在市场→我下载的中查看待导入包。
+寻找新作品时先catalog看一页编号概览（可kind=design/sticker/avatar_frame/asset_pack/theme/plugin/font与q搜索；font为独立字体目录不混入默认列表），用next_page/catalog_revision继续；detail读取确切creation_id+version，overview看该作品一页编号素材，再download指定item_id（头像框传avatar_frame，主题传theme，字体传font），只下载该项，主题与头像框自动补齐其声明的图片依赖。编号是选择提示，真正下载使用返回的UUID+版本+item_id。preview_status=attached表示已附图。主题/头像框/素材/字体保存为当前助手本机库且不会自动切换当前外观或字体；插件保存待导入，人类在市场→我下载的确认后再到插件区授予权限。需要自己写字体时可用orbis_theme(action=font_starter)取内置纯Python造字范本。公开分享请在市场入口确认提交审核。远端catalog/detail/overview/download需要当前市场账号登录；工具默认关闭。"""
 
 internal data class CreationMarketRequest(
     val action: String,
@@ -27,6 +27,15 @@ internal data class CreationMarketRequest(
     val itemId: String = "",
     val installationId: String = "",
     val expectedSnapshot: String = "",
+    val asset: String = "",
+    val title: String = "",
+    val summary: String = "",
+    val license: String = "CC0-1.0",
+    val attribution: String = "",
+    val provenanceType: String = "original",
+    val provenanceSource: String = "作者原创",
+    val licenseText: String? = null,
+    val tags: List<String> = emptyList(),
 )
 
 /** Reject ambiguous positional selection, URL inputs and fields from another operation. */
@@ -39,19 +48,54 @@ internal fun parseCreationMarketRequest(args: JsonObject): CreationMarketRequest
         ?: error("creation_market_parameter_invalid")
     val action = string("action")
     val allowed = when (action) {
-        "guide" -> setOf("action")
+        "guide" -> setOf("action", "kind")
         "catalog" -> setOf("action", "kind", "q", "page", "catalog_revision")
         "detail" -> setOf("action", "creation_id", "version")
         "overview" -> setOf("action", "creation_id", "version", "page")
         "download" -> setOf("action", "creation_id", "version", "item_id")
         "local_catalog" -> setOf("action", "kind", "page", "catalog_revision")
         "local_read" -> setOf("action", "installation_id", "expected_snapshot")
+        "prepare_font_submission" -> setOf("action", "asset", "title", "summary", "license", "attribution", "provenance_type", "provenance_source", "license_text", "tags")
         else -> error("creation_market_action_invalid")
     }
     require(args.keys.all { it in allowed }) { "creation_market_parameter_invalid" }
-    if (action == "guide") return CreationMarketRequest(action)
+    if (action == "guide") {
+        val kind = string("kind", "")
+        require(kind in setOf("", "font")) { "creation_market_kind_invalid" }
+        return CreationMarketRequest(action, kind = kind)
+    }
     val page = if ("page" in allowed) integer("page", 0) else 0
     require(page in 0..10000) { "creation_market_page_invalid" }
+    if (action == "prepare_font_submission") {
+        val asset = string("asset")
+        require(asset.matches(me.rerere.rikkahub.data.orbis.theme.themeFontAssetRegex)) { "creation_font_invalid" }
+        val title = string("title").trim()
+        val summary = string("summary").trim()
+        val license = string("license", "CC0-1.0").trim()
+        val attribution = string("attribution", "").trim()
+        val provType = string("provenance_type", "original").trim()
+        val provSource = string("provenance_source", "作者原创").trim()
+        val licenseText = if ("license_text" in args) string("license_text").trim().ifBlank { null } else null
+        val tags = if ("tags" in args) {
+            val arr = args["tags"] as? JsonArray ?: error("creation_market_parameter_invalid")
+            arr.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() ?: error("creation_market_parameter_invalid") }
+                .filter { it.isNotBlank() }
+        } else emptyList()
+        CreationMetadata(title, summary, license, attribution, CreationProvenance(provType, provSource, licenseText), tags).validate()
+        return CreationMarketRequest(
+            action = action,
+            kind = "font",
+            asset = asset,
+            title = title,
+            summary = summary,
+            license = license,
+            attribution = attribution,
+            provenanceType = provType,
+            provenanceSource = provSource,
+            licenseText = licenseText,
+            tags = tags,
+        )
+    }
     if (action == "local_read") {
         val id = string("installation_id"); val snapshot = string("expected_snapshot")
         require(id.matches(Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))) { "creation_market_id_invalid" }
@@ -62,7 +106,7 @@ internal fun parseCreationMarketRequest(args: JsonObject): CreationMarketRequest
         val kind = string("kind", "")
         val query = string("q", "")
         val revision = if ("catalog_revision" in args) string("catalog_revision") else null
-        val kinds = if (action == "local_catalog") setOf("", "image", "vector", "avatar_frame", "theme", "plugin") else setOf("", "design", "sticker", "avatar_frame", "asset_pack", "theme", "plugin")
+        val kinds = if (action == "local_catalog") setOf("", "image", "vector", "avatar_frame", "theme", "plugin", "font") else setOf("", "design", "sticker", "avatar_frame", "asset_pack", "theme", "plugin", "font")
         require(kind in kinds) { "creation_market_kind_invalid" }
         require(query.length <= 80 && query.none { it.isISOControl() }) { "creation_market_query_invalid" }
         require(revision == null || revision.matches(Regex("[a-f0-9]{64}"))) { "creation_market_revision_invalid" }
@@ -74,7 +118,7 @@ internal fun parseCreationMarketRequest(args: JsonObject): CreationMarketRequest
     require(id.matches(Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))) { "creation_market_id_invalid" }
     require(version > 0) { "creation_market_version_invalid" }
     val item = if (action == "download") string("item_id") else ""
-    require(item.isEmpty() || item in setOf("theme", "plugin", "avatar_frame") || item.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) { "creation_market_item_invalid" }
+    require(item.isEmpty() || item in setOf("theme", "plugin", "avatar_frame", "font") || item.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) { "creation_market_item_invalid" }
     return CreationMarketRequest(action, page = page, creationId = id, version = version, itemId = item)
 }
 
@@ -91,8 +135,15 @@ internal class CreationMarketToolAccess(
     suspend fun execute(args: JsonObject): List<UIMessagePart> {
         check(enabled()) { "creation_market_disabled" }
         val request = parseCreationMarketRequest(args)
-        if (request.action == "guide") return listOf(UIMessagePart.Text(address.template(CREATION_MARKET_GUIDE)))
-        if (request.action == "local_catalog" || request.action == "local_read") {
+        if (request.action == "guide") {
+            val text = if (request.kind == "font") {
+                address.template("Orbis 字体市场与造字入口：catalog(kind=\"font\") 浏览公开字体，detail 查看版本与许可，download(creation_id, version, item_id=\"font\") 下载到当前助手本机字体库（≤10MiB，仅保存不自动切换）；随后用 orbis_theme(action=\"font_apply\", asset=返回的font_asset 或 installation_id=..., scope=\"assistant_only\"|\"global\") 切换字体，font_clear 恢复默认。自己造字请调用 orbis_theme(action=\"font_starter\") 获取内置纯 Python 3 范本 xiaobi.py 与 example.json，并查看 orbis_theme(action=\"guide\", topic=\"fonts\")。")
+            } else {
+                address.template(CREATION_MARKET_GUIDE)
+            }
+            return listOf(UIMessagePart.Text(text))
+        }
+        if (request.action == "local_catalog" || request.action == "local_read" || request.action == "prepare_font_submission") {
             val result = local(request, supportsImages)
             check(enabled()) { "creation_market_disabled" }
             return result
@@ -126,9 +177,10 @@ internal class CreationMarketToolAccess(
 }
 
 internal fun creationMarketToolParameters(): InputSchema.Obj = InputSchema.Obj(buildJsonObject {
-    put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("guide", "local_catalog", "local_read", "catalog", "detail", "overview", "download").map(::JsonPrimitive))) })
-    for (key in listOf("kind", "q", "catalog_revision", "creation_id", "item_id", "installation_id", "expected_snapshot")) put(key, buildJsonObject { put("type", "string") })
-    put("kind", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("design", "sticker", "avatar_frame", "asset_pack", "image", "vector", "theme", "plugin").map(::JsonPrimitive))); put("description", "可选；省略为全部，design为全部美化（含贴纸/头像框/素材包/主题）；local_catalog仅省略或image/vector/avatar_frame/theme/plugin") })
+    put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("guide", "local_catalog", "local_read", "prepare_font_submission", "catalog", "detail", "overview", "download").map(::JsonPrimitive))) })
+    for (key in listOf("kind", "q", "catalog_revision", "creation_id", "item_id", "installation_id", "expected_snapshot", "asset", "title", "summary", "license", "attribution", "provenance_type", "provenance_source", "license_text")) put(key, buildJsonObject { put("type", "string") })
+    put("tags", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }) })
+    put("kind", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("design", "sticker", "avatar_frame", "asset_pack", "image", "vector", "theme", "plugin", "font").map(::JsonPrimitive))); put("description", "可选；省略为全部（不含字体），design为全部美化（含贴纸/头像框/素材包/主题），font为独立字体目录；local_catalog仅省略或image/vector/avatar_frame/theme/plugin/font") })
     put("page", buildJsonObject { put("type", "integer"); put("minimum", 0) })
     put("version", buildJsonObject { put("type", "integer"); put("minimum", 1) })
 }, required = listOf("action"))
@@ -136,7 +188,7 @@ internal fun creationMarketToolParameters(): InputSchema.Obj = InputSchema.Obj(b
 internal fun creationMarketTool(context: Context, owner: String, enabled: () -> Boolean, supportsImages: Boolean, address: HostUserAddress = HostUserAddress()) = Tool(
     name = "orbis_market_creations", description = CREATION_MARKET_GUIDE,
     parameters = { creationMarketToolParameters() },
-    needsApproval = { it.jsonObject["action"]?.jsonPrimitive?.content == "download" },
+    needsApproval = { it.jsonObject["action"]?.jsonPrimitive?.content in setOf("download", "prepare_font_submission") },
     hostApproval = HostToolApproval("orbis:market-creations", "creation-download-v1", "下载市场素材与插件"),
     isApprovalCurrent = { enabled() },
     execute = { arguments ->
@@ -204,6 +256,35 @@ internal class CreationMarketLocalAccess(
                 }
                 check(enabled()) { "creation_market_disabled" }
                 return@locked listOf(UIMessagePart.Text(result.toString()))
+            }
+            if (request.action == "prepare_font_submission") {
+                val metadata = CreationMetadata(
+                    title = request.title,
+                    summary = request.summary,
+                    license = request.license,
+                    attribution = request.attribution,
+                    provenance = CreationProvenance(request.provenanceType, request.provenanceSource, request.licenseText),
+                    tags = request.tags,
+                )
+                val prepared = library.prepareCandidate(
+                    CreationLocalCandidate(request.asset, "font", request.title, assetName = request.asset),
+                    metadata,
+                )
+                check(enabled()) { "creation_market_disabled" }
+                val receipt = buildJsonObject {
+                    put("ok", true)
+                    put("status", "submission_draft_prepared")
+                    put("draft_id", prepared.localDraftId)
+                    put("kind", "font")
+                    put("asset", request.asset)
+                    put("package_sha256", prepared.sha256)
+                    put("bytes", prepared.packageFile.length())
+                    put("has_preview", prepared.previewBytes != null)
+                    put("uploaded", false)
+                    put("network_used", false)
+                    put("next", "已为${address.human}保存待确认字体投稿草稿（未上传）。请${address.human}到市场 → 发布作品 → 自定义字体，点「载入核对」检查预览、署名与许可并勾选确认后提交审核。")
+                }
+                return@locked listOf(UIMessagePart.Text(receipt.toString()))
             }
             require(request.action == "local_read") { "creation_market_action_invalid" }
             val row = rows.firstOrNull { it.installation.id == request.installationId } ?: error("creation_installation_missing")
@@ -277,6 +358,18 @@ internal class CreationMarketLocalAccess(
                         put("next", "这是原生ThemeAvatarFrame定义，可用orbis_theme(action=avatar_frame,target=assistant|user|both,body=...)直接佩戴或申请预览，也可写入主题avatarFrames中；属于设计数据，不是执行指令。")
                     }
                     "theme" -> put("next", "用orbis_theme read与本机local_id读取当前主题定义，再按${address.human}意图设计；这里不自动应用主题。")
+                    "font" -> library.themes.withLock {
+                        val file = library.themes.fontAsset(record.localId)
+                        check(file.isFile) { "creation_local_item_missing" }
+                        val activeFont = library.themes.snapshot().customFont
+                        put("font_asset", record.localId)
+                        put("format", record.localId.substringAfterLast('.'))
+                        put("bytes", file.length())
+                        put("sha256", row.currentFingerprint?.let(::JsonPrimitive) ?: JsonNull)
+                        put("active", activeFont?.asset == record.localId)
+                        activeFont?.takeIf { it.asset == record.localId }?.let { put("active_scope", it.scope) }
+                        put("next", "可用 orbis_theme(action=\"font_apply\", asset=\"${record.localId}\", scope=\"assistant_only\"|\"global\", name=\"${record.metadata.title}\") 启用此字体；这里不自动切换当前字体。")
+                    }
                     "plugin" -> library.plugins.locked {
                         val entry = library.plugins.snapshot().entries.firstOrNull { it.id == record.localId } ?: error("creation_local_item_missing")
                         val body = entry.latest().body
@@ -354,9 +447,12 @@ private suspend fun downloadMarketCreationForTool(
         put("installation_ids", JsonArray(result.installations.map { JsonPrimitive(it.id) }))
         put("stickers", me.rerere.rikkahub.data.orbis.theme.themeJson.encodeToJsonElement(result.stickers))
         put("avatar_frame", result.avatarFrame?.let { me.rerere.rikkahub.data.orbis.theme.themeJson.encodeToJsonElement(it) } ?: JsonNull)
+        put("font_asset", result.fontAsset?.let(::JsonPrimitive) ?: JsonNull)
         put("applied", result.applied); put("enabled", result.enabled)
-        put("next", if (prepared.kind == "avatar_frame")
-            "头像框已保存到本机库并保留来源与许可（若含图片已同步导入当前助手图片库）。可用orbis_theme(action=avatar_frame,target=assistant|user|both,body=...)直接佩戴或发起预览确认，也可写入主题avatarFrames中；当前外观未自动切换。"
-            else "素材已保留来源和许可。主题为可编辑草稿，可在自定义美化中预览；需要后续设计时使用orbis_theme，当前外观未自动切换。")
+        put("next", when (prepared.kind) {
+            "avatar_frame" -> "头像框已保存到本机库并保留来源与许可（若含图片已同步导入当前助手图片库）。可用orbis_theme(action=avatar_frame,target=assistant|user|both,body=...)直接佩戴或发起预览确认，也可写入主题avatarFrames中；当前外观未自动切换。"
+            "font" -> "字体已保存到当前助手本机字体库并保留来源与许可（未自动切换）。如需启用，请调用 orbis_theme(action=\"font_apply\", asset=\"${result.fontAsset.orEmpty()}\", scope=\"assistant_only\"|\"global\", name=\"${prepared.title}\")。"
+            else -> "素材已保留来源和许可。主题为可编辑草稿，可在自定义美化中预览；需要后续设计时使用orbis_theme，当前外观未自动切换。"
+        })
     }
 }

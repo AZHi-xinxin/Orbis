@@ -20,6 +20,8 @@ import me.rerere.rikkahub.data.ai.segmentarchive.MAX_SEGMENT_TITLE_CHARS
 import me.rerere.rikkahub.data.ai.segmentarchive.SEGMENT_ARCHIVE_TOOL_NAME
 import me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRejected
 import me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRepository
+import me.rerere.rikkahub.data.ai.segmentarchive.estimateSourceTokens
+import me.rerere.rikkahub.data.ai.segmentarchive.estimateTokenSavings
 import me.rerere.rikkahub.data.ai.segmentarchive.segmentArchiveProjectionStatus
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.utils.JsonInstant
@@ -152,6 +154,9 @@ fun createOrbisSegmentArchiveTool(
                                         put("message_count", record.sourceMessageIds.size)
                                         put("tool_pairs", record.toolCallCount)
                                         put("approximate_characters", record.approximateCharacters)
+                                        val tokenEst = record.estimateTokenSavings()
+                                        put("estimated_source_tokens", tokenEst.sourceTokens)
+                                        put("estimated_saved_tokens", if (record.restored) 0L else tokenEst.savedTokens)
                                         put("source_digest", record.sourceDigest)
                                         put("created_at_ms", record.createdAtMs)
                                         put("summary_preview", record.summary.take(240))
@@ -205,6 +210,7 @@ fun createOrbisSegmentArchiveTool(
                                     put("candidate_messages", preview.messageCount)
                                     put("tool_pairs", preview.toolCallCount)
                                     put("approximate_characters", preview.approximateCharacters)
+                                    put("estimated_source_tokens", preview.estimateSourceTokens())
                                     put("media_warnings", JsonArray(preview.mediaWarnings.map(::JsonPrimitive)))
                                     put("source_digest", preview.sourceDigest ?: "")
                                     put("note", "确认已读清原文后，请以本人视角撰写 title 与 summary，携带此 source_digest 与新的 request_id 调用 action=archive。")

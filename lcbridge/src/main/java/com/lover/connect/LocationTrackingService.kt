@@ -27,6 +27,7 @@ class LocationTrackingService : Service(), LocationListener {
     private lateinit var runtimeStore: LocationSafetyRuntimeStore
     private lateinit var eventStore: LocationSafetyEventStore
     private var machine: GeofenceStateMachine? = null
+    private var activeConfig: LocationSafetyConfig? = null
     private var zoneLabels: Map<String, String> = emptyMap()
     private var snapshot = GeofenceSnapshot()
     private var foregroundStarted = false
@@ -34,6 +35,11 @@ class LocationTrackingService : Service(), LocationListener {
     private var locationDegradedQueued = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val callbackWatchdog = LocationCallbackWatchdog()
+    private val sampleCoalescer = LocationSampleCoalescer()
+    private val coalesceFlushRunnable = Runnable {
+        val best = sampleCoalescer.flushNow() ?: return@Runnable
+        processCoalescedSample(best)
+    }
     private val watchdogRunnable = object : Runnable {
         override fun run() {
             if (!LcExternalRecoveryGate.isAllowed()) return
@@ -41,8 +47,10 @@ class LocationTrackingService : Service(), LocationListener {
                 val nowElapsed = SystemClock.elapsedRealtime()
                 if (callbackWatchdog.shouldReregister(nowElapsed)) {
                     runtimeStore.recordRejectedSample("raw_callback_timeout")
-                    updateNotification("定位回调超时，正在自动恢复")
-                    requestLocationUpdates(recovery = true)
+                    if (callbackWatchdog.recoveryStreak >= 1 || snapshot.state == GeofenceState.UNKNOWN) {
+                        updateNotification("定位回调超时，正在自动恢复")
+                    }
+                    requestLocationUpdates(recovery = true, timeoutRecovery = true)
                 }
                 mainHandler.postDelayed(this, LocationSamplingPolicy.WATCHDOG_CHECK_INTERVAL_MS)
             }
@@ -165,6 +173,9 @@ class LocationTrackingService : Service(), LocationListener {
             stopSelf()
             return
         }
+        mainHandler.removeCallbacks(coalesceFlushRunnable)
+        sampleCoalescer.clear()
+        activeConfig = config
         machine = GeofenceStateMachine(config)
         zoneLabels = config.zones.associate { zone ->
             zone.id to LocationSafetyRules.normalizeZoneLabel(zone.label)
@@ -187,9 +198,9 @@ class LocationTrackingService : Service(), LocationListener {
         LocationSafetyUploader.trigger(this)
     }
 
-    private fun requestLocationUpdates(recovery: Boolean) {
+    private fun requestLocationUpdates(recovery: Boolean, timeoutRecovery: Boolean = false) {
         val attemptedAt = System.currentTimeMillis()
-        callbackWatchdog.onRegistrationAttempt(SystemClock.elapsedRealtime())
+        callbackWatchdog.onRegistrationAttempt(SystemClock.elapsedRealtime(), timeoutRecovery = timeoutRecovery)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) !=
             PackageManager.PERMISSION_GRANTED) {
             runtimeStore.recordRegistrationAttempt(
@@ -257,7 +268,8 @@ class LocationTrackingService : Service(), LocationListener {
             return
         }
         val stateMachine = machine
-        if (stateMachine == null) {
+        val config = activeConfig
+        if (stateMachine == null || config == null) {
             runtimeStore.recordRejectedSample("state_machine_unavailable")
             return
         }
@@ -267,12 +279,44 @@ class LocationTrackingService : Service(), LocationListener {
             accuracyMeters = location.accuracy,
             observedAt = observedAt
         )
-        val transition = stateMachine.process(snapshot, sample)
-        if (!transition.accepted) {
-            runtimeStore.recordRejectedSample("state_machine_rejected")
+        if (!sample.isValid(config.validAccuracyMeters)) {
+            runtimeStore.recordRejectedSample("inaccurate_location")
             return
         }
-        runtimeStore.recordAcceptedSample(observedAt)
+        if (snapshot.lastAcceptedSampleAt > 0L) {
+            val delta = sample.observedAt - snapshot.lastAcceptedSampleAt
+            if (delta < config.minimumSampleSpacingMs) {
+                val reason = when {
+                    delta < 0L -> "out_of_order_sample"
+                    delta <= 5_000L -> "duplicate_provider_burst"
+                    else -> "spacing_throttled"
+                }
+                runtimeStore.recordRejectedSample(reason)
+                return
+            }
+        }
+        val decision = sampleCoalescer.submit(sample, SystemClock.elapsedRealtime())
+        if (decision == LocationSampleCoalescer.Decision.START_WINDOW) {
+            mainHandler.removeCallbacks(coalesceFlushRunnable)
+            mainHandler.postDelayed(coalesceFlushRunnable, sampleCoalescer.windowMs)
+        }
+    }
+
+    private fun processCoalescedSample(sample: LocationSample) {
+        if (!LcExternalRecoveryGate.isAllowed()) return
+        if (!runtimeStore.isTrackingEnabled() || runtimeStore.isPaused()) return
+        val stateMachine = machine
+        if (stateMachine == null) {
+            runtimeStore.recordRejectedSample("state_machine_unavailable")
+            return
+        }
+        val transition = stateMachine.process(snapshot, sample)
+        if (!transition.accepted) {
+            runtimeStore.recordRejectedSample(transition.rejectReason ?: "state_machine_rejected")
+            return
+        }
+        callbackWatchdog.onAcceptedSample()
+        runtimeStore.recordAcceptedSample(sample.observedAt)
         locationDegradedQueued = false
         snapshot = transition.snapshot
         runtimeStore.saveSnapshot(snapshot)
@@ -327,6 +371,8 @@ class LocationTrackingService : Service(), LocationListener {
         runtimeStore.recordTrackingLoop(active = false)
         locationManager.removeUpdates(this)
         mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.removeCallbacks(coalesceFlushRunnable)
+        sampleCoalescer.clear()
         if (!foregroundStarted) startLocationForeground(buildNotification("安全定位已暂停"))
         else updateNotification("安全定位已暂停")
     }
@@ -357,6 +403,8 @@ class LocationTrackingService : Service(), LocationListener {
         runtimeStore.recordTrackingLoop(active = false)
         locationManager.removeUpdates(this)
         mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.removeCallbacks(coalesceFlushRunnable)
+        sampleCoalescer.clear()
         stopForeground(STOP_FOREGROUND_REMOVE)
         foregroundStarted = false
         stopSelf()
@@ -446,6 +494,8 @@ class LocationTrackingService : Service(), LocationListener {
         trackingLoopStarted = false
         runtimeStore.recordTrackingLoop(active = false)
         mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.removeCallbacks(coalesceFlushRunnable)
+        sampleCoalescer.clear()
         locationManager.removeUpdates(this)
         eventStore.close()
         super.onDestroy()

@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRCorrectionResult
 import me.rerere.asr.ASRCorrectionNotice
+import me.rerere.asr.ASRInputDeviceInfo
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.rikkahub.R
@@ -59,6 +60,8 @@ data class VoiceSessionState(
     val replyNotice: String? = null,
     /** Listening also includes live human speech; periodic camera work must not use it as idle. */
     val humanTurnInProgress: Boolean = false,
+    /** Real microphone reported by AudioRecord.routedDevice while actively recording; null if inactive or unreported. */
+    val routedInputDevice: ASRInputDeviceInfo? = null,
 ) {
     val isActive: Boolean get() = phase != VoicePhase.Off && phase != VoicePhase.Error
 }
@@ -443,10 +446,14 @@ class VoiceSessionController(
                 asr?.state?.value?.status == ASRStatus.Connecting -> VoicePhase.Connecting
                 else -> VoicePhase.Listening
             }
+            val activeInputDevice = if (audioAllowed() && mutableState.value.microphoneEnabled && capture != null) {
+                asr?.state?.value?.routedInputDevice
+            } else null
             mutableState.update { it.copy(phase = phase, canInterruptPlayback = duplexSafe(),
                 playbackToken = playing?.token,
                 pendingReplies = pending.values.count { reply -> !reply.completed },
-                humanTurnInProgress = asr?.state?.value?.voiceTurn?.itemId != null) }
+                humanTurnInProgress = asr?.state?.value?.voiceTurn?.itemId != null,
+                routedInputDevice = activeInputDevice) }
         }
         try {
             // Muted acceptance is a connected call without even constructing a recorder.
@@ -814,7 +821,8 @@ class VoiceSessionController(
         }
         mutableState.update { it.copy(audioFocusSuspended = suspended,
             canInterruptPlayback = if (suspended) false else it.canInterruptPlayback,
-            recoveryNotice = if (it.recoveryNotice?.contains("[ASR_MANUAL_RESUME_REQUIRED]") == true) it.recoveryNotice
+            recoveryNotice = if (!suspended && !it.audioFocusSuspended) it.recoveryNotice
+                else if (it.recoveryNotice?.contains("[ASR_MANUAL_RESUME_REQUIRED]") == true) it.recoveryNotice
                 else if (suspended) "音频已暂停；本句未发送的识别和被打断的朗读不会自动重放。[AUDIO_FOCUS_PAUSED]"
                 else if (it.replyBlocked) "系统音频已归还；回复仍暂停，请先核对聊天。[AUDIO_FOCUS_RESUMED]"
                 else "音频已恢复；没有重发旧录音、消息或被打断的朗读。[AUDIO_FOCUS_RESUMED]") }

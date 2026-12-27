@@ -19,6 +19,7 @@ internal val creationJson = Json { encodeDefaults = true; ignoreUnknownKeys = fa
 internal const val CREATION_PACKAGE_BYTES = 64 * 1024 * 1024
 internal const val CREATION_EXPANDED_BYTES = 128 * 1024 * 1024
 internal const val CREATION_IMAGE_BYTES = 10 * 1024 * 1024
+internal const val CREATION_FONT_BYTES = THEME_FONT_MAX_BYTES
 internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 @Serializable internal data class CreationProvenance(val type: String = "original", val source: String = "作者原创", val licenseText: String? = null)
@@ -40,7 +41,7 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
     fun metadata() = CreationMetadata(title, summary, license, attribution, provenance, tags)
     fun json(): JsonObject = creationJson.encodeToJsonElement(this).jsonObject
     fun validate() {
-        require(format == "orbis-creation" && schemaVersion == 1 && kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin")) { "creation_format_invalid" }
+        require(format == "orbis-creation" && schemaVersion == 1 && kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin", "font")) { "creation_format_invalid" }
         metadata().validate()
         require(items.size in 1..96 && items.map { it.id }.distinct().size == items.size && items.map { it.path.lowercase() }.distinct().size == items.size) { "creation_items_invalid" }
         items.forEach { item ->
@@ -57,6 +58,11 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
                 "avatar_frame" -> require(item.id == "avatar_frame" && item.path == "avatar_frame.json" && item.mediaType == "application/json" && item.bytes <= 32 * 1024) { "creation_avatar_frame_invalid" }
                 "theme" -> require(item.id == "theme" && item.path == "theme.json" && item.mediaType == "application/json" && item.bytes <= 32 * 1024) { "creation_theme_invalid" }
                 "plugin" -> require(item.id == "plugin" && item.path == "plugin.json" && item.mediaType == "application/json" && item.bytes <= PLUGIN_PACKAGE_BYTES) { "creation_plugin_invalid" }
+                "font" -> require(
+                    kind == "font" && items.size == 1 && item.id == "font" && item.bytes <= CREATION_FONT_BYTES &&
+                        ((item.path == "font.ttf" && item.mediaType == "font/ttf") ||
+                            (item.path == "font.otf" && item.mediaType == "font/otf")),
+                ) { "creation_font_invalid" }
                 else -> error("creation_item_kind_invalid")
             }
         }
@@ -66,6 +72,7 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
             "avatar_frame" -> require(items.count { it.kind == "avatar_frame" } == 1 && items.count { it.kind == "image" } <= 1 && items.all { it.kind in setOf("avatar_frame", "image") } && items.filter { it.kind == "image" }.all { it.id == "P001" })
             "theme" -> require(items.count { it.kind == "theme" } == 1 && items.count { it.kind == "image" } <= 8 && items.all { it.kind in setOf("theme", "image") })
             "plugin" -> require(items.size == 1 && items.single().kind == "plugin")
+            "font" -> require(items.size == 1 && items.single().kind == "font")
         }
         preview?.let { require(it.path == "preview.png" && it.mediaType == "image/png" && it.sha256.matches(Regex("[a-f0-9]{64}")) && it.bytes in 1..CREATION_IMAGE_BYTES) { "creation_preview_invalid" } }
     }
@@ -132,8 +139,10 @@ internal data class CreationArchive(val manifest: CreationManifest, val files: M
     val theme: ThemePackage? get() = files["theme.json"]?.let { parseTheme(it.toString(Charsets.UTF_8)) }
     val avatarFrame: ThemeAvatarFrame? get() = files["avatar_frame.json"]?.let { parseAvatarFrame(it.toString(Charsets.UTF_8)) }
     val plugin: PluginManifest? get() = files["plugin.json"]?.let(::decodePluginPackage)
+    val fontItem: CreationItem? get() = manifest.items.singleOrNull { it.kind == "font" }
+    val fontBytes: ByteArray? get() = fontItem?.let { files[it.path] }
     val permissions: List<String> get() = plugin?.permissions.orEmpty()
-    val compatibility: String get() = when (manifest.kind) { "theme" -> "Orbis 原生主题 v1"; "avatar_frame" -> "Orbis 静态/动态头像框 v1"; "plugin" -> "Orbis 插件包 v1；导入后仍需逐版本确认权限"; else -> "Orbis PNG/JPEG/WebP 或原生矢量贴纸" }
+    val compatibility: String get() = when (manifest.kind) { "theme" -> "Orbis 原生主题 v1"; "avatar_frame" -> "Orbis 静态/动态头像框 v1"; "plugin" -> "Orbis 插件包 v1；导入后仍需逐版本确认权限"; "font" -> "Orbis 自定义字体 v1（.ttf / .otf，缺字自动回退系统字体）"; else -> "Orbis PNG/JPEG/WebP 或原生矢量贴纸" }
     fun validate(inspect: (ByteArray) -> CreationImageInfo = ::inspectCreationImage) {
         manifest.validate()
         require(files.keys == manifest.items.map { it.path }.toSet() + listOfNotNull(manifest.preview?.path)) { "creation_files_mismatch" }
@@ -149,6 +158,10 @@ internal data class CreationArchive(val manifest: CreationManifest, val files: M
                 "avatar_frame" -> { creationObject(bytes, 32 * 1024); parseAvatarFrame(bytes.toString(Charsets.UTF_8)) }
                 "theme" -> { creationObject(bytes, 32 * 1024); parseTheme(bytes.toString(Charsets.UTF_8)) }
                 "plugin" -> { creationObject(bytes, PLUGIN_PACKAGE_BYTES); decodePluginPackage(bytes) }
+                "font" -> {
+                    val ext = if (item.path == "font.ttf") "ttf" else "otf"
+                    inspectFontBytes(bytes, expectedExtension = ext, expectedMediaType = item.mediaType)
+                }
             }
         }
         theme?.let { body -> require(body.assets.toSet() == manifest.items.filter { it.kind == "image" }.map { it.path.removePrefix("assets/") }.toSet()) { "creation_theme_assets_mismatch" } }
@@ -230,11 +243,15 @@ private fun creationZipEntries(bytes: ByteArray): Set<String> {
     return names
 }
 /** Reject before allocation; normal failures leave all repositories untouched. */
-private fun creationMemoryBudget(additionalBytes: Long) {
+internal fun ensureCreationMemoryBudget(additionalBytes: Long, message: String = "creation_memory_budget") {
     val runtime = Runtime.getRuntime()
-    val available = runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory()
-    require(additionalBytes + 16L * 1024 * 1024 < available) { "creation_memory_budget" }
+    fun availableBytes(): Long = runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory()
+    val required = additionalBytes + 16L * 1024 * 1024
+    if (required < availableBytes()) return
+    System.gc()
+    require(required < availableBytes()) { message }
 }
+private fun creationMemoryBudget(additionalBytes: Long) = ensureCreationMemoryBudget(additionalBytes)
 internal data class CreationPreparedPackage(
     val packageFile: File, val sha256: String, internal val archive: CreationArchive,
     val source: CreationSourceRef? = null, val purpose: String = "local", val localDraftId: String = "",
@@ -248,4 +265,6 @@ internal data class CreationPreparedPackage(
     val previewBytes: ByteArray? get() = archive.files["preview.png"] ?: items.singleOrNull()?.takeIf { it.kind == "image" }?.let { archive.files[it.path] }
     val theme: ThemePackage? get() = archive.theme
     val avatarFrame: ThemeAvatarFrame? get() = archive.avatarFrame
+    val fontItem: CreationItem? get() = archive.fontItem
+    val fontBytes: ByteArray? get() = archive.fontBytes
 }

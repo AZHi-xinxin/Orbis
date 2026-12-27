@@ -114,6 +114,20 @@ class OrbisNavigationSearchTest {
             diyHits.first().destination,
         )
 
+        val avatarSwitchHits = searchOrbisNavigationTargets(entries, "允许 ai 换头像")
+        assertEquals("appearance_avatar", avatarSwitchHits.first().id)
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.OrbisAppearance(azhi.id.toString(), initialSection = "avatar")),
+            avatarSwitchHits.first().destination,
+        )
+
+        val themeStoreHits = searchOrbisNavigationTargets(entries, "主题商店")
+        assertEquals("appearance_theme_store", themeStoreHits.first().id)
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.OrbisAppearance(azhi.id.toString(), initialSection = "theme")),
+            themeStoreHits.first().destination,
+        )
+
         val recallHits = searchOrbisNavigationTargets(entries, "ai 撤回")
         assertEquals("assistant_local_tools", recallHits.first().id)
         assertEquals(
@@ -211,5 +225,63 @@ class OrbisNavigationSearchTest {
         // General routes fall back to global assistant when initialized
         assertEquals(azhi.id.toString(), orbisRouteThemeOwner(Screen.OrbisToolTarget("PET"), s))
         assertEquals(azhi.id.toString(), orbisRouteThemeOwner(Screen.OrbisAppearance(null), s))
+        assertEquals(azhi.id.toString(), orbisRouteThemeOwner(Screen.SettingChatPreferencesTarget("model_timeline"), s))
+    }
+
+    @Test
+    fun fineGrainedSubSwitchPortals_resolveHighlightedTargetsAndFailClosedOnMissingOwner() {
+        val entries = buildOrbisNavigationCatalog(
+            settings = settings(),
+            ownerAssistantId = azhi.id.toString(),
+            conversationId = convId,
+        )
+        val byId = entries.associateBy { it.id }
+
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("model_timeline")),
+            byId.getValue("pref_model_timeline").destination,
+        )
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("observation")),
+            byId.getValue("pref_global_observation").destination,
+        )
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.AssistantLocalTool(azhi.id.toString(), initialSection = "model_continuity")),
+            byId.getValue("assistant_model_continuity").destination,
+        )
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.AssistantLocalTool(azhi.id.toString(), initialSection = "approvals")),
+            byId.getValue("assistant_tool_approvals").destination,
+        )
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.AssistantRequest(azhi.id.toString(), initialSection = "history_reasoning_injection")),
+            byId.getValue("assistant_history_reasoning_injection").destination,
+        )
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.AssistantInjections(azhi.id.toString(), initialTab = 1, highlightPerConversationSwitch = true)),
+            byId.getValue("assistant_extensions_mode_injections").destination,
+        )
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.AssistantInjections(azhi.id.toString(), initialTab = 2, highlightPerConversationSwitch = true)),
+            byId.getValue("assistant_extensions_lorebooks").destination,
+        )
+
+        // Search aliases surface fine-grained targets directly
+        assertEquals("pref_model_timeline", searchOrbisNavigationTargets(entries, "模型时间线").first().id)
+        assertEquals("assistant_model_continuity", searchOrbisNavigationTargets(entries, "换模型提示").first().id)
+        assertEquals("assistant_tool_approvals", searchOrbisNavigationTargets(entries, "已允许的工具").first().id)
+
+        // Missing explicit assistant fails closed for assistant-scoped fine-grained entries
+        val missingEntries = buildOrbisNavigationCatalog(
+            settings = settings(),
+            ownerAssistantId = "99999999-9999-9999-9999-999999999999",
+            conversationId = convId,
+        ).associateBy { it.id }
+        assertNull(missingEntries.getValue("assistant_model_continuity").destination)
+        assertNull(missingEntries.getValue("assistant_tool_approvals").destination)
+        assertNull(missingEntries.getValue("assistant_history_reasoning_injection").destination)
+        assertNull(missingEntries.getValue("assistant_extensions_mode_injections").destination)
+        // Global chat preferences remain reachable
+        assertNotNull(missingEntries.getValue("pref_model_timeline").destination)
     }
 }

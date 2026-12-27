@@ -6,6 +6,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.compaction.isCompactionSummary
 import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.db.MessageNodeBudget
+import me.rerere.rikkahub.data.db.MessageNodeCapacityException
 import me.rerere.rikkahub.data.db.encodeMessageNodeMessages
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.entity.OrbisCompactionBackupNodeEntity
@@ -87,8 +89,24 @@ class OrbisCompactionRepository(
         validateManualContextReplacement(expected, replacementNodes, metadata)
         val archive = createManualContextArchive(expected, Instant.ofEpochMilli(metadata.createdAtEpochMillis))
         // Insert-only. New conversation, node and message IDs retain every alternative and file URL.
-        insertIndependentArchive(archive)
-        val committed = commit(expected, replacementNodes, metadata, persistedBaseline = baseline)
+        val committed = try {
+            insertIndependentArchive(archive)
+            commit(expected, replacementNodes, metadata, persistedBaseline = baseline)
+        } catch (capacity: MessageNodeCapacityException) {
+            val hasDraft = metadata.manualSummaryParts.isNotEmpty()
+            val limit = MessageNodeBudget.MAX_NODE_BYTES
+            val detail = if (hasDraft) {
+                "本地保存时超出单条消息 ${limit / 1024} KiB（$limit 字节）容量上限，本次整理已回滚；请先保留原窗口和已付费分段草稿并另存已生成的摘要文本，再核对摘要长度或超大旧记录（若修改原窗口旧记录，旧草稿因指纹保护将无法直接套用）。"
+            } else {
+                "本地保存时超出单条消息 ${limit / 1024} KiB（$limit 字节）容量上限，本次整理已回滚；原聊天记录均已保留。请检查是否有单条旧记录过大后再重新规划或整理。"
+            }
+            throw OrbisManualContextCapacityException(
+                kind = OrbisManualContextCapacityKind.ORIGINAL_NODE_EXCEEDS_NODE_LIMIT,
+                message = detail,
+                limitBytes = limit,
+                cause = capacity,
+            )
+        }
         if (metadata.manualSummaryParts.isNotEmpty()) {
             val memories = me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRepository(database)
             metadata.manualSummaryParts.indices.forEach { index ->
@@ -219,8 +237,12 @@ class OrbisCompactionRepository(
 
     suspend fun listHistory(assistantId: Uuid, conversationId: Uuid? = null): List<OrbisCompactionEvent> =
         database.withTransaction {
+            val archivedIds = dao.listOriginalArchiveEventIds(assistantId.toString()).toHashSet()
             dao.listEvents(assistantId.toString(), conversationId?.toString()).map { event ->
-                event.toModel(dao.getRollback(event.conversationId)?.eventId == event.id && event.status == "committed")
+                event.toModel(
+                    rollbackAvailable = dao.getRollback(event.conversationId)?.eventId == event.id && event.status == "committed",
+                    hasOriginalArchive = event.id in archivedIds,
+                )
             }
         }
 
@@ -228,7 +250,9 @@ class OrbisCompactionRepository(
         val owner = database.conversationDao().getConversationById(conversationId.toString())
         if (owner?.assistantId != assistantId.toString()) return@withTransaction null
         val slot = dao.getRollback(conversationId.toString()) ?: return@withTransaction null
-        dao.getEvent(slot.eventId, assistantId.toString())?.takeIf { it.status == "committed" }?.toModel(true)
+        dao.getEvent(slot.eventId, assistantId.toString())?.takeIf { it.status == "committed" }?.let { ev ->
+            ev.toModel(rollbackAvailable = true, hasOriginalArchive = dao.getOriginalArchive(ev.id) != null)
+        }
     }
 
     /** Preview only; rollbackLatest recalculates its limit inside the committing transaction. */
@@ -247,6 +271,27 @@ class OrbisCompactionRepository(
         val event = dao.getEvent(eventId.toString(), assistantId.toString()) ?: return@withTransaction false
         if (dao.getRollback(event.conversationId)?.eventId == event.id) dao.deleteRollback(event.conversationId)
         dao.deleteEvent(event.id, assistantId.toString()) == 1
+    }
+
+    /**
+     * Safe batch deletion of historical compaction records for this assistant.
+     * Inside the transaction, unconditionally skips any event currently owning an active rollback slot
+     * and (by default) any event carrying a retained read-only original archive to avoid silent
+     * ON DELETE CASCADE loss of archived transcripts. Never touches current chat messages.
+     */
+    suspend fun deleteCleanableHistories(
+        assistantId: Uuid,
+        eventIds: List<Uuid>,
+        preserveOriginalArchives: Boolean = true,
+    ): Int = database.withTransaction {
+        var deleted = 0
+        for (eventId in eventIds.distinct()) {
+            val event = dao.getEvent(eventId.toString(), assistantId.toString()) ?: continue
+            if (dao.getRollback(event.conversationId)?.eventId == event.id) continue
+            if (preserveOriginalArchives && dao.getOriginalArchive(event.id) != null) continue
+            deleted += dao.deleteEvent(event.id, assistantId.toString())
+        }
+        deleted
     }
 
     suspend fun retainedFileReferences(urls: List<String>): Set<String> = urls.filter {
@@ -360,10 +405,14 @@ class OrbisCompactionRepository(
         require(nodes.all { it.messages.isNotEmpty() && it.selectIndex in it.messages.indices }) { "compaction_invalid_branch" }
     }
 
-    private fun OrbisCompactionEventEntity.toModel(rollbackAvailable: Boolean) = OrbisCompactionEvent(
+    private fun OrbisCompactionEventEntity.toModel(
+        rollbackAvailable: Boolean,
+        hasOriginalArchive: Boolean = false,
+    ) = OrbisCompactionEvent(
         id = Uuid.parse(id), conversationId = Uuid.parse(conversationId), assistantId = Uuid.parse(assistantId),
         windowTitle = windowTitle, createdAtEpochMillis = createdAt, beforeTokens = beforeTokens, afterTokens = afterTokens,
         beforeBasis = beforeBasis, afterBasis = afterBasis, summaryHash = summaryHash,
-        summaryMessageId = Uuid.parse(summaryMessageId), keptRecent = keptRecent, status = status, rollbackAvailable = rollbackAvailable,
+        summaryMessageId = Uuid.parse(summaryMessageId), keptRecent = keptRecent, status = status,
+        rollbackAvailable = rollbackAvailable, hasOriginalArchive = hasOriginalArchive,
     )
 }

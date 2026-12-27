@@ -173,6 +173,26 @@ class OrbisSentinelNativePolicyTest {
         assertNull(store.get("native")!!.policy.lastEvaluatedAtMs)
     }
 
+    @Test fun `overnight usage waits for five observed minutes then fires once until reset`() {
+        val store = Disk().store()
+        val start = time("2026-09-25T00:40:51Z")
+        store.create(rule(OrbisSentinelType.NIGHT_USAGE).copy(
+            windowStartLocal = "23:30", windowEndLocal = "06:30", thresholdMs = 300_000L,
+            createdAtMs = start - 11_000, updatedAtMs = start - 11_000, scheduleSinceMs = start - 11_000,
+        ))
+        fun sample(event: String, after: Long, duration: Long?) = store.evaluateAndReserve(
+            "native", event, OrbisSentinelObservation(start + after, nonChatUsageMs = duration))
+        assertNull(sample("unknown", 0, null))
+        assertNull(sample("resume", 5_000, 0))
+        assertNull(sample("before", 304_999, 299_999))
+        assertNotNull(sample("five", 305_000, 300_000))
+        accept(store, "five", start + 305_000)
+        assertNull(sample("same", 344_000, 339_000))
+        assertFalse(store.get("native")!!.armed)
+        assertNull(sample("chat", 345_000, 0))
+        assertTrue(store.get("native")!!.armed)
+    }
+
     @Test fun `night usage counts only time in window and resets when chat resumes`() {
         val r = rule(OrbisSentinelType.NIGHT_USAGE).copy(thresholdMs = 300_000)
         assertEquals(OrbisSentinelCondition.WAITING, sentinelCondition(r,

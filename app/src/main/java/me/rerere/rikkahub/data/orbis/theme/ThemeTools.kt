@@ -80,19 +80,25 @@ internal fun themeTool(open: () -> ThemeRepository, enabled: () -> Boolean,
     bodySample: (() -> ThemeBodySample?)? = null,
     publicAssets: (suspend (JsonObject) -> List<UIMessagePart>)? = null,
     address: HostUserAddress = HostUserAddress(),
+    fontStarter: (() -> JsonObject)? = null,
+    resolveInstalledFont: ((String) -> Pair<String, String>?)? = null,
+    verifyFontFile: (File) -> Boolean = ::verifyAndroidFontFile,
     readWorkspaceImage: (suspend (String) -> ByteArray)? = null) = Tool(
     name = "orbis_theme",
     description = me.rerere.rikkahub.data.ai.tools.orbisToolFullDescription("orbis_theme"),
     parameters = { InputSchema.Obj(properties = buildJsonObject {
-        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "read", "guide", "write", "patch", "publish", "apply", "revert", "delete", "import_asset", "assets", "assets_catalog", "assets_download", "delete_asset", "layout_read", "layout_restore", "express", "clear_expression", "body_follow_read", "body_follow_write", "native_list", "native_read", "native_write", "avatar_frame").map(::JsonPrimitive))) })
-        listOf("id", "body", "path", "asset", "scope", "asset_id", "catalog_version").forEach { key -> put(key, buildJsonObject { put("type", "string") }) }
+        put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("list", "read", "guide", "write", "patch", "publish", "apply", "revert", "delete", "import_asset", "assets", "assets_catalog", "assets_download", "delete_asset", "layout_read", "layout_restore", "express", "clear_expression", "body_follow_read", "body_follow_write", "native_list", "native_read", "native_write", "avatar_frame", "font_list", "font_import", "font_apply", "font_clear", "font_delete", "font_starter", "bubble_note", "bubble_note_clear").map(::JsonPrimitive))) })
+        listOf("id", "body", "path", "asset", "scope", "asset_id", "catalog_version", "name", "installation_id", "text", "font_asset", "font_path", "paper", "bg", "ink", "align", "signature", "caption").forEach { key -> put(key, buildJsonObject { put("type", "string") }) }
+        put("rotation", buildJsonObject { put("type", "number"); put("minimum", -12); put("maximum", 12); put("description", "bubble_note可选微倾斜角度(-12..12度)") })
+        put("width_dp", buildJsonObject { put("type", "integer"); put("minimum", 96); put("maximum", 280); put("description", "bubble_note可选宽度dp(96..280)") })
+        put("font_size_sp", buildJsonObject { put("type", "number"); put("minimum", 12); put("maximum", 28); put("description", "bubble_note原生字条字号sp(12..28)") })
         put("target", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("assistant", "user", "both").map(::JsonPrimitive))); put("description", "avatar_frame使用：为AI头像(assistant)、人类头像(user)或双方(both)设置或清空独立头像框；body为空或null则移除") })
-        put("topic", buildJsonObject { put("type", "string"); put("enum", JsonArray(themeAuthoringTopics.keys.map(::JsonPrimitive))); put("description", "guide可选专题；overview看入口，formats/palette/design/zip区分格式；省略保留原完整guide") })
+        put("topic", buildJsonObject { put("type", "string"); put("enum", JsonArray(themeAuthoringTopics.keys.map(::JsonPrimitive))); put("description", "guide可选专题；overview看入口，formats/palette/design/zip区分格式，fonts看自定义字体与造字范本；省略保留原完整guide") })
         put("page", buildJsonObject { put("type", "integer"); put("minimum", 0); put("description", "assets_catalog的编号概览页，0为第一页；用返回的next_page继续") })
         put("expected_revision", buildJsonObject { put("type", "integer"); put("description", "publish/patch/delete和修改已有草稿必填；body_follow_write使用body_follow_read中的独立revision；其他用最新read/write/patch返回的revision值") })
         put("revision", buildJsonObject { put("type", "integer"); put("description", "apply/express使用：已发布版本号；publish请改用expected_revision") })
     }, required = listOf("action")) },
-    needsApproval = { it.jsonObject["action"]?.jsonPrimitive?.content !in setOf("list", "read", "guide", "assets", "assets_catalog", "layout_read", "body_follow_read", "native_list", "native_read") },
+    needsApproval = { it.jsonObject["action"]?.jsonPrimitive?.content !in setOf("list", "read", "guide", "assets", "assets_catalog", "layout_read", "body_follow_read", "native_list", "native_read", "font_list", "font_starter") },
     hostApproval = HostToolApproval("orbis:theme", "theme-data-v1", "自定义美化"),
     isApprovalCurrent = { enabled() },
     execute = { args ->
@@ -116,6 +122,242 @@ internal fun themeTool(open: () -> ThemeRepository, enabled: () -> Boolean,
                     check(enabled()) { "theme_tool_disabled" }
                     val asset = importThemeImage(open(), bytes)
                     buildJsonObject { put("ok", true); put("asset", asset); put("status", "asset_imported") }
+                } else if (args.jsonObject["action"]?.jsonPrimitive?.content == "font_starter") {
+                    val objectArgs = args.jsonObject
+                    require(objectArgs.keys == setOf("action")) { "theme_invalid_parameters" }
+                    val starter = (fontStarter ?: error("theme_font_starter_unavailable"))()
+                    buildJsonObject {
+                        put("ok", true)
+                        put("starter", starter)
+                        put("workflow", "把 starter.source 存为 /workspace/xiaobi.py、starter.example 存为 /workspace/example.json；确认工作区已装 python3 后运行 python3 xiaobi.py example.json font.ttf。可用 workspace_preview_html 写离线 @font-face HTML 样张自查排版与 calt 上下文替换；随后先调用 orbis_theme(action=\"font_import\", path=\"/workspace/font.ttf\") 入库，再调用 orbis_theme(action=\"font_apply\", asset=\"<入库返回的asset>\", scope=\"assistant_only\"|\"global\") 换字（或直接调用 font_apply(path=\"/workspace/font.ttf\", scope=...) 一步入库并应用）。")
+                    }
+                } else if (args.jsonObject["action"]?.jsonPrimitive?.content == "font_import") {
+                    val objectArgs = args.jsonObject
+                    require(objectArgs.keys.all { it in setOf("action", "path", "name") } && "path" in objectArgs) { "theme_invalid_parameters" }
+                    val path = objectArgs["path"]?.jsonPrimitive?.takeIf { it.isString }?.content ?: error("theme_invalid_parameters")
+                    val customName = objectArgs["name"]?.let { elem ->
+                        (elem as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("theme_invalid_parameters")
+                    }
+                    require(path.startsWith("/workspace/") && path.length <= 512 && path.split('/').none { it == ".." || it == "." } &&
+                        path.none { it.isISOControl() || it == '\\' }) { "theme_font_invalid" }
+                    val bytes = (readWorkspaceImage ?: error("theme_workspace_unavailable"))(path)
+                    check(enabled()) { "theme_tool_disabled" }
+                    val inspected = inspectFontBytes(bytes)
+                    val store = open()
+                    val existedBefore = runCatching {
+                        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                        store.fontAsset("$sha.${inspected.extension}").isFile
+                    }.getOrDefault(false)
+                    val asset = store.importFont(bytes, inspected.extension)
+                    if (!verifyFontFile(store.fontAsset(asset))) {
+                        if (!existedBefore) runCatching { store.deleteFont(asset) }
+                        error("theme_font_invalid")
+                    }
+                    val displayName = sanitizeCustomFontDisplayName(
+                        customName?.takeIf { it.isNotBlank() } ?: inspected.familyName ?: path.substringAfterLast('/').substringBeforeLast('.'),
+                    )
+                    buildJsonObject {
+                        put("ok", true)
+                        put("status", "font_imported")
+                        put("asset", asset)
+                        put("name", displayName)
+                        put("format", inspected.extension)
+                        put("bytes", bytes.size)
+                        put("num_glyphs", inspected.numGlyphs)
+                        inspected.familyName?.let { put("family_name", it) }
+                        put("applied", false)
+                        put("next", "调用 orbis_theme(action=\"font_apply\", asset=\"$asset\", scope=\"assistant_only\"|\"global\", name=\"$displayName\") 启用此字体。")
+                    }
+                } else if (args.jsonObject["action"]?.jsonPrimitive?.content == "font_apply") {
+                    val objectArgs = args.jsonObject
+                    require(objectArgs.keys.all { it in setOf("action", "asset", "path", "installation_id", "scope", "name") }) { "theme_invalid_parameters" }
+                    fun optString(key: String): String? = if (key !in objectArgs) null
+                        else (objectArgs[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("theme_invalid_parameters")
+                    val assetArg = optString("asset")
+                    val pathArg = optString("path")
+                    val installArg = optString("installation_id")
+                    val sourceCount = listOfNotNull(assetArg, pathArg, installArg).size
+                    require(sourceCount == 1) { "theme_invalid_parameters" }
+                    val scopeArg = optString("scope") ?: THEME_FONT_SCOPE_ASSISTANT_ONLY
+                    require(scopeArg in themeFontScopes) { "theme_font_scope_invalid" }
+                    val nameArg = optString("name")
+                    val store = open()
+                    val (resolvedAsset, fallbackName) = when {
+                        pathArg != null -> {
+                            require(pathArg.startsWith("/workspace/") && pathArg.length <= 512 && pathArg.split('/').none { it == ".." || it == "." } &&
+                                pathArg.none { it.isISOControl() || it == '\\' }) { "theme_font_invalid" }
+                            val bytes = (readWorkspaceImage ?: error("theme_workspace_unavailable"))(pathArg)
+                            check(enabled()) { "theme_tool_disabled" }
+                            val inspected = inspectFontBytes(bytes)
+                            val existedBefore = runCatching {
+                                val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                                store.fontAsset("$sha.${inspected.extension}").isFile
+                            }.getOrDefault(false)
+                            val imported = store.importFont(bytes, inspected.extension)
+                            if (!verifyFontFile(store.fontAsset(imported))) {
+                                if (!existedBefore) runCatching { store.deleteFont(imported) }
+                                error("theme_font_invalid")
+                            }
+                            imported to (inspected.familyName ?: pathArg.substringAfterLast('/').substringBeforeLast('.'))
+                        }
+                        installArg != null -> {
+                            require(installArg.matches(Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))) { "theme_font_invalid" }
+                            val resolved = (resolveInstalledFont ?: error("theme_font_library_unavailable"))(installArg)
+                                ?: error("theme_font_missing")
+                            val fontFile = store.fontAsset(resolved.first)
+                            check(fontFile.isFile) { "theme_font_missing" }
+                            check(verifyFontFile(fontFile)) { "theme_font_invalid" }
+                            resolved
+                        }
+                        else -> {
+                            val asset = assetArg!!
+                            val fontFile = store.fontAsset(asset)
+                            check(fontFile.isFile) { "theme_font_missing" }
+                            val inspected = inspectFontBytes(fontFile.readBytes(), expectedExtension = asset.substringAfterLast('.'))
+                            check(verifyFontFile(fontFile)) { "theme_font_invalid" }
+                            asset to (inspected.familyName ?: asset.take(12))
+                        }
+                    }
+                    check(enabled()) { "theme_tool_disabled" }
+                    val finalName = sanitizeCustomFontDisplayName(nameArg?.takeIf { it.isNotBlank() } ?: fallbackName)
+                    val customFont = ThemeCustomFont(asset = resolvedAsset, name = finalName, scope = scopeArg)
+                    store.setCustomFont(customFont)
+                    buildJsonObject {
+                        put("ok", true)
+                        put("status", "font_applied")
+                        put("custom_font", themeJson.encodeToJsonElement(customFont))
+                        put("scope", scopeArg)
+                        put("applied", true)
+                        put("message", if (scopeArg == THEME_FONT_SCOPE_GLOBAL)
+                            "已启用自定义字体「$finalName」（全局聊天与界面生效，代码块保持等宽，缺字自动回退系统字体）。"
+                            else "已启用自定义字体「$finalName」（仅 AI 回复气泡与语音转写生效，缺字自动回退系统字体）。")
+                    }
+                } else if (args.jsonObject["action"]?.jsonPrimitive?.content == "bubble_note") {
+                    val objectArgs = args.jsonObject
+                    val allowedKeys = setOf(
+                        "action", "path", "asset", "text", "font_asset", "font_path", "installation_id",
+                        "paper", "bg", "ink", "rotation", "align", "width_dp", "font_size_sp", "signature", "caption",
+                    )
+                    require(objectArgs.keys.all { it in allowedKeys }) { "theme_invalid_parameters" }
+                    val hostMessageId = currentCoroutineContext()[CloudToolInvocationContext]?.messageId
+                        ?: error("theme_note_host_required")
+                    fun optStr(key: String): String? = if (key !in objectArgs || objectArgs[key] is JsonNull) null
+                        else (objectArgs[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("theme_invalid_parameters")
+                    fun optFloat(key: String, default: Float): Float = if (key !in objectArgs || objectArgs[key] is JsonNull) default
+                        else (objectArgs[key] as? JsonPrimitive)?.takeUnless { it.isString }?.floatOrNull ?: error("theme_invalid_parameters")
+                    fun optInt(key: String, default: Int): Int = if (key !in objectArgs || objectArgs[key] is JsonNull) default
+                        else (objectArgs[key] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: error("theme_invalid_parameters")
+                    val pathArg = optStr("path")
+                    val assetArg = optStr("asset")
+                    val textArg = optStr("text")
+                    val hasImageMode = pathArg != null || assetArg != null
+                    val hasNativeMode = textArg != null
+                    require(hasImageMode xor hasNativeMode) { "theme_note_invalid" }
+                    val align = optStr("align") ?: "start"
+                    val rotation = optFloat("rotation", if (hasImageMode) -1.5f else -2.0f)
+                    val widthDp = optInt("width_dp", if (hasImageMode) 196 else 216)
+                    val store = open()
+                    val note = if (hasImageMode) {
+                        require(pathArg == null || assetArg == null) { "theme_invalid_parameters" }
+                        require(listOf("font_asset", "font_path", "installation_id", "paper", "bg", "ink", "font_size_sp", "signature").none { it in objectArgs }) { "theme_invalid_parameters" }
+                        val resolvedAsset = if (pathArg != null) {
+                            require(pathArg.startsWith("/workspace/") && pathArg.length <= 512 && pathArg.split('/').none { it == ".." || it == "." } &&
+                                pathArg.none { it.isISOControl() || it == '\\' }) { "theme_asset_invalid" }
+                            val bytes = (readWorkspaceImage ?: error("theme_workspace_unavailable"))(pathArg)
+                            check(enabled()) { "theme_tool_disabled" }
+                            importThemeImage(store, bytes)
+                        } else {
+                            val asset = assetArg!!
+                            check(store.asset(asset).isFile) { "theme_asset_missing" }
+                            asset
+                        }
+                        ThemeBubbleNote(
+                            type = "image",
+                            asset = resolvedAsset,
+                            rotation = rotation,
+                            align = align,
+                            widthDp = widthDp,
+                            caption = optStr("caption")?.trim()?.ifBlank { null },
+                        )
+                    } else {
+                        require("caption" !in objectArgs) { "theme_invalid_parameters" }
+                        val fontAssetArg = optStr("font_asset")
+                        val fontPathArg = optStr("font_path")
+                        val installArg = optStr("installation_id")
+                        require(listOfNotNull(fontAssetArg, fontPathArg, installArg).size <= 1) { "theme_invalid_parameters" }
+                        val resolvedFontAsset = when {
+                            fontPathArg != null -> {
+                                require(fontPathArg.startsWith("/workspace/") && fontPathArg.length <= 512 && fontPathArg.split('/').none { it == ".." || it == "." } &&
+                                    fontPathArg.none { it.isISOControl() || it == '\\' }) { "theme_font_invalid" }
+                                val bytes = (readWorkspaceImage ?: error("theme_workspace_unavailable"))(fontPathArg)
+                                check(enabled()) { "theme_tool_disabled" }
+                                val inspected = inspectFontBytes(bytes)
+                                val existedBefore = runCatching {
+                                    val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                                    store.fontAsset("$sha.${inspected.extension}").isFile
+                                }.getOrDefault(false)
+                                val imported = store.importFont(bytes, inspected.extension)
+                                if (!verifyFontFile(store.fontAsset(imported))) {
+                                    if (!existedBefore) runCatching { store.deleteFont(imported) }
+                                    error("theme_font_invalid")
+                                }
+                                imported
+                            }
+                            installArg != null -> {
+                                require(installArg.matches(Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"))) { "theme_font_invalid" }
+                                val resolved = (resolveInstalledFont ?: error("theme_font_library_unavailable"))(installArg)
+                                    ?: error("theme_font_missing")
+                                check(store.fontAsset(resolved.first).isFile) { "theme_font_missing" }
+                                check(verifyFontFile(store.fontAsset(resolved.first))) { "theme_font_invalid" }
+                                resolved.first
+                            }
+                            fontAssetArg != null -> {
+                                val file = store.fontAsset(fontAssetArg)
+                                check(file.isFile) { "theme_font_missing" }
+                                check(verifyFontFile(file)) { "theme_font_invalid" }
+                                fontAssetArg
+                            }
+                            else -> null
+                        }
+                        ThemeBubbleNote(
+                            type = "native",
+                            text = textArg!!,
+                            fontAsset = resolvedFontAsset,
+                            paper = optStr("paper") ?: "torn",
+                            bg = optStr("bg"),
+                            ink = optStr("ink"),
+                            rotation = rotation,
+                            align = align,
+                            widthDp = widthDp,
+                            fontSizeSp = optFloat("font_size_sp", 16f),
+                            signature = optStr("signature")?.trim()?.ifBlank { null },
+                        )
+                    }
+                    check(enabled()) { "theme_tool_disabled" }
+                    store.setMessageNote(hostMessageId, note)
+                    buildJsonObject {
+                        put("ok", true)
+                        put("status", "bubble_note_attached")
+                        put("type", note.type)
+                        put("message_id", hostMessageId)
+                        note.asset?.let { put("asset", it) }
+                        note.fontAsset?.let { put("font_asset", it) }
+                        if (note.type == "native") put("paper", note.paper)
+                        put("align", note.align)
+                        put("message", "已在当前回复气泡下缘挂上小纸条（仅原生展示，点击可放大，不写入模型上下文）。")
+                    }
+                } else if (args.jsonObject["action"]?.jsonPrimitive?.content == "bubble_note_clear") {
+                    val objectArgs = args.jsonObject
+                    require(objectArgs.keys == setOf("action")) { "theme_invalid_parameters" }
+                    val hostMessageId = currentCoroutineContext()[CloudToolInvocationContext]?.messageId
+                        ?: error("theme_note_host_required")
+                    open().setMessageNote(hostMessageId, null)
+                    buildJsonObject {
+                        put("ok", true)
+                        put("status", "bubble_note_cleared")
+                        put("message_id", hostMessageId)
+                        put("message", "已移除当前回复气泡下缘的小纸条。")
+                    }
                 } else {
                     val action = args.jsonObject["action"]?.jsonPrimitive?.content
                     val sample = if (action in setOf("express", "clear_expression", "body_follow_write")) bodySample?.invoke() else null
@@ -171,6 +413,16 @@ internal fun themeTool(open: () -> ThemeRepository, enabled: () -> Boolean,
                 "theme_storage_full" -> "手机可用存储空间不足，图片未导入。请释放空间后再试。"
                 "theme_storage_unavailable" -> "主题图片目录暂时无法写入，请检查本机存储。"
                 "theme_asset_invalid" -> "图片须为 PNG、JPEG 或 WebP，单张不超过 10 MiB、边长不超过 8192 像素且总像素不超过 3200 万。请检查实际文件。"
+                "theme_font_invalid" -> "字体须为结构完整的单字体 .ttf 或 .otf 文件（≤ 10 MiB），且通过本机字体解析校验。可先用 font_starter 取范本或核对 /workspace 路径。"
+                "theme_font_size" -> "字体文件超过 10 MiB 上限，未导入。"
+                "theme_font_scope_invalid" -> "scope 仅支持 assistant_only（仅 AI 回复）或 global（全局界面与聊天）。"
+                "theme_font_missing" -> "没有找到指定字体文件，请先用 font_list 或 orbis_market_creations(action=local_catalog,kind=font) 核对。"
+                "theme_font_in_use" -> "这款字体正在使用中，请先 font_clear 或切换其他字体后再删除。"
+                "theme_font_delete_failed" -> "字体未能删除，请用 font_list 核对当前文件。"
+                "theme_font_starter_unavailable" -> "当前环境未加载内置造字范本，可改查市场字体指南或直接在工作区编写字体脚本。"
+                "theme_font_library_unavailable" -> "当前环境未接入市场字体本机库索引，请直接传 asset 或 /workspace 路径。"
+                "theme_note_host_required" -> "挂小纸条需要绑定当前聊天的宿主 AI 消息身份，无法在非消息调用中使用。"
+                "theme_note_invalid", "theme_note_message_invalid" -> "小纸条参数无效：图片纸条传 path(/workspace/透明PNG) 或 asset；原生手写字条传 text(1..320字) 与可选 font_asset/font_path/paper(torn|kraft|letter|sticky|plain)/bg/ink/rotation(-12..12)/align(start|center|end)/width_dp(96..280)/font_size_sp(12..28)/signature，两种模式不可混传。"
                 else -> "本次未完成，请先read核对当前状态，再检查主题内容或存储。"
             })
             put("diagnose", "可用orbis_self_check focus=theme；${address.human}也可到当前助手设置→本地工具→AI自检。")
@@ -184,7 +436,8 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
     val action = (args["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         ?: throw ThemeParameterException("action", listOf("action"), "请填写action。")
     val allowed = when (action) {
-        "list", "revert", "assets", "layout_read", "body_follow_read" -> setOf("action")
+        "list", "revert", "assets", "layout_read", "body_follow_read", "font_list", "font_clear" -> setOf("action")
+        "font_delete" -> setOf("action", "asset")
         "guide" -> setOf("action", "topic")
         "body_follow_write" -> setOf("action", "body", "expected_revision")
         "express" -> setOf("action", "id", "revision", "scope")
@@ -279,7 +532,9 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
                 put("builtin_materials", "${address.human}可在主题工作室选择雾蓝·毛玻璃/流光·液态玻璃/静澜·静态液态玻璃/霜花·冰玻璃，并直接换背景图片、分别调整双方文字及输入框/底栏字色。静澜保留折射和彩色边缘，气泡/输入框/底栏/星星不持续流动。辅助图标、耗时等界面文字跟随${address.human}界面主题；手选字色是本机显示偏好，换背景会保留，可恢复默认。这些内置主题保存在独立human条目，AI可list/read参考原设计，不能patch覆盖；想自己设计时复制body到新draft，保留${address.user}的原版本。")
                 put("ice_patch_example", """{"bubbles":{"assistant":{"bg":"#DDEFF9","material":{"type":"frosted","blur":16,"tintOpacity":0.3,"displacement":14,"refraction":0.85},"texture":{"type":"ice","color":"#F0FAFF","opacity":0.85,"density":0.8,"scale":1.2,"edgeFade":0.8,"seed":19}}}}""")
                 put("material_patch_example", """{"bubbles":{"assistant":{"shape":"round","tail":"none","drawing":{"outline":null},"material":{"type":"frosted","blur":20,"tintOpacity":0.45}},"user":{"shape":"round","tail":"none","drawing":{"outline":null},"material":{"type":"liquid","blur":5,"depth":0.2,"tintOpacity":0.18,"dispersion":0.4,"shimmer":true}}}}""")
-                put("typography", "fontFamily默认default，跟随${address.human}聊天字体。${address.human}‘字体跟随我的设置’默认开启时优先于主题字体，AI不能修改该开关。顶层typography为共同字体样式；bubbles.assistant.typography、bubbles.user.typography可分别覆盖。fontFamily为设备字体default/sans/serif/monospace/NotoSerifSC，fontSizeScale=0.85..1.4，lineHeight=1.2..2，weight=100..900，italic=true/false，letterSpacing=-0.05..0.2(em)。本版不导入外部字体文件。")
+                put("typography", "fontFamily默认default，跟随${address.human}聊天字体。${address.human}‘字体跟随我的设置’默认开启时优先于主题内置字体，AI不能修改该开关。顶层typography为共同字体样式；bubbles.assistant.typography、bubbles.user.typography可分别覆盖。fontFamily为设备字体default/sans/serif/monospace/NotoSerifSC，fontSizeScale=0.85..1.4，lineHeight=1.2..2，weight=100..900，italic=true/false，letterSpacing=-0.05..0.2(em)。如需加载自定义 .ttf/.otf 字体文件，请使用 font_import/font_apply/font_clear/font_list/font_starter，详查 guide(topic=fonts)。")
+                put("custom_fonts", "支持 AI 直接管理自定义字体：font_starter(免审批)取内置纯Python造字范本xiaobi.py与example.json；font_import(path=/workspace/...)校验并入库；font_apply(asset或path或installation_id, scope=assistant_only|global, name可选)切换仅AI回复字体或全局字体（代码块仍等宽，缺字自动回退系统字体）；font_clear恢复默认；font_list查看字体库；font_delete清理未用字体。市场下载用 orbis_market_creations(kind=font)，下载不自动切字，再用 font_apply 启用。")
+                put("bubble_note", "支持在当前 AI 回复气泡下缘挂一张小纸条（action=bubble_note / bubble_note_clear，仅原生展示不写入模型上下文，点击可放大）：① 手绘 PNG 纸条：传 path=/workspace/xxx.png（支持透明底）或已有 asset，可选 align=start|center|end、width_dp(96..280)、rotation(-12..12)、caption；② 原生手写字条卡：传 text(1..320字) + 可选 font_asset 或 font_path(/workspace/*.ttf|*.otf) 或 installation_id（复用自定义字体库，几十个字即可，缺字自动回退系统字体）、paper=torn|kraft|letter|sticky|plain、bg/ink(#RRGGBB)、font_size_sp(12..28)、rotation、align、signature。")
                 put("avatar_frames", "静态/动态头像框支持两种用法：① 独立佩戴：调用action=avatar_frame，传target=assistant|user|both，body为ThemeAvatarFrame的JSON字符串（留空或传null则摘下，恢复跟随主题）。按${address.human}的‘交给AI自由装扮’授权立即佩戴或进入外观DIY→头像框装扮等待预览确认；② 打包进整套主题：顶层可选avatarFrames:{assistant?:ThemeAvatarFrame,user?:ThemeAvatarFrame}（其中asset须列在theme.assets）。ThemeAvatarFrame字段：{asset?:已导入透明PNG/WebP图片名,drawing?:{layers:[1..12层path/fill/gradient/stroke/motion/audioResponse],不可填outline/顶层gradient/stroke},motion?:整框ThemeMotion,audioResponse?:ThemeAudioResponse,scale:1..1.85默认1.42,opacity:0..1默认1,shape:inherit|circle|rounded默认inherit,offsetX:-20..20默认0,offsetY:-20..20默认0}。asset与drawing至少填一项，也可叠加（渲染自下而上：头像→asset→drawing.layers；整框动画绕中心变换，不旋转头像本体）。也可先用orbis_market_creations(action=catalog/download/local_read,kind=avatar_frame)获取市场头像框再佩戴。")
                 put("avatar_frame_example", themeJson.encodeToJsonElement(ORBIS_BUILTIN_AVATAR_FRAME_PRESETS.first().frame))
                 put("process_card", "顶层可选processCard控制聊天中思考链与工具调用折叠条及展开卡外观：{bg?:#RRGGBB,text?:#RRGGBB,border?:#RRGGBB,opacity?:0..1,radius?:6..28,style:match_bubble|frosted|solid|minimal|borderless默认match_bubble}。默认同款助手气泡材质/底色，宿主会自动按有效背景对比度兜底文字清晰度，避免毛玻璃/液态玻璃或切换壁纸时看不清；${address.human}在外观DIY中的折叠框风格与透明度偏好优先生效。")
@@ -289,6 +544,23 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
             }
             "assets" -> { put("assets", store.assetInventory()); put("cleanup", "delete_asset仅删除指定未引用图片；草稿和保留的所有历史版本所用图片都受保护。手机源图不受影响。") }
             "delete_asset" -> { put("deleted", store.deleteAsset(text("asset"))); put("status", "asset_cleanup_complete") }
+            "font_list" -> {
+                val state = store.snapshot()
+                put("active_font", state.customFont?.let { themeJson.encodeToJsonElement(it) } ?: JsonNull)
+                put("fonts", store.fontInventory())
+                put("scopes", JsonArray(listOf("assistant_only", "global").map(::JsonPrimitive)))
+                put("next", "用 font_apply(asset/path/installation_id, scope=assistant_only|global) 换字；font_clear 恢复默认；font_starter 取造字范本。")
+            }
+            "font_clear" -> {
+                store.setCustomFont(null)
+                put("status", "font_cleared")
+                put("custom_font", JsonNull)
+                put("message", "已恢复默认字体；已导入的字体文件仍保留在字体库中。")
+            }
+            "font_delete" -> {
+                put("deleted", store.deleteFont(text("asset")))
+                put("status", "font_cleanup_complete")
+            }
             "list" -> {
                 val state = store.snapshot()
                 put("ai_may_apply_new_themes", state.allowAiApply)
@@ -305,6 +577,8 @@ internal fun executeThemeTool(store: ThemeRepository, raw: JsonElement, hostMess
                     put("auto_apply", state.allowAiApply || entry.id in state.autoApply)
                 } }))
                 put("assets", JsonArray(store.assets().map(::JsonPrimitive)))
+                put("fonts", JsonArray(store.fonts().map(::JsonPrimitive)))
+                put("custom_font", state.customFont?.let { themeJson.encodeToJsonElement(it) } ?: JsonNull)
                 put("active", themeJson.encodeToJsonElement(state.active)); put("pending", themeJson.encodeToJsonElement(state.pending))
                 put("standalone_avatar_frames", themeJson.encodeToJsonElement(state.standaloneAvatarFrames))
                 put("pending_avatar_frames", themeJson.encodeToJsonElement(state.pendingAvatarFrames))

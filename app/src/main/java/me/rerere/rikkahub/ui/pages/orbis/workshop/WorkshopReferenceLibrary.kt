@@ -2,24 +2,29 @@ package me.rerere.rikkahub.ui.pages.orbis.workshop
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.orbis.workshop.*
+import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 import java.io.File
 
 @Composable
@@ -28,23 +33,41 @@ internal fun WorkshopReferenceSection(
     assetFile: (String) -> File, onSelect: (String) -> Unit,
     onCreate: () -> Unit, onEdit: (WorkshopReference) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val colors = OrbisTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("人物参考", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = onCreate, enabled = enabled) { Text("添加人物") }
+            Text("人物参考", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = onCreate, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("＋ 添加人物", fontSize = 12.sp) }
         }
-        Text("存好名字与照片，下次直接选用。允许伙伴使用后，当前伙伴换聊天也能按名字调用。", style = MaterialTheme.typography.bodySmall)
-        if (references.isEmpty()) Text("例如：我、阿止。每个人物保存一张清晰参考图。", style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (references.isEmpty()) "存好名字与照片（如“我”“伙伴”），下次可直接选用。"
+            else "点击名字即可选中；开启「伙伴可用」后可跨聊天调用。",
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            color = colors.mutedInk,
+        )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(references, key = { it.id }) { reference ->
-                OutlinedCard(Modifier.width(136.dp)) {
-                    Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    modifier = Modifier.width(126.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.raisedPanel,
+                    border = BorderStroke(
+                        if (reference.id in selected) 1.5.dp else 0.8.dp,
+                        if (reference.id in selected) colors.accent else colors.border.copy(alpha = 0.65f),
+                    ),
+                ) {
+                    Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         AsyncImage(model = assetFile(reference.asset.file), contentDescription = reference.name,
-                            modifier = Modifier.size(104.dp), contentScale = ContentScale.Fit)
+                            modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
                         FilterChip(selected = reference.id in selected, onClick = { onSelect(reference.id) },
-                            enabled = enabled, label = { Text(reference.name) })
-                        Text(if (reference.allowAi) "伙伴可用" else "仅我使用", style = MaterialTheme.typography.labelSmall)
-                        TextButton(onClick = { onEdit(reference) }, enabled = enabled) { Text("编辑 ${reference.name}") }
+                            enabled = enabled, label = { Text(reference.name, maxLines = 1) })
+                        Text(if (reference.allowAi) "伙伴可用" else "仅我使用", fontSize = 10.sp, color = colors.mutedInk)
+                        TextButton(
+                            onClick = { onEdit(reference) },
+                            enabled = enabled,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) { Text("编辑 ${reference.name}", fontSize = 11.sp) }
                     }
                 }
             }

@@ -3,7 +3,9 @@ package me.rerere.tts.controller
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -32,30 +36,75 @@ private const val TAG = "TtsController"
 private const val MAX_SYNTHESIS_ATTEMPTS = 3
 private const val SYNTHESIS_RETRY_BASE_DELAY_MS = 500L
 
+internal interface TtsAudioBackend {
+    val playbackState: StateFlow<PlaybackState>
+    suspend fun play(response: TTSResponse, snapshot: VoicePlaybackSnapshot)
+    fun pause()
+    fun resume()
+    fun seekBy(ms: Long)
+    fun setOutputMuted(muted: Boolean)
+    fun setOutputVolume(volume: Float)
+    fun stop()
+    fun clear()
+    fun release()
+}
+
+private class ExoTtsAudioBackend(
+    private val player: AudioPlayer,
+) : TtsAudioBackend {
+    override val playbackState: StateFlow<PlaybackState> = player.playbackState
+    override suspend fun play(response: TTSResponse, snapshot: VoicePlaybackSnapshot) = player.play(response, snapshot)
+    override fun pause() = player.pause()
+    override fun resume() = player.resume()
+    override fun seekBy(ms: Long) = player.seekBy(ms)
+    override fun setOutputMuted(muted: Boolean) = player.setOutputMuted(muted)
+    override fun setOutputVolume(volume: Float) = player.setOutputVolume(volume)
+    override fun stop() = player.stop()
+    override fun clear() = player.clear()
+    override fun release() = player.release()
+}
+
+private data class StartedTtsRound(
+    val job: Job,
+    val token: Long,
+)
+
 /**
  * TTS 控制器（重构版）
  * - 负责文本分片、预取合成、排队播放与状态上报
  * - 对外 API 与原版兼容
  */
-class TtsController(
-    context: Context,
-    private val ttsManager: TTSManager,
-    audioUsage: Int = android.media.AudioAttributes.USAGE_MEDIA,
+class TtsController internal constructor(
+    private val audio: TtsAudioBackend,
+    private val synthesizeChunk: suspend (TTSProviderSetting, TtsChunk) -> TTSResponse,
+    workerDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val synthesisDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val systemInputLimitProvider: () -> Int = { 4_000 },
+    private val retryBaseDelayMs: Long = SYNTHESIS_RETRY_BASE_DELAY_MS,
 ) {
-    // 协程作用域
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    constructor(
+        context: Context,
+        ttsManager: TTSManager,
+        audioUsage: Int = android.media.AudioAttributes.USAGE_MEDIA,
+    ) : this(
+        audio = ExoTtsAudioBackend(AudioPlayer(context, audioUsage)),
+        synthesizeChunk = TtsSynthesizer(ttsManager).let { synth -> { provider, chunk -> synth.synthesize(provider, chunk) } },
+        workerDispatcher = Dispatchers.Main.immediate,
+        synthesisDispatcher = Dispatchers.IO,
+        systemInputLimitProvider = { android.speech.tts.TextToSpeech.getMaxSpeechInputLength() },
+    )
 
-    // 组件
-    private val synthesizer = TtsSynthesizer(ttsManager)
-    private val audio = AudioPlayer(context, audioUsage)
+    // 协程作用域
+    private val scope = CoroutineScope(SupervisorJob() + workerDispatcher)
+    private val stateLock = Any()
 
     // Provider & 作业
     private var currentProvider: TTSProviderSetting? = null
     private var nextSpeed = 1f
     private var workerJob: Job? = null
-    private var isPaused = false
+    @Volatile private var isPaused = false
     private val generation = PlaybackGeneration()
-    private var disposed = false
+    @Volatile private var disposed = false
 
     // 队列与缓存（基于稳定 ID）
     private val queue: java.util.concurrent.ConcurrentLinkedQueue<QueuedTtsChunk> = java.util.concurrent.ConcurrentLinkedQueue()
@@ -103,9 +152,11 @@ class TtsController(
 
     /** Select the provider for future utterances without invalidating already captured rounds. */
     fun setProvider(provider: TTSProviderSetting?) {
-        if (disposed) return
-        currentProvider = provider
-        _isAvailable.update { provider != null }
+        synchronized(stateLock) {
+            if (disposed) return
+            currentProvider = provider
+            _isAvailable.update { provider != null }
+        }
     }
 
     /**
@@ -114,53 +165,135 @@ class TtsController(
      * - flush=false: 继续队列，追加朗读
      */
     fun speak(text: String, flush: Boolean = true, mixerConfig: VoiceMixerConfig = VoiceMixer.config.value) {
-        if (disposed) return
-        if (text.isBlank()) return
-        val provider = currentProvider
-        if (provider == null) {
-            _error.update { "No TTS provider selected" }
-            return
-        }
-
-        val newChunks = planTtsRound(
-            text, provider, VoicePlaybackSnapshot.capture(nextSpeed, mixerConfig),
-            systemInputLimit = if (provider is TTSProviderSetting.SystemTTS) android.speech.tts.TextToSpeech.getMaxSpeechInputLength() else 4_000,
-        )
-        if (newChunks.isEmpty()) return
-
-        if (flush) {
-            internalReset()
-            allChunks.addAll(newChunks)
-            queue.addAll(newChunks)
-            _currentChunk.update { 0 }
-        } else {
-            // 追加时，重映射 index 以保持全局顺序
-            val startIndex = (allChunks.lastOrNull()?.index ?: -1) + 1
-            val remapped = newChunks.mapIndexed { i, c -> c.copy(chunk = c.chunk.copy(index = startIndex + i)) }
-            allChunks.addAll(remapped)
-            queue.addAll(remapped)
-        }
-        _totalChunks.update { queue.size }
-        _error.update { null }
-
-        _playbackState.update {
-            it.copy(
-                currentChunkIndex = _currentChunk.value,
-                totalChunks = _totalChunks.value,
-                status = PlaybackStatus.Buffering
-            )
-        }
-
-        if (workerJob?.isActive != true) startWorker()
+        speakInternal(text, flush, mixerConfig)
     }
 
-    private fun internalReset() {
+    /**
+     * 朗读文本并挂起等待本轮播放完成；若无可用引擎或合成/播放失败则抛出异常。
+     * 同步置位 `_isSpeaking = true` 并绑定本轮 generation，避免非主线程调用时的抢跑掉声竞态。
+     */
+    suspend fun speakAndAwait(
+        text: String,
+        flush: Boolean = true,
+        mixerConfig: VoiceMixerConfig = VoiceMixer.config.value,
+    ) {
+        val started = speakInternal(text, flush, mixerConfig)
+        if (started == null) {
+            val err = _error.value
+            if (err != null) throw IllegalStateException(err)
+            return
+        }
+        try {
+            combine(_isSpeaking, _error) { speaking, err ->
+                if (err != null && generation.isCurrent(started.token)) {
+                    throw IllegalStateException(err)
+                }
+                !speaking || !generation.isCurrent(started.token)
+            }.first { it }
+            val finalErr = _error.value
+            if (finalErr != null && generation.isCurrent(started.token)) {
+                throw IllegalStateException(finalErr)
+            }
+        } catch (t: Throwable) {
+            stopIfCurrent(started.token)
+            throw t
+        }
+    }
+
+    private fun speakInternal(
+        text: String,
+        flush: Boolean,
+        mixerConfig: VoiceMixerConfig,
+    ): StartedTtsRound? {
+        var oldWorker: Job? = null
+        var needsAudioReset = false
+        var startedJob: Job? = null
+        var roundJob: Job? = null
+        var token = 0L
+
+        synchronized(stateLock) {
+            if (disposed) return null
+            if (text.isBlank()) return null
+            val provider = currentProvider
+            if (provider == null) {
+                _error.update { "No TTS provider selected" }
+                return null
+            }
+
+            val newChunks = planTtsRound(
+                text, provider, VoicePlaybackSnapshot.capture(nextSpeed, mixerConfig),
+                systemInputLimit = if (provider is TTSProviderSetting.SystemTTS) systemInputLimitProvider() else 4_000,
+            )
+            if (newChunks.isEmpty()) return null
+
+            if (flush) {
+                oldWorker = resetStateLocked()
+                needsAudioReset = true
+                allChunks.addAll(newChunks)
+                queue.addAll(newChunks)
+                _currentChunk.update { 0 }
+            } else {
+                // 追加时，重映射 index 以保持全局顺序
+                val startIndex = (allChunks.lastOrNull()?.index ?: -1) + 1
+                val remapped = newChunks.mapIndexed { i, c -> c.copy(chunk = c.chunk.copy(index = startIndex + i)) }
+                allChunks.addAll(remapped)
+                queue.addAll(remapped)
+            }
+            _totalChunks.update { queue.size }
+            _error.update { null }
+
+            _playbackState.update {
+                it.copy(
+                    currentChunkIndex = _currentChunk.value,
+                    totalChunks = _totalChunks.value,
+                    status = PlaybackStatus.Buffering
+                )
+            }
+
+            token = generation.current()
+            val activeWorker = workerJob
+            if (activeWorker == null || activeWorker.isCompleted || activeWorker.isCancelled) {
+                // Synchronously publish speaking=true before returning so background callers
+                // (e.g. VoiceMode / VoiceWake) cannot observe a stale false before worker launch.
+                // Also treat a newly registered LAZY worker (!isActive && !isCompleted && !isCancelled)
+                // as already occupying the slot so concurrent flush=false appends never spawn a second worker.
+                _isSpeaking.update { true }
+                val job = scope.launch(start = CoroutineStart.LAZY) {
+                    runWorker(token)
+                }
+                workerJob = job
+                startedJob = job
+                roundJob = job
+            } else {
+                _isSpeaking.update { true }
+                roundJob = activeWorker
+            }
+        }
+
+        oldWorker?.cancel()
+        if (needsAudioReset) {
+            audio.stop()
+            audio.clear()
+        }
+        startedJob?.let { job ->
+            job.start()
+            if (job.isCompleted) {
+                synchronized(stateLock) {
+                    if (generation.isCurrent(token) && workerJob === job && queue.isEmpty()) {
+                        workerJob = null
+                        _isSpeaking.update { false }
+                    }
+                }
+            }
+        }
+        return roundJob?.let { StartedTtsRound(it, token) }
+    }
+
+    private fun resetStateLocked(): Job? {
         // Reset current session while keeping provider availability
         generation.advance()
-        workerJob?.cancel()
+        val prev = workerJob
         workerJob = null
-        audio.stop()
-        audio.clear()
         isPaused = false
         queue.clear()
         allChunks.clear()
@@ -171,6 +304,7 @@ class TtsController(
         _totalChunks.update { 0 }
         _error.update { null }
         _playbackState.update { PlaybackState(status = PlaybackStatus.Idle, nextSpeed = nextSpeed) }
+        return prev
     }
 
     /** 暂停播放（保留进度） */
@@ -196,10 +330,12 @@ class TtsController(
 
     /** Set the next utterance's base speed; queued/synthesizing/playing rounds stay unchanged. */
     fun setSpeed(speed: Float) {
-        if (disposed) return
         require(speed.isFinite() && speed > 0f)
-        nextSpeed = speed
-        _playbackState.update { it.copy(nextSpeed = speed) }
+        synchronized(stateLock) {
+            if (disposed) return
+            nextSpeed = speed
+            _playbackState.update { it.copy(nextSpeed = speed) }
+        }
     }
 
     /** Local output only; unlike pause/stop, synthesis, queued chunks and media time continue. */
@@ -209,19 +345,42 @@ class TtsController(
 
     /** 跳过下一段（不打断当前正在播放） */
     fun skipNext() {
-        if (queue.isNotEmpty()) {
-            queue.poll()
-            _totalChunks.update { queue.size }
+        synchronized(stateLock) {
+            if (queue.isNotEmpty()) {
+                queue.poll()
+                _totalChunks.update { queue.size }
+            }
         }
     }
 
     /** 停止并清空状态 */
     fun stop() {
-        generation.advance()
-        workerJob?.cancel()
-        workerJob = null
+        val prev = synchronized(stateLock) { stopStateLocked() }
+        prev?.cancel()
         audio.stop()
         audio.clear()
+    }
+
+    private fun stopIfCurrent(token: Long) {
+        var shouldStopAudio = false
+        val prev = synchronized(stateLock) {
+            if (!generation.isCurrent(token)) null
+            else {
+                shouldStopAudio = true
+                stopStateLocked()
+            }
+        }
+        prev?.cancel()
+        if (shouldStopAudio) {
+            audio.stop()
+            audio.clear()
+        }
+    }
+
+    private fun stopStateLocked(): Job? {
+        generation.advance()
+        val prev = workerJob
+        workerJob = null
         isPaused = false
         queue.clear()
         allChunks.clear()
@@ -231,33 +390,48 @@ class TtsController(
         _currentChunk.update { 0 }
         _totalChunks.update { 0 }
         _playbackState.update { PlaybackState(status = PlaybackStatus.Idle, nextSpeed = nextSpeed) }
+        return prev
     }
 
     /** 释放资源 */
     fun dispose() {
-        if (disposed) return
-        disposed = true
+        val shouldDispose = synchronized(stateLock) {
+            if (disposed) false
+            else {
+                disposed = true
+                true
+            }
+        }
+        if (!shouldDispose) return
         stop()
         scope.cancel()
         audio.release()
     }
 
     // region 内部：播放调度
-    private fun startWorker() {
-        val token = generation.current()
-        workerJob = scope.launch {
-            _isSpeaking.update { true }
-            var processedCount = _currentChunk.value
-            try {
-                while (isActive) {
-                    generation.requireCurrent(token)
-                    if (isPaused) {
-                        delay(80)
-                        continue
+    private suspend fun runWorker(token: Long) {
+        val currentJob = currentCoroutineContext()[Job]
+        var processedCount = _currentChunk.value
+        try {
+            while (currentCoroutineContext().isActive) {
+                generation.requireCurrent(token)
+                if (isPaused) {
+                    delay(80)
+                    continue
+                }
+
+                var prefetchTargets: List<QueuedTtsChunk> = emptyList()
+                val chunk = synchronized(stateLock) {
+                    if (!generation.isCurrent(token)) return
+                    val next = queue.poll()
+                    if (next == null) {
+                        if (workerJob === currentJob) {
+                            workerJob = null
+                            _isSpeaking.update { false }
+                            _playbackState.update { it.copy(status = PlaybackStatus.Ended) }
+                        }
+                        return
                     }
-
-                    val chunk = queue.poll() ?: break
-
                     // 更新状态（1-based）
                     _currentChunk.update { processedCount + 1 }
                     _totalChunks.update { queue.size + 1 }
@@ -267,37 +441,46 @@ class TtsController(
                             totalChunks = _totalChunks.value
                         )
                     }
-
-                    // 仅预取当前分片后的固定窗口
-                    prefetchNextChunks(chunk.index, token)
-
-                    val response = try {
-                        awaitOrCreate(chunk, token)
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        generation.requireCurrent(token)
-                        Log.e(TAG, "Synthesis error", e)
-                        _error.update { e.message ?: "TTS synthesis error" }
-                        processedCount++
-                        continue
+                    val begin = next.index + 1
+                    val endExclusive = (begin + prefetchCount).coerceAtMost(allChunks.size)
+                    if (begin < endExclusive) {
+                        prefetchTargets = allChunks.subList(begin, endExclusive).toList()
                     }
-
-                    // 播放
-                    try {
-                        currentCoroutineContext().ensureActive()
-                        generation.requireCurrent(token)
-                        audio.play(response, chunk.round.playback)
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        generation.requireCurrent(token)
-                        Log.e(TAG, "Playback error", e)
-                        _error.update { e.message ?: "Audio playback error" }
-                    }
-
-                    processedCount++
+                    next
                 }
-            } finally {
-                if (generation.isCurrent(token)) {
+
+                // 仅预取当前分片后的固定窗口
+                prefetchNextChunks(prefetchTargets, token)
+
+                val response = try {
+                    awaitOrCreate(chunk, token)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    generation.requireCurrent(token)
+                    runCatching { Log.e(TAG, "Synthesis error", e) }
+                    _error.update { e.message ?: "TTS synthesis error" }
+                    processedCount++
+                    continue
+                }
+
+                // 播放
+                try {
+                    currentCoroutineContext().ensureActive()
+                    generation.requireCurrent(token)
+                    audio.play(response, chunk.round.playback)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    generation.requireCurrent(token)
+                    runCatching { Log.e(TAG, "Playback error", e) }
+                    _error.update { e.message ?: "Audio playback error" }
+                }
+
+                processedCount++
+            }
+        } finally {
+            synchronized(stateLock) {
+                if (generation.isCurrent(token) && workerJob === currentJob) {
+                    workerJob = null
                     _isSpeaking.update { false }
                     if (queue.isEmpty()) {
                         _playbackState.update { it.copy(status = PlaybackStatus.Ended) }
@@ -307,14 +490,9 @@ class TtsController(
         }
     }
 
-    private fun prefetchNextChunks(currentIndex: Int, token: Long) {
+    private fun prefetchNextChunks(targets: List<QueuedTtsChunk>, token: Long) {
         generation.requireCurrent(token)
-        val begin = currentIndex + 1
-        val endExclusive = (begin + prefetchCount).coerceAtMost(allChunks.size)
-        if (begin >= endExclusive) return
-
-        for (i in begin until endExclusive) {
-            val chunk = allChunks.getOrNull(i) ?: continue
+        for (chunk in targets) {
             getOrCreateSynthesis(chunk, token)
         }
     }
@@ -336,7 +514,7 @@ class TtsController(
     ): kotlinx.coroutines.Deferred<TTSResponse> {
         generation.requireCurrent(token)
         return cache.computeIfAbsent(chunk.id) {
-            scope.async(Dispatchers.IO) {
+            scope.async(synthesisDispatcher) {
                 synthesizeWithRetry(chunk.round.provider, chunk.chunk, token)
             }
         }
@@ -352,19 +530,21 @@ class TtsController(
             currentCoroutineContext().ensureActive()
             generation.requireCurrent(token)
             try {
-                return generation.awaitCurrent(token) { synthesizer.synthesize(provider, chunk) }
+                return generation.awaitCurrent(token) { synthesizeChunk(provider, chunk) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!e.isRetryableSynthesisError() || attempt >= MAX_SYNTHESIS_ATTEMPTS) throw e
 
-                val retryDelayMs = SYNTHESIS_RETRY_BASE_DELAY_MS * (1L shl (attempt - 1))
-                Log.w(
-                    TAG,
-                    "Synthesis attempt $attempt/$MAX_SYNTHESIS_ATTEMPTS failed for chunk ${chunk.index}; " +
-                        "retrying in ${retryDelayMs}ms",
-                    e
-                )
+                val retryDelayMs = retryBaseDelayMs * (1L shl (attempt - 1))
+                runCatching {
+                    Log.w(
+                        TAG,
+                        "Synthesis attempt $attempt/$MAX_SYNTHESIS_ATTEMPTS failed for chunk ${chunk.index}; " +
+                            "retrying in ${retryDelayMs}ms",
+                        e
+                    )
+                }
                 delay(retryDelayMs)
                 attempt++
             }

@@ -8,6 +8,7 @@ internal fun conversationInputTransformers(
     includeVideoCall: Boolean = true,
 ): List<InputMessageTransformer> = buildList {
     add(TimeReminderTransformer)
+    add(AnniversaryReminderTransformer)
     add(PromptInjectionTransformer)
     add(PlaceholderTransformer)
     add(DeepSeekAttachmentTransformer)

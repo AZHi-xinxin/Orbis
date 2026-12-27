@@ -46,6 +46,7 @@ internal data class ModelTimeline(
     val segments: List<ModelTimelineSegment>,
     /** The selected request configuration is separate from every historical reply. */
     val currentRequest: ModelTimelineModel?,
+    val currentRequestRejectionReason: String? = null,
 ) {
     /** Every current range is retained. Aliases compress repeated names, never drop old ranges. */
     fun compactHint(): String {
@@ -68,6 +69,9 @@ internal data class ModelTimeline(
                 "$range=${alias(segment.model)}"
             })
             append("；本轮=${alias(currentRequest)}")
+            if (currentRequest == null && currentRequestRejectionReason != null) {
+                append("（本轮模型ID未通过安全校验，已脱敏为未知）")
+            }
             if (models.isNotEmpty()) {
                 append("。")
                 append(models.values.joinToString("；") {
@@ -108,6 +112,9 @@ internal data class ModelTimeline(
                 }) }
             })
             put("current_request", currentRequest?.toJson() ?: JsonNull)
+            if (currentRequest == null && currentRequestRejectionReason != null) {
+                put("current_request_unknown_reason", currentRequestRejectionReason)
+            }
             put("current_request_is_historical_reply", false)
             put("total_segments", segments.size)
             put("offset", start)
@@ -127,6 +134,7 @@ internal fun projectModelTimeline(
     conversationId: String,
     preparedMessages: List<UIMessage>,
     currentRequest: ConfiguredModelReceipt?,
+    currentRequestRejectionReason: String? = null,
 ): ModelTimeline {
     val boundary = preparedMessages.indexOfLast { it.isCompactionSummary() }
     val visible = preparedMessages.drop(boundary + 1).filter {
@@ -154,7 +162,7 @@ internal fun projectModelTimeline(
         lastMessageId = visible.lastOrNull()?.id?.toString(),
         assistantMessageCount = assistants.size,
         unknownMessageCount = unknown,
-    ), segments, currentRequest.timelineModel(assistantId, conversationId))
+    ), segments, currentRequest.timelineModel(assistantId, conversationId), currentRequestRejectionReason)
 }
 
 /** Exact request-only host marker, never a guess based on model-authored summary prose. */

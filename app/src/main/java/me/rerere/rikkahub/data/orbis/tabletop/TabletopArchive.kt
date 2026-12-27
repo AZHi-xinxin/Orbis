@@ -18,6 +18,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.extractLeadingThinkingBlocks
 import me.rerere.rikkahub.data.orbis.market.ms
 import me.rerere.rikkahub.data.orbis.market.mi
 import me.rerere.rikkahub.utils.JsonInstant
@@ -61,6 +62,27 @@ internal val TABLETOP_ACTIVE_EVENT_STATES = setOf("accepted","queued","generatin
 internal fun tabletopSourceDigest(sourceDigests:Map<String,String>):String =
     gameDigest(sourceDigests.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" })
 
+/**
+ * Extracts clean summary prose for tabletop archive cards and projections, filtering out hidden
+ * reasoning, tool placeholder blank lines left by `UIMessage.toText()`, and leading `<think>`/`<thought>` tags.
+ */
+internal fun sanitizeTabletopSummaryText(raw: String): String {
+    val normalized = raw.replace("\r\n", "\n").trim()
+    val stripped = extractLeadingThinkingBlocks(normalized)?.remainingText ?: normalized
+    return stripped
+        .trim()
+        .replace(Regex("\n{3,}"), "\n\n")
+}
+
+internal fun tabletopSummaryDisplayText(summary: UIMessage): String =
+    summary.privateRoomSafePresentation()
+        .parts
+        .asSequence()
+        .filterIsInstance<UIMessagePart.Text>()
+        .map { sanitizeTabletopSummaryText(it.text) }
+        .filter { it.isNotBlank() }
+        .joinToString("\n\n")
+
 private fun TabletopArchive.index(
     archiveSha256:String?=null,
     archiveBytes:Long?=null,
@@ -69,7 +91,7 @@ private fun TabletopArchive.index(
     val digests=source.associate { it.id.toString() to messageDigest(it) }
     return TabletopArchiveIndex(
         id,assistant,conversation,game,room,created,
-        summary.id.toString(),messageDigest(summary),summary.toText(),digests,anchorId,
+        summary.id.toString(),messageDigest(summary),tabletopSummaryDisplayText(summary),digests,anchorId,
         archiveSha256=archiveSha256,
         archiveBytes=archiveBytes,
         archiveLastModified=archiveLastModified,
@@ -194,7 +216,7 @@ internal fun gameArchiveSource(
         tabletopSourceMatchesWindow(endEvent.source,assistant,conversation) else endEvent.source.startsWith("tabletop.")
     if(end<0 || messages[end].role!=MessageRole.USER || !endSourceOk || endEvent.eventId.startsWith("$room:")!=true)return null
     val replies=messages.drop(end+1).takeWhile { it.role!=MessageRole.USER }
-    val summary=replies.lastOrNull { it.role==MessageRole.ASSISTANT && it.toText().isNotBlank() && it.finishedAt!=null } ?: return null
+    val summary=replies.lastOrNull { it.role==MessageRole.ASSISTANT && tabletopSummaryDisplayText(it).isNotBlank() && it.finishedAt!=null } ?: return null
     if(replies.any { m->m.getTools().any { !it.isExecuted } })return null
     val source=tabletopOwnedRoomMessages(messages.take(end),room,assistant,conversation)
     if(source.isEmpty())return null
@@ -260,7 +282,7 @@ internal fun buildTabletopRecoveryTranscript(
                 MessageRole.TOOL -> "工具记录"
                 else -> safe.role.name
             }
-            val text=safe.toText().trim()
+            val text=tabletopSummaryDisplayText(safe)
             val tools=safe.getTools().mapNotNull { it.toolName.takeIf { name -> name.isNotBlank() } }.distinct()
             val body=when {
                 text.isNotBlank() && tools.isNotEmpty() -> "$text\n（本轮调用工具：${tools.joinToString("、")}）"

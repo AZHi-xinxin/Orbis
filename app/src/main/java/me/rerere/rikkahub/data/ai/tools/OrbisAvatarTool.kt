@@ -374,6 +374,12 @@ internal suspend fun executeOrbisAvatarTool(
                     put("allow_ai_change_self_avatar", snap.allowSelfChange)
                     put("allow_ai_change_human_avatar", snap.allowHumanChange)
                 })
+                if (!snap.allowSelfChange || !snap.allowHumanChange) {
+                    put(
+                        "quick_enable_hint",
+                        "若需要人类打开未开启的换头像开关，可直接调用 orbis_offer_action(kind=\"quick_fix\", fix_kind=\"enable_ai_change_self_avatar\" 或 \"enable_ai_change_human_avatar\") 在聊天里递出一键开启卡，或 kind=\"portal\", destination_id=\"appearance_avatar\" 直达头像设置（若工具已折叠可用 orbis_tool_call 代调）。",
+                    )
+                }
                 put("rollback_available", buildJsonObject {
                     put("ai", snap.hasPreviousAssistantAvatar)
                     put("human", snap.hasPreviousCustomUserAvatar || snap.customUserAvatar != null)
@@ -544,8 +550,8 @@ private fun avatarErrorMessage(failure: Exception): String = when (avatarErrorCo
     "avatar_crop_invalid" -> "裁切坐标无效：left/top/right/bottom 需全部提供且位于 0.0..1.0，宽高均不少于 0.04。"
     "avatar_photo_not_found", "space_not_found", "space_image_missing" -> "在当前助手的照片墙中找不到该照片，请先用 orbis_photo_wall list 核对 id 或 image_id。"
     "avatar_preview_expired" -> "临时裁切预览已过期或不存在，请重新调用 crop_preview 后再 apply。"
-    "avatar_permission_denied_self" -> "人类尚未开启「允许 AI 更换它自己的头像」，请先请人类在外观或助手基础设置中打开对应开关。"
-    "avatar_permission_denied_human" -> "人类尚未开启「允许 AI 更换我的头像（仅当前 AI 生效）」，请先请人类在外观或助手基础设置中打开对应开关。"
+    "avatar_permission_denied_self" -> "人类尚未开启「允许 AI 更换它自己的头像」。建议直接调用 orbis_offer_action(kind=\"quick_fix\", fix_kind=\"enable_ai_change_self_avatar\") 递出一键开启卡，或 kind=\"portal\", destination_id=\"appearance_avatar\" 直达头像设置页让人类一键开启。"
+    "avatar_permission_denied_human" -> "人类尚未开启「允许 AI 更换我的头像（仅当前 AI 生效）」。建议直接调用 orbis_offer_action(kind=\"quick_fix\", fix_kind=\"enable_ai_change_human_avatar\") 递出一键开启卡，或 kind=\"portal\", destination_id=\"appearance_avatar\" 直达头像设置页让人类一键开启。"
     "avatar_assistant_missing" -> "未找到当前助手配置，无法更新头像。"
     "avatar_image_invalid", "avatar_image_too_small", "space_image_invalid" -> "该照片无法解码或分辨率过小，无法制作头像。"
     "avatar_save_failed" -> "保存头像设置失败，请稍后重试。"

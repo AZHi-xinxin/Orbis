@@ -426,9 +426,24 @@ internal fun GardenQuickChatMessage(
             return
         }
         ProvideTextStyle(textStyle) {
-            OrbisEventMessageCard(event = event, originalText = message.toText(), appearance = appearance,
+            OrbisEventMessageCard(
+                event = event,
+                originalText = message.toText(),
+                attachments = {
+                    MessagePartsBlock(
+                        assistant,
+                        message.role,
+                        model,
+                        message.parts.filter { it !is UIMessagePart.Text },
+                        emptyList(),
+                        false,
+                        messageKey = message.id.toString(),
+                    )
+                },
+                appearance = appearance,
                 onUpdate = { checkNotNull(onEventPresentation)(it) },
-                onOpacityChange = { checkNotNull(onEventOpacityChange)(it) })
+                onOpacityChange = { checkNotNull(onEventOpacityChange)(it) },
+            )
         }
         return
     }

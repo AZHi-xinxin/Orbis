@@ -695,13 +695,16 @@ private fun ChatPageContent(
         mutableStateOf<PendingReasoningOptimizeRequest?>(null)
     }
     var optimizeDialogIncludeAll by remember(conversation.id) { mutableStateOf(false) }
+    var optimizeDialogModelFilter by remember(conversation.id) {
+        mutableStateOf(me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS)
+    }
     var optimizeDialogPlan by remember(conversation.id) {
         mutableStateOf<me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan?>(null)
     }
     var optimizeDialogLoadingPlan by remember(conversation.id) { mutableStateOf(false) }
     var optimizeDialogPlanError by remember(conversation.id) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(pendingOptimizeRequest, optimizeDialogIncludeAll) {
+    LaunchedEffect(pendingOptimizeRequest, optimizeDialogIncludeAll, optimizeDialogModelFilter) {
         val req = pendingOptimizeRequest ?: return@LaunchedEffect
         optimizeDialogLoadingPlan = true
         optimizeDialogPlan = null
@@ -711,6 +714,11 @@ private fun ChatPageContent(
                 scope = req.scope,
                 includeAllHistory = req.allowIncludeAllToggle && optimizeDialogIncludeAll,
                 specificMessageIds = req.specificMessageIds,
+                targetModelFilter = if (req.allowIncludeAllToggle) {
+                    optimizeDialogModelFilter
+                } else {
+                    me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
+                },
             )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -750,7 +758,20 @@ private fun ChatPageContent(
             scope.launch {
                 try {
                     val restored = vm.undoLastReasoningOptimization().getOrThrow()
-                    toaster.show("已撤回思考链优化（恢复了 $restored 条原思考链）", type = ToastType.Success)
+                    val statusMsg = vm.reasoningOptimizationState.value
+                        .takeIf { it.lastBatch?.undone == true }
+                        ?.statusText
+                    if (restored == 0) {
+                        toaster.show(
+                            statusMsg ?: "上次整理的思考链已被后续修改覆盖，已保留最新内容（未覆盖）",
+                            type = ToastType.Warning,
+                        )
+                    } else {
+                        toaster.show(
+                            statusMsg ?: "已撤回思考链优化（恢复了 $restored 条原思考链）",
+                            type = ToastType.Success,
+                        )
+                    }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -764,6 +785,11 @@ private fun ChatPageContent(
     val retryReasoningAction: () -> Unit = {
         vm.retryLastReasoningOptimization().onFailure { err ->
             toaster.show(err.message ?: "无法重新发起优化", type = ToastType.Warning)
+        }
+    }
+    val resumeReasoningAction: () -> Unit = {
+        vm.resumeReasoningOptimization().onFailure { err ->
+            toaster.show(err.message ?: "无法从断点继续优化", type = ToastType.Warning)
         }
     }
 
@@ -815,6 +841,7 @@ private fun ChatPageContent(
                         onOpenCompaction = vm::refreshCompactionState,
                         onSaveCompactionThreshold = vm::saveCompactionThreshold,
                         onDeleteCompactionEvent = vm::deleteCompactionEvent,
+                        onDeleteCompactionEventsBatch = vm::deleteCompactionEventsBatch,
                         onRollbackCompaction = vm::rollbackLatestCompaction,
                         onSetPairedCompactionEnabled = vm::setPairedCompactionEnabled,
                         onManualContext = onManualContext,
@@ -830,6 +857,7 @@ private fun ChatPageContent(
                         },
                         onRequestOneTapReasoningOptimize = {
                             optimizeDialogIncludeAll = false
+                            optimizeDialogModelFilter = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
                             pendingOptimizeRequest = PendingReasoningOptimizeRequest(
                                 title = "一键优化本窗口思考链",
                                 scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
@@ -839,6 +867,10 @@ private fun ChatPageContent(
                         onCancelReasoningOptimize = { vm.cancelReasoningOptimization() },
                         onUndoReasoningOptimize = undoReasoningAction,
                         onRetryReasoningOptimize = retryReasoningAction,
+                        onResumeReasoningOptimize = resumeReasoningAction,
+                        onDiscardReasoningResume = { vm.discardReasoningResumeCheckpoint() },
+                        onRetryReadReasoningCheckpoint = { vm.retryRestoreReasoningResumeCheckpoint() },
+                        onRetryClearReasoningCheckpointFile = { vm.retryClearReasoningCheckpointFile() },
                         isGenerating = loadingJob != null,
                         bigScreen = bigScreen,
                         drawerState = drawerState,
@@ -1071,6 +1103,20 @@ private fun ChatPageContent(
                             accepted
                         }
                     },
+                    onOrbisAttachSticker = { id ->
+                        val outcome = vm.attachOrbisStickerToDraft(id)
+                        when (outcome) {
+                            me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome.IMAGE_ATTACHED -> {
+                                toaster.show("已将表情加入输入框，可继续输入文字后一起发送", type = ToastType.Success)
+                                true
+                            }
+                            me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome.TEXT_REFERENCE_ATTACHED -> {
+                                toaster.show("当前模型不支持图片输入，已以表情代号加入输入框", type = ToastType.Normal)
+                                true
+                            }
+                            me.rerere.rikkahub.data.model.OrbisStickerDraftAttachOutcome.IGNORED -> false
+                        }
+                    },
                     onOrbisSendTextEmotion = { text ->
                         if (reasoningOptState.isRunning) {
                             toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
@@ -1172,6 +1218,35 @@ private fun ChatPageContent(
             containerColor = Color.Transparent,
         ) { innerPadding ->
             Box(Modifier.fillMaxSize()) {
+            val currentConversationForActions by rememberUpdatedState(conversation)
+            val currentOnManualContextForActions by rememberUpdatedState(onManualContext)
+            val chatActionCallbacks = remember(conversation.id, conversation.assistantId) {
+                me.rerere.rikkahub.ui.components.message.OrbisChatActionCallbacks(
+                    conversationId = conversation.id.toString(),
+                    assistantId = conversation.assistantId.toString(),
+                    onOpenCompactionSheet = { currentOnManualContextForActions() },
+                    onOpenReasoningOptimize = {
+                        optimizeDialogIncludeAll = false
+                        optimizeDialogModelFilter = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
+                        pendingOptimizeRequest = PendingReasoningOptimizeRequest(
+                            title = "一键优化本窗口思考链",
+                            scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
+                            allowIncludeAllToggle = true,
+                        )
+                    },
+                    onOpenExportSheet = {
+                        val msgs = currentConversationForActions.currentMessages
+                        if (msgs.isNotEmpty()) {
+                            exportSnapshotMessages = msgs
+                        } else {
+                            toaster.show("当前窗口还没有可导出的聊天记录", type = ToastType.Warning)
+                        }
+                    },
+                )
+            }
+            CompositionLocalProvider(
+                me.rerere.rikkahub.ui.components.message.LocalOrbisChatActionCallbacks provides chatActionCallbacks,
+            ) {
             ChatList(
                 innerPadding = innerPadding,
                 conversation = conversation,
@@ -1335,6 +1410,7 @@ private fun ChatPageContent(
                     vm.saveConversationAsync()
                 },
             )
+            }
             if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.ThemeEmotionScene(
                 "viewport", "front", Modifier.fillMaxSize().emotionViewportClip(innerPadding))
             if (BuildConfig.ORBIS_ENABLED && !conversation.isConsultation) {
@@ -1394,6 +1470,9 @@ private fun ChatPageContent(
                         onUndo = undoReasoningAction,
                         onRetry = retryReasoningAction,
                         onDismiss = { vm.dismissReasoningOptimizationBanner() },
+                        onResume = resumeReasoningAction,
+                        onRetryReadCheckpoint = { vm.retryRestoreReasoningResumeCheckpoint() },
+                        onRetryClearCheckpointFile = { vm.retryClearReasoningCheckpointFile() },
                     )
                 }
             }
@@ -1406,11 +1485,18 @@ private fun ChatPageContent(
                 allowIncludeAllToggle = req.allowIncludeAllToggle,
                 includeAllHistory = optimizeDialogIncludeAll,
                 onIncludeAllHistoryChange = { optimizeDialogIncludeAll = it },
+                targetModelFilter = optimizeDialogModelFilter,
+                onTargetModelFilterChange = { optimizeDialogModelFilter = it },
                 plan = optimizeDialogPlan,
                 loadingPlan = optimizeDialogLoadingPlan,
                 planError = optimizeDialogPlanError,
                 onConfirm = {
                     val includeAll = req.allowIncludeAllToggle && optimizeDialogIncludeAll
+                    val modelFilter = if (req.allowIncludeAllToggle) {
+                        optimizeDialogModelFilter
+                    } else {
+                        me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
+                    }
                     pendingOptimizeRequest = null
                     if (req.exitMultiSelectOnConfirm) {
                         selectionState = selectionState.exit()
@@ -1419,6 +1505,7 @@ private fun ChatPageContent(
                         scope = req.scope,
                         includeAllHistory = includeAll,
                         specificMessageIds = req.specificMessageIds,
+                        targetModelFilter = modelFilter,
                     ).onFailure { err ->
                         toaster.show(err.message ?: "无法启动思考链优化", type = ToastType.Warning)
                     }
@@ -1791,6 +1878,7 @@ private fun TopBar(
     onOpenCompaction: () -> Unit,
     onSaveCompactionThreshold: (Int) -> Unit,
     onDeleteCompactionEvent: (Uuid) -> Unit,
+    onDeleteCompactionEventsBatch: ((List<Uuid>) -> Unit)? = null,
     onRollbackCompaction: () -> Unit,
     onSetPairedCompactionEnabled: (Boolean) -> Unit,
     onManualContext: () -> Unit,
@@ -1801,6 +1889,10 @@ private fun TopBar(
     onCancelReasoningOptimize: () -> Unit,
     onUndoReasoningOptimize: () -> Unit,
     onRetryReasoningOptimize: () -> Unit,
+    onResumeReasoningOptimize: () -> Unit = {},
+    onDiscardReasoningResume: () -> Unit = {},
+    onRetryReadReasoningCheckpoint: () -> Unit = {},
+    onRetryClearReasoningCheckpointFile: () -> Unit = {},
     isGenerating: Boolean,
     drawerState: DrawerState,
     bigScreen: Boolean,
@@ -1836,7 +1928,7 @@ private fun TopBar(
         // Key the async value itself too: produceState retains its old value until its effect runs.
         val estimateKey = listOf(conversation.id, conversation.compactionEpoch, usageConfiguration,
             isGenerating, if (isGenerating) null else conversation.messageNodes)
-        val estimation by produceState<Pair<List<Any?>, Triple<CompactionContextEstimate, me.rerere.ai.ui.OrbisPreparedContextUsage?, me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown>>?>(null,
+        val estimation by produceState<Pair<List<Any?>, Triple<CompactionContextEstimate, me.rerere.rikkahub.data.ai.ResolvedDisplayContextUsage?, me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown>>?>(null,
             conversation.id, conversation.compactionEpoch, usageConfiguration, isGenerating,
             if (isGenerating) null else conversation.messageNodes) {
             value = null
@@ -1844,7 +1936,7 @@ private fun TopBar(
                 val messages = conversation.currentMessages
                 estimateKey to Triple(
                     me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(messages),
-                    me.rerere.rikkahub.data.ai.validPreparedContextUsage(messages, conversation.compactionEpoch,
+                    me.rerere.rikkahub.data.ai.resolveDisplayPreparedContextUsage(messages, conversation.compactionEpoch,
                         assistant.id, model?.id, usageConfiguration),
                     me.rerere.rikkahub.data.ai.compaction.estimateActiveContextBreakdown(messages),
                 )
@@ -1861,7 +1953,10 @@ private fun TopBar(
                 isGenerating = isGenerating,
                 reminderThresholdTokens = assistant.compactionThresholdTokens,
                 currentUsageTokens = requestUsage?.tokens,
-                currentUsageSource = requestUsage?.let { "prepared_request_estimate" },
+                currentUsageSource = requestUsage?.let {
+                    if (it.approximate) "carried_prepared_request_estimate" else "prepared_request_estimate"
+                },
+                currentUsageApproximate = requestUsage?.approximate == true,
                 currentEstimatePending = !isGenerating && estimate == null,
                 requirePreparedRequest = true,
                 bodyUsageTokens = estimate?.first?.tokens,
@@ -1949,12 +2044,27 @@ private fun TopBar(
                                 compactionState = compactionState.copy(busy = compactionState.busy || isGenerating),
                                 onSaveThreshold = onSaveCompactionThreshold,
                                 onDeleteEvent = onDeleteCompactionEvent,
+                                onDeleteEventsBatch = onDeleteCompactionEventsBatch,
                                 onRollbackLatest = onRollbackCompaction,
                                 onSetPairedCompactionEnabled = onSetPairedCompactionEnabled.takeUnless { conversation.isConsultation },
                                 onOpen = onOpenCompaction,
                                 onManualContext = onManualContext.takeIf { conversation.messageNodes.isNotEmpty() },
                                 onOriginalArchives = { originalArchivesOpen = true },
                                 segmentArchiveRecords = budgetSegItems,
+                                onDeleteRestoredSegmentArchive = { record ->
+                                    budgetScope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) { budgetSegRepo.deleteRestored(record) }
+                                            toaster.show("已删除归档记录，聊天原文已保留。", type = ToastType.Success)
+                                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                            throw cancel
+                                        } catch (error: me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRejected) {
+                                            toaster.show(error.detail, type = ToastType.Warning)
+                                        } catch (_: Exception) {
+                                            toaster.show("删除归档记录失败，请稍后重试。", type = ToastType.Error)
+                                        }
+                                    }
+                                },
                                 onRestoreSegmentArchive = { archiveId ->
                                     budgetScope.launch {
                                         runCatching {
@@ -1976,6 +2086,10 @@ private fun TopBar(
                                 onCancelReasoningOptimize = onCancelReasoningOptimize,
                                 onUndoReasoningOptimize = onUndoReasoningOptimize,
                                 onRetryReasoningOptimize = onRetryReasoningOptimize,
+                                onResumeReasoningOptimize = onResumeReasoningOptimize,
+                                onDiscardReasoningResume = onDiscardReasoningResume,
+                                onRetryReadReasoningCheckpoint = onRetryReadReasoningCheckpoint,
+                                onRetryClearReasoningCheckpointFile = onRetryClearReasoningCheckpointFile,
                             )
                         }
                     })

@@ -37,11 +37,13 @@ import me.rerere.rikkahub.ui.pages.orbis.ChatTheme
     val signedOffset = edgeOffsetOverrideDp ?: ((bandSize - sticker.size) / 2f + sticker.inset)
     val edgeOffset = (signedOffset * if (sticker.anchor.startsWith("top")) 1f else -1f).dp
     val audio = LocalThemeAudioLevel.current
+    val hasTravel = sticker.travel != null
+    val hasAudio = sticker.audioResponse != null
     val picture: @Composable BoxScope.() -> Unit = {
     Box(Modifier.size(sticker.size.dp).clipToBounds(), contentAlignment = Alignment.Center) {
         val modifier = Modifier.fillMaxSize().graphicsLayer {
-            val frame = sticker.travel?.at(clock?.value ?: 0) ?: ThemeKeyframe(0f)
-            val sound = sticker.audioResponse?.at(audio?.value ?: 0f) ?: ThemeKeyframe(0f)
+            val frame = if (hasTravel) sticker.travel?.at(clock?.value ?: 0L) ?: ThemeKeyframe(0f) else ThemeKeyframe(0f)
+            val sound = if (hasAudio) sticker.audioResponse?.at(audio?.value ?: 0f) ?: ThemeKeyframe(0f) else ThemeKeyframe(0f)
             rotationZ = sticker.rotation + frame.rotation + sound.rotation
             scaleX = sticker.scale * frame.scale * sound.scale; scaleY = scaleX
             translationY = (frame.y + sound.y).coerceIn(-25f,25f) * size.height / 100
@@ -56,7 +58,17 @@ import me.rerere.rikkahub.ui.pages.orbis.ChatTheme
         }
         sticker.drawing?.let { drawing ->
             val paths = remember(drawing) { drawing.layers.map { parseThemePath(it.path).asThemePath() } }
-            Canvas(modifier) { drawThemeLayers(drawing, paths, clock?.value ?: 0, 1f, audio?.value ?: 0f) }
+            val drawingHasMotion = remember(drawing) { drawing.layers.any { it.motion != null } }
+            val drawingHasAudio = remember(drawing) { drawing.layers.any { it.audioResponse != null } }
+            Canvas(modifier) {
+                drawThemeLayers(
+                    drawing,
+                    paths,
+                    if (drawingHasMotion) clock?.value ?: 0L else 0L,
+                    1f,
+                    if (drawingHasAudio) audio?.value ?: 0f else 0f,
+                )
+            }
         }
     }
     }

@@ -18,6 +18,7 @@ internal class ModelTimelineTurn(
     private val allowed: suspend () -> Boolean,
     private val aware: suspend () -> Boolean,
     private val scopeSupported: Boolean = true,
+    private val currentRequestRejectionReason: String? = null,
 ) {
     private val revoked = AtomicBoolean(false)
     private val hintRevoked = AtomicBoolean(false)
@@ -26,7 +27,7 @@ internal class ModelTimelineTurn(
     /** Pure preparation/rebase: never publish a tentative context as the tool's snapshot. */
     fun prepare(messages: List<UIMessage>): List<UIMessage> = projectModelTimelineHint(messages,
         if (!initiallyAware) null else if (!scopeSupported) CUSTOM_SCOPE_HINT
-        else projectModelTimeline(owner, window, messages, currentRequest).compactHint())
+        else projectModelTimeline(owner, window, messages, currentRequest, currentRequestRejectionReason).compactHint())
 
     /** Inspect live consent at every request. A retry never restores this turn's withdrawn hint. */
     suspend fun project(messages: List<UIMessage>): List<UIMessage> {
@@ -40,7 +41,7 @@ internal class ModelTimelineTurn(
     /** Only the final prepared request may replace the in-memory metadata available to tools. */
     fun observe(messages: List<UIMessage>) {
         if (!scopeSupported || revoked.get()) return
-        val snapshot = projectModelTimeline(owner, window, messages, currentRequest)
+        val snapshot = projectModelTimeline(owner, window, messages, currentRequest, currentRequestRejectionReason)
         if (!revoked.get()) observed = snapshot
     }
 

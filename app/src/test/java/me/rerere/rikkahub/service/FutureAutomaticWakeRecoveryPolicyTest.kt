@@ -189,9 +189,62 @@ class FutureAutomaticWakeRecoveryPolicyTest {
         assertEquals(false, store.hasUnresolvedScope(conversation))
         store.record(conversation, "a".repeat(64))
         assertEquals(true, store.hasUnresolvedScope(conversation))
+        assertFalse(gatewayWakeRecoveryNotice(store.summary(conversation)).contains("迁到"))
         store.record(conversation, "b".repeat(64))
         assertEquals(true, store.hasUnresolvedScope(conversation))
+        val before = disk
+        val message = gatewayWakeRecoveryNotice(store.summary(conversation))
+        assertTrue(message.contains("同一助手"))
+        assertTrue(message.contains("内置哨兵"))
+        assertEquals(before, disk)
         disk = "corrupt"
         assertNull(store.hasUnresolvedScope(conversation))
+        assertTrue(gatewayWakeRecoveryNotice(store.summary(conversation)).contains("存储"))
+    }
+
+    @Test fun `explicit local hold acknowledgement unblocks exact known local reasons while keeping strict guards`() {
+        for (reason in EXPLICIT_LOCAL_AUTOMATIC_HOLD_REASONS) {
+            assertFalse(mayRecoverFutureAutomaticWakes(FreshHumanRecoveryStatus.DETACHED, reason, true, true, false))
+            assertTrue(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.DETACHED, reason, true, true, false, acknowledgedLocalHoldReason = reason))
+            assertTrue(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.NONE, reason, true, true, false, acknowledgedLocalHoldReason = reason))
+            assertFalse(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.ACTIVE, reason, true, true, false, acknowledgedLocalHoldReason = reason))
+            assertFalse(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.OWNER_CHANGED, reason, true, true, false, acknowledgedLocalHoldReason = reason))
+            assertFalse(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.DETACHED, reason, false, true, false, acknowledgedLocalHoldReason = reason))
+            assertFalse(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.DETACHED, reason, true, false, false, acknowledgedLocalHoldReason = reason))
+            assertFalse(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.DETACHED, reason, true, true, true, acknowledgedLocalHoldReason = reason))
+            val other = EXPLICIT_LOCAL_AUTOMATIC_HOLD_REASONS.first { it != reason }
+            assertFalse(mayRecoverFutureAutomaticWakes(
+                FreshHumanRecoveryStatus.DETACHED, reason, true, true, false, acknowledgedLocalHoldReason = other))
+        }
+        assertFalse(mayRecoverFutureAutomaticWakes(
+            FreshHumanRecoveryStatus.NONE, "other_failure", true, true, false, acknowledgedLocalHoldReason = "other_failure"))
+    }
+
+    @Test fun `stale explicit local hold confirmation fails closed if live reason changed to null, gateway, tool-unknown, or another hold`() {
+        val captured = "event_receipt_not_saved"
+        // A -> A succeeds on both single-lane transport refresh and local recovery
+        assertTrue(mayRecoverFutureAutomaticWakes(
+            FreshHumanRecoveryStatus.DETACHED, captured, true, true, false, acknowledgedLocalHoldReason = captured))
+        assertTrue(mayRefreshAutomaticWakeTransport(
+            me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStatus.MATCH, explicitHuman = true, localReady = true,
+            freshStatus = FreshHumanRecoveryStatus.DETACHED, automaticReason = captured, acknowledgedLocalHoldReason = captured))
+
+        // A -> null, A -> unknown_tool_result, A -> gateway_terminal_unconfirmed, A -> B must ALL fail closed!
+        for (shifted in listOf(null, "unknown_tool_result", "legacy_unknown_tool_result", "gateway_terminal_unconfirmed", "app_process_interrupted")) {
+            assertFalse("Single-lane recovery must reject stale confirmation when live reason shifted to $shifted",
+                mayRecoverFutureAutomaticWakes(
+                    FreshHumanRecoveryStatus.DETACHED, shifted, true, true, false, acknowledgedLocalHoldReason = captured))
+            assertFalse("Transport refresh must reject stale confirmation when live reason shifted to $shifted",
+                mayRefreshAutomaticWakeTransport(
+                    me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStatus.MATCH, explicitHuman = true, localReady = true,
+                    freshStatus = FreshHumanRecoveryStatus.DETACHED, automaticReason = shifted, acknowledgedLocalHoldReason = captured))
+        }
     }
 }

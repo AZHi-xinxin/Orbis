@@ -206,7 +206,10 @@ internal class OrbisStreamableHttpClientTransport(
         response.headers[MCP_SESSION_ID_HEADER]?.let { sessionId = it }
 
         if (response.status == HttpStatusCode.Accepted) {
-            if (message is JSONRPCNotification && message.method == "notifications/initialized") {
+            // Stateless Streamable HTTP servers (e.g. FastMCP stateless_http=True) assign no
+            // Mcp-Session-Id; opening an independent GET SSE stream against them leaves an idle
+            // zombie stream that never delivers notifications and tears down the session on timeout.
+            if (message is JSONRPCNotification && message.method == "notifications/initialized" && sessionId != null) {
                 startSseSession(onResumptionToken = options?.onResumptionToken)
             }
             return

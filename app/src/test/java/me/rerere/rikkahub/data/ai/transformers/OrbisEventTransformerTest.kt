@@ -132,15 +132,33 @@ class OrbisEventTransformerTest {
         assertFalse(metadata(markOrbisEvents(listOf(message("legacy"))).single()).containsKey("occurred_at_iso"))
     }
 
-    @Test fun `native delay and current request time are explicit without rewriting historical body`() {
+    @Test fun `native delay stays immutable in event header while current request time goes to temporary host data`() {
         val original=message("[系统时间：凌晨一点半]").copy(orbisEvent=OrbisEventMetadata(
             "native-record","native_sentinel.hourly","native-one",20_000L,occurredAt=1_000L))
-        val result=markOrbisEvents(listOf(original),30_000L).single()
-        assertEquals(original.parts,result.parts.drop(1))
-        assertEquals(19_000L,metadata(result).getValue("delivery_delay_ms").jsonPrimitive.long)
-        assertEquals(30_000L,metadata(result).getValue("request_prepared_at_ms").jsonPrimitive.long)
-        assertTrue(header(result).contains("历史时刻"))
+        val active=markOrbisEvents(listOf(original),30_000L).single()
         val history=markOrbisEvents(listOf(original,message("new human",false)),40_000L).first()
+
+        // Immutable ORBIS_EVENT_V1 header and original event body stay byte-identical across active wake & history.
+        assertEquals(header(active), header(history))
+        assertEquals(original.parts, active.parts.drop(1).filterNot { it.isEventRequestTimeProjection() })
+        assertEquals(original.parts, history.parts.drop(1))
+        assertEquals(19_000L, metadata(active).getValue("delivery_delay_ms").jsonPrimitive.long)
+        assertFalse(metadata(active).containsKey("request_prepared_at_ms"))
+        assertFalse(metadata(active).containsKey("request_prepared_at_iso"))
+        assertFalse(header(active).contains("本轮请求准备时间（此刻）"))
+        assertTrue(header(active).contains("历史时刻"))
+
+        // Current wake carries request_prepared_at in a separate tagged request-only host-data part; history does not.
+        val requestTimePart = active.parts.single { it.isEventRequestTimeProjection() } as UIMessagePart.Text
+        assertTrue(requestTimePart.text.contains("本轮请求准备时间（此刻）"))
+        val rtMeta = Json.parseToJsonElement(
+            requestTimePart.text.substringBefore('\n').removePrefix("[Orbis当前请求时刻] "),
+        ).jsonObject
+        assertEquals(30_000L, rtMeta.getValue("request_prepared_at_ms").jsonPrimitive.long)
+        assertEquals("1970-01-01T00:00:30Z", rtMeta.getValue("request_prepared_at_iso").jsonPrimitive.content)
+        assertEquals("native-one", rtMeta.getValue("event_id").jsonPrimitive.content)
+        assertEquals("native_sentinel.hourly", rtMeta.getValue("source").jsonPrimitive.content)
+        assertTrue(history.parts.none { it.isEventRequestTimeProjection() })
         assertFalse(metadata(history).containsKey("request_prepared_at_ms"))
     }
 }

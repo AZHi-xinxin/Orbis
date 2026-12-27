@@ -153,6 +153,7 @@ internal object OrbisLocalToolBackup {
         validateStaged(payload)
         ThemeBackup.stripRestoredPermissions(payload)
         PluginBackup.stripRestoredPermissions(payload)
+        CompanionSpacesBackup.stripRestoredPermissions(payload, liveFiles)
         preparePaths(payload, liveFiles, listOf(FileProtection.PATH))
     }
 

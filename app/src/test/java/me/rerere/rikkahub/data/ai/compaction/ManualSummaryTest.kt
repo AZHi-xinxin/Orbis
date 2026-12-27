@@ -137,9 +137,52 @@ class ManualSummaryTest {
         assertEquals(d, runManualSummary(d, 4, { _, _ -> error("must not request") }, { error("must not save") }))
     }
     @Test fun `JSON escaping is included in single row capacity check`() {
-        val parts = List(7) { "\"".repeat(90_000) }
-        assertTrue(generatedManualSummaryText(parts).toByteArray().size < 1024 * 1024)
-        assertTrue(runCatching { prepareOrbisGeneratedContext(source(), 6, parts) }.isFailure)
+        // 400k quote characters are ~400 KiB raw (< 768 KiB), but JSON escaping doubles them to ~800 KiB (> 768 KiB).
+        val parts = List(5) { "\"".repeat(80_000) }
+        assertTrue(generatedManualSummaryText(parts).toByteArray().size < me.rerere.rikkahub.data.db.MessageNodeBudget.MAX_NODE_BYTES)
+        val err = assertThrows(OrbisManualContextCapacityException::class.java) {
+            prepareOrbisGeneratedContext(source(), 6, parts)
+        }
+        assertEquals(OrbisManualContextCapacityKind.SUMMARY_EXCEEDS_NODE_LIMIT, err.kind)
+
+        // Lone UTF-16 surrogates are measured identically by preview and SQLite persistence codec.
+        val surrogateParts = List(4) { "ok\uD83D!".repeat(40_000) }
+        val preview = prepareOrbisGeneratedContext(source(), 6, surrogateParts)
+        assertEquals(
+            preview.summaryNodeBytes,
+            me.rerere.rikkahub.data.db.encodeMessageNodeMessages(preview.replacementNodes.first().messages).toByteArray(Charsets.UTF_8).size,
+        )
+    }
+
+    @Test fun `capacity refusal preserves paid draft on disk and succeeds after trimming longest segments`() {
+        val folder = Files.createTempDirectory("manual-summary-capacity").toFile()
+        try {
+            val c = source()
+            val store = ManualSummaryStore(folder)
+            val d = draft(c, count = 4).copy(summaries = listOf(
+                "字".repeat(90_000),
+                "字".repeat(90_000),
+                "字".repeat(90_000),
+                "字".repeat(10_000),
+            )).validate()
+            store.write(d)
+            val err = assertThrows(OrbisManualContextCapacityException::class.java) {
+                prepareOrbisGeneratedContext(c, d.archiveThrough, d.summaries.filterNotNull())
+            }
+            assertEquals(OrbisManualContextCapacityKind.SUMMARY_EXCEEDS_NODE_LIMIT, err.kind)
+            assertEquals(d, store.read(d.conversationId))
+
+            val trimmed = d.copy(summaries = listOf("字".repeat(40_000), "字".repeat(40_000), "字".repeat(40_000), "字".repeat(10_000))).validate()
+            store.write(trimmed)
+            val preview = prepareOrbisGeneratedContext(c, trimmed.archiveThrough, trimmed.summaries.filterNotNull())
+            validateManualContextReplacement(c, preview.replacementNodes, preview.metadata)
+            assertEquals(
+                preview.summaryNodeBytes,
+                me.rerere.rikkahub.data.db.encodeMessageNodeMessages(preview.replacementNodes.first().messages).toByteArray(Charsets.UTF_8).size,
+            )
+        } finally {
+            folder.deleteRecursively()
+        }
     }
     @Test fun `custom segment count is independent of conservative automatic suggestion`() {
         val text = "中".repeat(200_000)

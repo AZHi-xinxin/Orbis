@@ -20,7 +20,7 @@ class VideoFrameStorageLimitException(message: String) : IllegalStateException(m
 
 @Serializable
 data class OrbisVideoFrame(val id: String, val capturedAtMs: Long, val bytes: Int,
-    val photoId: String? = null)
+    val photoId: String? = null, val cameraGeneration: Int = 0)
 
 @Serializable
 data class OrbisVideoFrameCall(val id: String, val assistantId: String, val conversationId: String,
@@ -48,14 +48,14 @@ class OrbisVideoFrameStore(root: File) {
         if (call.endedAtMs == null) save(call.copy(endedAtMs = now.coerceAtLeast(call.startedAtMs))) else call
     }
 
-    suspend fun add(owner: String, callId: String, jpeg: ByteArray, now: Long): OrbisVideoFrame = locked {
+    suspend fun add(owner: String, callId: String, jpeg: ByteArray, now: Long, cameraGeneration: Int = 0): OrbisVideoFrame = locked {
         val call = owned(owner, callId)
         check(call.endedAtMs == null) { "视频通话已结束，未保存新画面。" }
         require(jpeg.size in 4..VIDEO_FRAME_MAX_BYTES && jpeg[0] == 0xff.toByte() && jpeg[1] == 0xd8.toByte())
         if (call.frames.size >= VIDEO_CALL_MAX_FRAMES) throw VideoFrameStorageLimitException("本次通话临时画面已达 360 张，已停止新抽帧，原画面仍保留。")
         if (totalBytes() + jpeg.size > VIDEO_TOTAL_MAX_BYTES) throw VideoFrameStorageLimitException("临时画面已达 96 MiB，已停止新抽帧，原画面仍保留。")
         if (root.usableSpace <= 64L * 1024 * 1024 + jpeg.size) throw VideoFrameStorageLimitException("手机可用空间不足，已暂停抽帧。")
-        val frame = OrbisVideoFrame(UUID.randomUUID().toString(), now, jpeg.size)
+        val frame = OrbisVideoFrame(UUID.randomUUID().toString(), now, jpeg.size, cameraGeneration = cameraGeneration)
         val target = imageFile(call.id, frame.id)
         target.parentFile!!.mkdirs()
         target.outputStream().use { it.write(jpeg); it.flush() }

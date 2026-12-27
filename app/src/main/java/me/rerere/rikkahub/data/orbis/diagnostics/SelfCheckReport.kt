@@ -127,6 +127,7 @@ internal val diagnosticCodes = localCapacityCodes.associateWith {
     "anniversary_data_invalid" to "纪念日数据无法解析；到手机与陪伴→本地资料核对，保留原记录。",
     "service_disabled" to "陪伴服务已关闭；可在手机与陪伴中启用。",
     "service_unavailable" to "陪伴服务尚未就绪；在手机与陪伴查看运行状态。",
+    "tool_step_limit_reached" to "上一轮达到连续工具步骤上限，已保存已完成步骤并停止继续调用；下一轮请先核对已有结果，切勿重做已完成工具。",
     "operation_unavailable" to "本机工具未完成，旧回执没有提供更细原因；需对应错误卡，不直接推断为网络或权限。",
     "unclassified_failure" to "已有失败记录，但摘要不足以确定原因。保留对应错误卡，复制自检报告供核对。",
 )
@@ -179,12 +180,32 @@ internal fun diagnosticFailure(error: Throwable, at: Long = System.currentTimeMi
     val capacityFailure = chain.filterIsInstance<me.rerere.rikkahub.data.db.MessageNodeCapacityException>().firstOrNull()
     val checkpoint = chain.any { it is me.rerere.rikkahub.data.ai.checkpoint.GenerationCheckpointException }
     val status = (http?.httpStatus ?: plan?.httpStatus)?.takeIf { it in 100..599 }
+    val planCode = when {
+        plan == null -> null
+        plan.kind == me.rerere.ai.provider.chatgpt.ChatGptFailureKind.NETWORK -> "model_network_failed"
+        plan.kind == me.rerere.ai.provider.chatgpt.ChatGptFailureKind.PROTOCOL -> "upstream_invalid_stream"
+        plan.kind == me.rerere.ai.provider.chatgpt.ChatGptFailureKind.LIMIT -> "model_rate_limited"
+        plan.kind in setOf(
+            me.rerere.ai.provider.chatgpt.ChatGptFailureKind.AUTHORIZATION,
+            me.rerere.ai.provider.chatgpt.ChatGptFailureKind.SIGN_IN,
+            me.rerere.ai.provider.chatgpt.ChatGptFailureKind.PERMISSION,
+        ) -> "model_auth_rejected"
+        plan.kind == me.rerere.ai.provider.chatgpt.ChatGptFailureKind.TEMPORARY -> "model_server_failed"
+        plan.kind == me.rerere.ai.provider.chatgpt.ChatGptFailureKind.REQUEST &&
+            plan.httpStatus == 402 && plan.errorCode == null -> "model_payment_required"
+        plan.kind in setOf(
+            me.rerere.ai.provider.chatgpt.ChatGptFailureKind.REQUEST,
+            me.rerere.ai.provider.chatgpt.ChatGptFailureKind.MODEL,
+        ) -> "model_request_rejected"
+        else -> null
+    }
     val proseCode = chain.firstNotNullOfOrNull { diagnosticCode(it.message.orEmpty()).takeUnless { code -> code == "unclassified_failure" } }
     val code = machineCode ?: when {
         historyFailure != null -> historyFailure.stage.code
         capacityFailure != null -> capacityFailure.code.takeIf { it in localCapacityCodes } ?: "message_node_capacity"
         historyPending -> "history_recovery_pending"
         checkpoint -> "checkpoint_processing_failed"
+        planCode != null -> planCode
         status in setOf(401, 403) -> "model_auth_rejected"
         status == 402 -> "model_payment_required"
         status == 429 -> "model_rate_limited"

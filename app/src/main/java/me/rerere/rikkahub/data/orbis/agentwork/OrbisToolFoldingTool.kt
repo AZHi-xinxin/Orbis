@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.rikkahub.data.ai.mcp.mcpModelName
 import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
 
 internal data class OrbisToolFoldingSnapshot(
@@ -33,8 +34,17 @@ internal fun applyToolFoldingUpdate(
     fold: List<String> = emptyList(),
     unfold: List<String> = emptyList(),
     lockedDirectNames: Set<String> = emptySet(),
+    aliasGroups: Map<String, Set<String>> = emptyMap(),
 ): Pair<OrbisToolFoldingSnapshot, List<String>> {
-    fun locked(name: String) = name in lockedDirectNames || isSystemRequiredDirectToolName(name)
+    fun equivalents(name: String): Set<String> = buildSet {
+        add(name)
+        val computed = mcpModelName(name)
+        if (computed != name) add(computed)
+        aliasGroups[name]?.let(::addAll)
+    }
+    fun locked(name: String): Boolean = equivalents(name).any { candidate ->
+        candidate in lockedDirectNames || isSystemRequiredDirectToolName(candidate)
+    }
     var nextEnabled = enabled ?: current.enabled
     var nextConfig = when (preset) {
         "default" -> {
@@ -73,9 +83,7 @@ internal fun applyToolFoldingUpdate(
     }
 
     val skippedLocked = mutableListOf<String>()
-    if (fold.isNotEmpty() && enabled == null) {
-        nextEnabled = true
-    }
+    var foldedAny = false
     for (raw in fold) {
         val name = raw.trim()
         if (name.isEmpty()) continue
@@ -83,12 +91,22 @@ internal fun applyToolFoldingUpdate(
             skippedLocked += name
             continue
         }
-        nextConfig = toggleToolFoldingInConfig(nextConfig, name, fold = true)
+        nextConfig = toggleToolFoldingInConfig(nextConfig, name, fold = true, extraAliases = equivalents(name))
+        foldedAny = true
+    }
+    if (foldedAny && enabled == null) {
+        nextEnabled = true
     }
     for (raw in unfold) {
         val name = raw.trim()
         if (name.isEmpty()) continue
-        nextConfig = toggleToolFoldingInConfig(nextConfig, name, fold = false)
+        nextConfig = toggleToolFoldingInConfig(
+            config = nextConfig,
+            toolName = name,
+            fold = false,
+            extraAliases = equivalents(name),
+            isLockedDirect = locked(name),
+        )
     }
 
     return OrbisToolFoldingSnapshot(enabled = nextEnabled, config = nextConfig) to skippedLocked.distinct()
@@ -169,11 +187,25 @@ internal fun createOrbisToolFoldingTool(
                         ?.takeUnless { it.isString }?.intOrNull?.also { require(it in 0..10000) }
                         ?: error("invalid_parameters")
 
-                    data class Item(val name: String, val remark: String?, val folded: Boolean, val locked: Boolean)
+                    data class Item(
+                        val name: String,
+                        val originalName: String?,
+                        val approvalLabel: String?,
+                        val remark: String?,
+                        val folded: Boolean,
+                        val locked: Boolean,
+                    )
                     val allItems = liveCatalog.map { tool ->
                         val locked = isSystemRequiredDirectTool(tool)
                         val folded = current.enabled && !locked && isToolFolded(tool, current.config)
-                        Item(tool.name, orbisLocalToolRemark(tool.name), folded, locked)
+                        Item(
+                            name = tool.name,
+                            originalName = tool.originalMcpName,
+                            approvalLabel = tool.hostApproval?.label,
+                            remark = orbisLocalToolRemark(tool.name),
+                            folded = folded,
+                            locked = locked,
+                        )
                     }
                     val filtered = allItems.filter { item ->
                         val matchFilter = when (filter) {
@@ -183,6 +215,8 @@ internal fun createOrbisToolFoldingTool(
                         }
                         val matchQuery = query.isEmpty() ||
                             item.name.contains(query, ignoreCase = true) ||
+                            (item.originalName?.contains(query, ignoreCase = true) == true) ||
+                            (item.approvalLabel?.contains(query, ignoreCase = true) == true) ||
                             (item.remark?.contains(query, ignoreCase = true) == true)
                         matchFilter && matchQuery
                     }
@@ -203,6 +237,7 @@ internal fun createOrbisToolFoldingTool(
                             for (item in page) {
                                 add(buildJsonObject {
                                     put("name", item.name)
+                                    item.originalName?.let { put("original_name", it) }
                                     // Local Orbis tools only: never invent remarks for MCP/external tools.
                                     item.remark?.let { put("remark", it) }
                                     put("folded", item.folded)
@@ -244,6 +279,14 @@ internal fun createOrbisToolFoldingTool(
                             tool.originalMcpName?.let { add(it) }
                         }
                     }
+                    val aliasGroups = buildMap<String, Set<String>> {
+                        for (tool in liveCatalog) {
+                            val orig = tool.originalMcpName ?: continue
+                            val pair = setOf(tool.name, orig)
+                            put(tool.name, pair)
+                            put(orig, pair)
+                        }
+                    }
                     val (updated, skippedLocked) = applyToolFoldingUpdate(
                         current = current,
                         allToolNames = liveCatalog.map { it.name },
@@ -253,27 +296,48 @@ internal fun createOrbisToolFoldingTool(
                         fold = foldList,
                         unfold = unfoldList,
                         lockedDirectNames = boundNames,
+                        aliasGroups = aliasGroups,
                     )
-                    val saved = saveState(updated.enabled, updated.config)
-                    check(saved) { "save_failed" }
-                    val nextFoldedCount = if (!updated.enabled) 0 else liveCatalog.count {
-                        isToolFolded(it, updated.config)
-                    }
-                    val nextDirectCount = (liveCatalog.size - nextFoldedCount).coerceAtLeast(0)
-                    agentReply(buildJsonObject {
-                        put("ok", true)
-                        put("saved", true)
-                        put("effective_on", "next_turn")
-                        put("enabled", updated.enabled)
-                        put("compact_direct", updated.config.compactDirectDescriptions)
-                        put("use_default_preset", updated.config.useDefaultPreset)
-                        put("direct_count", nextDirectCount)
-                        put("folded_count", nextFoldedCount)
-                        if (skippedLocked.isNotEmpty()) {
-                            put("skipped_locked_direct", JsonArray(skippedLocked.map(::JsonPrimitive)))
+                    val limitViolation = toolFoldingOverrideLimitViolation(updated.config)
+                    if (limitViolation != null) {
+                        val (field, requestedCount) = limitViolation
+                        agentReply(buildJsonObject {
+                            put("ok", false)
+                            put("saved", false)
+                            put("code", "override_limit_exceeded")
+                            put("limit", ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT)
+                            put("field", field)
+                            put("requested_count", requestedCount)
+                            put(
+                                "message",
+                                "单组覆盖列表最多保存 $ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT 项（本次需保存 $requestedCount 项），已拒绝保存且未截断原设置；建议改用 preset=default 后仅微调少量例外项。",
+                            )
+                        })
+                    } else {
+                        val saved = saveState(updated.enabled, updated.config)
+                        if (!saved) {
+                            error(if (readState() == null) "assistant_unavailable" else "save_failed")
                         }
-                        put("note", "已保存本助手的工具折叠与精简设置，将在下一条新消息生效（不破坏本轮前缀缓存）。")
-                    })
+                        val effective = readState() ?: error("assistant_unavailable")
+                        val nextFoldedCount = if (!effective.enabled) 0 else liveCatalog.count {
+                            isToolFolded(it, effective.config)
+                        }
+                        val nextDirectCount = (liveCatalog.size - nextFoldedCount).coerceAtLeast(0)
+                        agentReply(buildJsonObject {
+                            put("ok", true)
+                            put("saved", true)
+                            put("effective_on", "next_turn")
+                            put("enabled", effective.enabled)
+                            put("compact_direct", effective.config.compactDirectDescriptions)
+                            put("use_default_preset", effective.config.useDefaultPreset)
+                            put("direct_count", nextDirectCount)
+                            put("folded_count", nextFoldedCount)
+                            if (skippedLocked.isNotEmpty()) {
+                                put("skipped_locked_direct", JsonArray(skippedLocked.map(::JsonPrimitive)))
+                            }
+                            put("note", "已保存本助手的工具折叠与精简设置，将在下一条新消息生效（不破坏本轮前缀缓存）。")
+                        })
+                    }
                 }
             }
         } catch (e: CancellationException) {

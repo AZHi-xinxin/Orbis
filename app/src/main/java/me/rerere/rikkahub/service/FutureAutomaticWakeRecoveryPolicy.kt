@@ -9,9 +9,17 @@ internal fun mayRecoverFutureAutomaticWakes(
     localReady: Boolean,
     transportClear: Boolean,
     activeCall: Boolean,
-): Boolean = localReady && transportClear && !activeCall &&
-    freshStatus in setOf(FreshHumanRecoveryStatus.NONE, FreshHumanRecoveryStatus.DETACHED) &&
-    automaticHoldReason in setOf(null, "unknown_tool_result", "legacy_unknown_tool_result")
+    acknowledgedLocalHoldReason: String? = null,
+): Boolean {
+    val automaticAllowed = automaticHoldMatchesConfirmation(
+        automaticReason = automaticHoldReason,
+        acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+        allowGatewayUnconfirmed = false,
+    )
+    return localReady && transportClear && !activeCall &&
+        freshStatus in setOf(FreshHumanRecoveryStatus.NONE, FreshHumanRecoveryStatus.DETACHED) &&
+        automaticAllowed
+}
 
 /**
  * Call under the local admission barrier and history/inbox locks. The independent durable guard

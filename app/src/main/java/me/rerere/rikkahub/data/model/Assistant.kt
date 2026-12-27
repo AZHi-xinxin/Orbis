@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.CustomBody
@@ -16,6 +18,7 @@ import me.rerere.rikkahub.utils.SimpleCache
 import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Assistant(
     val id: Uuid = Uuid.random(),
@@ -44,6 +47,14 @@ data class Assistant(
     // Human opt-in. Send raw audio ONLY on the latest user turn to an audio-capable chat model;
     // older turns automatically degrade back to text/transcript so audio tokens never snowball.
     val orbisNativeAudioInputEnabled: Boolean = false,
+    // Human opt-in (#19). Send raw voice/video call utterance audio ONLY on the current call turn
+    // to audio-capable models (Gemini / GPT-6.3A etc.); hidden for unsupported models like DeepSeek.
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val orbisCallNativeAudioEnabled: Boolean = false,
+    // Human opt-in (#19). Capture up to 4 lightweight chronological frames during video call speech
+    // for vision-capable models; hidden for non-vision models like DeepSeek.
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val orbisVideoCallBurstFramesEnabled: Boolean = false,
     // Existing enabled users retain call analysis; the master switch remains opt-in.
     val orbisCallAudioAnalysisEnabled: Boolean = true,
     // Optional speaker label only; never voice identification or an ASR correction.
@@ -64,6 +75,8 @@ data class Assistant(
     val orbisStudyEnabled: Boolean = false,
     val orbisBodyEnabled: Boolean = false,
     val orbisBodyKeywordsEnabled: Boolean = false,
+    // Existing body users keep the recent history report. The module remains opt-in.
+    val orbisBodyDriveHistoryAutoInject: Boolean = true,
     val orbisModelContinuityEnabled: Boolean = true,
     // Human grants access; the assistant independently opens/closes the composer mode.
     val allowHumanThought: Boolean = false,
@@ -116,6 +129,12 @@ data class Assistant(
     // Null preserves legacy behavior (always uses the main chat model).
     val orbisBackgroundWakeModelId: Uuid? = null,
     val orbisBackgroundWakeScope: OrbisBackgroundWakeScope = OrbisBackgroundWakeScope.HIDDEN_ONLY,
+    // Optional voice-call latency mode: when true, live voice call turns request ReasoningLevel.OFF
+    // without changing normal text chat or post-call summary reasoning settings (default OFF).
+    val disableThinkingInVoiceCall: Boolean = false,
+    // Optional per-assistant sharing opt-in for ST atlas single-star one-line summary when the human
+    // explicitly sends a star's memory_ref in the current turn (requires global ST summary enabled too).
+    val allowAtlasRefSummary: Boolean = false,
 ) {
     fun effectiveUserAvatar(globalAvatar: Avatar): Avatar = customUserAvatar ?: globalAvatar
 }

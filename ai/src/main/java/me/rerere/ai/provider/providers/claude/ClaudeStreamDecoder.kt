@@ -17,6 +17,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.providerErrorOrNull
 
 internal class ClaudeStreamDecoder(
     private val onUsage: ((TokenUsage, JsonObject) -> Unit)? = null,
@@ -33,7 +34,8 @@ internal class ClaudeStreamDecoder(
 
         val dataJson = json.parseToJsonElement(event.data).jsonObject
         if (event.event == "error") {
-            throw (dataJson["error"] ?: dataJson).parseErrorDetail()
+            val failure = dataJson["error"] ?: dataJson
+            throw (failure.providerErrorOrNull(dataJson) ?: failure.parseErrorDetail())
         }
 
         dataJson["message"]?.jsonObject?.let { message ->

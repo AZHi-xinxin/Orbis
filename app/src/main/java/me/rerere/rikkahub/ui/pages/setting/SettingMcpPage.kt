@@ -118,6 +118,8 @@ import org.koin.compose.koinInject
 @Composable
 fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val mcpManager = koinInject<McpManager>()
+    val pageScope = rememberCoroutineScope()
     val mcpConfigs = settings.mcpServers
     val creationState = useEditState<McpServerConfig> {
         vm.updateSettings(
@@ -137,6 +139,12 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                     }
                 }
             ))
+        if (newConfig.commonOptions.enable) {
+            val currentStatus = mcpManager.syncingStatus.value[newConfig.id]
+            if (currentStatus != McpStatus.Connected && currentStatus != McpStatus.Connecting) {
+                pageScope.launch { mcpManager.addClient(newConfig) }
+            }
+        }
     }
     var showImportDialog by remember { mutableStateOf(false) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -172,7 +180,6 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = CustomColors.topBarColors.containerColor
     ) { innerPadding ->
-        val mcpManager = koinInject<McpManager>()
         val status by mcpManager.syncingStatus.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
         val state = rememberPullToRefreshState()
@@ -799,12 +806,13 @@ private fun McpCommonOptionsConfigure(
                         Column(modifier = Modifier.weight(1f)) {
                             OutlinedTextField(
                                 value = headerName,
-                                onValueChange = {
-                                    headerName = it
+                                onValueChange = { raw ->
+                                    val cleaned = raw.replace("\r", "").replace("\n", "")
+                                    headerName = cleaned
                                     val updatedHeaders =
                                         config.commonOptions.headers.toMutableList()
                                     updatedHeaders[index] =
-                                        it.trim() to updatedHeaders[index].second
+                                        cleaned.trim() to updatedHeaders[index].second
                                     update(
                                         when (config) {
                                             is McpServerConfig.SseTransportServer -> config.copy(
@@ -824,11 +832,12 @@ private fun McpCommonOptionsConfigure(
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
                                 value = headerValue,
-                                onValueChange = {
-                                    headerValue = it
+                                onValueChange = { raw ->
+                                    val cleaned = raw.replace("\r", "").replace("\n", "")
+                                    headerValue = cleaned
                                     val updatedHeaders =
                                         config.commonOptions.headers.toMutableList()
-                                    updatedHeaders[index] = updatedHeaders[index].first to it.trim()
+                                    updatedHeaders[index] = updatedHeaders[index].first to cleaned.trim()
                                     update(
                                         when (config) {
                                             is McpServerConfig.SseTransportServer -> config.copy(

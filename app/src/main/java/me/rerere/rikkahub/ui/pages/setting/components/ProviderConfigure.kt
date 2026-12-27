@@ -30,8 +30,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.dokar.sonner.ToastType
+import me.rerere.ai.provider.ApiKeyPoolMode
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.util.KeyRoulette
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.DEFAULT_PROVIDERS
@@ -254,6 +256,11 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
         is ProviderSetting.Google -> this.apiKey
         is ProviderSetting.Claude -> this.apiKey
     }
+    val keyPoolMode = when (this) {
+        is ProviderSetting.OpenAI -> this.keyPoolMode
+        is ProviderSetting.Google -> this.keyPoolMode
+        is ProviderSetting.Claude -> this.keyPoolMode
+    }
     val sourceBaseUrl = when (this) {
         is ProviderSetting.OpenAI -> this.baseUrl
         is ProviderSetting.Google -> this.baseUrl
@@ -272,19 +279,19 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
             id = this.id, enabled = this.enabled, name = this.name, models = this.models,
             balanceOption = this.balanceOption, builtIn = this.builtIn,
             description = this.description, shortDescription = this.shortDescription,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl, keyPoolMode = keyPoolMode
         )
         ProviderSetting.Google::class -> ProviderSetting.Google(
             id = this.id, enabled = this.enabled, name = this.name, models = this.models,
             balanceOption = this.balanceOption, builtIn = this.builtIn,
             description = this.description, shortDescription = this.shortDescription,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl, keyPoolMode = keyPoolMode
         )
         ProviderSetting.Claude::class -> ProviderSetting.Claude(
             id = this.id, enabled = this.enabled, name = this.name, models = this.models,
             balanceOption = this.balanceOption, builtIn = this.builtIn,
             description = this.description, shortDescription = this.shortDescription,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl, keyPoolMode = keyPoolMode
         )
         else -> error("Unsupported provider type: $type")
     }
@@ -381,6 +388,9 @@ private fun ProviderConfigureOpenAI(
             Text("启用连接")
             Switch(checked = provider.enabled, onCheckedChange = { onEdit(provider.copy(enabled = it)) })
         }
+        if (BuildConfig.ORBIS_ENABLED) {
+            CacheDiagnosticsControls(provider.cacheDiagnostics) { onEdit(provider.copy(cacheDiagnostics = it)) }
+        }
         return
     }
 
@@ -406,6 +416,12 @@ private fun ProviderConfigureOpenAI(
                 Icon(if (keyVisible) HugeIcons.ViewOff else HugeIcons.View, contentDescription = null)
             }
         },
+    )
+
+    ApiKeyPoolModeSelector(
+        apiKey = provider.apiKey,
+        mode = provider.keyPoolMode,
+        onModeChange = { onEdit(provider.copy(keyPoolMode = it)) },
     )
 
     OutlinedTextField(
@@ -473,7 +489,7 @@ private fun ProviderConfigureOpenAI(
             onCheckedChange = { onEdit(provider.copy(includeHistoryReasoning = it)) }
         )
     }
-    if (BuildConfig.ORBIS_ENABLED && !provider.useResponseApi) {
+    if (BuildConfig.ORBIS_ENABLED) {
         CacheDiagnosticsControls(provider.cacheDiagnostics) { onEdit(provider.copy(cacheDiagnostics = it)) }
     }
 }
@@ -506,6 +522,12 @@ private fun ProviderConfigureClaude(
                 Icon(if (keyVisible) HugeIcons.ViewOff else HugeIcons.View, contentDescription = null)
             }
         },
+    )
+
+    ApiKeyPoolModeSelector(
+        apiKey = provider.apiKey,
+        mode = provider.keyPoolMode,
+        onModeChange = { onEdit(provider.copy(keyPoolMode = it)) },
     )
 
     OutlinedTextField(
@@ -623,6 +645,12 @@ private fun ProviderConfigureGoogle(
                 }
             },
         )
+
+        ApiKeyPoolModeSelector(
+            apiKey = provider.apiKey,
+            mode = provider.keyPoolMode,
+            onModeChange = { onEdit(provider.copy(keyPoolMode = it)) },
+        )
     }
 
     if (!provider.vertexAI) {
@@ -727,6 +755,54 @@ private fun ProviderConfigureGoogle(
 
     if (BuildConfig.ORBIS_ENABLED) {
         CacheDiagnosticsControls(provider.cacheDiagnostics) { onEdit(provider.copy(cacheDiagnostics = it)) }
+    }
+}
+
+@Composable
+private fun ApiKeyPoolModeSelector(
+    apiKey: String,
+    mode: ApiKeyPoolMode,
+    onModeChange: (ApiKeyPoolMode) -> Unit,
+) {
+    val keyCount = remember(apiKey) { KeyRoulette.splitKeys(apiKey).size }
+    if (keyCount <= 1 && mode == ApiKeyPoolMode.ROUND_ROBIN) {
+        Text(
+            text = "支持填多把密钥（用换行、空格或逗号分隔），填满 2 把后可选择轮换或顺位主备。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = if (keyCount > 1) "多密钥策略（已识别 $keyCount 把，按填写顺序编号）" else "多密钥策略",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().testTag("provider-key-pool-mode")) {
+            val options = listOf(
+                ApiKeyPoolMode.ROUND_ROBIN to "轮换（默认）",
+                ApiKeyPoolMode.ORDERED_FAILOVER to "顺位主备",
+            )
+            options.forEachIndexed { index, (option, label) ->
+                SegmentedButton(
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    selected = mode == option,
+                    onClick = { onModeChange(option) },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("provider-key-pool-${option.name.lowercase()}"),
+                )
+            }
+        }
+        Text(
+            text = if (mode == ApiKeyPoolMode.ORDERED_FAILOVER) {
+                "优先使用第 1 把密钥；仅在触发限流 (429) 或额度耗尽 (402) 时自动切到下一把并冷却 1–5 分钟，认证失败或参数错误不会盲切。"
+            } else {
+                "每次请求按最久未使用轮换分发；若只想额度用尽再切备用，可改为「顺位主备」。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

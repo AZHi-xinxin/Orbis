@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Switch
 import androidx.compose.material3.ListItem
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,12 +34,17 @@ import me.rerere.rikkahub.ui.components.ai.QuickMessagesContent
 import me.rerere.rikkahub.ui.components.ai.SkillsContent
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.pages.orbis.orbisSectionHighlight
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
 @Composable
-fun AssistantExtensionsPage(id: String) {
+fun AssistantExtensionsPage(
+    id: String,
+    initialTab: Int = 0,
+    highlightPerConversationSwitch: Boolean = false,
+) {
     val vm: AssistantDetailVM = koinViewModel(parameters = { parametersOf(id) })
     val assistant by vm.assistant.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -46,7 +52,7 @@ fun AssistantExtensionsPage(id: String) {
     val navController = LocalNavController.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState { 4 }
+    val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, 3)) { 4 }
 
     Scaffold(
         topBar = {
@@ -67,6 +73,10 @@ fun AssistantExtensionsPage(id: String) {
         ) {
             if (pagerState.currentPage == 1 || pagerState.currentPage == 2) {
                 ListItem(
+                    modifier = Modifier.orbisSectionHighlight(
+                        highlighted = highlightPerConversationSwitch && pagerState.currentPage == initialTab.coerceIn(0, 3),
+                        cornerRadius = 12.dp,
+                    ),
                     headlineContent = { Text("模式和世界书按会话分别选择") },
                     supportingContent = {
                         Text(if (assistant.allowConversationPromptInjection)

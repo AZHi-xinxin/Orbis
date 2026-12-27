@@ -33,6 +33,11 @@ internal fun hideOrbisTimeMetadata(message: UIMessage, streaming: Boolean): UIMe
         var end = start
         while (end < result.size && result[end] is UIMessagePart.Text) end++
         val text = result.subList(start, end).joinToString("") { (it as UIMessagePart.Text).text }
+        // Fast-path: both regexes and the streaming >=7-char prefix check require "<orbis_".
+        if (!text.contains("<orbis_")) {
+            start = end
+            continue
+        }
         val ranges = listOf(hostTime, conciseHostTime).flatMap { pattern ->
             pattern.findAll(text).map { it.range }.toList()
         }.toMutableList()

@@ -140,6 +140,80 @@ class SettingVM(
         }
     }
 
+    /** Merge only the changed voice-note transcript text color into the latest settings. */
+    fun setVoiceTranscriptTextColor(color: Int?, deepSeek: Boolean = false, onFailure: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(voiceTranscriptTextColor = color)
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
+    /** Merge only the changed voice-note transcript backing card opacity into the latest settings. */
+    fun setVoiceTranscriptCardOpacity(opacity: Float, deepSeek: Boolean = false, onFailure: () -> Unit) {
+        val clamped = if (opacity.isFinite()) opacity.coerceIn(0f, 1f) else 0f
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(voiceTranscriptCardOpacity = clamped)
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
+    /** Merge only the changed voice-note transcript font size scale into the latest settings. */
+    fun setVoiceTranscriptFontSizeRatio(ratio: Float, deepSeek: Boolean = false, onFailure: () -> Unit) {
+        val clamped = me.rerere.rikkahub.data.model.normalizeVoiceTranscriptFontSizeRatio(ratio)
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(voiceTranscriptFontSizeRatio = clamped)
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
+    /** Atomically reset voice-note transcript font size, color and backing card opacity back to defaults. */
+    fun resetVoiceTranscriptStyle(deepSeek: Boolean = false, onFailure: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    settingsStore.update { current ->
+                        current.copy(displaySetting = current.displaySetting.withAppearanceForStyle(deepSeek) {
+                            it.copy(
+                                voiceTranscriptTextColor = null,
+                                voiceTranscriptCardOpacity = 0f,
+                                voiceTranscriptFontSizeRatio = me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO,
+                            )
+                        })
+                    }
+                }
+            } catch (_: Exception) {
+                onFailure()
+            }
+        }
+    }
+
     /** Merge only this editor's local presentation values, preserving newer color/background writes. */
     fun setChatFlow(value: OrbisChatFlowSettings, onFailure: () -> Unit) {
         viewModelScope.launch {

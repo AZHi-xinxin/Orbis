@@ -91,4 +91,39 @@ class OrbisVideoFrameProjectionTest {
         assertEquals(images[2], projected.parts[2])
         assertEquals(uri, images.first().url)
     }
+
+    @Test fun staleQueuedPeriodicVisualFrameIsRejectedAtFinalProjectionWhileToolLookbackStillResolves() = runBlocking {
+        val oldFrame = me.rerere.rikkahub.data.orbis.voice.OrbisVideoFrame(
+            id = frame,
+            capturedAtMs = 10_000L,
+            bytes = 1200,
+            cameraGeneration = 0,
+        )
+        val newFrame = me.rerere.rikkahub.data.orbis.voice.OrbisVideoFrame(
+            id = "33333333-3333-3333-3333-333333333333",
+            capturedAtMs = 15_000L,
+            bytes = 1200,
+            cameraGeneration = 1,
+        )
+        assertFalse(me.rerere.rikkahub.service.isAutomaticVideoFrameCurrent(oldFrame, cameraGeneration = 1, validFromMs = 12_000L))
+        assertTrue(me.rerere.rikkahub.service.isAutomaticVideoFrameCurrent(newFrame, cameraGeneration = 1, validFromMs = 12_000L))
+
+        // Queued visual user message carries stale frame (gen 0), while tool explicitly reads historical frame.
+        val queuedVisual = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Image(uri)),
+            orbisVoiceCallId = call,
+            orbisVoiceCallKind = "visual",
+        )
+        val projected = projectVideoFrameHandles(
+            messages = listOf(queuedVisual, tool()),
+            allowAutomaticFrameHandle = { _, _, frameId ->
+                frameId == newFrame.id
+            },
+            resolve = { _, _ -> "data:image/jpeg;base64,RESOLVED" },
+        )
+        // Automatic queued visual is stripped to placeholder text; explicit tool lookback remains hydrated!
+        assertTrue(projected[0].parts.single() is UIMessagePart.Text)
+        assertTrue(projected[1].getTools().single().output.single() is UIMessagePart.Image)
+    }
 }

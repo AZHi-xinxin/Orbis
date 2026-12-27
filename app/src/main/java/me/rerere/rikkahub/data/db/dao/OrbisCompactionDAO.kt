@@ -26,6 +26,9 @@ interface OrbisCompactionDAO {
     @Query("SELECT * FROM orbis_original_archive WHERE event_id = :eventId")
     suspend fun getOriginalArchive(eventId: String): me.rerere.rikkahub.data.db.entity.OrbisOriginalArchiveEntity?
 
+    @Query("SELECT a.event_id FROM orbis_original_archive a JOIN orbis_compaction_event e ON a.event_id = e.id WHERE e.assistant_id = :owner")
+    suspend fun listOriginalArchiveEventIds(owner: String): List<String>
+
     @Query("SELECT * FROM orbis_original_chunk WHERE event_id = :eventId AND node_index = :node ORDER BY chunk_index ASC LIMIT :limit OFFSET :offset")
     suspend fun originalChunks(eventId: String, node: Int, limit: Int, offset: Int): List<me.rerere.rikkahub.data.db.entity.OrbisOriginalChunkEntity>
 
@@ -62,4 +65,7 @@ interface OrbisCompactionDAO {
 
     @Query("SELECT EXISTS(SELECT 1 FROM orbis_compaction_backup_node WHERE instr(messages, :encodedFileUrl) > 0) OR EXISTS(SELECT 1 FROM orbis_original_archive WHERE instr(file_references, :encodedFileUrl) > 0)")
     suspend fun hasFileReference(encodedFileUrl: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM orbis_compaction_backup_node WHERE instr(messages, :encodedMessageId) > 0) OR EXISTS(SELECT 1 FROM orbis_original_chunk WHERE instr(body, :encodedMessageId) > 0)")
+    suspend fun hasMessageReference(encodedMessageId: String): Boolean
 }

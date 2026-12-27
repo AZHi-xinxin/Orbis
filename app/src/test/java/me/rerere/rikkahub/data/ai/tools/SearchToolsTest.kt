@@ -6,8 +6,35 @@ import me.rerere.search.SearchServiceOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.util.TimeZone
 
 class SearchToolsTest {
+    @Test
+    fun `changing the local day keeps search tool definitions stable`() {
+        val settings = Settings(
+            searchServices = listOf(SearchServiceOptions.ExaOptions()),
+            searchServiceSelected = 0,
+        )
+        fun definitions(zone: String): Pair<LocalDate, Map<String, Pair<String, InputSchema?>>> {
+            TimeZone.setDefault(TimeZone.getTimeZone(zone))
+            return LocalDate.now() to createSearchTools(settings).associate {
+                it.name to (it.description to it.parameters())
+            }
+        }
+
+        val original = TimeZone.getDefault()
+        try {
+            val (earlier, before) = definitions("GMT-12:00")
+            val (later, after) = definitions("GMT+14:00")
+            assertTrue(earlier < later)
+            assertTrue("search_web" in before)
+            assertEquals(before, after)
+        } finally {
+            TimeZone.setDefault(original)
+        }
+    }
+
     @Test
     fun `exa search tool exposes optional evidence parameters`() {
         val settings = Settings(

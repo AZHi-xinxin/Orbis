@@ -33,7 +33,7 @@ object OrbisPatEffects {
         OrbisEffectSpec("heartbeat", "心动", "💗", listOf("💗"), emptyList(), 2000, "💗 一颗大心在中央跳两下"),
         OrbisEffectSpec("bomb", "炸弹", "💣", listOf("💣"), emptyList(), 2100, "💣 炸弹落下，爆开，屏幕轻抖"),
         OrbisEffectSpec("anger", "生气", "💢", listOf("💢"), emptyList(), 1800, "💢 屏幕左右抖动，边缘泛红"),
-        OrbisEffectSpec("fireworks", "烟花", "🎆", listOf("🎆"), emptyList(), 2800, "🎆 夜空烟花，屏幕先暗一下"),
+        OrbisEffectSpec("fireworks", "烟花", "🎆", listOf("🎆"), listOf("放烟花", "烟花"), 2800, "🎆 升空夜空烟花，双层菊花焰火绽放（关键词：放烟花 / 烟花）"),
         OrbisEffectSpec("confetti", "彩纸", "🎉", listOf("🎉"), emptyList(), 2500, "🎉 彩纸从顶部撒落"),
         OrbisEffectSpec("sakura", "樱花", "🌸", listOf("🌸"), emptyList(), 2700, "🌸 樱花花瓣斜飘"),
         OrbisEffectSpec("snow", "雪花", "❄️", listOf("❄️", "❄"), emptyList(), 2800, "❄️ 雪花慢落"),
@@ -53,6 +53,13 @@ object OrbisPatEffects {
         OrbisEffectSpec("morning_glow", "晨光", "🌅", listOf("🌅"), listOf("早安"), 2400, "🌅 晨光从屏幕一侧铺开（关键词：早安）"),
         OrbisEffectSpec("birthday", "生日快乐", "🎂", listOf("🎂"), listOf("生日快乐"), 2800, "🎂 彩纸 + 蛋糕（关键词：生日快乐）"),
         OrbisEffectSpec("hug", "拥抱", "🫂", listOf("🫂"), listOf("抱抱"), 2200, "🫂 屏幕两侧伸出手臂合拢一下（关键词：抱抱）"),
+        // 6 Spring Festival effects
+        OrbisEffectSpec("firecracker", "鞭炮", "🧨", listOf("🧨"), listOf("放鞭炮", "鞭炮", "爆竹"), 2600, "🧨 整串红鞭炮劈里啪啦连环炸响、漫天红纸屑（关键词：放鞭炮 / 鞭炮 / 爆竹）"),
+        OrbisEffectSpec("double_bang", "二踢脚", "💥", listOf("💥"), listOf("二踢脚", "双响炮", "双响"), 2700, "💥 二踢脚两段式爆响：贴地第一响起飞、高空第二响炸开金红大焰火（关键词：二踢脚 / 双响炮 / 双响）"),
+        OrbisEffectSpec("sky_rocket", "窜天猴", "🚀", listOf("🚀"), listOf("窜天猴", "冲天炮"), 2600, "🚀 三支窜天猴歪扭着金火星弧线接连蹿上高空炸开星花（关键词：窜天猴 / 冲天炮）"),
+        OrbisEffectSpec("red_packet", "红包雨", "🧧", listOf("🧧"), listOf("恭喜发财", "发红包", "压岁钱", "红包"), 2800, "🧧 漫天红金大红包与旋转铜钱雨（关键词：恭喜发财 / 发红包 / 压岁钱 / 红包）"),
+        OrbisEffectSpec("lantern_fest", "新春灯笼", "🏮", listOf("🏮"), listOf("新年快乐", "新春快乐", "除夕快乐", "大吉大利", "过年好"), 2800, "🏮 夜色中暖红金穗灯笼缓缓升空（关键词：新年快乐 / 过年好 / 新春快乐 / 除夕快乐 / 大吉大利）"),
+        OrbisEffectSpec("sparkler", "仙女棒", "🎇", listOf("🎇"), listOf("仙女棒", "烟花棒", "呲花"), 2700, "🎇 手持仙女棒在夜幕划出金色星轨并喷射针状火星（关键词：仙女棒 / 烟花棒 / 呲花）"),
     )
 
     private val byId: Map<String, OrbisEffectSpec> = ALL.associateBy { it.id }

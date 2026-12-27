@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.rikkahub.data.orbis.isOrbisMiniGameBanterContext
+import me.rerere.rikkahub.data.orbis.readOrbisMiniGameMoveNotice
 import me.rerere.rikkahub.data.orbis.sentinel.externalWakeDisplayEvent
 
 import me.rerere.ai.ui.isHumanThought
@@ -217,7 +219,13 @@ fun ChatMessage(
     // Render public prose, but keep mutations/branch selection attached to the ORIGINAL node.
     // Saving a presentation copy would erase the assistant's tool context.
     val presentationSource = originalMessage.privateRoomSafePresentation()
-    val message = presentationSource.phoneVoiceCallPresentation()
+    val message = presentationSource.phoneVoiceCallPresentation().let { projected ->
+        if (BuildConfig.ORBIS_ENABLED && projected.role == MessageRole.ASSISTANT) {
+            projected.orphanThoughtTagSafePresentation()
+        } else {
+            projected
+        }
+    }
     // A private tool anywhere in a long chain changes ONLY the content projection, not
     // the toolbar/layout. Actions below keep the original node and sanitize exports.
     val pruning = remember(presentationSource, contextPruningState) {
@@ -467,6 +475,7 @@ fun ChatMessage(
                             loading = loading,
                             segmentedReply = segmentedReply,
                             onBubbleLongClick = openLongPressMenu,
+                            showBubbleNote = index == compactionRows.lastIndex,
                         ) {
                             renderParts(row)
                         }
@@ -506,6 +515,7 @@ fun ChatMessage(
                             onToolApproval = onToolApproval,
                             onToolAnswer = onToolAnswer,
                             onDeleteToolRecord = if (!loading) onDeleteToolRecord else null,
+                            onLongClick = openLongPressMenu,
                         )
                     }
                 } else null,
@@ -549,6 +559,7 @@ fun ChatMessage(
                         onToolApproval = onToolApproval,
                         onToolAnswer = onToolAnswer,
                         onDeleteToolRecord = if (!loading) onDeleteToolRecord else null,
+                        onLongClick = openLongPressMenu,
                     )
                     messageExtras()
                 }
@@ -582,6 +593,12 @@ fun ChatMessage(
         }
         me.rerere.rikkahub.ui.pages.orbis.OrbisCallFileAttachments(toolDocuments, title = "生成的文件")
 
+        val sideAvatarSizeDp = settings.appearanceForStyle(LocalOrbisDeepSeekStyle.current).normalized().chatAvatarSizeDp
+        val sideAvatarGutterDp = me.rerere.rikkahub.data.model.computeOrbisSideAvatarGutterDp(
+            sideAvatarSizeDp,
+            LocalAvatarFrames.current.forRole(message.role == MessageRole.USER) != null,
+        ).dp
+
         if (BuildConfig.ORBIS_ENABLED && message.role == MessageRole.ASSISTANT) {
             val referenceTimeMs = remember(message.id, message.createdAt) {
                 message.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
@@ -593,6 +610,17 @@ fun ChatMessage(
                 )
             }
             OrbisOrderCardList(orderCards)
+            val actionCards = remember(message.parts, pruning) {
+                extractOrbisActionCards(
+                    parts = message.parts.filterIndexed { index, _ -> index !in (pruning?.hiddenPartIndexes ?: emptySet()) },
+                )
+            }
+            if (actionCards.isNotEmpty()) {
+                OrbisActionCardList(
+                    cards = actionCards,
+                    modifier = if (hasSideAvatar) Modifier.padding(start = sideAvatarGutterDp) else Modifier,
+                )
+            }
         }
 
         // A quote belongs below its reply, outside the body bubble and above the actions.
@@ -601,8 +629,8 @@ fun ChatMessage(
             OrbisQuoteCard(
                 quote = quote,
                 modifier = if (BuildConfig.ORBIS_ENABLED && hasSideAvatar) Modifier.padding(
-                    start = if (message.role == MessageRole.USER) 0.dp else 36.dp,
-                    end = if (message.role == MessageRole.USER) 36.dp else 0.dp,
+                    start = if (message.role == MessageRole.USER) 0.dp else sideAvatarGutterDp,
+                    end = if (message.role == MessageRole.USER) sideAvatarGutterDp else 0.dp,
                 ) else Modifier,
                 onJump = onQuoteJump?.let { callback -> { callback(quote) } },
             )
@@ -622,8 +650,8 @@ fun ChatMessage(
             Column(
                 modifier = Modifier.animateContentSize().then(
                     if (BuildConfig.ORBIS_ENABLED && hasSideAvatar) Modifier.padding(
-                        start = if (message.role == MessageRole.USER) 0.dp else 36.dp,
-                        end = if (message.role == MessageRole.USER) 36.dp else 0.dp,
+                        start = if (message.role == MessageRole.USER) 0.dp else sideAvatarGutterDp,
+                        end = if (message.role == MessageRole.USER) sideAvatarGutterDp else 0.dp,
                     ) else Modifier
                 )
             ) {
@@ -821,10 +849,20 @@ internal fun MessagePartsBlock(
             }
     }
 
-    // Render parts in original order (group thinking/tool as chain-of-thought)
-    val groupedParts = remember(parts) { parts.humanVisibleAudioParts().groupMessageParts() }
+    // Render parts in original order (group thinking/tool as chain-of-thought; group consecutive images into grid)
+    val visibleParts = remember(parts) { parts.humanVisibleAudioParts() }
+    val groupedParts = remember(visibleParts) { visibleParts.groupMessageParts() }
+    val imagePreviewIndex = remember(visibleParts) { buildChatMessageImagePreviewIndex(visibleParts) }
     groupedParts.forEachIndexed { blockIndex, block ->
         when (block) {
+            is MessagePartBlock.ImageGroupBlock -> key("img-group:${block.startIndex}") {
+                ChatMessageImageGrid(
+                    items = block.items,
+                    previewIndex = imagePreviewIndex,
+                    onLongClick = onMessageLongClick,
+                )
+            }
+
             is MessagePartBlock.ThinkingBlock -> {
                 if (block.steps.isNotEmpty()) {
                     val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
@@ -843,6 +881,7 @@ internal fun MessagePartsBlock(
                             summary = summary,
                             expanded = false,
                             onToggle = { compactExpanded = true },
+                            onLongClick = onMessageLongClick,
                         )
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -855,6 +894,7 @@ internal fun MessagePartsBlock(
                                     expanded = true,
                                     onToggle = { compactExpanded = false },
                                     prefix = "收起 · ",
+                                    onLongClick = onMessageLongClick,
                                 )
                             }
                             ChainOfThought(
@@ -872,6 +912,7 @@ internal fun MessagePartsBlock(
                                 cardColors = CardDefaults.cardColors(
                                     containerColor = if (BuildConfig.ORBIS_ENABLED) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
                                 ),
+                                onStepLongClick = onMessageLongClick,
                             ) { indexedStep ->
                                 val step = indexedStep.value
                                 when (step) {
@@ -916,15 +957,22 @@ internal fun MessagePartsBlock(
                 }
             }
 
-            is MessagePartBlock.ContentBlock -> if (!(BuildConfig.ORBIS_ENABLED && role == MessageRole.USER && block.part.isOrbisStickerCaption())) key(block.index) {
+            is MessagePartBlock.ContentBlock -> if (!(BuildConfig.ORBIS_ENABLED && role == MessageRole.USER && (block.part.isOrbisStickerCaption() || block.part.isOrbisMiniGameBanterContext()))) key(block.index) {
                 when (val part = block.part) {
                     is UIMessagePart.Text -> {
                         val locationCard = remember(part) {
                             if (BuildConfig.ORBIS_ENABLED) part.readOrbisLocationCard() else null
                         }
+                        val miniGameMove = remember(part, role) {
+                            if (BuildConfig.ORBIS_ENABLED && role == MessageRole.USER) {
+                                part.readOrbisMiniGameMoveNotice()
+                            } else null
+                        }
                         val textContent = @Composable {
                             if (locationCard != null) {
                                 OrbisLocationCardBubble(card = locationCard)
+                            } else if (miniGameMove != null) {
+                                OrbisMiniGameMoveNoticeChip(notice = miniGameMove)
                             } else if (role == MessageRole.USER && part.isHumanThought()) {
                                 HumanThoughtCard(content = part.text, messageKey = "$messageKey:${block.index}")
                             } else if (BuildConfig.ORBIS_ENABLED && !renderCompactionAsOrdinary &&
@@ -1038,7 +1086,7 @@ internal fun MessagePartsBlock(
                         // Human thought owns selection inside its expanded body. Wrapping the
                         // header in another selector can consume a rapid second collapse tap.
                         if (loading || (BuildConfig.ORBIS_ENABLED && settings.displaySetting.longPressBubbleActions) ||
-                            (role == MessageRole.USER && part.isHumanThought()) || locationCard != null
+                            (role == MessageRole.USER && part.isHumanThought()) || locationCard != null || miniGameMove != null
                         ) {
                             textContent()
                         } else {
@@ -1168,8 +1216,7 @@ internal fun MessagePartsBlock(
                         if (part.url.startsWith("orbis-video-frame://")) {
                             Text("视频临时画面 · 到期自动清理")
                         } else {
-                        val isImageLoading =
-                            part.url.isBlank() || part.url.matches(Regex("^data:image/[^;]*;base64,\\s*$"))
+                        val isImageLoading = isChatImageLoadingUrl(part.url)
                         if (isImageLoading) {
                             Box(
                                 modifier = Modifier
@@ -1186,6 +1233,8 @@ internal fun MessagePartsBlock(
                                     .clip(MaterialTheme.shapes.medium)
                                     .height(72.dp),
                                 onLongClick = onMessageLongClick,
+                                previewImages = imagePreviewIndex.previewUrls.takeIf { it.isNotEmpty() },
+                                previewIndex = imagePreviewIndex.partIndexToPreviewPage[block.index] ?: 0,
                             )
                         }
                         }

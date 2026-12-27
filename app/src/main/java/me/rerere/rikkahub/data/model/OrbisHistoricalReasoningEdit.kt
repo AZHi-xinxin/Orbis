@@ -12,6 +12,7 @@ internal const val ORBIS_REASONING_EDITED_KEY = "orbis_reasoning_edited"
 internal const val ORBIS_REASONING_EDITED_BY_KEY = "orbis_reasoning_edited_by"
 internal const val ORBIS_REASONING_EDIT_REASON_KEY = "orbis_reasoning_edit_reason"
 internal const val ORBIS_REASONING_EDIT_REVISION_KEY = "orbis_reasoning_edit_revision"
+internal const val ORBIS_REASONING_OPTIMIZE_RUN_ID_KEY = "orbis_reasoning_optimize_run_id"
 
 /**
  * Monotonically increasing revision for historical reasoning edits on a single [UIMessagePart.Reasoning].
@@ -33,7 +34,8 @@ internal fun UIMessagePart.Reasoning.hasHistoricalReasoningEditOverlay(): Boolea
     return ORBIS_REASONING_EDIT_REVISION_KEY in meta ||
         ORBIS_REASONING_EDITED_KEY in meta ||
         ORBIS_ORIGINAL_REASONING_KEY in meta ||
-        ORBIS_ORIGINAL_REASONING_METADATA_KEY in meta
+        ORBIS_ORIGINAL_REASONING_METADATA_KEY in meta ||
+        ORBIS_REASONING_OPTIMIZE_RUN_ID_KEY in meta
 }
 
 internal fun UIMessage.hasHistoricalReasoningEditOverlay(): Boolean =
@@ -68,6 +70,7 @@ internal fun UIMessagePart.Reasoning.withoutHistoricalReasoningEdits(): UIMessag
             remove(ORBIS_REASONING_EDITED_BY_KEY)
             remove(ORBIS_REASONING_EDIT_REASON_KEY)
             remove(ORBIS_REASONING_EDIT_REVISION_KEY)
+            remove(ORBIS_REASONING_OPTIMIZE_RUN_ID_KEY)
         }
         cleaned.takeIf { it.isNotEmpty() }?.let(::JsonObject)
     }

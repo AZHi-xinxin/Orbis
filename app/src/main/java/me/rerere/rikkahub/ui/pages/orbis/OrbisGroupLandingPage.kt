@@ -27,8 +27,16 @@ fun OrbisGroupLandingPage() {
                 avatar = { Icon(HugeIcons.UserGroup, null) }, navigationIcon = { BackButton() }, modifier = Modifier.statusBarsPadding()) },
             bottomBar = { OrbisChatDock("当前 群聊") }) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (hub.available) OrbisNavigationCard(OrbisNavigationItem("tech-hub", "TechHub", "协作消息 · 独立服务", HugeIcons.UserGroup,
-                    { navigator.navigate(Screen.OrbisTechHub) }), Modifier.fillMaxWidth())
+                OrbisNavigationCard(
+                    OrbisNavigationItem(
+                        id = "tech-hub",
+                        title = "TechHub · 星光茶室",
+                        subtitle = if (hub.available) "已接入 · 群聊、拍板、语音与文件完整同步" else "外部协作群聊 · 点击一键填入地址和 Token 接入",
+                        icon = HugeIcons.UserGroup,
+                        onClick = { navigator.navigate(Screen.OrbisTechHub) },
+                    ),
+                    Modifier.fillMaxWidth(),
+                )
                 OrbisNavigationCard(OrbisNavigationItem("ai-group", "AI 群聊", "添加成员 · 各自的连接和模型", HugeIcons.UserGroup,
                     { navigator.navigate(Screen.OrbisAiGroups) }), Modifier.fillMaxWidth())
                 Text("AI 群聊不需要部署 TechHub。群内记录与私人聊天分开；下方星星随时回到当前私人聊天。",

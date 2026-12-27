@@ -127,4 +127,54 @@ class PreparedContextUsageTest {
         assertFalse(fields.getValue("same_reference_as_chat_ring").jsonPrimitive.boolean)
         assertTrue(fields.getValue("body_estimated_tokens").jsonPrimitive.long > 0)
     }
+
+    @Test fun `display resolver carries verified receipt across trailing user 429 incomplete reply and pat`() {
+        val base = recorded(tokens = 180_000)
+        // Exact match stays non-approximate
+        val exact = resolveDisplayPreparedContextUsage(base, 2, assistant.id, model.id, config())!!
+        assertEquals(180_000L, exact.tokens)
+        assertFalse(exact.approximate)
+        assertEquals(0L, exact.trailingTokensAdded)
+
+        // Trailing silent pat + user message + failed/incomplete 429 assistant reply -> carried estimate
+        val patMsg = UIMessage.assistant("[pat]").copy(
+            orbisPat = me.rerere.ai.ui.OrbisPatMetadata("p1", "ai", "human", createdAtMs = 2000L),
+        )
+        val userNext = UIMessage.user("嘿嘿老公，我马上吃完准备出门啦！")
+        val failed429Reply = UIMessage.assistant("").copy(modelId = model.id, finishedAt = null)
+        val after429 = base + patMsg + userNext + failed429Reply
+        // Strict validPreparedContextUsage stays null
+        assertNull(valid(after429))
+        val carried = resolveDisplayPreparedContextUsage(after429, 2, assistant.id, model.id, config())!!
+        assertTrue(carried.approximate)
+        assertTrue(carried.tokens >= 180_000L)
+        assertEquals(carried.tokens - 180_000L, carried.trailingTokensAdded)
+        assertEquals(1000L, carried.preparedAtMillis)
+
+        val budget = deriveOrbisContextBudget(
+            currentMessages = after429,
+            currentModelId = model.id,
+            referenceLimit = null,
+            isGenerating = false,
+            reminderThresholdTokens = 200_000,
+            currentUsageTokens = carried.tokens,
+            currentUsageSource = "carried_prepared_request_estimate",
+            requirePreparedRequest = true,
+            currentUsageApproximate = true,
+        )
+        assertEquals(OrbisBudgetReason.CARRIED_ESTIMATE, budget.reason)
+        assertTrue(budget.currentUsageApproximate)
+        assertTrue(budget.percentLabel.startsWith("~"))
+        assertTrue(budget.percentLabel.endsWith("%"))
+
+        // Edited earlier history, changed epoch, changed model, or changed config MUST still return null!
+        val editedPrefix = listOf(base.first().copy(parts = listOf(UIMessagePart.Text("edited"))), base.last(), userNext)
+        assertNull(resolveDisplayPreparedContextUsage(editedPrefix, 2, assistant.id, model.id, config()))
+        assertNull(resolveDisplayPreparedContextUsage(after429, 3, assistant.id, model.id, config()))
+        assertNull(resolveDisplayPreparedContextUsage(after429, 2, assistant.id, Uuid.random(), config()))
+        assertNull(resolveDisplayPreparedContextUsage(after429, 2, assistant.id, model.id, config(assistant.copy(systemPrompt = "changed"))))
+        // Completed new assistant reply without a receipt MUST NOT fall back to older receipt!
+        val unrecordedCompletedReply = base + userNext + UIMessage.assistant("done without receipt").copy(modelId = model.id, finishedAt = time)
+        assertNull(resolveDisplayPreparedContextUsage(unrecordedCompletedReply, 2, assistant.id, model.id, config()))
+    }
 }

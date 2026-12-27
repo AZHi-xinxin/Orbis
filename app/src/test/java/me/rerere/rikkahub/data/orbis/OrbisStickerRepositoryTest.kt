@@ -274,4 +274,44 @@ class OrbisStickerRepositoryTest {
         assertEquals("", loaded.aiNote)
         assertFalse(loaded.sendNoteWithImage)
     }
+
+    @Test fun `moveToFront and moveBy reorder stickers atomically without altering ids or bytes`() {
+        val storage = MemoryStorage()
+        val repo = repository(storage)
+        val first = repo.importImage(png(1, 1), listOf("一"))
+        val second = repo.importImage(png(2, 1), listOf("二"))
+        val third = repo.importImage(png(3, 1), listOf("三"))
+        assertEquals(listOf(first.id, second.id, third.id), repo.readSnapshot().stickers.map { it.id })
+
+        // Already at front -> no-op without writing manifest
+        val writesBeforeNoOp = storage.manifestWrites
+        assertFalse(repo.moveToFront(first.id))
+        assertFalse(repo.moveBy(first.id, -1))
+        assertFalse(repo.moveBy(third.id, 1))
+        assertFalse(repo.moveBy(second.id, 0))
+        assertEquals(writesBeforeNoOp, storage.manifestWrites)
+
+        // Move third to front and verify persistence across restart
+        assertTrue(repo.moveToFront(third.id))
+        assertEquals(listOf(third.id, first.id, second.id), repo.readSnapshot().stickers.map { it.id })
+        assertEquals(listOf(third.id, first.id, second.id), repository(storage).readSnapshot().stickers.map { it.id })
+
+        // Move first backward by +1 -> [third, second, first]
+        assertTrue(repo.moveBy(first.id, 1))
+        assertEquals(listOf(third.id, second.id, first.id), repo.readSnapshot().stickers.map { it.id })
+
+        // Move second forward by -1 -> [second, third, first]
+        assertTrue(repo.moveBy(second.id, -1))
+        assertEquals(listOf(second.id, third.id, first.id), repository(storage).readSnapshot().stickers.map { it.id })
+
+        // Image payloads and hashes remain completely immutable
+        assertArrayEquals(png(1, 1), repo.imageForSend(first.id).bytes)
+        assertArrayEquals(png(2, 1), repo.imageForSend(second.id).bytes)
+        assertArrayEquals(png(3, 1), repo.imageForSend(third.id).bytes)
+
+        // Invalid or missing IDs fail closed
+        fails("sticker_invalid_id") { repo.moveToFront("../bad") }
+        fails("sticker_not_found") { repo.moveToFront("st000099") }
+        fails("sticker_not_found") { repo.moveBy("st000099", -1) }
+    }
 }

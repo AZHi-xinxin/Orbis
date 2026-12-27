@@ -2,6 +2,7 @@ package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -22,6 +23,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.providerErrorOrNull
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
@@ -31,6 +33,7 @@ internal class ChatCompletionsStreamDecoder(
     private val onUsage: ((TokenUsage, JsonObject) -> Unit)? = null,
 ) : StreamChunkDecoder {
     private val streamState = ChatCompletionsStreamState()
+    private val thoughtTagFilter = PairedThoughtTagStreamFilter()
     private val toolIdsByIndex = mutableMapOf<Int, String>()
     private val reasoningDetailsByIndex = linkedMapOf<Int, JsonObject>()
     private var responseId: String? = null
@@ -45,16 +48,25 @@ internal class ChatCompletionsStreamDecoder(
         val chunks = buildList {
             event.data.trim().split("\n").filter(String::isNotBlank).forEach { line ->
                 val payload = json.parseToJsonElement(line).jsonObject
-                payload["error"]?.let { throw it.parseErrorDetail() }
+                val first = payload["choices"]?.jsonArrayOrNull?.firstOrNull()?.jsonObjectOrNull
+                val message = first?.get("delta")?.jsonObjectOrNull ?: first?.get("message")?.jsonObjectOrNull
+                val error = payload["error"]
+                if (error != null && error !is JsonNull && message == null) {
+                    throw (error.providerErrorOrNull(payload) ?: error.parseErrorDetail())
+                }
                 responseId = payload["id"]?.jsonPrimitive?.contentOrNull ?: responseId
                 responseModel = payload["model"]?.jsonPrimitive?.contentOrNull ?: responseModel
 
-                payload["choices"]?.jsonArrayOrNull?.firstOrNull()?.jsonObjectOrNull?.let { choice ->
-                    (choice["delta"]?.jsonObjectOrNull ?: choice["message"]?.jsonObjectOrNull)?.let { message ->
+                first?.let { choice ->
+                    if (message != null) {
                         val messageWithoutTools = JsonObject(message.filterKeys { it != "tool_calls" })
                         addAll(streamState.append(parseMessage(messageWithoutTools), responseId))
 
-                        message["tool_calls"]?.jsonArrayOrNull?.forEachIndexed { fallbackIndex, element ->
+                        message["tool_calls"]?.jsonArrayOrNull?.let { toolCalls ->
+                            if (toolCalls.isNotEmpty()) {
+                                addAll(flushPendingThoughtTags())
+                            }
+                            toolCalls.forEachIndexed { fallbackIndex, element ->
                             val toolCall = element.jsonObjectOrNull ?: return@forEachIndexed
                             val index = toolCall["index"]?.jsonPrimitive?.intOrNull ?: fallbackIndex
                             val toolId = toolCall["id"]?.jsonPrimitive?.contentOrNull
@@ -76,6 +88,7 @@ internal class ChatCompletionsStreamDecoder(
                                 ),
                                 responseId,
                             ))
+                            }
                         }
                     }
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
@@ -96,21 +109,68 @@ internal class ChatCompletionsStreamDecoder(
     private fun finish(): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
-        return streamState.finish(finishReason, responseId, responseModel)
+        return buildList {
+            addAll(flushPendingThoughtTags())
+            addAll(streamState.finish(finishReason, responseId, responseModel))
+        }
+    }
+
+    private fun flushPendingThoughtTags(): List<StreamChunk> {
+        val flushedReasoning = thoughtTagFilter.flushPendingReasoning()
+        val flushedContent = thoughtTagFilter.flushPendingContent()
+        if (flushedReasoning.isEmpty() && flushedContent.isEmpty()) return emptyList()
+        val parts = buildList {
+            if (flushedReasoning.isNotEmpty()) {
+                add(UIMessagePart.Reasoning(
+                    reasoning = flushedReasoning,
+                    createdAt = Clock.System.now(),
+                    finishedAt = null,
+                    metadata = null,
+                ))
+            }
+            if (flushedContent.isNotEmpty()) {
+                add(UIMessagePart.Text(flushedContent))
+            }
+        }
+        return streamState.append(UIMessage(role = MessageRole.ASSISTANT, parts = parts), responseId)
     }
 
     private fun parseMessage(payload: JsonObject): UIMessage {
         val role = MessageRole.valueOf(
             payload["role"]?.jsonPrimitive?.contentOrNull?.uppercase() ?: "ASSISTANT"
         )
-        val content = payload["content"]?.jsonPrimitiveOrNull?.contentOrNull ?: ""
-        val reasoning = payload["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
+        val rawContent = payload["content"]?.jsonPrimitiveOrNull?.contentOrNull ?: ""
+        val isGoogleThought = payload.isGoogleChatCompletionsThought()
+        val explicitReasoning = payload["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
             ?: payload["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull
             ?: payload["content"]?.takeIf { it is JsonArray }?.let { array ->
                 array.jsonArrayOrNull?.getOrNull(0)?.jsonObjectOrNull
                     ?.get("thinking")?.jsonArrayOrNull?.getOrNull(0)?.jsonObjectOrNull
                     ?.get("text")?.jsonPrimitiveOrNull?.contentOrNull
             }
+        val rawReasoning = when {
+            isGoogleThought && rawContent.isNotEmpty() ->
+                if (explicitReasoning.isNullOrEmpty()) rawContent else explicitReasoning + rawContent
+            else -> explicitReasoning
+        }
+        val filteredReasoning = rawReasoning?.let { thoughtTagFilter.filterReasoning(it) }
+        val nonThoughtContent = if (isGoogleThought) "" else rawContent
+        val flushedReasoningBeforeText = if (nonThoughtContent.isNotEmpty()) {
+            thoughtTagFilter.flushPendingReasoning()
+        } else {
+            ""
+        }
+        val reasoning = when {
+            flushedReasoningBeforeText.isNotEmpty() && !filteredReasoning.isNullOrEmpty() ->
+                filteredReasoning + flushedReasoningBeforeText
+            flushedReasoningBeforeText.isNotEmpty() -> flushedReasoningBeforeText
+            else -> filteredReasoning
+        }
+        val content = if (nonThoughtContent.isNotEmpty()) {
+            thoughtTagFilter.filterContent(nonThoughtContent)
+        } else {
+            ""
+        }
         val reasoningMetadata = accumulateReasoningDetails(payload["reasoning_details"]?.jsonArrayOrNull)
         val images = payload["images"] as? JsonArray ?: JsonArray(emptyList())
 

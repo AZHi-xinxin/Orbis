@@ -97,6 +97,8 @@ internal class HumanContinuationLane(
     val contextStore: HumanContinuationContextStore? = null,
     sharedState: MutableStateFlow<Conversation>? = null,
     private val onInputSaved: ((Conversation, UIMessage) -> Unit)? = null,
+    private val onSaveFailure: (Exception) -> Unit = onFailure,
+    private val onGenerationFailure: ((Conversation, UIMessage?, Exception) -> Unit)? = null,
 ) {
     // Main chat, drawer and continuation share the same authoritative state.
     val state = sharedState?.also { it.value = initial } ?: MutableStateFlow(initial)
@@ -514,6 +516,7 @@ internal class HumanContinuationLane(
     @Synchronized fun send(input: UIMessage?, answer: Boolean = true,
         onInputPersisted: ((Boolean) -> Unit)? = null,
         prepareInput: (suspend (UIMessage) -> UIMessage)? = null,
+        failureSnapshot: Conversation? = null,
         generate: suspend (Conversation, Long, (Conversation) -> Unit) -> Unit,
     ): Job {
         check(!retired) { "续聊通道已交回历史管理，请重新发送。" }
@@ -535,6 +538,7 @@ internal class HumanContinuationLane(
         publish(owner, next)
         notice.value = "独立续聊中；尚未确认保存。请勿清除数据，重要内容可先复制。"
         val nextJob = scope.launch(start = CoroutineStart.LAZY) {
+            var turnSnapshot = next
             try {
                 val prepared = if (input != null && prepareInput != null) {
                     val observed = prepareInput(input)
@@ -552,11 +556,14 @@ internal class HumanContinuationLane(
                         } else next
                     }
                 } else next
+                turnSnapshot = prepared
                 if (answer) generate(prepared, owner) { publish(owner, it) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (isCurrent(owner)) onFailure(failure)
+                if (isCurrent(owner)) {
+                    onGenerationFailure?.invoke(failureSnapshot ?: turnSnapshot, input, failure) ?: onFailure(failure)
+                }
             } finally {
                 if (isCurrent(owner)) {
                     requestSave()
@@ -578,15 +585,18 @@ internal class HumanContinuationLane(
     }
 
     /** A button-local refusal changes neither the owner nor the queue; new sends remain independent. */
-    @Synchronized fun regenerate(message: UIMessage,
+    @Synchronized fun regenerate(
+        message: UIMessage,
+        beforeAccept: () -> String? = { null },
         generate: suspend (Conversation, Long, (Conversation) -> Unit) -> Unit,
     ): String? = if (manualContextInProgress) {
         "正在整理上下文，请完成后再重新生成；新消息仍可发送。"
     } else when (val plan = prepareHumanContinuationRegeneration(state.value, message)) {
         is HumanContinuationRegeneration.Blocked -> plan.notice
         is HumanContinuationRegeneration.Ready -> {
+            beforeAccept()?.let { return it }
             plan.original.messageNodes.drop(plan.request.messageNodes.size).forEach { selectedBranches.remove(it.id) }
-            send(null) { _, owner, publish ->
+            send(null, failureSnapshot = plan.request) { _, owner, publish ->
                 generate(plan.request, owner) { generated ->
                     if (isCurrent(owner)) publish(plan.merge(generated))
                 }
@@ -621,7 +631,7 @@ internal class HumanContinuationLane(
             val saved = try { persist(snapshot) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { failure = error; false }
-            failure?.let(onFailure)
+            failure?.let(onSaveFailure)
             synchronized(this@HumanContinuationLane) {
                 // A later stream revision does not invalidate a committed input receipt.
                 // Check the exact message, and never treat a checkpoint-only copy as Room.

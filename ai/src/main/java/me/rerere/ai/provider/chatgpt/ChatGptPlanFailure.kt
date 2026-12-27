@@ -37,8 +37,9 @@ class ChatGptPlanFailure private constructor(
         )
         private val parameters = setOf("model", "input", "instructions", "tools", "tool_choice", "service_tier",
             "store", "stream", "reasoning", "text", "include", "background", "conversation", "max_output_tokens",
-            "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention",
-            "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id")
+            "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_key",
+            "prompt_cache_options", "prompt_cache_retention", "safety_identifier", "temperature",
+            "top_logprobs", "top_p", "truncation", "user", "previous_response_id")
         private val requestIdPattern = Regex("(?:req_[a-fA-F0-9]{16,64}|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})")
         fun safeRequestId(value: String?): String? = value?.takeIf { it.length <= 68 && requestIdPattern.matches(it) }
         // Only fixed protocol field names and bounded array indices; never arbitrary schema keys.

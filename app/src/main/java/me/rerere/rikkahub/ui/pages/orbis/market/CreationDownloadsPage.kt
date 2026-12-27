@@ -103,7 +103,7 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
                 val item = row.installation
                 LetterSheet(modifier = Modifier.testTag("creation-local-item-${item.id}")) {
                     Text(item.metadata.title, fontWeight = FontWeight.Bold)
-                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; "avatar_frame" -> "头像框"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
+                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; "avatar_frame" -> "头像框"; "font" -> "自定义字体"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
                     item.source?.let { Text("${it.displayNumber ?: "市场作品"} · v${it.version}") }
                     if (item.kind == "image" && row.present) AsyncImage(library.themes.asset(item.localId), "本机素材预览",
                         Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 180.dp), contentScale = ContentScale.Fit)
@@ -155,12 +155,28 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
                             }
                         }
                     }
+                    if (item.kind == "font" && row.present) {
+                        val previewFamily = remember(item.localId, row.expectedSnapshot) {
+                            runCatching {
+                                me.rerere.rikkahub.ui.theme.loadCustomFontFamilyWithFallback(library.themes.fontAsset(item.localId))
+                            }.getOrNull()
+                        }
+                        if (previewFamily != null) {
+                            Text(
+                                "春风吹过窗台 · 星星 · 啊啊啊啊啊 · Aa 0123",
+                                fontFamily = previewFamily,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
+                    }
                     if (!row.present) Text("本机原件已移除，可清理此记录。")
                     else if (item.kind in setOf("image", "vector")) Text("当前 AI 可查看此素材，并在制作主题时使用。")
                     else if (item.kind == "avatar_frame") Text("当前 AI 可查看此头像框，并在设计或装扮时使用。")
+                    else if (item.kind == "font") Text("已保存到当前 AI 字体库；想切换（仅 AI 回复或全局）或恢复默认时告诉你的 AI 即可。")
                     if (row.localChanged) Text("本机副本已有修改。")
                     if (row.sharedRecordCount > 0) Text("另有下载来源共用这份素材，移除此记录会保留共用文件。")
-                    else if (row.references.isNotEmpty()) Text("仍被主题草稿或保留版本使用，移除引用后才可删除素材。")
+                    else if (row.references.isNotEmpty()) Text(if (item.kind == "font") "该字体正被当前 AI 使用，请先恢复默认字体或切换其他字体后再删除。" else "仍被主题草稿或保留版本使用，移除引用后才可删除素材。")
                     when (row.deleteAction) {
                         "manage_plugin" -> TextButton(onClick = { plugins = true }) { Text("管理插件 · 授权、启用或卸载") }
                         "manage_theme" -> TextButton(onClick = { themes = true }) { Text("管理主题 · 编辑或删除") }
@@ -200,6 +216,7 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
 
 private fun localCreationError(failure: Exception): String = when (failure.message) {
     "theme_asset_in_use" -> "这项素材仍在使用中，请先移除主题草稿和保留版本中的引用。"
+    "theme_font_in_use" -> "这款字体正被当前 AI 使用，请先恢复默认字体或切换其他字体后再删除。"
     "creation_local_changed" -> "本机内容刚刚发生变化，请刷新后再操作。"
     "creation_import_pending" -> "有一项导入尚未完成，请先完成或核对原来的导入。"
     else -> "本机作品暂时未能处理，请刷新后重试；原记录已保留。"

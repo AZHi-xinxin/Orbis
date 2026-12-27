@@ -27,6 +27,7 @@ import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.data.repository.FilesRepository
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.utils.ImageExportOutcome
 import me.rerere.rikkahub.utils.exportImage
 import me.rerere.rikkahub.utils.exportImageFile
 import me.rerere.rikkahub.utils.getActivity
@@ -360,17 +361,24 @@ class FilesManager(
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    suspend fun saveMessageImage(activityContext: Context, image: String) = withContext(Dispatchers.IO) {
-        val activity = requireNotNull(activityContext.getActivity()) { "Activity not found" }
+    suspend fun saveMessageImage(activityContext: Context, image: String): ImageExportOutcome = withContext(Dispatchers.IO) {
+        val activity = activityContext.getActivity() ?: return@withContext ImageExportOutcome.FAILED
         when {
             image.startsWith("data:image") -> {
-                val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
-                val bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
-                activityContext.exportImage(activity, bitmap)
+                val bitmap = runCatching {
+                    val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
+                    BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
+                }.getOrNull() ?: return@withContext ImageExportOutcome.FAILED
+                try {
+                    activityContext.exportImage(activity, bitmap)
+                } finally {
+                    bitmap.recycle()
+                }
             }
 
             image.startsWith("file:") -> {
-                val file = image.toUri().toFile()
+                val file = runCatching { image.toUri().toFile() }.getOrNull()
+                    ?: return@withContext ImageExportOutcome.FAILED
                 activityContext.exportImageFile(activity, file)
             }
 
@@ -378,25 +386,46 @@ class FilesManager(
                 activityContext.exportImageFile(activity, File(image))
             }
 
-            image.startsWith("http") -> {
-                runCatching {
+            image.startsWith("http://") || image.startsWith("https://") -> {
+                var connection: HttpURLConnection? = null
+                try {
                     val url = URL(image)
-                    val connection = url.openConnection() as HttpURLConnection
+                    connection = (url.openConnection() as? HttpURLConnection)
+                        ?: return@withContext ImageExportOutcome.FAILED
+                    connection.connectTimeout = 15_000
+                    connection.readTimeout = 30_000
                     connection.connect()
 
-                    if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                        val bitmap = BitmapFactory.decodeStream(connection.inputStream)
-                        activityContext.exportImage(activity, bitmap)
+                    val statusCode = connection.responseCode
+                    if (statusCode == HttpURLConnection.HTTP_OK) {
+                        val bitmap = connection.inputStream.use { BitmapFactory.decodeStream(it) }
+                            ?: return@withContext ImageExportOutcome.FAILED
+                        try {
+                            activityContext.exportImage(activity, bitmap)
+                        } finally {
+                            bitmap.recycle()
+                        }
                     } else {
                         Log.e(
                             TAG,
-                            "saveMessageImage: Failed to download image from $image, response code: ${connection.responseCode}"
+                            "saveMessageImage: Failed to download image, response code: $statusCode"
                         )
+                        ImageExportOutcome.FAILED
                     }
-                }.getOrNull()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.e(TAG, "saveMessageImage: Failed to download image (${e.javaClass.simpleName})")
+                    ImageExportOutcome.FAILED
+                } finally {
+                    connection?.disconnect()
+                }
             }
 
-            else -> error("Invalid image format")
+            else -> {
+                Log.w(TAG, "saveMessageImage: Unsupported image source scheme")
+                ImageExportOutcome.FAILED
+            }
         }
     }
 

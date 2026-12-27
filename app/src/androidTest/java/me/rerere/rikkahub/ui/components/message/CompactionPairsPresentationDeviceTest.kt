@@ -169,7 +169,9 @@ class CompactionPairsPresentationDeviceTest {
         }
         compose.onNodeWithTag("orbis-compaction-display-row-3").assertDoesNotExist()
         compose.onNodeWithText("上下文整理摘要 · 完整正文").assertDoesNotExist()
-        compose.onNodeWithText("服务未返回思考文本").assertExists()
+        compose.onNodeWithText("服务未返回思考文本").assertDoesNotExist()
+        compose.onNode(hasText("上下文整理摘要") and
+            hasAnyAncestor(hasTestTag("orbis-compaction-display-row-1")), useUnmergedTree = true).assertExists()
         val tops = pairs.indices.map { index ->
             compose.onNodeWithTag("orbis-compaction-display-row-$index").fetchSemanticsNode().boundsInRoot.top
         }

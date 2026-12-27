@@ -747,4 +747,55 @@ class HumanContinuationLaneTest {
         assertSame(write.execute, guarded.first().execute)
         assertFalse(write.needsApproval(JsonNull))
     }
+
+    @Test fun `rejected regeneration never invokes beforeAccept and beforeAccept rejection aborts without launching`() = runTest {
+        val firstInput = UIMessage.user("q1")
+        val firstReply = UIMessage.assistant("a1")
+        val secondInput = UIMessage.user("q2")
+        val secondReply = UIMessage.assistant("a2")
+        val original = base().copy(
+            messageNodes = listOf(
+                firstInput.toMessageNode(),
+                firstReply.toMessageNode(),
+                secondInput.toMessageNode(),
+                secondReply.toMessageNode(),
+            ),
+        )
+        val lane = HumanContinuationLane(original, backgroundScope, { true }, { fail(it.toString()) })
+        var beforeAcceptCalls = 0
+        var generateCalls = 0
+
+        // 1. Blocked earlier reply -> returns notice, NEVER invokes beforeAccept (reasoning progress stays untouched!).
+        val blocked = lane.regenerate(
+            message = firstReply,
+            beforeAccept = { beforeAcceptCalls++; null },
+        ) { _, _, _ -> generateCalls++ }
+        assertNotNull(blocked)
+        assertEquals(0, beforeAcceptCalls)
+        assertEquals(0, generateCalls)
+
+        // 2. Ready latest reply, but beforeAccept rejects (e.g., reasoning optimization active) -> returns rejection, 0 launches!
+        val busyRejection = lane.regenerate(
+            message = secondReply,
+            beforeAccept = { beforeAcceptCalls++; "reasoning_busy" },
+        ) { _, _, _ -> generateCalls++ }
+        assertEquals("reasoning_busy", busyRejection)
+        assertEquals(1, beforeAcceptCalls)
+        assertEquals(0, generateCalls)
+        assertNull(lane.job.value)
+
+        // 3. Ready latest reply + beforeAccept accepts -> runs cleanly!
+        val accepted = lane.regenerate(
+            message = secondReply,
+            beforeAccept = { beforeAcceptCalls++; null },
+        ) { snapshot, _, publish ->
+            generateCalls++
+            publish(snapshot.answer("a2-v2"))
+        }
+        runCurrent()
+        assertNull(accepted)
+        assertEquals(2, beforeAcceptCalls)
+        assertEquals(1, generateCalls)
+        assertEquals("a2-v2", lane.state.value.currentMessages.last().toText())
+    }
 }

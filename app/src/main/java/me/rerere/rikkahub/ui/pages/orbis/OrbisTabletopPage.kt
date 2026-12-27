@@ -45,6 +45,37 @@ import org.koin.compose.koinInject
 private const val TABLETOP_ORIGIN="https://appassets.androidplatform.net"
 private fun tabletopMain(url:String?)=url?.substringBefore('#') in setOf("$TABLETOP_ORIGIN/index.html","$TABLETOP_ORIGIN/undercover.html","$TABLETOP_ORIGIN/werewolf.html","$TABLETOP_ORIGIN/drawguess.html","$TABLETOP_ORIGIN/heartprison.html","$TABLETOP_ORIGIN/uno.html","$TABLETOP_ORIGIN/mahjong.html","$TABLETOP_ORIGIN/doudizhu.html","$TABLETOP_ORIGIN/leaderboard.html","$TABLETOP_ORIGIN/game-records.html")
 
+internal data class TabletopInviteCreateSpec(
+    val mode: String,
+    val capacity: Int? = null,
+    val variant: String? = null,
+    val aiOnlyConnect: Boolean = false,
+    val observing: Boolean = false,
+    val twoPlayerReady: Boolean = false,
+) {
+    fun toRoomBody(requestId: String): JsonObject = buildJsonObject {
+        put("mode", mode)
+        capacity?.let { put("capacity", it) }
+        variant?.let { put("variant", it) }
+        put("request_id", requestId)
+    }
+}
+
+/**
+ * Resolves the default auto-create room specification when a human taps an in-chat Tabletop
+ * invite card without a pre-existing room_id.
+ */
+internal fun tabletopInviteCreateSpec(gameKind: String): TabletopInviteCreateSpec? = when (gameKind) {
+    "uno" -> TabletopInviteCreateSpec(mode = "mixed", capacity = 2, aiOnlyConnect = false, observing = false, twoPlayerReady = true)
+    "mahjong" -> TabletopInviteCreateSpec(mode = "mixed", capacity = 4, aiOnlyConnect = false, observing = false, twoPlayerReady = false)
+    "doudizhu" -> TabletopInviteCreateSpec(mode = "ai_only", capacity = 3, aiOnlyConnect = true, observing = false, twoPlayerReady = false)
+    "drawguess" -> TabletopInviteCreateSpec(mode = "mixed", variant = "chain", aiOnlyConnect = false, observing = false, twoPlayerReady = false)
+    "undercover" -> TabletopInviteCreateSpec(mode = "mixed", capacity = 6, aiOnlyConnect = false, observing = false, twoPlayerReady = false)
+    "werewolf" -> TabletopInviteCreateSpec(mode = "mixed", aiOnlyConnect = false, observing = false, twoPlayerReady = false)
+    "heartprison" -> TabletopInviteCreateSpec(mode = "ai_only", aiOnlyConnect = false, observing = false, twoPlayerReady = false)
+    else -> null
+}
+
 internal suspend fun handleTabletopArchiveBridgeAction(
     action: String,
     args: JsonObject,
@@ -61,6 +92,7 @@ internal suspend fun handleTabletopArchiveBridgeAction(
             TabletopArchiveStore(context).query(assistantId, args.ms("id"), args["offset"]?.jsonPrimitive?.intOrNull ?: 0, humanView = true)
         }
         "recover_game_archive" -> host.recoverPendingArchive(chat, repo, assistantId, args.ms("room"))
+        "abandon_game_archive" -> host.abandonPendingArchive(assistantId, args.ms("room"))
         else -> error("不支持的对局记录操作")
     }
 }
@@ -70,6 +102,9 @@ internal fun OrbisTabletopPage(
     assistantId:String,
     originConversationId:String?=null,
     gameKind:String="tabletop",
+    roomId:String?=null,
+    autoJoinInvite:Boolean=false,
+    inviteLaunchToken:Long=0L,
     useDialog: Boolean = true,
     floatingMode: Boolean = false,
     hostVisible: Boolean = true,
@@ -95,6 +130,20 @@ internal fun OrbisTabletopPage(
     val running=companion.enabled
     var localState by remember { mutableStateOf(created.exceptionOrNull()?.message) }
     val state=localState ?: companion.message
+    var pendingAutoEnter by remember(assistantId, gameKind) {
+        mutableStateOf(
+            if (autoJoinInvite || !roomId.isNullOrBlank()) {
+                Pair(roomId?.takeIf { it.matches(Regex("[a-f0-9]{32}")) }, inviteLaunchToken.takeIf { it > 0L } ?: 1L)
+            } else null
+        )
+    }
+    var autoEnterSignal by remember(assistantId, gameKind) { mutableStateOf(0L) }
+    LaunchedEffect(inviteLaunchToken, roomId, autoJoinInvite) {
+        if ((autoJoinInvite || !roomId.isNullOrBlank()) && inviteLaunchToken > 0L) {
+            pendingAutoEnter = Pair(roomId?.takeIf { it.matches(Regex("[a-f0-9]{32}")) }, inviteLaunchToken)
+            autoEnterSignal = inviteLaunchToken
+        }
+    }
     suspend fun connectAssistant() {
         if(api==null || api.room.isBlank())return
         val saved=host.current(assistantId)?.takeIf { it.room==api.room }?.conversationId ?: host.saved(assistantId,api.room)
@@ -165,8 +214,94 @@ internal fun OrbisTabletopPage(
                         audioBlocked = !hostVisible || quickChatOpen || preparation || dressingPerson!=null,
                         floatingMode = floatingMode,
                         enableBackHandler = hostVisible && !floatingMode,
+                        autoEnterSignal = autoEnterSignal,
                     ) { action,args ->
                         when(action) {
+                            "consume_auto_enter"->{
+                                val req = pendingAutoEnter
+                                if (req == null || api == null) {
+                                    buildJsonObject { put("handled", false) }
+                                } else {
+                                    pendingAutoEnter = null
+                                    val requestedRoomId = req.first
+                                    api.identities()
+                                    val aiId = api.ai!!.ms("id")
+                                    val mine = runCatching { api.publicApi("my_room") }.getOrElse { buildJsonObject {} }
+                                    val existingRoom = mine.ms("room")
+                                    val existingAi = mine.ms("ai")
+                                    val awaitingJoin = mine["join_required"]?.jsonPrimitive?.booleanOrNull == true
+                                    when {
+                                        !requestedRoomId.isNullOrBlank() -> {
+                                            if (existingRoom.isNotBlank() && existingRoom != requestedRoomId) {
+                                                buildJsonObject {
+                                                    put("handled", false)
+                                                    put("message", "你当前还在另一张桌子上，请先返回原桌或离席后再进新房。")
+                                                }
+                                            } else {
+                                                val connected = api.connect(requestedRoomId)
+                                                connectAssistant()
+                                                buildJsonObject {
+                                                    put("handled", true)
+                                                    put("room", api.room)
+                                                    put("joined", true)
+                                                    put("observing", false)
+                                                    connected["players"]?.let { put("players", it) }
+                                                    put("message", "已为你和搭档直接入席！")
+                                                }
+                                            }
+                                        }
+                                        existingRoom.isNotBlank() -> {
+                                            if (awaitingJoin || existingAi == aiId) {
+                                                val connected = api.connect(existingRoom, reconnect = !awaitingJoin)
+                                                connectAssistant()
+                                                buildJsonObject {
+                                                    put("handled", true)
+                                                    put("room", api.room)
+                                                    put("joined", true)
+                                                    put("observing", connected["watching"]?.jsonPrimitive?.booleanOrNull == true)
+                                                    put("resumed", true)
+                                                    connected["players"]?.let { put("players", it) }
+                                                    put("message", "你们刚才那桌还在，已直接带你回座！")
+                                                }
+                                            } else {
+                                                buildJsonObject {
+                                                    put("handled", false)
+                                                    put("message", "你当前正和另一位 AI 在桌游房里，先回原桌或离席后再和当前搭档开新桌。")
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            val spec = tabletopInviteCreateSpec(gameKind)
+                                            if (spec == null) {
+                                                buildJsonObject {
+                                                    put("handled", false)
+                                                    put("message", "挑一本喜欢的剧本点「与搭档开一桌」就能立刻入席。")
+                                                }
+                                            } else {
+                                                val createdRoom = api.publicApi("room", spec.toRoomBody(java.util.UUID.randomUUID().toString()))
+                                                val newRoomId = createdRoom.ms("room").ifBlank { createdRoom.ms("id") }
+                                                check(newRoomId.matches(Regex("[a-f0-9]{32}"))) { "房间创建回执无效，请在大厅手动开桌。" }
+                                                val connected = api.connect(newRoomId, aiOnly = spec.aiOnlyConnect)
+                                                connectAssistant()
+                                                val msg = if (spec.twoPlayerReady) {
+                                                    "已开好双人桌并和搭档一起入座，点「准备好了」马上发牌！"
+                                                } else {
+                                                    "已开好新桌并先帮你和搭档占好席位，等其他伙伴补齐即开局！"
+                                                }
+                                                buildJsonObject {
+                                                    put("handled", true)
+                                                    put("room", api.room)
+                                                    put("joined", true)
+                                                    put("observing", spec.observing)
+                                                    put("auto_created", true)
+                                                    connected["players"]?.let { put("players", it) }
+                                                    put("message", msg)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             "host_status"->buildJsonObject { put("running",running);put("state",state) }
                             "quick_chat"->{
                                 if (!useDialog && workspace != null) {
@@ -214,7 +349,7 @@ internal fun OrbisTabletopPage(
                             "watch"->checkNotNull(api) { "请先登录社区账号。" }.connect(args.ms("room"),watch=true).also { connectAssistant() }
                             "connect"->checkNotNull(api) { "请先登录社区账号。" }.connect(args.ms("room"),aiOnly=args["ai_only"]?.jsonPrimitive?.booleanOrNull==true).also { connectAssistant() }
                             "asset"->checkNotNull(api) { "请先登录社区账号。" }.asset(args.ms("name"),args.ms("observe_room"))
-                            "game_records","recover_game_archive"->handleTabletopArchiveBridgeAction(action,args,context,host,chat,repo,assistantId)
+                            "game_records","recover_game_archive","abandon_game_archive"->handleTabletopArchiveBridgeAction(action,args,context,host,chat,repo,assistantId)
                             "retry_upload"->checkNotNull(api) { "请先登录社区账号。" }.submitUpload()
                             "api"->{
                                 val client=checkNotNull(api) { "请先登录社区账号。" }
@@ -294,6 +429,7 @@ private fun TabletopWeb(
     audioBlocked:Boolean=false,
     floatingMode: Boolean = false,
     enableBackHandler: Boolean = true,
+    autoEnterSignal: Long = 0L,
     command:suspend (String,JsonObject)->JsonObject,
 ) {
     val current by rememberUpdatedState(command);val scope=rememberCoroutineScope()
@@ -332,7 +468,10 @@ private fun TabletopWeb(
                     ViewCompat.requestApplyInsets(view)
                     ""
                 }
-                view.evaluateJavascript("document.documentElement.dataset.theme="+Json.encodeToString(theme)+";window.tabletopHostStatus="+hostStatus+";"+tabletopAudioScript(audioActive)+safeReset,null)
+                val autoTrigger = if (autoEnterSignal > 0L) {
+                    "if(window.__orbisLastAutoEnter!==$autoEnterSignal){window.__orbisLastAutoEnter=$autoEnterSignal;window.tabletopTriggerAutoEnter&&window.tabletopTriggerAutoEnter();}"
+                } else ""
+                view.evaluateJavascript("document.documentElement.dataset.theme="+Json.encodeToString(theme)+";window.tabletopHostStatus="+hostStatus+";"+tabletopAudioScript(audioActive)+safeReset+autoTrigger,null)
             }
         },
         onRelease={view ->runCatching { view.stopLoading() };runCatching { WebViewCompat.removeWebMessageListener(view,"OrbisTabletopBridge") };runCatching { view.destroy() }},

@@ -100,6 +100,7 @@ fun OrbisToolsPage(
     var showCommunity by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("COMMUNITY")) }
     var showWerewolf by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("BOARDGAMES")) }
     var showTabletop by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("TABLETOP")) }
+    var showEncounter by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("ENCOUNTER")) }
     var showPrivateRoom by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("PRIVATE_ROOM")) }
     var companionSpace by rememberSaveable(initialToolId, selected?.id?.toString()) {
         mutableStateOf(
@@ -143,6 +144,10 @@ fun OrbisToolsPage(
             } }
             OrbisLauncherGrid(launcher, Modifier.fillMaxSize().padding(innerPadding), header = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OrbisTodayCareCard(
+                        assistantId = selected?.id?.toString(),
+                        assistantName = selected?.name.orEmpty(),
+                    )
                     OrbisInterfaceActionButton(onClick = { showToolCatalog = true },
                         enabled = selected != null && !settings.init,
                         modifier = Modifier.fillMaxWidth().testTag("open-ai-tool-catalog")) {
@@ -184,9 +189,13 @@ when (item.destination) {
                                                         }
                                                         OrbisToolDestination.IMAGE_WORKSHOP -> ownerScope?.let { navigator.navigate(it.imageWorkshopRoute()) }
                                                         OrbisToolDestination.GAMES -> {
+                                                            val gameOriginConversationId = ownerScope?.conversationId ?: conversationId
                                                             if (workspace != null) {
                                                                 workspace.openFullscreenGame(
-                                                                    OrbisActiveGameSession.GameSheet(assistantId = selected?.id?.toString())
+                                                                    OrbisActiveGameSession.GameSheet(
+                                                                        assistantId = selected?.id?.toString(),
+                                                                        originConversationId = gameOriginConversationId,
+                                                                    )
                                                                 )
                                                             } else {
                                                                 showGames = true
@@ -224,6 +233,7 @@ when (item.destination) {
                             }
                         }
                         "BOARDGAMES" -> showWerewolf = true
+                        "ENCOUNTER" -> showEncounter = true
                         "TOPIC_REMINDER" -> showTopicReminder = true
                         "AGENT_WORK" -> showAgentWork = true
                         "CONNECTIONS" -> showConnections = true
@@ -241,6 +251,15 @@ when (item.destination) {
                         }
                         OrbisInterfaceActionButton(onClick = action, enabled = selected != null, modifier = tileModifier,
                             contentPadding = PaddingValues(horizontal = if (editing) 48.dp else 16.dp, vertical = 8.dp)) { Text(label) }
+                    } else if (id == "ENCOUNTER") {
+                        OrbisEncounterBannerCard(
+                            title = me.rerere.rikkahub.data.orbis.theme.themeLauncherCatalog.getValue(id),
+                            subtitle = "双人原野 · 灯火草甸",
+                            badgeText = "等待开放",
+                            onClick = action,
+                            modifier = tileModifier,
+                            enabled = true,
+                        )
                     } else {
                         OrbisToolEntryCard(me.rerere.rikkahub.data.orbis.theme.themeLauncherCatalog.getValue(id),
                             if (id == "TABLETOP") "星夜圆桌 · 人机搭档" else "狼人杀 · 你画我猜",
@@ -256,13 +275,22 @@ when (item.destination) {
         if (showToolCatalog && selected != null)
             OrbisToolCatalogManager(selected.id.toString()) { closeOverlay("TOOL_CATALOG") { showToolCatalog = false } }
         if (showGames) {
+            val gameOriginConversationId = ownerScope?.conversationId ?: conversationId
             if (workspace != null) {
                 LaunchedEffect(Unit) {
-                    workspace.openFullscreenGame(OrbisActiveGameSession.GameSheet(assistantId = selected?.id?.toString()))
+                    workspace.openFullscreenGame(
+                        OrbisActiveGameSession.GameSheet(
+                            assistantId = selected?.id?.toString(),
+                            originConversationId = gameOriginConversationId,
+                        )
+                    )
                     closeOverlay("GAMES") { showGames = false }
                 }
             } else {
-                OrbisGameSheet(onDismiss = { closeOverlay("GAMES") { showGames = false } })
+                OrbisGameSheet(
+                    onDismiss = { closeOverlay("GAMES") { showGames = false } },
+                    originConversationId = gameOriginConversationId,
+                )
             }
         }
         if (showMusic) me.rerere.rikkahub.ui.pages.orbis.music.MusicLibraryLauncher(selected?.name ?: "AI") { closeOverlay("MUSIC") { showMusic = false } }
@@ -317,6 +345,11 @@ when (item.destination) {
             if (showCalls) OrbisVoiceCallHistorySheet(chatService.voiceCalls,
                 assistantId = selected.id.toString(), onRetry = chatService::retryVoiceCallArchive,
                 onDismiss = { closeOverlay("CALLS") { showCalls = false } })
+        }
+        if (showEncounter) {
+            OrbisEncounterComingSoonPage(
+                onClose = { closeOverlay("ENCOUNTER") { showEncounter = false } },
+            )
         }
         if (showStickers) AlertDialog(
             onDismissRequest = { closeOverlay("STICKERS") { showStickers = false } }, containerColor = colors.panel,

@@ -112,6 +112,7 @@ class RikkaHubApp : Application() {
 
         // CrashHandler and the lifetime backup lease were installed before providers.
         me.rerere.rikkahub.data.orbis.companiontools.AccessibilityHealthMonitor.start(this)
+        me.rerere.rikkahub.data.orbis.companiontools.AppLockEmergencyUnlockNotifier.install(this)
         me.rerere.rikkahub.data.orbis.OrbisForegroundActivityTracker.register(this)
 
         // Init QuickJS native library
@@ -119,6 +120,7 @@ class RikkaHubApp : Application() {
 
         // delete temp files
         deleteTempFiles()
+        me.rerere.ai.util.KeyRoulette.purgeLegacyPlaintextCache(this)
 
         // cleanup stale tool output files
         cleanupToolOutputs()

@@ -47,7 +47,11 @@ import me.rerere.hugeicons.stroke.Location01
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.data.model.createOrbisLocationCardPart
+import me.rerere.rikkahub.data.model.isOrbisStickerCaption
+import me.rerere.rikkahub.data.model.orbisStickerAttachmentUrl
+import me.rerere.rikkahub.data.model.orbisStickerCaptionId
 import me.rerere.rikkahub.data.model.readOrbisLocationCard
+import me.rerere.rikkahub.data.model.removeOrbisStickerPartAndCaption
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import org.koin.compose.koinInject
@@ -64,9 +68,19 @@ internal fun MediaFileInputRow(
     val displayNameByFileName = remember(managedFiles) {
         managedFiles.associate { it.relativePath.substringAfterLast('/') to it.displayName }
     }
+    val stickerIdByImageUrl = remember(state.messageContent) {
+        state.messageContent
+            .filter { it.isOrbisStickerCaption() }
+            .mapNotNull { part ->
+                val url = part.orbisStickerAttachmentUrl() ?: return@mapNotNull null
+                val sid = part.orbisStickerCaptionId() ?: return@mapNotNull null
+                url to sid
+            }
+            .toMap()
+    }
 
     fun removePart(part: UIMessagePart, url: String) {
-        state.messageContent = state.messageContent.filterNot { it == part }
+        state.messageContent = removeOrbisStickerPartAndCaption(state.messageContent, part)
         if (state.shouldDeleteFileOnRemove(part)) {
             filesManager.deleteChatFiles(listOf(url.toUri()))
         }
@@ -82,8 +96,9 @@ internal fun MediaFileInputRow(
         state.messageContent.fastForEach { part ->
             when (part) {
                 is UIMessagePart.Image -> {
+                    val stickerId = stickerIdByImageUrl[part.url]
                     AttachmentChip(
-                        title = attachmentNameFromUrl(
+                        title = stickerId?.let { "表情 · $it" } ?: attachmentNameFromUrl(
                             url = part.url,
                             fallback = "image",
                             displayNameByRelativePath = displayNameByRelativePath,

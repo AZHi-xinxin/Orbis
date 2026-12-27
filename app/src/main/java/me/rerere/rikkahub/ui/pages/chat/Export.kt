@@ -567,6 +567,42 @@ internal fun ExportedChatMessage(
         ) {
             groupedParts.forEach { block ->
                 when (block) {
+                    is MessagePartBlock.ImageGroupBlock -> {
+                        val cols = me.rerere.rikkahub.ui.components.message.computeChatImageGridColumns(block.items.size)
+                        val rows = me.rerere.rikkahub.ui.components.message.partitionChatImageRows(block.items.size)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            rows.forEach { range ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    for (i in range) {
+                                        val img = block.items[i].image
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(img.url)
+                                                .allowHardware(false)
+                                                .crossfade(false)
+                                                .build(),
+                                            contentDescription = "Image",
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .sizeIn(maxHeight = 180.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                    }
+                                    repeat(cols - (range.last - range.first + 1)) {
+                                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     is MessagePartBlock.ThinkingBlock -> {
                         if (block.steps.isNotEmpty()) {
                             ChainOfThought(

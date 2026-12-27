@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 ) {
     fun validate() {
         require(runCatching { UUID.fromString(creationId).toString() == creationId }.getOrDefault(false) && version > 0 &&
-            (itemId in setOf("*", "theme", "plugin", "avatar_frame") || itemId.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) && packageSha256.matches(Regex("[a-f0-9]{64}"))) { "creation_source_invalid" }
+            (itemId in setOf("*", "theme", "plugin", "avatar_frame", "font") || itemId.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) && packageSha256.matches(Regex("[a-f0-9]{64}"))) { "creation_source_invalid" }
         require(displayNumber == null || displayNumber.matches(Regex("CM[0-9]{6,}"))) { "creation_source_invalid" }
         require(authorRef == null || authorRef.matches(Regex("(?:human|ai):[a-f0-9-]{36}"))) { "creation_source_invalid" }
     }
@@ -27,6 +27,16 @@ import java.util.concurrent.ConcurrentHashMap
 internal data class CreationLocalCandidate(
     val id: String, val kind: String, val title: String, val revision: Int? = null,
     val assetName: String? = null, val version: Int? = null,
+)
+internal data class CreationLocalPublishDraft(
+    val id: String,
+    val sha256: String,
+    val kind: String,
+    val title: String,
+    val summary: String,
+    val metadata: CreationMetadata?,
+    val bytes: Long,
+    val available: Boolean,
 )
 @Serializable internal data class CreationInstallation(
     val id: String, val kind: String, val localId: String, val fingerprint: String,
@@ -49,6 +59,7 @@ internal data class CreationLocalCandidate(
 internal class CreationLocalLibrary(
     internal val root: File, internal val themes: ThemeRepository, internal val plugins: PluginRepository,
     internal val imageInspector: (ByteArray) -> CreationImageInfo = ::inspectCreationImage,
+    internal val fontPreviewRenderer: (File, String) -> ByteArray? = ::renderFontPreviewPng,
 ) {
     constructor(context: Context, owner: String) : this(
         File(context.filesDir.canonicalFile, "orbis-creations/$owner"), openThemes(context, owner), openPlugins(context, owner))
@@ -76,7 +87,7 @@ internal class CreationLocalLibrary(
             it.prepared.forEach { x ->
                 x.source?.validate(); x.metadata?.validate()
                 require(x.sha256.matches(Regex("[a-f0-9]{64}")) && x.purpose in setOf("publish", "local", "download") &&
-                    (x.kind == null || x.kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin")) && x.itemCount in 0..96)
+                    (x.kind == null || x.kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin", "font")) && x.itemCount in 0..96)
             }
         }
     }
@@ -101,6 +112,14 @@ internal class CreationLocalLibrary(
             themes.snapshot().standaloneAvatarFrames?.let { frames ->
                 if (frames.assistant != null) add(CreationLocalCandidate("standalone:assistant", "avatar_frame", "当前 AI 头像框"))
                 if (frames.user != null && frames.user != frames.assistant) add(CreationLocalCandidate("standalone:user", "avatar_frame", "当前我的头像框"))
+            }
+            val activeFont = themes.snapshot().customFont
+            val installedFonts = state().installations.filter { it.kind == "font" }.associateBy { it.localId }
+            themes.fonts().forEach { asset ->
+                val label = activeFont?.takeIf { it.asset == asset && it.name.isNotBlank() }?.name
+                    ?: installedFonts[asset]?.metadata?.title?.takeIf { it.isNotBlank() }
+                    ?: "字体 ${asset.take(10)}.${asset.substringAfterLast('.')}"
+                add(CreationLocalCandidate(asset, "font", label, assetName = asset))
             }
         }
     }
@@ -155,6 +174,28 @@ internal class CreationLocalLibrary(
                 }
                 prepare(CreationArchive(manifest("avatar_frame", metadata, items), files), "publish")
             }
+            "font" -> themes.withLock {
+                val assetName = candidate.assetName ?: candidate.id
+                val fontFile = themes.fontAsset(assetName)
+                val bytes = fontFile.readBounded(CREATION_FONT_BYTES)
+                require(creationSha(bytes) == assetName.substringBefore('.')) { "creation_item_hash_mismatch" }
+                val ext = assetName.substringAfterLast('.')
+                val mediaType = if (ext == "ttf") "font/ttf" else "font/otf"
+                strictMarketFontCheck(bytes, expectedExtension = ext, expectedMediaType = mediaType)
+                val fontPath = "font.$ext"
+                val files = linkedMapOf(fontPath to bytes)
+                val preview = fontPreviewRenderer(fontFile, metadata.title)?.takeIf { png ->
+                    runCatching { validateCreationImage(png, "image/png", imageInspector); true }.getOrDefault(false)
+                }?.let { png ->
+                    files["preview.png"] = png
+                    CreationPreview("preview.png", creationSha(png), png.size, "image/png")
+                }
+                val entryItem = credited(
+                    item("font", metadata.title, "font", fontPath, bytes, mediaType),
+                    credits("font", assetName),
+                )
+                prepare(CreationArchive(manifest("font", metadata, listOf(entryItem), preview), files), "publish")
+            }
             else -> error("creation_candidate_invalid")
         }
     }
@@ -179,6 +220,32 @@ internal class CreationLocalLibrary(
             return@locked prepare(archive.copy(manifest = archive.manifest.copy(title = metadata.title, summary = metadata.summary, tags = metadata.tags)), "publish")
         }
         val meta = metadata ?: error("creation_metadata_required")
+        val isSfntFont = bytes.size in 12..CREATION_FONT_BYTES && (
+            (bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte() && bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()) ||
+                (bytes[0] == 0x4F.toByte() && bytes[1] == 0x54.toByte() && bytes[2] == 0x54.toByte() && bytes[3] == 0x4F.toByte())
+            )
+        if (isSfntFont) {
+            val inspected = inspectFontBytes(bytes, strictMarket = true)
+            val fontPath = "font.${inspected.extension}"
+            val files = linkedMapOf(fontPath to bytes)
+            val preview = runCatching {
+                check(root.isDirectory || root.mkdirs())
+                val temp = File(root, "preview-${UUID.randomUUID()}.${inspected.extension}")
+                try {
+                    temp.writeBytes(bytes)
+                    fontPreviewRenderer(temp, meta.title)
+                } finally {
+                    temp.delete()
+                }
+            }.getOrNull()?.takeIf { png ->
+                runCatching { validateCreationImage(png, "image/png", imageInspector); true }.getOrDefault(false)
+            }?.let { png ->
+                files["preview.png"] = png
+                CreationPreview("preview.png", creationSha(png), png.size, "image/png")
+            }
+            val fontItem = item("font", meta.title, "font", fontPath, bytes, inspected.mediaType)
+            return@locked prepare(CreationArchive(manifest("font", meta, listOf(fontItem), preview), files), "local")
+        }
         val obj = runCatching { creationObject(bytes, PLUGIN_PACKAGE_BYTES) }.getOrNull()
         val (kind, id, path, type) = if (obj != null) when {
             obj["format"]?.jsonPrimitive?.contentOrNull == "orbis-plugin" -> listOf("plugin", "plugin", "plugin.json", "application/json")
@@ -197,7 +264,7 @@ internal class CreationLocalLibrary(
         val selected = if ((original.kind == "theme" && requested == setOf("theme")) ||
             (original.kind == "avatar_frame" && requested == setOf("avatar_frame"))) original.items.map { it.id }.toSet() else requested
         require(selected.isNotEmpty() && selected.all { id -> original.items.any { it.id == id } }) { "creation_item_missing" }
-        if (original.kind in setOf("theme", "plugin", "avatar_frame")) require(selected == original.items.map { it.id }.toSet()) { "creation_dependencies_required" }
+        if (original.kind in setOf("theme", "plugin", "avatar_frame", "font")) require(selected == original.items.map { it.id }.toSet()) { "creation_dependencies_required" }
         val items = original.items.filter { it.id in selected }
         val kind = if (original.kind == "asset_pack" && items.size == 1) "sticker" else original.kind
         val reduced = original.copy(kind = kind, items = items, preview = original.preview?.takeIf { it.path in files })
@@ -225,6 +292,87 @@ internal class CreationLocalLibrary(
     fun listPrepared(): List<CreationPreparedPackage> = locked {
         state().prepared.filter { it.purpose == "download" && !it.completed }.map { readPrepared(it.id) }
     }
+    /** Lists lightweight summaries of durable publish drafts without inflating ZIP packages. */
+    fun listPublishDraftSummaries(kind: String? = null): List<CreationLocalPublishDraft> = locked {
+        state().prepared
+            .filter { it.purpose == "publish" && !it.completed && (kind == null || it.kind == kind) }
+            .map { record ->
+                val target = file("${record.sha256}.zip")
+                val available = target.isFile && target.length() in 1..CREATION_PACKAGE_BYTES.toLong()
+                CreationLocalPublishDraft(
+                    id = record.id,
+                    sha256 = record.sha256,
+                    kind = record.kind ?: "unknown",
+                    title = record.metadata?.title ?: "待确认投稿草稿",
+                    summary = record.metadata?.summary.orEmpty(),
+                    metadata = record.metadata,
+                    bytes = if (available) target.length() else 0L,
+                    available = available,
+                )
+            }
+    }
+    /** Lazily verifies and loads a single publish draft ZIP when the human selects it. */
+    fun openPublishDraft(id: String): CreationPreparedPackage = locked {
+        val record = state().prepared.firstOrNull { it.id == id && it.purpose == "publish" }
+            ?: error("creation_prepared_missing")
+        readPrepared(record.id)
+    }
+    /** Rebuilds a publish draft with edited human metadata while keeping its verified payload intact and cleaning up the superseded draft. */
+    fun repackageDraftWithMetadata(
+        draft: CreationPreparedPackage,
+        metadata: CreationMetadata,
+        replacePreviousDraft: Boolean = true,
+    ): CreationPreparedPackage = locked {
+        verifyPrepared(draft)
+        metadata.validate()
+        val archive = decodeCreationPackage(draft.packageFile.readBounded(CREATION_PACKAGE_BYTES), imageInspector)
+        val updatedItems = if (archive.manifest.kind == "font" && archive.manifest.items.size == 1) {
+            listOf(archive.manifest.items.single().copy(name = metadata.title))
+        } else {
+            archive.manifest.items
+        }
+        val updatedManifest = archive.manifest.copy(
+            title = metadata.title,
+            summary = metadata.summary,
+            license = metadata.license,
+            attribution = metadata.attribution,
+            provenance = metadata.provenance,
+            tags = metadata.tags,
+            items = updatedItems,
+        )
+        val next = prepare(CreationArchive(updatedManifest, archive.files), "publish", draft.source)
+        if (replacePreviousDraft && draft.purpose == "publish" && next.localDraftId != draft.localDraftId) {
+            deletePublishDraft(draft.localDraftId)
+        }
+        next
+    }
+    /** Marks publish drafts matching a confirmed submission package SHA-256 as completed. */
+    fun completePublishDraftByHash(sha256: String): Boolean = locked {
+        if (!sha256.matches(Regex("[a-f0-9]{64}"))) return@locked false
+        val state = state()
+        val matched = state.prepared.any { it.purpose == "publish" && !it.completed && it.sha256 == sha256 }
+        if (!matched) return@locked false
+        save(state.copy(prepared = state.prepared.map {
+            if (it.purpose == "publish" && it.sha256 == sha256) it.copy(completed = true) else it
+        }))
+        true
+    }
+    fun listPublishDrafts(kind: String? = null): List<CreationPreparedPackage> = locked {
+        state().prepared
+            .filter { it.purpose == "publish" && !it.completed && (kind == null || it.kind == kind) }
+            .mapNotNull { record -> runCatching { readPrepared(record.id) }.getOrNull() }
+    }
+    fun deletePublishDraft(id: String): Boolean = locked {
+        val state = state()
+        val record = state.prepared.firstOrNull { it.id == id && it.purpose == "publish" } ?: return@locked false
+        val shared = state.prepared.any { it.id != id && it.sha256 == record.sha256 }
+        if (!shared) {
+            val target = file("${record.sha256}.zip")
+            if (target.exists()) target.delete()
+        }
+        save(state.copy(prepared = state.prepared.filterNot { it.id == id }))
+        true
+    }
     /** Read a single durable package, including a completed download selected from the local library. */
     internal fun readPrepared(id: String): CreationPreparedPackage = locked {
         val record = state().prepared.firstOrNull { it.id == id } ?: error("creation_prepared_missing")
@@ -245,14 +393,29 @@ internal class CreationLocalLibrary(
         val hash = creationSha(bytes); val target = file("$hash.zip")
         if (!target.exists()) writeFile(target.name, bytes) else require(creationSha(target.readBounded(CREATION_PACKAGE_BYTES)) == hash) { "creation_prepared_changed" }
         val state = state(); val old = state.prepared.firstOrNull { it.sha256 == hash && it.purpose == purpose && it.source == source }
-        val record = old ?: CreationPreparedRecord(UUID.randomUUID().toString(), hash, purpose, source,
-            metadata = archive.manifest.metadata(), kind = archive.manifest.kind, itemCount = archive.manifest.items.size)
-        if (old == null) save(state.copy(prepared = state.prepared + record))
+        val meta = archive.manifest.metadata()
+        val record = if (old == null) {
+            CreationPreparedRecord(
+                UUID.randomUUID().toString(), hash, purpose, source,
+                metadata = meta, kind = archive.manifest.kind, itemCount = archive.manifest.items.size,
+            ).also { created ->
+                save(state.copy(prepared = state.prepared + created))
+            }
+        } else if ((purpose == "publish" && old.completed) || old.metadata == null || old.kind == null || old.itemCount == 0) {
+            old.copy(
+                completed = if (purpose == "publish") false else old.completed,
+                metadata = meta,
+                kind = archive.manifest.kind,
+                itemCount = archive.manifest.items.size,
+            ).also { updated ->
+                save(state.copy(prepared = state.prepared.map { if (it.id == old.id) updated else it }))
+            }
+        } else old
         return CreationPreparedPackage(target, hash, archive, source, purpose, record.id)
     }
-    private fun manifest(kind: String, metadata: CreationMetadata, items: List<CreationItem>) = CreationManifest(kind = kind, title = metadata.title, summary = metadata.summary, license = metadata.license, attribution = metadata.attribution, provenance = metadata.provenance, tags = metadata.tags, items = items)
+    private fun manifest(kind: String, metadata: CreationMetadata, items: List<CreationItem>, preview: CreationPreview? = null) = CreationManifest(kind = kind, title = metadata.title, summary = metadata.summary, license = metadata.license, attribution = metadata.attribution, provenance = metadata.provenance, tags = metadata.tags, items = items, preview = preview)
     private fun credits(kind: String, localId: String): CreationMetadata? = state().installations.lastOrNull { it.kind == kind && it.localId == localId }?.metadata
-        ?: if (kind == "image") state().installations.lastNotNullOfOrNullCompat { it.assetCredits[localId] } else null
+        ?: if (kind in setOf("image", "font")) state().installations.lastNotNullOfOrNullCompat { it.assetCredits[localId] } else null
     private fun credited(item: CreationItem, metadata: CreationMetadata?): CreationItem = metadata?.let { item.copy(license = it.license, attribution = it.attribution, provenance = it.provenance) } ?: item
     private fun item(id: String, name: String, kind: String, path: String, bytes: ByteArray, type: String) = CreationItem(id, name, kind, path, creationSha(bytes), bytes.size, type)
     private fun imageType(name: String) = when (name.substringAfterLast('.')) { "png" -> "image/png"; "jpg" -> "image/jpeg"; "webp" -> "image/webp"; else -> error("creation_image_type_invalid") }

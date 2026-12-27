@@ -9,7 +9,7 @@ import kotlin.uuid.Uuid
 internal enum class OrbisBudgetReason {
     READY_REFERENCE, GENERATING, NO_ASSISTANT, MODEL_UNKNOWN, MODEL_CHANGED,
     INCOMPLETE, TOOL_CONTINUATION, USAGE_MISSING, USAGE_INVALID, HISTORY_EDITED, LIMIT_UNKNOWN,
-    REMINDERS_DISABLED, CURRENT_ESTIMATE, ESTIMATE_PENDING, REQUEST_ESTIMATE_UNAVAILABLE,
+    REMINDERS_DISABLED, CURRENT_ESTIMATE, CARRIED_ESTIMATE, ESTIMATE_PENDING, REQUEST_ESTIMATE_UNAVAILABLE,
 }
 
 /** Provenance-labelled current estimate or persisted usage, never a claim of exact capacity. */
@@ -26,10 +26,11 @@ internal data class OrbisContextBudget(
     val bodyUsageTokens: Long? = null,
     val requestPreparedAtMillis: Long? = null,
     val breakdown: me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown? = null,
+    val currentUsageApproximate: Boolean = false,
 ) {
     // Percentage is deliberately not clamped: an over-limit reference must not look safe.
     val percentLabel: String
-        get() = inputRatio?.let { "${(it * 100).toLong()}%" } ?: "—"
+        get() = inputRatio?.let { "${if (currentUsageApproximate) "~" else ""}${(it * 100).toLong()}%" } ?: "—"
 
     val thresholdLabel: String
         get() = if (reminderThresholdTokens == 0) "提醒关" else formatOrbisTokenCount(reminderThresholdTokens.toLong())
@@ -61,6 +62,7 @@ internal fun deriveOrbisContextBudget(
     bodyUsageTokens: Long? = null,
     requestPreparedAtMillis: Long? = null,
     breakdown: me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown? = null,
+    currentUsageApproximate: Boolean = false,
 ): OrbisContextBudget {
     // Do not silently fall back to an older successful response if the latest one lacks usage.
     val last = currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isSynthetic }
@@ -94,10 +96,12 @@ internal fun deriveOrbisContextBudget(
     val tokens = if (currentEstimatePending) null else estimate ?: usage?.promptTokens?.toLong()?.takeIf {
         usableReference && !requirePreparedRequest
     }
+    val isCarriedEstimate = estimate != null && currentUsageApproximate
     val reason = when {
         isGenerating -> OrbisBudgetReason.GENERATING
         currentEstimatePending -> OrbisBudgetReason.ESTIMATE_PENDING
         threshold == 0 -> OrbisBudgetReason.REMINDERS_DISABLED
+        isCarriedEstimate -> OrbisBudgetReason.CARRIED_ESTIMATE
         estimate != null -> OrbisBudgetReason.CURRENT_ESTIMATE
         requirePreparedRequest -> OrbisBudgetReason.REQUEST_ESTIMATE_UNAVAILABLE
         usableReference -> OrbisBudgetReason.READY_REFERENCE
@@ -109,6 +113,7 @@ internal fun deriveOrbisContextBudget(
         inputRatio = tokens?.takeIf { threshold > 0 && !isGenerating }?.toDouble()?.div(threshold),
         reminderThresholdTokens = threshold,
         currentUsageTokens = tokens,
+        currentUsageApproximate = isCarriedEstimate,
         bodyUsageTokens = bodyUsageTokens,
         requestPreparedAtMillis = requestPreparedAtMillis.takeIf { tokens != null },
         breakdown = breakdown,

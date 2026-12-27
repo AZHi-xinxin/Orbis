@@ -50,6 +50,23 @@ class OrbisQueuePauseStore(private val read: () -> String?, private val write: (
         return state.pauses[conversationId]
     }
 
+    /** One read and one verified commit for linked keys in the dedicated gateway-scope file. */
+    @Synchronized
+    internal fun editScopeEntries(
+        id: String, marker: String, update: (MutableMap<String, String>) -> Unit,
+    ) {
+        val before = load()
+        check(id !in uncertain && marker !in uncertain) { "queue_pause_state_uncertain" }
+        val entries = before.pauses.toMutableMap()
+        update(entries)
+        if (entries != before.pauses) {
+            val affected = (entries.keys + before.pauses.keys).filterTo(mutableSetOf()) {
+                entries[it] != before.pauses[it]
+            }
+            commit(before.copy(pauses = entries), affected + id + marker)
+        }
+    }
+
     /** Existing conversations fail closed. UI/new-empty-conversation policy belongs to the caller. */
     @Synchronized
     fun isPaused(conversationId: String): Boolean = status(conversationId) != QueuePauseStatus.UNPAUSED

@@ -157,11 +157,17 @@ fun Context.getComponentActivity(): ComponentActivity? {
     return null
 }
 
+enum class ImageExportOutcome {
+    SAVED,
+    PERMISSION_REQUESTED,
+    FAILED,
+}
+
 fun Context.exportImage(
     activity: Activity,
     bitmap: Bitmap,
     fileName: String = "RikkaHub_${System.currentTimeMillis()}.png"
-) {
+): ImageExportOutcome {
     // 检查存储权限（Android 9及以下需要）
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -172,13 +178,14 @@ fun Context.exportImage(
                 arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
                 1
             )
-            return
+            return ImageExportOutcome.PERMISSION_REQUESTED
         }
     }
 
     // 保存到相册
-    var outputStream: OutputStream? = null
-    try {
+    var insertedUri: Uri? = null
+    return try {
+        val compressed: Boolean
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Android 10及以上使用MediaStore API
             val contentValues = ContentValues().apply {
@@ -187,16 +194,31 @@ fun Context.exportImage(
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
             }
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            uri?.let {
-                outputStream = contentResolver.openOutputStream(it)
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream!!)
+                ?: return ImageExportOutcome.FAILED
+            insertedUri = uri
+            val out = contentResolver.openOutputStream(uri) ?: run {
+                runCatching { contentResolver.delete(uri, null, null) }
+                return ImageExportOutcome.FAILED
+            }
+            compressed = out.use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream).also { stream.flush() }
+            }
+            if (!compressed) {
+                runCatching { contentResolver.delete(uri, null, null) }
+                return ImageExportOutcome.FAILED
             }
         } else {
             // Android 9及以下直接写入文件
             val imagesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            if (!imagesDir.exists()) imagesDir.mkdirs()
             val image = File(imagesDir, fileName)
-            outputStream = FileOutputStream(image)
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
+            compressed = FileOutputStream(image).use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream).also { stream.flush() }
+            }
+            if (!compressed) {
+                runCatching { image.delete() }
+                return ImageExportOutcome.FAILED
+            }
 
             // 通知图库更新
             val mediaScanIntent = Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE)
@@ -204,10 +226,11 @@ fun Context.exportImage(
             sendBroadcast(mediaScanIntent)
         }
         Log.i(TAG, "Image saved successfully: $fileName")
+        ImageExportOutcome.SAVED
     } catch (e: Exception) {
-        Log.e(TAG, "Failed to save image", e)
-    } finally {
-        outputStream?.close()
+        insertedUri?.let { uri -> runCatching { contentResolver.delete(uri, null, null) } }
+        Log.e(TAG, "Failed to save image: ${e.javaClass.simpleName}")
+        ImageExportOutcome.FAILED
     }
 }
 
@@ -215,7 +238,11 @@ fun Context.exportImageFile(
     activity: Activity,
     file: File,
     fileName: String = "RikkaHub_${System.currentTimeMillis()}.png"
-) {
+): ImageExportOutcome {
+    if (!file.isFile || !file.canRead()) {
+        Log.e(TAG, "Failed to save image file: source missing or unreadable")
+        return ImageExportOutcome.FAILED
+    }
     // 检查存储权限（Android 9及以下需要）
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -226,13 +253,13 @@ fun Context.exportImageFile(
                 arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
                 1
             )
-            return
+            return ImageExportOutcome.PERMISSION_REQUESTED
         }
     }
 
     // 保存到相册
-    var outputStream: OutputStream? = null
-    try {
+    var insertedUri: Uri? = null
+    return try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Android 10及以上使用MediaStore API
             val contentValues = ContentValues().apply {
@@ -241,13 +268,22 @@ fun Context.exportImageFile(
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
             }
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            uri?.let {
-                outputStream = contentResolver.openOutputStream(it)
-                file.inputStream().copyTo(outputStream!!)
+                ?: return ImageExportOutcome.FAILED
+            insertedUri = uri
+            val out = contentResolver.openOutputStream(uri) ?: run {
+                runCatching { contentResolver.delete(uri, null, null) }
+                return ImageExportOutcome.FAILED
+            }
+            out.use { outputStream ->
+                file.inputStream().use { inputStream ->
+                    inputStream.copyTo(outputStream)
+                }
+                outputStream.flush()
             }
         } else {
             // Android 9及以下直接写入文件
             val imagesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            if (!imagesDir.exists()) imagesDir.mkdirs()
             val image = File(imagesDir, fileName)
             file.copyTo(image, overwrite = true)
 
@@ -257,9 +293,10 @@ fun Context.exportImageFile(
             sendBroadcast(mediaScanIntent)
         }
         Log.i(TAG, "Image file saved successfully: $fileName")
+        ImageExportOutcome.SAVED
     } catch (e: Exception) {
-        Log.e(TAG, "Failed to save image file", e)
-    } finally {
-        outputStream?.close()
+        insertedUri?.let { uri -> runCatching { contentResolver.delete(uri, null, null) } }
+        Log.e(TAG, "Failed to save image file: ${e.javaClass.simpleName}")
+        ImageExportOutcome.FAILED
     }
 }

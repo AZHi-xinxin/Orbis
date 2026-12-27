@@ -7,7 +7,11 @@ import android.widget.Toast
 
 class UnlockAllReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        AppLockManager.clearAll(context)
+        AppLockManager.emergencyClearAll(
+            context = context,
+            triggerPackageName = null,
+            unlockSource = "notification_unlock_all",
+        )
         LCAccessibilityService.instance?.dismissLockOverlay()
         Toast.makeText(context, "All app locks have been removed", Toast.LENGTH_LONG).show()
     }

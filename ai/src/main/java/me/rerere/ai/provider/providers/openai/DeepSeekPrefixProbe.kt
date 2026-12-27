@@ -23,7 +23,15 @@ import me.rerere.ai.core.TokenUsage
     val turnId:String? = null,
     val stepIndex:Int? = null,
     val wakeSource:String? = null,
-    val stUsageId:String? = null)
+    val stUsageId:String? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val instructionsBytes:Int? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val toolsBytes:Int? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val historyBytes:Int? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val tailBytes:Int? = null)
 
 /** Only allowlisted numeric usage fields leave the process; no response body or provider IDs. */
 @Serializable data class PrefixUsageSnapshot(
@@ -34,13 +42,17 @@ internal fun prefixUsageSnapshot(usage:JsonObject, native:Boolean = false):Prefi
     val fields=linkedMapOf<String,Int>()
     for(key in listOf("prompt_tokens","completion_tokens","total_tokens","cached_tokens",
         "prompt_cache_hit_tokens","prompt_cache_miss_tokens","input_tokens","output_tokens",
-        "cache_read_input_tokens","cache_creation_input_tokens")) {
+        "cache_read_input_tokens","cache_creation_input_tokens","cache_write_tokens")) {
         (usage[key] as? JsonPrimitive)?.intOrNull?.let { fields[key]=it }
     }
     ((usage["prompt_tokens_details"] as? JsonObject)?.get("cached_tokens") as? JsonPrimitive)
         ?.intOrNull?.let { fields["prompt_tokens_details.cached_tokens"]=it }
+    ((usage["prompt_tokens_details"] as? JsonObject)?.get("cache_write_tokens") as? JsonPrimitive)
+        ?.intOrNull?.let { fields["prompt_tokens_details.cache_write_tokens"]=it }
     ((usage["input_tokens_details"] as? JsonObject)?.get("cached_tokens") as? JsonPrimitive)
         ?.intOrNull?.let { fields["input_tokens_details.cached_tokens"]=it }
+    ((usage["input_tokens_details"] as? JsonObject)?.get("cache_write_tokens") as? JsonPrimitive)
+        ?.intOrNull?.let { fields["input_tokens_details.cache_write_tokens"]=it }
     for(key in listOf("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")) {
         ((usage["cache_creation"] as? JsonObject)?.get(key) as? JsonPrimitive)?.intOrNull
             ?.let { fields["cache_creation.$key"]=it }
@@ -86,14 +98,19 @@ internal class DeepSeekPrefixProbe {
     private val previous=linkedMapOf<String,Stamp>()
     private fun hash(value:ByteArray)=MessageDigest.getInstance("SHA-256").digest(value).joinToString(""){"%02x".format(it)}
     private fun digest(value:JsonElement?)=hash(value.toString().toByteArray())
-    @Synchronized fun observe(key:String,body:JsonObject,sourceHints:Map<String,List<String>> = emptyMap()):PrefixObservation {
+    @Synchronized @JvmOverloads fun observe(
+        key:String,
+        body:JsonObject,
+        sourceHints:Map<String,List<String>> = emptyMap(),
+        indexedSourceHints:Map<Int,List<String>> = emptyMap(),
+    ):PrefixObservation {
         val model=(body["model"] as? JsonPrimitive)?.content.orEmpty()
-        val messages=(body["messages"] as? JsonArray).orEmpty().map { value ->
+        val messages=(body["messages"] as? JsonArray).orEmpty().mapIndexed { idx, value ->
             val bytes=value.toString().toByteArray()
             val role=(value as? JsonObject)?.get("role")?.jsonPrimitive?.content
                 ?.takeIf { it in setOf("system","developer","user","assistant","tool") } ?: "unknown"
             val message=value as? JsonObject
-            val sources=message?.let {
+            val sources=indexedSourceHints[idx] ?: message?.let {
                 sourceHints[it["content"].toString()] ?: if (it["name"]?.jsonPrimitive?.contentOrNull == "orbis_host_data_v1")
                     listOf("host_context") else listOf(if(role=="system") "system_unknown" else role)
             }.orEmpty()
@@ -127,6 +144,13 @@ internal class DeepSeekPrefixProbe {
             is JsonPrimitive -> if (value.isString && listOf("data:image/","data:audio/","data:video/").any { value.content.startsWith(it) }) mediaBytes+=value.content.toByteArray().size
         } }
         rawMessages.forEach(::countMedia)
+        val toolsBytes=body["tools"]?.takeUnless { it is JsonNull }?.toString()?.toByteArray(Charsets.UTF_8)?.size ?: 0
+        val leadingSystemCount=messages.indexOfFirst { it.role!="system" && it.role!="developer" }
+            .let { if(it<0) messages.size else it }
+        val instructionsBytes=messages.take(leadingSystemCount).sumOf { it.bytes }
+        val nonLeading=messages.drop(leadingSystemCount)
+        val tailBytes=nonLeading.lastOrNull()?.bytes ?: 0
+        val historyBytes=if(nonLeading.size>1) nonLeading.dropLast(1).sumOf { it.bytes } else 0
         val family=when {
             model.contains("deepseek",true) -> if(model.contains("pro",true)) "pro" else if(model.contains("flash",true)) "flash" else "deepseek"
             model.contains("gpt",true) -> "gpt"
@@ -139,7 +163,9 @@ internal class DeepSeekPrefixProbe {
             index?.let { messages[it].role },messages.size,messages.sumOf { it.bytes },
             sources,index?.let { messages[it].bytes },imageCount,mediaBytes,
             previousChangedSources=index?.let { old?.messages?.get(it)?.sources }.orEmpty(),
-            previousChangedMessageBytes=index?.let { old?.messages?.get(it)?.bytes })
+            previousChangedMessageBytes=index?.let { old?.messages?.get(it)?.bytes },
+            instructionsBytes=instructionsBytes,toolsBytes=toolsBytes,
+            historyBytes=historyBytes,tailBytes=tailBytes)
     }
     companion object { val shared=DeepSeekPrefixProbe() }
 }

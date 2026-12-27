@@ -113,4 +113,59 @@ class OrbisStickerSendTest {
         assertEquals(1, segments.size)
         assertTrue(segments.single() is OrbisStickerTextSegment.Reference)
     }
+
+    @Test fun `attaching sticker to text draft preserves existing text and pairs cleanly with draft presentation`() {
+        val snippet = orbisStickerDraftSnippet("st000012", listOf("抱抱", "晚安"), "温柔安慰")
+        val combined = appendOrbisStickerDraftText("今天辛苦啦", snippet) + "早点休息"
+        val segments = splitOrbisStickerReferences(combined)
+        assertEquals(3, segments.size)
+        assertEquals(OrbisStickerTextSegment.Text("今天辛苦啦\n"), segments[0])
+        val ref = segments[1] as OrbisStickerTextSegment.Reference
+        assertEquals("st000012", ref.id)
+        assertEquals(listOf("抱抱", "晚安"), ref.tags)
+        assertEquals(OrbisStickerTextSegment.Text("\n早点休息"), segments[2])
+
+        val spans = orbisStickerDraftSpans(combined)
+        assertEquals(1, spans.size)
+        assertEquals("[表情：抱抱、晚安]", spans.single().label)
+
+        // Removing a vision-attached sticker image also removes its paired hidden caption part.
+        val partsA = orbisStickerImageParts("file:///synthetic-upload/a.png", captionText = "备注 A", stickerId = "st000012")
+        val partsB = orbisStickerImageParts("file:///synthetic-upload/b.png", captionText = "备注 B", stickerId = "st000013")
+        val combinedParts = partsA + partsB
+        val afterRemoveA = removeOrbisStickerPartAndCaption(combinedParts, partsA[0])
+        assertEquals(partsB, afterRemoveA)
+        assertEquals("file:///synthetic-upload/b.png", afterRemoveA[1].orbisStickerAttachmentUrl())
+        assertEquals("st000013", afterRemoveA[1].orbisStickerCaptionId())
+
+        // Forked message where image URL was copied/rewritten still drops paired caption by stable pairId
+        val forkedImageA = (partsA[0] as UIMessagePart.Image).copy(url = "file:///synthetic-upload/forked-a.png")
+        val forkedParts = listOf(forkedImageA, partsA[1], partsB[0], partsB[1])
+        val afterRemoveForkedA = removeOrbisStickerPartAndCaption(forkedParts, forkedImageA)
+        assertEquals(partsB, afterRemoveForkedA)
+
+        // Legacy caption (no pairId, no URL metadata) immediately following removed image is also cleaned
+        val legacyImg = UIMessagePart.Image("file:///synthetic-upload/legacy.png")
+        val legacyCap = UIMessagePart.Text(
+            "[表情包备注（st000099）] 形象/语境：旧备注",
+            metadata = kotlinx.serialization.json.buildJsonObject {
+                put(ORBIS_STICKER_CAPTION_MARKER, kotlinx.serialization.json.JsonPrimitive(true))
+            },
+        )
+        assertEquals(emptyList<UIMessagePart>(), removeOrbisStickerPartAndCaption(listOf(legacyImg, legacyCap), legacyImg))
+
+        // Mixed message copy & quote omit hidden sticker caption while raw parts stay intact for the model
+        val mixed = me.rerere.ai.ui.UIMessage(
+            role = me.rerere.ai.core.MessageRole.USER,
+            parts = listOf(UIMessagePart.Text("晚上好呀")) + partsA,
+        )
+        assertEquals("晚上好呀", me.rerere.rikkahub.utils.visibleCopyText(mixed))
+        val conv = Conversation(
+            assistantId = kotlin.uuid.Uuid.random(),
+            messageNodes = listOf(MessageNode(messages = listOf(mixed))),
+        )
+        val quote = conv.quoteMessage(conv.messageNodes.single().id, mixed.id)
+        assertEquals("晚上好呀", quote.bodySnapshot)
+        assertFalse(quote.bodySnapshot.contains("备注 A"))
+    }
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord
 import me.rerere.rikkahub.data.model.OrbisCompactionEvent
 import me.rerere.rikkahub.data.model.deriveOrbisContextBudget
 import me.rerere.rikkahub.testutil.createShellComposeRule
@@ -122,6 +123,42 @@ class OrbisCompactionUiTest {
             assertEquals(listOf(eventId), deleted)
             assertEquals(0, rollbackCalls)
         }
+    }
+
+    @Test fun restoredHistoryCanBeHiddenReopenedAndDeletedOnlyOnConfirmation() {
+        val restored = SegmentArchiveRecord(
+            id = "restored", requestId = "old", assistantId = event.assistantId.toString(),
+            conversationId = Uuid.random().toString(), title = "旧记录", summary = "旧记录摘要",
+            sourceMessageIds = listOf("message"), sourceMessageDigests = emptyMap(),
+            sourceDigest = "digest", sourceMessagesJson = "[]", approximateCharacters = 12,
+            toolCallCount = 0, createdAtMs = 1L, restored = true, restoredAtMs = 2L,
+        )
+        val active = restored.copy(id = "active", title = "生效摘要", restored = false, restoredAtMs = null)
+        val deleted = mutableListOf<SegmentArchiveRecord>()
+        var open by mutableStateOf(true)
+        compose.setContent { MaterialTheme {
+            if (open) OrbisContextBudgetSheet(
+                budget(), "合成模型",
+                segmentArchiveRecords = listOf(restored to "restored", active to "active"),
+                onDeleteRestoredSegmentArchive = { deleted += it }, onDismiss = {},
+            )
+        } }
+        fun toggle() = compose.onNodeWithTag("orbis-segment-toggle-restored").performScrollTo().performClick()
+        fun delete() = compose.onNodeWithTag("orbis-segment-delete-restored").performScrollTo().performClick()
+        compose.onNodeWithTag("orbis-segment-delete-active").assertDoesNotExist()
+        toggle()
+        compose.onNodeWithText("《旧记录》").assertDoesNotExist()
+        compose.onNodeWithText("《生效摘要》").assertExists()
+        compose.runOnIdle { open = false }
+        compose.runOnIdle { open = true }
+        compose.onNodeWithText("《旧记录》").assertDoesNotExist()
+        toggle()
+        delete()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle { assertTrue(deleted.isEmpty()) }
+        delete()
+        compose.onNodeWithTag("orbis-segment-delete-confirm").performClick()
+        compose.runOnIdle { assertEquals(listOf(restored), deleted) }
     }
 
     @Test fun failedThresholdPersistenceLeavesASpecificRetryWithoutNormalConfirmations() {

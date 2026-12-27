@@ -69,14 +69,20 @@ import me.rerere.ai.ui.singleSystemMessageWithHostNotices
 import me.rerere.ai.ui.handleTextGenerationResult
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
+import me.rerere.ai.util.executeWithOrderedKeyFailover
+import me.rerere.ai.util.hasStGatewayHeader
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.orbisSourceHeaders
 import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.stringSafe
+import me.rerere.ai.util.providerErrorOrNull
+import me.rerere.ai.util.parseRetryAfterSeconds
+import me.rerere.ai.util.readBoundedErrorBodyUtf8
+import me.rerere.ai.util.streamWithOrderedKeyFailover
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
@@ -316,48 +322,71 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
     ): TextGenerationResult {
         me.rerere.ai.provider.requireModelAccess(params.model)
         val requestBody = buildMessageRequest(providerSetting, messages, params)
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(params.orbisSourceHeaders())
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .apply { if (messages.any { m -> m.parts.any { it.deepSeekFileId() != null } }) addHeader("anthropic-beta", "files-api-2025-04-14") }
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build()
+        return executeWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+        ) { selectedKey ->
+            val request = Request.Builder()
+                .url("${providerSetting.baseUrl}/messages")
+                .headers(params.orbisSourceHeaders())
+                .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+                .addHeader("x-api-key", selectedKey)
+                .addHeader("anthropic-version", ANTHROPIC_VERSION)
+                .apply { if (messages.any { m -> m.parts.any { it.deepSeekFileId() != null } }) addHeader("anthropic-beta", "files-api-2025-04-14") }
+                .configureReferHeaders(providerSetting.baseUrl)
+                .build()
 
-        val observation = observePrefix(providerSetting, params, requestBody, request, messages)
-        Log.i(TAG, "generateText: sending request; messages=${messages.size}, tools=${params.tools.size}")
+            val observation = observePrefix(providerSetting, params, requestBody, request, messages)
+            Log.i(TAG, "generateText: sending request; messages=${messages.size}, tools=${params.tools.size}")
 
-        val response = client.newCall(request).await()
-        val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
-        if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
+            val response = client.newCall(request).await()
+            val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
+            if (!response.isSuccessful) {
+                val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
+                val isStGateway = response.hasStGatewayHeader()
+                val errBody = response.readBoundedErrorBodyUtf8()
+                val detail = errBody?.let {
+                    runCatching { Json.parseToJsonElement(it).providerErrorOrNull() }.getOrNull()
+                }
+                throw HttpException(
+                    message = "Failed to get response: ${response.code} ${errBody.orEmpty()}",
+                    code = detail?.code ?: response.code.toString(),
+                    errorType = detail?.errorType ?: "claude_http_error",
+                    httpStatus = response.code,
+                    rejectedParameter = detail?.rejectedParameter,
+                    blocksKeyFailover = detail?.blocksKeyFailover == true,
+                    gatewayBusyBeforeGeneration = detail?.gatewayBusyBeforeGeneration == true,
+                    retryAfterSeconds = retryAfter,
+                    isStGatewayResponse = isStGateway,
+                )
+            }
+
+            val bodyStr = response.body?.string() ?: ""
+            val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+
+            // 从 JsonObject 中提取必要的信息
+            val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
+            val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
+            val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
+            val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+            val usage = parseTokenUsage(bodyJson)
+            if (usage != null) {
+                reportPrefixUsage(params, observation, usage,
+                    listOfNotNull(nativeUsageObject(bodyJson)?.let { prefixUsageSnapshot(it, native = true) }), stUsageId)
+            } else if (stUsageId != null && observation != null) {
+                try { params.onPrefixObservation?.invoke(observation.withStUsageId(stUsageId)) } catch (_: Exception) { }
+            }
+
+            TextGenerationResult(
+                id = id,
+                model = model,
+                message = parseMessage(content),
+                finishReason = stopReason,
+                usage = usage
+            )
         }
-
-        val bodyStr = response.body?.string() ?: ""
-        val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-
-        // 从 JsonObject 中提取必要的信息
-        val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
-        val model = bodyJson["model"]?.jsonPrimitive?.contentOrNull ?: ""
-        val content = bodyJson["content"]?.jsonArray ?: JsonArray(emptyList())
-        val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val usage = parseTokenUsage(bodyJson)
-        if (usage != null) {
-            reportPrefixUsage(params, observation, usage,
-                listOfNotNull(nativeUsageObject(bodyJson)?.let { prefixUsageSnapshot(it, native = true) }), stUsageId)
-        } else if (stUsageId != null && observation != null) {
-            try { params.onPrefixObservation?.invoke(observation.withStUsageId(stUsageId)) } catch (_: Exception) { }
-        }
-
-        return TextGenerationResult(
-            id = id,
-            model = model,
-            message = parseMessage(content),
-            finishReason = stopReason,
-            usage = usage
-        )
     }
 
     override suspend fun streamText(
@@ -365,6 +394,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): Flow<StreamChunk> {
+        me.rerere.ai.provider.requireModelAccess(params.model)
         var continuationOffset = 0
         return streamClaudeWithPauseTurn(messages, params.model, params.maxAutomaticContinuations) { requestMessages ->
             val stepParams = params.orbisStepIndex?.let { base ->
@@ -379,14 +409,31 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams,
+    ): Flow<StreamChunk> {
+        val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
+        return streamWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+        ) { selectedKey ->
+            streamTextAttempt(providerSetting, messages, params, requestBody, selectedKey)
+        }
+    }
+
+    private fun streamTextAttempt(
+        providerSetting: ProviderSetting.Claude,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        requestBody: JsonObject,
+        selectedKey: String,
     ): Flow<StreamChunk> = callbackFlow {
         me.rerere.ai.provider.requireModelAccess(params.model)
-        val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/messages")
             .headers(params.orbisSourceHeaders())
             .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("x-api-key", keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
+            .addHeader("x-api-key", selectedKey)
             .addHeader("anthropic-version", ANTHROPIC_VERSION)
             .apply { if (messages.any { m -> m.parts.any { it.deepSeekFileId() != null } }) addHeader("anthropic-beta", "files-api-2025-04-14") }
             .addHeader("Content-Type", "application/json")
@@ -446,15 +493,41 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
+                val status = response?.code
+                val httpFailure = response?.isSuccessful == false
+                val retryAfter = parseRetryAfterSeconds(response?.header("Retry-After"))
+                val isStGateway = response?.hasStGatewayHeader() == true
+                var exception: Throwable? = if (httpFailure) {
+                    HttpException(
+                        message = "Failed to get response: $status",
+                        code = status?.toString(),
+                        errorType = "claude_http_error",
+                        httpStatus = status,
+                        retryAfterSeconds = retryAfter,
+                        isStGatewayResponse = isStGateway,
+                    )
+                } else {
+                    t
+                }
 
-                Log.e(TAG, "onFailure: ${t?.javaClass?.simpleName}, status=${response?.code}")
+                Log.e(TAG, "onFailure: ${t?.javaClass?.simpleName}, status=$status")
 
-                val bodyRaw = response?.body?.stringSafe()
+                val bodyRaw = response?.readBoundedErrorBodyUtf8()
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        exception = bodyElement.parseErrorDetail()
+                        val parsed = bodyElement.providerErrorOrNull() ?: bodyElement.parseErrorDetail()
+                        exception = HttpException(
+                            message = parsed.message.orEmpty(),
+                            code = parsed.code ?: status?.toString(),
+                            errorType = parsed.errorType ?: if (httpFailure) "claude_http_error" else null,
+                            httpStatus = status?.takeIf { httpFailure },
+                            rejectedParameter = parsed.rejectedParameter,
+                            blocksKeyFailover = parsed.blocksKeyFailover,
+                            gatewayBusyBeforeGeneration = parsed.gatewayBusyBeforeGeneration,
+                            retryAfterSeconds = retryAfter,
+                            isStGatewayResponse = isStGateway,
+                        )
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "onFailure: error detail unavailable (${e.javaClass.simpleName})")

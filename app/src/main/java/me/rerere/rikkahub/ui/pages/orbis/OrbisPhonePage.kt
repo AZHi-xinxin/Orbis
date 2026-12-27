@@ -26,7 +26,7 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 fun OrbisPhonePage(hostVisible: Boolean = true, initialSection: String? = null) {
     OrbisPageSurface {
         Scaffold(containerColor = Color.Transparent, contentColor = OrbisTheme.colors.ink, topBar = {
-            OrbisPageHeader(title = "手机与陪伴", subtitle = "内嵌陪伴功能 · 独立授权与配置",
+            OrbisPageHeader(title = "手机与陪伴", subtitle = "按需打开权限，其余规则交给 AI 在聊天里安排",
                 avatar = { Icon(HugeIcons.SecurityCheck, contentDescription = null) },
                 navigationIcon = { BackButton() }, modifier = Modifier.statusBarsPadding())
         }) { padding ->

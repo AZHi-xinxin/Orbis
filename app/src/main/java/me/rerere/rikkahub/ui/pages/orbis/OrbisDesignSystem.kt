@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.orbis
 
 import me.rerere.rikkahub.data.orbis.theme.surfaceFor
 import me.rerere.rikkahub.ui.components.message.ThemeChromeSurface
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -46,6 +47,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -463,6 +468,67 @@ internal fun OrbisHeaderControlSurface(
         color = colors.raisedPanel.copy(alpha = opacity), contentColor = orbisHeaderIconColor(),
         border = BorderStroke(1.dp, colors.border.copy(alpha = .65f))) {
         content()
+    }
+}
+
+/**
+ * Concise single-line human summary with an optional expandable detail disclosure,
+ * keeping pages airy while preserving full technical boundaries one tap away.
+ */
+@Composable
+fun OrbisCollapsibleHint(
+    summary: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+    defaultExpanded: Boolean = false,
+    expandLabel: String = "说明",
+    collapseLabel: String = "收起",
+) {
+    val colors = OrbisTheme.colors
+    var expanded by rememberSaveable(summary) { mutableStateOf(defaultExpanded) }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = summary,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                color = colors.mutedInk,
+            )
+            Surface(
+                onClick = { expanded = !expanded },
+                shape = RoundedCornerShape(999.dp),
+                color = colors.tintedPanel.copy(alpha = 0.72f),
+                contentColor = colors.mutedInk,
+                border = BorderStroke(0.8.dp, colors.border.copy(alpha = 0.65f)),
+            ) {
+                Text(
+                    text = if (expanded) "$collapseLabel ▴" else "$expandLabel ▾",
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.tintedPanel.copy(alpha = 0.55f),
+                border = BorderStroke(0.8.dp, colors.border.copy(alpha = 0.55f)),
+            ) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 17.sp),
+                    color = colors.mutedInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+        }
     }
 }
 

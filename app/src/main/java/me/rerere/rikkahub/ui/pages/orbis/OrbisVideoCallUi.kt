@@ -76,21 +76,31 @@ fun OrbisVideoCallOverlay(voice: OrbisVoiceCallRuntime, video: OrbisVideoCallRun
         Box(Modifier.fillMaxSize().background(Color(0xFF111522))) {
             VideoCameraPreview(video, id, state.frontCamera, state.cameraEnabled, Modifier.fillMaxSize())
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column { Text("ORBIS · 视频通话", color = Color.White, fontSize = 15.sp)
-                        Text(call.title, color = Color.White.copy(alpha = .85f), fontSize = 22.sp) }
-                    TextButton(onClick = { minimized = true }) { Text("收起", color = Color.White) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column { Text("ORBIS · 视频通话", color = Color.White, fontSize = 15.sp)
+                            Text(call.title, color = Color.White.copy(alpha = .85f), fontSize = 22.sp) }
+                        TextButton(onClick = { minimized = true }) { Text("收起", color = Color.White) }
+                    }
+                    OrbisCallAudioDeviceBar(
+                        callId = id,
+                        call = call,
+                        voice = audio,
+                        runtime = voice,
+                        foreground = Color.White,
+                        containerColor = Color.Black.copy(alpha = .58f),
+                    )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!state.cameraEnabled) Text("相机已关闭 · 语音仍在继续", color = Color.White)
                     videoNoticeAlongsideQueueRecovery(state.notice, audio.replyBlocked)?.let {
-                        Text(it, color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .6f)).padding(8.dp))
+                        OrbisVideoCallNoticeBanner(it)
                     }
-                    call.audioInterruption?.let { Text(it, color = Color.White) }
+                    formatCallAudioInterruptionForUi(call.audioInterruption)?.let { Text(it, color = Color.White) }
                     if (call.canResumeAudio) TextButton(onClick = { voice.resumeAudio(id) }) { Text("恢复音频", color = Color.White) }
                     OrbisCallQueueRecoveryControls(audio, Color.White,
                         onRecover = { voice.resumeReplies(id) }, onReview = { minimized = true })
-                    audio.recoveryNotice?.let { Text(it, color = Color.White.copy(alpha = .8f), fontSize = 12.sp) }
+                    OrbisVoiceRecoveryNoticeText(audio.recoveryNotice, color = Color.White.copy(alpha = .8f))
                     Surface(color = Color.Black.copy(alpha = .58f), shape = RoundedCornerShape(20.dp)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(audio.lastReplyText.ifBlank { "已连接后，你可以自然说话，或让对方看看眼前的画面。" },

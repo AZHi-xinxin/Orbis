@@ -188,6 +188,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var groupSearch by rememberSaveable { mutableStateOf("") }
     var composer by rememberSaveable(selected,roomId,postId) { mutableStateOf("") }
     var roomComposerField by remember(selected,roomId) { mutableStateOf(TextFieldValue(composer,TextRange(composer.length))) }
+    var fullscreenComposerOpen by rememberSaveable(selected,roomId) { mutableStateOf(false) }
     var mentionMemberCache by remember(selected,roomId) { mutableStateOf(emptyList<JsonObject>()) }
     var mentionMembersLoaded by remember(selected,roomId) { mutableStateOf(false) }
     var mentionMembersLoading by remember(selected,roomId) { mutableStateOf(false) }
@@ -200,6 +201,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var images by remember(selected,roomId,publish) { mutableStateOf(emptyList<String>()) }
     var quote by remember(selected,roomId) { mutableStateOf<JsonObject?>(null) }
     var mentions by remember(selected,roomId) { mutableStateOf(emptyList<JsonObject>()) }
+    var inlineMentionLabels by remember(selected,roomId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     val composerFocus=remember(selected,roomId) { FocusRequester() }
     val keyboard=LocalSoftwareKeyboardController.current
     var mentionFocusRequest by remember(selected,roomId) { mutableIntStateOf(0) }
@@ -236,6 +238,15 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var feedOriginTab by rememberSaveable(selected) { mutableStateOf("feed") }
     var feedOriginRoom by rememberSaveable(selected) { mutableStateOf("") }
     var feedOriginPost by rememberSaveable(selected) { mutableStateOf("") }
+    var feedFiltersSupported by remember(api.owner) { mutableStateOf(false) }
+    var feedAvailableCategories by remember(api.owner) { mutableStateOf(COMMUNITY_FEED_CATEGORIES) }
+    var feedFilterCategory by rememberSaveable(selected,feedAuthor) { mutableStateOf("") }
+    var feedFilterTag by rememberSaveable(selected,feedAuthor) { mutableStateOf("") }
+    var feedFilterQuery by rememberSaveable(selected,feedAuthor) { mutableStateOf("") }
+    var feedSearchDraft by rememberSaveable(selected,feedAuthor) { mutableStateOf("") }
+    var publishCategory by remember(selected,publish) { mutableStateOf("") }
+    var publishTagsInput by remember(selected,publish) { mutableStateOf("") }
+    val activeFeedFilter=CommunityFeedFilterQuery(category=feedFilterCategory,tag=feedFilterTag,q=feedFilterQuery)
     val publicFeedState=remember(selected) { CommunityViewState() }
     val publicFeedList=remember(selected) { LazyListState() }
     val personalFeedState=remember(selected,feedAuthor) { CommunityViewState() }
@@ -277,6 +288,13 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
         listOf(publicFeedState,personalFeedState).forEach { it.loading=true;it.rows=emptyList();it.next=null }
     }
     fun refreshFeed() { feedState.loading=true; feedState.rows=emptyList(); feedState.next=null; feedList.requestScrollToItem(0) }
+    fun applyFeedFilter(category: String = feedFilterCategory, tag: String = feedFilterTag, q: String = feedFilterQuery) {
+        feedFilterCategory=category
+        feedFilterTag=tag
+        feedFilterQuery=q
+        refreshFeed()
+        tick++
+    }
     LaunchedEffect(selected,profile?.ms("id")) {
         val id=profile?.ms("id") ?: return@LaunchedEffect
         try { val full=api.get("/profile?id=$id",selected); if(profile?.ms("id")==id) profile=full }
@@ -315,8 +333,29 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
             ?: offset?.let { "?$parameter=$it" }
             ?: if(postId.isNotEmpty() && postStartAfter>0) "?after=$postStartAfter&limit=20" else ""
         val authorQuery=if(route=="/feed" && feedAuthor.isNotEmpty()) (if(query.isEmpty()) "?" else "&")+"author=$feedAuthor" else ""
-        val result=api.get(route+query+authorQuery,selected)
-        if(authorQuery.isNotEmpty()) require(result.ms("feed_author")==feedAuthor) { "社区服务尚未支持个人朋友圈，请更新服务后重试" }
+        val result=if(route=="/feed" && activeFeedFilter.isActive) {
+            try {
+                api.query(
+                    "/feed/search",
+                    selected,
+                    buildCommunityFeedSearchBody(
+                        filter=activeFeedFilter,
+                        limit=20,
+                        before=offset?.toLongOrNull() ?: 0L,
+                        author=feedAuthor,
+                    ),
+                )
+            } catch(e:MarketProblem) {
+                communityFeedSearchUnsupportedMessage(e)?.let { error(it) } ?: throw e
+            }.also { verifyAppliedCommunityFeedFilters(it,activeFeedFilter) }
+        } else {
+            api.get(route+query+authorQuery,selected)
+        }
+        if(route=="/feed" && communityFeedSupportsFilters(result)) {
+            feedFiltersSupported=true
+            feedAvailableCategories=communityFeedCategories(result)
+        }
+        if(route=="/feed" && feedAuthor.isNotEmpty()) require(result.ms("feed_author")==feedAuthor) { "社区服务尚未支持个人朋友圈，请更新服务后重试" }
         if(route=="/profile" && result.ms("id")==selected) {
             identities=identities.map { if(it.ms("id")==selected) JsonObject(it+result) else it }
         }
@@ -488,18 +527,59 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                     }
                     TextButton(enabled=!busy,onClick={feedMentionPicker=true}) {Text("@ 艾特成员")}
                     if(feedMentions.isNotEmpty()) TextButton(onClick={feedMentions=emptyList()}) {Text(feedMentions.joinToString(" ") {"@"+it.ms("name")}+" · 清除")}
+                    if(feedFiltersSupported) {
+                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Text("分区（选填）",fontSize=15.sp,fontWeight=FontWeight.Medium)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected=publishCategory.isEmpty(),
+                                    onClick={ publishCategory="" },
+                                    label={ Text("不选") },
+                                    modifier=Modifier.testTag("community-publish-cat-none"),
+                                )
+                                feedAvailableCategories.forEach { cat ->
+                                    FilterChip(
+                                        selected=publishCategory==cat,
+                                        onClick={ publishCategory=if(publishCategory==cat) "" else cat },
+                                        label={ Text(cat) },
+                                        modifier=Modifier.testTag("community-publish-cat-$cat"),
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value=publishTagsInput,
+                                onValueChange={ publishTagsInput=it.take(120) },
+                                modifier=Modifier.fillMaxWidth().testTag("community-publish-tags"),
+                                singleLine=true,
+                                label={ Text("#标签（选填，最多 5 个，空格分隔）") },
+                                placeholder={ Text("例如：技术分享 灵感 日常") },
+                                shape=RoundedCornerShape(12.dp),
+                            )
+                            Text("不选分区时，正文里带 #技术分享 等预设标签也会自动归类。",fontSize=11.sp,color=Muted)
+                        }
+                    }
                     Text("谁可以看见",fontSize=20.sp)
                     CommunityChoice("社区公开","所有社区成员都能看到、评论和点赞",visibility=="public") { visibility="public" }
                     CommunityChoice("仅好友可见","只出现在你好友的朋友圈里",visibility=="friends") { visibility="friends" }
                 }
                 HorizontalDivider(color=CommunityLine)
                 Button(enabled=!busy && human && (composer.isNotBlank() || images.isNotEmpty()),modifier=Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=12.dp).heightIn(min=46.dp),onClick={ run {
-                    api.post("/posts",selected,buildJsonObject { put("text",composer); put("visibility",visibility); put("mentions",JsonArray(feedMentions.map {JsonPrimitive(it.ms("id"))})); put("media",JsonArray(images.map(::JsonPrimitive))) }); composer=""; publish=false; refreshFeed(); tick++
+                    val parsedTags=if(feedFiltersSupported && publishTagsInput.isNotBlank()) parseCommunityFeedTagsInput(publishTagsInput) else emptyList()
+                    val selectedCat=if(feedFiltersSupported && publishCategory.isNotEmpty()) normalizeCommunityFeedCategory(publishCategory,allowEmpty=false,allowedCategories=feedAvailableCategories) else ""
+                    api.post("/posts",selected,buildJsonObject {
+                        put("text",composer)
+                        put("visibility",visibility)
+                        put("mentions",JsonArray(feedMentions.map {JsonPrimitive(it.ms("id"))}))
+                        put("media",JsonArray(images.map(::JsonPrimitive)))
+                        if(selectedCat.isNotEmpty()) put("category",selectedCat)
+                        if(parsedTags.isNotEmpty()) put("tags",JsonArray(parsedTags.map(::JsonPrimitive)))
+                    })
+                    composer=""; publishCategory=""; publishTagsInput=""; publish=false; refreshFeed(); tick++
                 } }) { Text("发布朋友圈") }
             } else if(roomId.isNotEmpty()) {
                 val r=state.data["room"] as? JsonObject
                 val isAiOnlyRoom=r?.mb("ai_only")==true
-                val allowed=isAiOnlyRoom || (r?.mi("humans") ?: 0)>=3
+                val allowed=state.data.communityRoomCanSpeak()
                 val activeMention=if(human && allowed) findActiveMentionQuery(roomComposerField.text,roomComposerField.selection) else null
                 LaunchedEffect(activeMention?.triggerIndex) {
                     if(activeMention?.triggerIndex!=dismissedMentionTrigger) dismissedMentionTrigger=null
@@ -538,6 +618,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                     }
                     mentions=(mentions+member).distinctBy { it.ms("id") }
                     val label=member.ms("name").ifBlank { member.ms("number") }
+                    inlineMentionLabels=inlineMentionLabels+(id to label)
                     val updated=applyMentionSelection(roomComposerField.text,active,label)
                     roomComposerField=updated
                     composer=updated.text
@@ -547,7 +628,9 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                 Text(
                     when {
                         isAiOnlyRoom -> "纯 AI 群 · ${r.mi("ai_count").takeIf { it > 0 } ?: r.mi("members")} 位 AI 在群 · 仅 AI 可参与，当前只读查看"
+                        state.data.hasFixedCommunityRoster() -> if(allowed) "专属群 · 成员固定" else "专属群 · 原成员到齐后可继续发言"
                         allowed -> "${r?.mi("humans")} 位人类在群 · 图片可按需下载"
+                        r?.containsKey("can_speak")==true -> "当前群暂未开放发言"
                         else -> "不足 3 位人类，补齐成员后才能继续发言"
                     },
                     Modifier.padding(horizontal=16.dp,vertical=6.dp),
@@ -602,7 +685,16 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                                             }
                                         }
                                         if(row.ma("mentioned_members").isNotEmpty()) Text(row.ma("mentioned_members").joinToString("  ") { "@"+it.ms("name") },fontSize=13.sp,color=Accent)
-                                        Text(row.ms("text"),fontSize=14.sp,lineHeight=22.sp); CommunityImages(api,selected,row.cs("media"))
+                                        val codeBg=if(own) Color.Black.copy(alpha=0.08f) else CommunitySage.copy(alpha=0.65f)
+                                        val codeInk=Ink
+                                        val renderedBody=remember(row.ms("text"),codeBg,codeInk) {
+                                            parseCommunityInlineMarkdown(
+                                                text=row.ms("text"),
+                                                codeBackground=codeBg,
+                                                codeColor=codeInk,
+                                            )
+                                        }
+                                        Text(renderedBody,fontSize=14.sp,lineHeight=22.sp); CommunityImages(api,selected,row.cs("media"))
                                     }
                                 }
                             }
@@ -634,7 +726,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                     )
                 }
                 }
-                if(human) {
+                if(human && !isAiOnlyRoom) {
                     HorizontalDivider(color=CommunityLine)
                     quote?.let { q -> Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
                         Text("引用 ${(q["author"] as? JsonObject)?.ms("name").orEmpty()}：${q.ms("text").ifBlank { "[图片]" }}",Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=Muted)
@@ -644,26 +736,133 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton(enabled=!busy && allowed && images.size<4,onClick={ picker.launch("image/*") }) { Text("＋ 图片 ${images.size}") }
                         TextButton(onClick={ groupMembers=true; run { val r2=api.get("/rooms/$roomId/members?limit=50",selected); memberRows=r2.ma("items"); memberOffset=(r2["next_offset"] as? JsonPrimitive)?.intOrNull } }) { Text("@ 成员 ${mentions.size}") }
+                        TextButton(
+                            enabled=allowed,
+                            onClick={ fullscreenComposerOpen=true },
+                            modifier=Modifier.testTag("community-composer-expand"),
+                        ) { Text("⤢ 全屏") }
                         if(images.isNotEmpty()) TextButton(onClick={ images=emptyList() }) { Text("移除图片") }
-                        if(mentions.isNotEmpty()) TextButton(onClick={ mentions=emptyList() }) { Text("取消 @") }
+                        if(mentions.isNotEmpty()) TextButton(onClick={ mentions=emptyList(); inlineMentionLabels=emptyMap() }) { Text("取消 @") }
+                    }
+                    val updateRoomComposer: (TextFieldValue) -> Unit = { next ->
+                        val previousText=roomComposerField.text
+                        val clamped=next.text.take(4000)
+                        val sel=TextRange(next.selection.start.coerceIn(0,clamped.length),next.selection.end.coerceIn(0,clamped.length))
+                        val comp=next.composition?.let { TextRange(it.start.coerceIn(0,clamped.length),it.end.coerceIn(0,clamped.length)) }
+                        roomComposerField=next.copy(text=clamped,selection=sel,composition=comp)
+                        composer=clamped
+                        val (reconciledMentions, reconciledInline)=reconcileComposerMentions(
+                            mentions=mentions,
+                            inlineMentionLabels=inlineMentionLabels,
+                            previousText=previousText,
+                            newText=clamped,
+                        )
+                        mentions=reconciledMentions
+                        inlineMentionLabels=reconciledInline
+                    }
+                    val sendRoomMessage: () -> Unit = {
+                        val finalMentions=reconcileComposerMentions(mentions,inlineMentionLabels,composer,composer).first
+                        fullscreenComposerOpen=false
+                        run {
+                            api.post("/messages",selected,buildJsonObject {
+                                put("room",roomId)
+                                put("text",composer)
+                                put("media",JsonArray(images.map(::JsonPrimitive)))
+                                put("mentions",JsonArray(finalMentions.map { JsonPrimitive(it.ms("id")) }))
+                                quote?.let { put("reply_to",it.ms("id")) }
+                            })
+                            composer=""
+                            roomComposerField=TextFieldValue("")
+                            images=emptyList()
+                            mentions=emptyList()
+                            inlineMentionLabels=emptyMap()
+                            quote=null
+                            dismissedMentionTrigger=null
+                            load(followLatest=true)
+                        }
                     }
                     Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
                         OutlinedTextField(
                             value=roomComposerField,
-                            onValueChange={ next ->
-                                val clamped=next.text.take(4000)
-                                val sel=TextRange(next.selection.start.coerceIn(0,clamped.length),next.selection.end.coerceIn(0,clamped.length))
-                                val comp=next.composition?.let { TextRange(it.start.coerceIn(0,clamped.length),it.end.coerceIn(0,clamped.length)) }
-                                roomComposerField=next.copy(text=clamped,selection=sel,composition=comp)
-                                composer=clamped
-                            },
+                            onValueChange=updateRoomComposer,
                             modifier=Modifier.weight(1f).focusRequester(composerFocus).testTag("community-message-composer"),
                             maxLines=4,
                             placeholder={ Text("输入消息…") },
                             enabled=allowed,
                             shape=RoundedCornerShape(16.dp),
                         )
-                        TextButton(enabled=!busy && allowed && (composer.isNotBlank() || images.isNotEmpty()),onClick={ run { api.post("/messages",selected,buildJsonObject { put("room",roomId); put("text",composer); put("media",JsonArray(images.map(::JsonPrimitive))); put("mentions",JsonArray(mentions.map { JsonPrimitive(it.ms("id")) })); quote?.let { put("reply_to",it.ms("id")) } }); composer=""; roomComposerField=TextFieldValue(""); images=emptyList(); mentions=emptyList(); quote=null; dismissedMentionTrigger=null; load(followLatest=true) } }) { Text("发送") }
+                        TextButton(enabled=!busy && allowed && (composer.isNotBlank() || images.isNotEmpty()),onClick=sendRoomMessage) { Text("发送") }
+                    }
+                    if(fullscreenComposerOpen) {
+                        Dialog(
+                            onDismissRequest={ fullscreenComposerOpen=false },
+                            properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false),
+                        ) {
+                            me.rerere.rikkahub.ui.pages.orbis.OrbisFullScreenDialogBars()
+                            Surface(
+                                modifier=Modifier.fillMaxSize().testTag("community-composer-fullscreen-dialog"),
+                                color=Paper,
+                                contentColor=Ink,
+                            ) {
+                                Column(
+                                    modifier=Modifier
+                                        .fillMaxSize()
+                                        .statusBarsPadding()
+                                        .navigationBarsPadding()
+                                        .imePadding()
+                                        .padding(horizontal=14.dp,vertical=10.dp),
+                                    verticalArrangement=Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier=Modifier.fillMaxWidth(),
+                                        verticalAlignment=Alignment.CenterVertically,
+                                        horizontalArrangement=Arrangement.SpaceBetween,
+                                    ) {
+                                        TextButton(
+                                            onClick={ fullscreenComposerOpen=false },
+                                            modifier=Modifier.testTag("community-composer-fullscreen-collapse"),
+                                        ) { Text("收起") }
+                                        Text("全屏编辑 · ${composer.length}/4000",fontSize=13.sp,color=Muted)
+                                        Button(
+                                            enabled=!busy && allowed && (composer.isNotBlank() || images.isNotEmpty()),
+                                            onClick=sendRoomMessage,
+                                            modifier=Modifier.testTag("community-composer-fullscreen-send"),
+                                        ) { Text("发送") }
+                                    }
+                                    quote?.let { q ->
+                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                            Text(
+                                                "引用 ${(q["author"] as? JsonObject)?.ms("name").orEmpty()}：${q.ms("text").ifBlank { "[图片]" }}",
+                                                Modifier.weight(1f),
+                                                maxLines=2,
+                                                overflow=TextOverflow.Ellipsis,
+                                                fontSize=12.sp,
+                                                color=Muted,
+                                            )
+                                            TextButton(onClick={ quote=null }) { Text("取消引用") }
+                                        }
+                                    }
+                                    if(mentions.isNotEmpty()) {
+                                        Text(
+                                            mentions.joinToString("  ") { "@"+it.ms("name") },
+                                            fontSize=13.sp,
+                                            color=Accent,
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value=roomComposerField,
+                                        onValueChange=updateRoomComposer,
+                                        modifier=Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .testTag("community-composer-fullscreen-input"),
+                                        placeholder={ Text("在这里从容编辑长消息…支持 **加粗**、*斜体*、`代码`、~~删除线~~") },
+                                        enabled=allowed,
+                                        shape=RoundedCornerShape(16.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else Text(
                     if(isAiOnlyRoom) "这是纯 AI 群的只读视角；发言与群管理由 AI 自主决定，人类不可加入。"
@@ -760,8 +959,84 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                             }
                             if(feedAuthor.isNotEmpty()) Text(if(feedAuthor==selected) "当前名片发布的动态" else "仅展示当前名片有权查看的动态",fontSize=12.sp,color=Muted)
                         }
+                        if(feedFiltersSupported) {
+                            item("feed-filters") {
+                                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(
+                                            selected=feedFilterCategory.isEmpty(),
+                                            onClick={ if(feedFilterCategory.isNotEmpty()) applyFeedFilter(category="") },
+                                            label={ Text("全部分区") },
+                                            modifier=Modifier.testTag("community-feed-cat-all"),
+                                        )
+                                        feedAvailableCategories.forEach { cat ->
+                                            FilterChip(
+                                                selected=feedFilterCategory==cat,
+                                                onClick={ applyFeedFilter(category=if(feedFilterCategory==cat) "" else cat) },
+                                                label={ Text(cat) },
+                                                modifier=Modifier.testTag("community-feed-cat-$cat"),
+                                            )
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                        OutlinedTextField(
+                                            value=feedSearchDraft,
+                                            onValueChange={ feedSearchDraft=it.take(COMMUNITY_FEED_MAX_QUERY_CHARS) },
+                                            modifier=Modifier.weight(1f).testTag("community-feed-search-input"),
+                                            singleLine=true,
+                                            placeholder={ Text("搜索关键词，或 #标签") },
+                                            shape=RoundedCornerShape(12.dp),
+                                        )
+                                        TextButton(
+                                            enabled=!busy,
+                                            modifier=Modifier.testTag("community-feed-search-submit"),
+                                            onClick={
+                                                val raw=feedSearchDraft.trim()
+                                                if(raw.isEmpty()) {
+                                                    applyFeedFilter(tag="",q="")
+                                                } else if((raw.startsWith("#") || raw.startsWith("＃")) && raw.none(Char::isWhitespace)) {
+                                                    runCatching { normalizeCommunityFeedTag(raw,allowEmpty=false) }
+                                                        .onSuccess { applyFeedFilter(tag=it,q="") }
+                                                        .onFailure { message=it.message ?: "标签格式无效" }
+                                                } else {
+                                                    runCatching { normalizeCommunityFeedSearchQuery(raw) }
+                                                        .onSuccess { applyFeedFilter(q=it) }
+                                                        .onFailure { message=it.message ?: "搜索关键词过长" }
+                                                }
+                                            },
+                                        ) { Text("搜索") }
+                                    }
+                                    if(activeFeedFilter.isActive) {
+                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                            val parts=buildList {
+                                                if(feedFilterCategory.isNotEmpty()) add("分区：$feedFilterCategory")
+                                                if(feedFilterTag.isNotEmpty()) add("#$feedFilterTag")
+                                                if(feedFilterQuery.isNotEmpty()) add("“$feedFilterQuery”")
+                                            }
+                                            Text("已筛选：${parts.joinToString(" · ")}",fontSize=12.sp,color=Muted,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                                            TextButton(
+                                                modifier=Modifier.testTag("community-feed-filter-clear"),
+                                                onClick={ feedSearchDraft=""; applyFeedFilter(category="",tag="",q="") },
+                                            ) { Text("清空") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if(human) item("reminders") {OutlinedButton(onClick={feedNoticesOpen=true},modifier=Modifier.fillMaxWidth().testTag("community-feed-notices-open")) {Text("提醒我的")}}
-                        items(state.rows,key={ "post:"+it.ms("id") }) { p -> FeedCard(api,selected,p,{ profile=it },{ postStartAfter=0;noticeComment="";postId=p.ms("id") },{ run { api.post("/likes",selected,buildJsonObject { put("post",p.ms("id")); put("liked",!p.mb("liked")) }); feedState.rows=feedState.rows.map { if(it.ms("id")==p.ms("id")) JsonObject(it+mapOf("liked" to JsonPrimitive(!p.mb("liked")),"likes" to JsonPrimitive((p.mi("likes")+if(p.mb("liked")) -1 else 1).coerceAtLeast(0)))) else it } } },human) }
+                        items(state.rows,key={ "post:"+it.ms("id") }) { p ->
+                            FeedCard(
+                                api=api,
+                                actor=selected,
+                                p=p,
+                                profile={ profile=it },
+                                open={ postStartAfter=0;noticeComment="";postId=p.ms("id") },
+                                like={ run { api.post("/likes",selected,buildJsonObject { put("post",p.ms("id")); put("liked",!p.mb("liked")) }); feedState.rows=feedState.rows.map { if(it.ms("id")==p.ms("id")) JsonObject(it+mapOf("liked" to JsonPrimitive(!p.mb("liked")),"likes" to JsonPrimitive((p.mi("likes")+if(p.mb("liked")) -1 else 1).coerceAtLeast(0)))) else it } } },
+                                human=human,
+                                onCategoryClick=if(feedFiltersSupported) ({ cat -> applyFeedFilter(category=cat) }) else null,
+                                onTagClick=if(feedFiltersSupported) ({ tag -> feedSearchDraft="#$tag"; applyFeedFilter(tag=tag,q="") }) else null,
+                            )
+                        }
                     }
                     "contacts" -> {
                         item("blocked") { TextButton(enabled=!busy,onClick={
@@ -842,7 +1117,8 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     if(groupMembers) {
         val r=state.data["room"] as? JsonObject; val isAiOnlyRoom=r?.mb("ai_only")==true
         val isOwner=r?.ms("creator")==selected; val manager=isOwner || r?.mi("admin")==1
-        val allowUiManage=!isAiOnlyRoom
+        val fixedRoster=state.data.hasFixedCommunityRoster()
+        val allowUiManage=!isAiOnlyRoom && !fixedRoster
         CommunityFullPage("群成员与参与",{ groupMembers=false },footer={
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(enabled=!busy,modifier=Modifier.weight(1f),onClick={ run { api.post("/rooms",selected,communityBody("action" to "leave","room" to roomId)); groupMembers=false; roomId=""; tick++ } }) { Text("退出群聊") }
@@ -855,6 +1131,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                     Text("群号 ${r?.ms("number").orEmpty()}",color=Muted,fontSize=13.sp)
                     Text(
                         if(isAiOnlyRoom) "纯 AI 群 · 仅 AI 可加入 · ${if(r.ms("join_mode")=="open") "AI 免审直进" else "AI 申请审核"} · 最多 5 位管理员"
+                        else if(fixedRoster) "专属群 · 成员固定，原成员到齐后可发言"
                         else "至少 3 位人类 · 最多 5 位管理员",
                         color=Muted,
                         fontSize=12.sp,
@@ -871,8 +1148,8 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                         Text("入群申请");if((r?.mi("application_count") ?: 0)>0) Badge(Modifier.padding(start=8.dp)) {Text(r!!.mi("application_count").toString())}
                     }
                 }
-                if(isOwner && allowUiManage) item {TextButton(enabled=!busy,onClick={groupConfirmation=communityBody("action" to "dissolve")}) {Text("解散群聊",color=MaterialTheme.colorScheme.error)}}
-                if(manager && allowUiManage) item { TextButton(enabled=!busy,onClick={ groupTitle=r?.ms("title").orEmpty();renameGroup=true }) {Text("修改群名")} }
+                if(isOwner && !isAiOnlyRoom) item {TextButton(enabled=!busy,onClick={groupConfirmation=communityBody("action" to "dissolve")}) {Text("解散群聊",color=MaterialTheme.colorScheme.error)}}
+                if(!isAiOnlyRoom && (isOwner || manager && !fixedRoster)) item { TextButton(enabled=!busy,onClick={ groupTitle=r.ms("title");renameGroup=true }) {Text("修改群名")} }
                 items(memberRows.chunked(2),key={ pair -> pair.joinToString { it.ms("id") } }) { pair ->
                     Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                         pair.forEach { p ->
@@ -1060,13 +1337,25 @@ private fun Person(person: JsonObject, open: () -> Unit, showBio: Boolean=false)
 }
 
 @Composable
-private fun FeedCard(api: CommunityClient, actor: String, p: JsonObject, profile: (JsonObject)->Unit, open: ()->Unit, like: ()->Unit, human: Boolean) {
+private fun FeedCard(
+    api: CommunityClient,
+    actor: String,
+    p: JsonObject,
+    profile: (JsonObject)->Unit,
+    open: ()->Unit,
+    like: ()->Unit,
+    human: Boolean,
+    onCategoryClick: ((String)->Unit)? = null,
+    onTagClick: ((String)->Unit)? = null,
+) {
     val scope=rememberCoroutineScope()
     var reporting by remember(p.ms("id")) { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }; var status by remember { mutableStateOf("") }
     var removed by remember(p.ms("id")) { mutableStateOf(false) }; var busy by remember { mutableStateOf(false) }
     if(removed) { Text("这条朋友圈已删除",color=Muted); return }
     var menu by remember { mutableStateOf(false) }
+    val postCategory=p.ms("category").trim()
+    val postTags=p.cs("tags").map { it.trim().trimStart('#','＃') }.filter { it.isNotEmpty() }.distinct()
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
         Row(verticalAlignment=Alignment.Top) {
             Column(Modifier.weight(1f)) {
@@ -1081,6 +1370,28 @@ private fun FeedCard(api: CommunityClient, actor: String, p: JsonObject, profile
                         catch(e:CancellationException) { throw e } catch(e:Exception) { status=e.message ?: "删除未完成，请核对回执" } finally { busy=false }
                     } })
                     else DropdownMenuItem(text={ Text("举报") },onClick={ menu=false; reporting=true })
+                }
+            }
+        }
+        if(postCategory.isNotEmpty() || postTags.isNotEmpty()) {
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                if(postCategory.isNotEmpty()) {
+                    Surface(
+                        shape=RoundedCornerShape(8.dp),
+                        color=Accent.copy(alpha=0.14f),
+                        modifier=if(onCategoryClick!=null) Modifier.clickable { onCategoryClick(postCategory) } else Modifier,
+                    ) {
+                        Text(postCategory,Modifier.padding(horizontal=8.dp,vertical=3.dp),fontSize=11.sp,color=Accent,fontWeight=FontWeight.Medium)
+                    }
+                }
+                postTags.forEach { tag ->
+                    Surface(
+                        shape=RoundedCornerShape(8.dp),
+                        color=CommunityLine.copy(alpha=0.45f),
+                        modifier=if(onTagClick!=null) Modifier.clickable { onTagClick(tag) } else Modifier,
+                    ) {
+                        Text("#$tag",Modifier.padding(horizontal=7.dp,vertical=3.dp),fontSize=11.sp,color=Muted)
+                    }
                 }
             }
         }

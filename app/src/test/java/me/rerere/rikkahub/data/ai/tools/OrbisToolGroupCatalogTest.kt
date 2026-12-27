@@ -31,7 +31,14 @@ class OrbisToolGroupCatalogTest {
         val readOnly = createGalleryTools({ error("must not open files") }, false)
         assertEquals(setOf("orbis_gallery_list", "orbis_gallery_read", "orbis_gallery_answers", "orbis_gallery_answer_list"), readOnly.map { it.name }.toSet())
         verify("gallery", readOnly, exact = false)
-        verify("gallery", createGalleryTools({ error("must not open files") }, true))
+        verify(
+            "gallery",
+            createGalleryTools(
+                open = { error("must not open files") },
+                allowWrites = true,
+                previewRenderer = { _, _, _, _ -> error("must not render preview") },
+            ),
+        )
     }
 
     @Test fun privateRoomStatusAndEveryDirectRecordOperationAreCovered() {
@@ -73,7 +80,13 @@ class OrbisToolGroupCatalogTest {
     }
 
     @Test fun gamesFactoriesIncludeReadOnlyRecordsAndLibraryAsWellAsInstall() {
-        verify("games", listOf(createOrbisGamesRecordsTool { error("records") }) +
+        verify("games", listOf(
+            createOrbisGamesRecordsTool { error("records") },
+            createOrbisMiniGameCoPlayTool(
+                assistantId = owner.id.toString(),
+                readLibrary = { error("library") },
+            ),
+        ) +
             createOrbisGameLibraryTools(
                 address = me.rerere.ai.ui.HostUserAddress(),
                 readLibrary = { error("library") },

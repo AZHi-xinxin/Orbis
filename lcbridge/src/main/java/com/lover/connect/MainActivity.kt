@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 fun MainScreen(
     modifier: Modifier = Modifier,
     section: BridgeSection = BridgeSection.CONNECTION,
@@ -65,6 +65,8 @@ fun MainScreen(
     var newAnnType by remember { mutableStateOf("countup") }
     var showDatePicker by remember { mutableStateOf(false) }
     var newAnnRepeatYearly by remember { mutableStateOf(false) }
+    var newAnnReminderDays by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var newAnnCustomDay by remember { mutableStateOf("") }
     val anniversaryStore = remember(prefs) { companionAnniversaries(prefs) }
     var anniversaryState by remember { mutableStateOf(anniversaryStore.snapshot()) }
     val anniversaries = anniversaryState.items
@@ -191,12 +193,14 @@ fun MainScreen(
             color = MaterialTheme.colorScheme.primary
         )
         Text(
-            text = "内嵌陪伴功能 · Orbis 独立配置与授权。默认关闭，不读取旧独立应用配置。",
+            text = if (legacyAutomationReadOnly) "需要哪项功能再开哪项；其余定时与规则交给 AI 在聊天里帮你安排就好。"
+                else "内嵌陪伴功能 · Orbis 独立配置与授权。默认关闭，不读取旧独立应用配置。",
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         if (section == BridgeSection.CONNECTION) {
+        var showCompatMcp by remember(legacyAutomationReadOnly) { mutableStateOf(!legacyAutomationReadOnly) }
         HorizontalDivider()
         BridgeRuntimeSection()
 // ===== MCP服务 =====
@@ -214,29 +218,41 @@ fun MainScreen(
                 mcpNotice = if (requested) "已请求运行，以下方实时状态为准。"
                     else "暂未发起新请求：可能正在恢复、短暂冷却或被系统拒绝，请查看运行状态。"
             }, enabled = !mcpReady) {
-                Text(if (mcpEnabled) "恢复运行" else "启动服务")
+                Text(if (mcpEnabled) "恢复运行" else "启动陪伴服务")
             }
             Spacer(modifier = Modifier.width(12.dp))
             Button(onClick = {
                 mcpEnabled = false
                 McpServiceController.disableAndStop(context)
                 mcpReady = false
-                mcpNotice = "已关闭运行意图；不会因打开页面或调用工具自动开启。"
+                mcpNotice = "已关闭陪伴服务；不会因打开页面或调用工具自动开启。"
             }, enabled = mcpEnabled) {
                 Text("停止服务")
             }
         }
         Text(
             text = when {
-                mcpReady -> "原生陪伴已就绪"
-                mcpEnabled -> "已启用，但尚未就绪；打开 Orbis 会尝试恢复，也可点“恢复运行”。"
-                else -> "运行意图：已停止"
+                mcpReady -> "原生陪伴已就绪 ✓"
+                mcpEnabled -> "已启用，正在准备中；也可点「恢复运行」。"
+                else -> "陪伴服务已停止"
             },
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (mcpNotice.isNotBlank()) Text(mcpNotice, fontSize = 12.sp)
 
+        if (legacyAutomationReadOnly) {
+            TextButton(
+                onClick = { showCompatMcp = !showCompatMcp },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    if (showCompatMcp) "收起兼容 MCP 地址" else "外部客户端兼容地址（Orbis 内使用无需填写）",
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        if (showCompatMcp) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text("兼容 MCP 地址（仅供外部客户端；Orbis 原生无需填写）：", fontSize = 12.sp)
@@ -253,18 +269,25 @@ fun MainScreen(
                     Text("复制本机私密 MCP 地址")
                 }
                 Text(
-                    text = "当前 AI 启用原生陪伴工具后直接进程内调用，不需复制此地址。设备操作需启动陪伴服务及系统权限；离线记忆无需启动。这里仅保留外部 MCP 兼容：旧独立应用使用 5000，本模块使用 5001。兼容地址含私密凭证，勿分享。",
+                    text = "当前 AI 启用原生陪伴工具后直接进程内调用，不需复制此地址。这里仅保留外部 MCP 兼容：旧独立应用使用 5000，本模块使用 5001。兼容地址含私密凭证，勿分享。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
+        }
 
         HorizontalDivider()
 
         // ===== 权限管理 =====
-        Text("权限管理", fontSize = 18.sp)
-        Text("点击按钮直接跳转到对应设置页面", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("常用系统权限（按需开启）", fontSize = 18.sp)
+        Text("用到哪个能力再开哪个，点一下直接去系统开关：", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = {
+            context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, modifier = Modifier.fillMaxWidth()) {
+            val accReady = LCAccessibilityService.instance != null
+            Text(if (accReady) "✓ 无障碍服务已开启（锁应用 / 截屏看图）" else "去开启无障碍服务（锁应用 / 截屏看图必需）")
+        }
         BridgePermissionRequests()
 
         OutlinedButton(onClick = {
@@ -352,7 +375,7 @@ fun MainScreen(
         if (section == BridgeSection.CONTEXT) DeviceContextSection()
         if (section == BridgeSection.LOCATION) LocationSafetySection(legacyAutomationReadOnly = legacyAutomationReadOnly)
         if (section == BridgeSection.SENTINEL) BridgeSentinelSection(legacyAutomationReadOnly = legacyAutomationReadOnly)
-        if (section == BridgeSection.CONTROLS) BridgeInterventionSection()
+        if (section == BridgeSection.CONTROLS) BridgeInterventionSection(legacyAutomationReadOnly = legacyAutomationReadOnly)
 
 // ===== 小L配置 =====
         if (section == BridgeSection.VISION || section == BridgeSection.REST) {
@@ -510,7 +533,12 @@ fun MainScreen(
 
 // ===== 视觉API配置 =====
         Text("视觉API配置", fontSize = 18.sp)
-        Text("旧版自动观察使用单独配置的视觉模型分析截图；不是额外应用。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            if (legacyAutomationReadOnly) "备用视觉模型（仅当你常用的 AI 不支持看图时才需要填；如 Gemini / GPT 等自带视觉，这里留空即可，会直接让 AI 本人亲眼看截图）。"
+            else "旧版自动观察使用单独配置的视觉模型分析截图；不是额外应用。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         OutlinedTextField(
             value = visionApiUrl,
@@ -564,6 +592,8 @@ fun MainScreen(
 
         // ===== 城市设置 =====
         if (section == BridgeSection.LOCAL) {
+        CompanionAlarmsSection()
+        HorizontalDivider()
         Text("天气城市", fontSize = 18.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -602,7 +632,7 @@ fun MainScreen(
                     val ann = indexed.value
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            Text((if (ann.pinned) "📌 " else "") + ann.name, fontSize = 14.sp)
+                            Text((if (ann.pinned) "📌 " else "") + sanitizeAnniversaryDisplayName(ann.name), fontSize = 14.sp)
                             Text(anniversaryDisplay(ann, anniversaryToday), fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (ann.type == "countdown") {
@@ -614,7 +644,46 @@ fun MainScreen(
                                     Text("每年重复", fontSize = 14.sp)
                                 }
                             } else if (ann.repeatYearly) {
-                                Text("正计时累计天数；已选的年度偏好仅倒计时生效", fontSize = 12.sp)
+                                Text("正计时持续累计总天数并自动按每周年计算提醒；已选的年度偏好仅切回倒计时生效", fontSize = 12.sp)
+                            }
+                            Text(
+                                if (ann.type == "countup") "每周年提前提醒 AI：${anniversaryReminderSummary(ann.reminderDays)}"
+                                else "提前提醒 AI：${anniversaryReminderSummary(ann.reminderDays)}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ANNIVERSARY_REMINDER_PRESETS.forEach { day ->
+                                    val selected = day in ann.reminderDays
+                                    val canAdd = selected || ann.reminderDays.size < ANNIVERSARY_REMINDER_MAX_COUNT
+                                    FilterChip(
+                                        selected = selected,
+                                        enabled = !anniversarySaving && canAdd,
+                                        onClick = {
+                                            if (!selected && ann.reminderDays.size >= ANNIVERSARY_REMINDER_MAX_COUNT) return@FilterChip
+                                            val updated = if (selected) ann.reminderDays - day else ann.reminderDays + day
+                                            updateAnniversaries({
+                                                anniversaryStore.edit(indexed.index, ann, reminderDays = updated)
+                                            })
+                                        },
+                                        label = { Text(if (day == 0) "当天" else "${day}天", fontSize = 11.sp) },
+                                    )
+                                }
+                                ann.reminderDays.filterNot { it in ANNIVERSARY_REMINDER_PRESETS }.forEach { custom ->
+                                    FilterChip(
+                                        selected = true,
+                                        enabled = !anniversarySaving,
+                                        onClick = {
+                                            updateAnniversaries({
+                                                anniversaryStore.edit(indexed.index, ann, reminderDays = ann.reminderDays - custom)
+                                            })
+                                        },
+                                        label = { Text("${custom}天 ×", fontSize = 11.sp) },
+                                    )
+                                }
                             }
                             Row {
                                 TextButton(enabled = !anniversarySaving, onClick = { updateAnniversaries({
@@ -629,7 +698,7 @@ fun MainScreen(
                 }
             }
         }
-        Text("每年重复仅用于倒计时：当天为0天；2月29日在非闰年按2月28日。不自动设提醒。",
+        Text("倒计时可按需开启「每年重复」（当天为 0 天；2 月 29 日在非闰年按 2 月 28 日）；正计时持续累计总天数，自动显示并提醒每周年（无需勾选每年重复）。勾选提前提醒后，到达节点当天会在首轮对话无感提醒 AI（零额外费率）。",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (anniversaryMessage.isNotEmpty()) Text(anniversaryMessage, fontSize = 12.sp)
 
@@ -666,22 +735,83 @@ fun MainScreen(
             )
             Text("倒计时（还有X天）", fontSize = 14.sp)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(checked = newAnnRepeatYearly, enabled = newAnnType == "countdown" && !anniversarySaving,
-                onCheckedChange = { newAnnRepeatYearly = it })
-            Text("每年重复（仅倒计时生效）", fontSize = 14.sp)
+        if (newAnnType == "countdown") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = newAnnRepeatYearly, enabled = !anniversarySaving,
+                    onCheckedChange = { newAnnRepeatYearly = it })
+                Text("每年重复（按每年同一月日循环倒计时）", fontSize = 14.sp)
+            }
+        } else {
+            Text(
+                "正计时模式：从起始日第 1 天持续累计，自动显示距下次周年天数，下方勾选后默认按每周年自动提醒 AI（无需勾选「每年重复」）。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        if (newAnnType == "countup") Text("正计时从起始日第1天持续累计；年度偏好保留，切到倒计时才生效。", fontSize = 12.sp)
+        Text(
+            if (newAnnType == "countup") "每周年提前提醒 AI（选填）：${anniversaryReminderSummary(newAnnReminderDays)}"
+            else "提前倒计时提醒 AI（选填）：${anniversaryReminderSummary(newAnnReminderDays)}",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ANNIVERSARY_REMINDER_PRESETS.forEach { day ->
+                val checked = day in newAnnReminderDays
+                val canAdd = checked || newAnnReminderDays.size < ANNIVERSARY_REMINDER_MAX_COUNT
+                FilterChip(
+                    selected = checked,
+                    enabled = !anniversarySaving && canAdd,
+                    onClick = {
+                        if (!checked && newAnnReminderDays.size >= ANNIVERSARY_REMINDER_MAX_COUNT) return@FilterChip
+                        newAnnReminderDays = if (checked) newAnnReminderDays - day
+                        else normalizeAnniversaryReminderDays(newAnnReminderDays + day)
+                    },
+                    label = { Text(if (day == 0) "当天" else "${day}天", fontSize = 12.sp) },
+                )
+            }
+            newAnnReminderDays.filterNot { it in ANNIVERSARY_REMINDER_PRESETS }.forEach { custom ->
+                FilterChip(
+                    selected = true,
+                    enabled = !anniversarySaving,
+                    onClick = { newAnnReminderDays = newAnnReminderDays - custom },
+                    label = { Text("${custom}天 ×", fontSize = 12.sp) },
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = newAnnCustomDay,
+                onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) newAnnCustomDay = it },
+                label = { Text("自定义提前天数（0-365）") },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+            )
+            OutlinedButton(
+                enabled = !anniversarySaving && newAnnCustomDay.toIntOrNull()?.let { it in 0..365 } == true &&
+                    newAnnReminderDays.size < ANNIVERSARY_REMINDER_MAX_COUNT,
+                onClick = {
+                    val parsed = newAnnCustomDay.toIntOrNull() ?: return@OutlinedButton
+                    newAnnReminderDays = normalizeAnniversaryReminderDays(newAnnReminderDays + parsed)
+                    newAnnCustomDay = ""
+                },
+            ) { Text("添加天数") }
+        }
         Button(enabled = !anniversarySaving && anniversaryState.error == null, onClick = {
             val name = newAnnName
             val date = newAnnDate
             val type = newAnnType
             val yearly = newAnnRepeatYearly
-            updateAnniversaries({ anniversaryStore.set(name, date, type, yearly) }) {
+            val reminders = newAnnReminderDays
+            updateAnniversaries({ anniversaryStore.set(name, date, type, yearly, reminderDays = reminders) }) {
                 // Do not clear text the human edited while an asynchronous save completed.
                 if (newAnnName == name && newAnnDate == date) {
                     newAnnName = ""
                     newAnnDate = ""
+                    newAnnReminderDays = emptyList()
+                    newAnnCustomDay = ""
                 }
             }
         }) { Text("保存（同名同日期更新）") }

@@ -69,4 +69,41 @@ class CommunityPublishingTest {
         val rest=boundedCommunityFeed(buildJsonObject { put("items",JsonArray(rows.drop(page.ma("items").size))); put("next_before",1) })
         assertEquals(page.cl("next_before")-1,rest.ma("items").first().cl("seq"))
     }
+
+    @Test fun publishSupportsOptionalCategoryAndTagsAndRejectsInvalidOnesBeforeNetwork()=runBlocking {
+        val api=Api()
+        val result=communityPublication(
+            api,
+            actor,
+            buildJsonObject {
+                put("action","publish")
+                put("text","分享一个新思路")
+                put("visibility","public")
+                put("category","技术分享")
+                put("tags",JsonArray(listOf("#安卓","缓存","安卓","Orbis").map(::JsonPrimitive)))
+            },
+        )
+        assertTrue(result.mb("published"))
+        val sent=api.writes.single().third
+        assertEquals("技术分享",sent.ms("category"))
+        assertEquals(listOf("安卓","缓存","Orbis"),sent.cs("tags"))
+
+        // Invalid category, >5 tags, whitespace inside tag, or >20-char tag fail before any network write.
+        val badInputs=listOf(
+            buildJsonObject { put("action","publish"); put("text","ok"); put("visibility","public"); put("category","未知分区") },
+            buildJsonObject { put("action","publish"); put("text","ok"); put("visibility","public"); put("tags",JsonArray((1..6).map { JsonPrimitive("t$it") })) },
+            buildJsonObject { put("action","publish"); put("text","ok"); put("visibility","public"); put("tags",JsonArray(listOf(JsonPrimitive("has space")))) },
+            buildJsonObject { put("action","publish"); put("text","ok"); put("visibility","public"); put("tags",JsonArray(listOf(JsonPrimitive("x".repeat(21))))) },
+        )
+        for(bad in badInputs) {
+            val guarded=Api()
+            assertTrue(runCatching { communityPublication(guarded,actor,bad) }.isFailure)
+            assertTrue(guarded.writes.isEmpty())
+        }
+
+        // UI helper parses multi-delimiter tag input and respects feature-flag gating.
+        assertEquals(listOf("日常","技术分享","周末"), parseCommunityFeedTagsInput(" #日常，技术分享  #周末 #日常 "))
+        assertTrue(communityFeedSupportsFilters(buildJsonObject { put("feed_filters_version",1) }))
+        assertFalse(communityFeedSupportsFilters(buildJsonObject {}))
+    }
 }

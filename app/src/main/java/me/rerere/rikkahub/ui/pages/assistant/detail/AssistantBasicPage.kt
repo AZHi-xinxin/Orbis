@@ -616,6 +616,26 @@ internal fun AssistantBasicContent(
                     }
                 )
             }
+            if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED) {
+                HorizontalDivider()
+                FormItem(
+                    modifier = Modifier.padding(8.dp),
+                    label = {
+                        Text("语音通话时关闭思考")
+                    },
+                    description = {
+                        Text("默认关闭。开启后，仅在语音通话的实时对话轮次自动关闭模型思考以加快首字回应；普通文字聊天与通话结束后总结仍沿用上方推理设置。")
+                    },
+                    tail = {
+                        Switch(
+                            checked = assistant.disableThinkingInVoiceCall,
+                            onCheckedChange = { enabled ->
+                                onUpdate(assistant.copy(disableThinkingInVoiceCall = enabled))
+                            },
+                        )
+                    },
+                )
+            }
             HorizontalDivider()
             FormItem(
                 modifier = Modifier.padding(8.dp),

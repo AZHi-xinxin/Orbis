@@ -20,12 +20,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.rerere.asr.ASRController
+import me.rerere.asr.ASRInputDeviceInfo
 import me.rerere.asr.ASRPcmObserver
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.BatchVoiceTurnSession
 import me.rerere.asr.appendAmplitude
+import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
 import okhttp3.OkHttpClient
 
@@ -58,6 +60,8 @@ class BatchVoiceASRController(
     override val state = mutableState.asStateFlow()
     private var session: BatchVoiceTurnSession? = null
     private var recorder: AudioRecord? = null
+    private var detachRoutingObserver: (() -> Unit)? = null
+    private var currentInputDevice: ASRInputDeviceInfo? = null
     private var recording: Job? = null
     private var observation: Job? = null
     private var disposed = false
@@ -91,6 +95,7 @@ class BatchVoiceASRController(
             owner.state.collect { value -> synchronized(lock) {
                 if (!disposed && session === owner && ready) {
                     mutableState.value = value.copy(amplitudes = mutableState.value.amplitudes,
+                        routedInputDevice = currentInputDevice,
                         status = if (dictationMode && value.voiceTurn.isComplete) ASRStatus.Idle else value.status)
                     if (value.transcript != previousTranscript) {
                         previousTranscript = value.transcript
@@ -156,7 +161,15 @@ class BatchVoiceASRController(
                     device.startRecording()
                     check(device.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                     ready = true
-                    mutableState.value = owner.state.value
+                    mutableState.value = owner.state.value.copy(routedInputDevice = currentInputDevice)
+                    detachRoutingObserver = device.attachRoutedInputObserver { inputDevice ->
+                        synchronized(lock) {
+                            if (recorder === device && !disposed) {
+                                currentInputDevice = inputDevice
+                                mutableState.value = mutableState.value.copy(routedInputDevice = inputDevice)
+                            }
+                        }
+                    }
                 }
                 val buffer = ByteArray(sampleRate / 50 * 2)
                 while (isActive && owner.isCaptureOpen) {
@@ -192,8 +205,13 @@ class BatchVoiceASRController(
 
     private fun releaseRecorder(expected: AudioRecord? = null) {
         if (expected != null && recorder !== expected) return
+        val detach = detachRoutingObserver
+        detachRoutingObserver = null
+        detach?.invoke()
+        currentInputDevice = null
         val previous = recorder
         recorder = null
+        mutableState.value = mutableState.value.copy(routedInputDevice = null)
         runCatching { previous?.stop() }
         runCatching { previous?.release() }
     }

@@ -533,4 +533,41 @@ class OrbisCompactionPersistenceTest {
             assertStored(other, f.load(other.id))
         }
     }
+
+    @Test fun batchCleanableDeleteSkipsActiveRollbackAndOriginalArchivesInTransaction() = runBlocking {
+        Fixture().use { f ->
+            val before = original(); f.save(before, true)
+            val firstWithArchive = compact(f, before, "summary 1", keep = 2, retainOriginals = true)
+            val grown2 = firstWithArchive.conversation.copy(
+                messageNodes = firstWithArchive.conversation.messageNodes +
+                    listOf(UIMessage.user("round 2 u").toMessageNode(), UIMessage.assistant("round 2 a").toMessageNode()),
+            )
+            f.save(grown2)
+            val secondNoArchive = compact(f, grown2, "summary 2", keep = 2, retainOriginals = false)
+            val grown3 = secondNoArchive.conversation.copy(
+                messageNodes = secondNoArchive.conversation.messageNodes +
+                    listOf(UIMessage.user("round 3 u").toMessageNode(), UIMessage.assistant("round 3 a").toMessageNode()),
+            )
+            f.save(grown3)
+            val thirdActiveRollback = compact(f, grown3, "summary 3", keep = 2, retainOriginals = false)
+
+            val historyBefore = f.repository.listHistory(before.assistantId)
+            assertEquals(3, historyBefore.size)
+            assertTrue(historyBefore.single { it.id == firstWithArchive.event.id }.hasOriginalArchive)
+            assertFalse(historyBefore.single { it.id == secondNoArchive.event.id }.hasOriginalArchive)
+            assertTrue(historyBefore.single { it.id == thirdActiveRollback.event.id }.rollbackAvailable)
+
+            // Even if caller passes ALL three IDs, transaction must protect active rollback AND retained original archive!
+            val deleted = f.repository.deleteCleanableHistories(
+                assistantId = before.assistantId,
+                eventIds = listOf(firstWithArchive.event.id, secondNoArchive.event.id, thirdActiveRollback.event.id),
+                preserveOriginalArchives = true,
+            )
+            assertEquals(1, deleted)
+            val remainingIds = f.repository.listHistory(before.assistantId).map { it.id }.toSet()
+            assertEquals(setOf(firstWithArchive.event.id, thirdActiveRollback.event.id), remainingIds)
+            assertEquals(1, f.repository.originalArchiveStats(before.assistantId).count)
+            assertNotNull(f.db.orbisCompactionDao().getRollback(before.id.toString()))
+        }
+    }
 }

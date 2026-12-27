@@ -33,6 +33,7 @@ import me.rerere.asr.providers.VolcengineASRController
 import me.rerere.asr.providers.OpenAIRealtimeASRController
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.model.callNativeAudioEligible
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionManager
@@ -136,6 +137,7 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
                         val accepted = runtime.start(
                             callId = call.id, conversationId = conversation.id,
                             title = assistant?.name?.ifBlank { "语音通话" } ?: "语音通话",
+                            assistantId = call.assistantId,
                             createAsr = { createVoiceAsr(context, client, checkNotNull(provider)) },
                             enqueueMessage = { chatService.enqueueVoiceCallUtterance(conversation.id, call.id, it) },
                             // One immutable settings snapshot for live display, accepted text and audit.
@@ -150,6 +152,10 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
                                     me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis.captureCallConfig(latest, it)
                                 }
                             },
+                            callNativeAudioAssistantId = {
+                                val latest = settingsStore.settingsFlow.value
+                                call.assistantId.takeIf { latest.callNativeAudioEligible(it) }
+                            },
                             enqueueObservedMessage = { transcript, audio ->
                                 chatService.enqueueVoiceCallUtterance(conversation.id, call.id, transcript.corrected,
                                     originalTranscript = transcript.original.takeIf { transcript.changed }, originalAudio = audio)
@@ -158,18 +164,15 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
                             checkReplyResume = { chatService.canResumeVoiceCallReplies(conversation.id, call.id) },
                             speak = { reply ->
                                 val voiceSettings = settingsStore.settingsFlow.value
-                                var spoken = reply
-                                if (voiceSettings.displaySetting.ttsOnlyReadQuoted) spoken = spoken.extractQuotedContentAsText() ?: spoken
-                                if (voiceSettings.displaySetting.ttsOnlyReadOutsideBrackets) spoken = spoken.removeBracketedContent() ?: spoken
-                                spoken = spoken.stripMarkdown()
+                                val spoken = prepareVoiceCallSpokenText(
+                                    reply = reply,
+                                    onlyReadQuoted = voiceSettings.displaySetting.ttsOnlyReadQuoted,
+                                    onlyReadOutsideBrackets = voiceSettings.displaySetting.ttsOnlyReadOutsideBrackets,
+                                )
                                 if (spoken.isNotBlank()) {
                                     callPlayer.setProvider(voiceSettings.getSelectedTTSProvider())
                                     callPlayer.setSpeed(voiceSettings.defaultTTSPlaybackSpeed)
-                                    callPlayer.speak(spoken, mixerConfig = voiceSettings.voiceMixer)
-                                    combine(callPlayer.isSpeaking, callPlayer.error) { speaking, error ->
-                                        check(error == null) { error.orEmpty() }
-                                        !speaking
-                                    }.first { it }
+                                    callPlayer.speakAndAwait(spoken, mixerConfig = voiceSettings.voiceMixer)
                                 }
                             },
                             stopSpeaking = callPlayer::stop,
@@ -225,4 +228,31 @@ internal fun createVoiceAsr(context: Context, client: OkHttpClient, provider: AS
     }
     // Audio focus and communication mode belong to the whole call, not each ASR turn.
     return delegate
+}
+
+internal fun prepareVoiceCallSpokenText(
+    reply: String,
+    onlyReadQuoted: Boolean,
+    onlyReadOutsideBrackets: Boolean,
+): String {
+    val fullFallback = reply.stripMarkdown().trim()
+    if (fullFallback.isBlank()) return ""
+    val scopedSource = if (onlyReadQuoted) {
+        reply.extractQuotedContentAsText() ?: reply
+    } else {
+        reply
+    }
+    val scopedFallback = scopedSource.stripMarkdown().trim()
+    val afterBrackets = if (onlyReadOutsideBrackets) {
+        scopedSource.removeBracketedContent() ?: scopedSource
+    } else {
+        scopedSource
+    }
+    val cleaned = afterBrackets.stripMarkdown().trim()
+    return when {
+        cleaned.isNotBlank() && cleaned.any { it.isLetterOrDigit() } -> cleaned
+        onlyReadQuoted && scopedFallback.isNotBlank() -> scopedFallback
+        scopedFallback.isNotBlank() && scopedFallback.any { it.isLetterOrDigit() } -> scopedFallback
+        else -> fullFallback
+    }
 }

@@ -16,6 +16,13 @@ internal object OrbisMiniGameTemplates {
         终局只调用 OrbisGame.finish(JSON.stringify({result:'win'|'loss'|'draw',move_count:整数}))；返回 JSON 的 ok===true 才确认保存。
         失败不宣称成功，只允许重试同一终局结果；不在同一个宿主 session 清空棋盘写第二局。
         想重开时关闭当前游戏，回游戏库重新打开，由宿主建立新 session。无外联、CDN、storage 或其他原生权限。
+        可选 AI 同局通道（默认关闭，需人类在游戏页手动开启「AI 同局」，每局最多 30 次）：
+        用 JSON.parse(OrbisGame.coPlayStatus()) 查 {enabled,calls_used,max_calls,busy}；轮到 AI 时调用 OrbisGame.requestAiTurn(JSON.stringify({request_id:'t1',state_summary:'盘面摘要',legal_actions:['a','b'],prompt:'可选短提示'}))，并监听 window.addEventListener('orbis:ai-turn', e => { /* e.detail: {ok,request_id,action,comment} */ }) 与 'orbis:ai-action'（聊天侧 orbis_games_coplay 推送）。
+        可选独立 DM / 主持人通道（剧情/跑团/解谜游戏推荐；默认关闭，复用独立 DM API，每局最多 20 次、冷却 3 秒，与 AI 同局玩家身份互不串台）：
+        用 JSON.parse(OrbisGame.dmStatus()) 查 {enabled,configured,calls_used,max_calls,busy,cooldown_ms}；调用 OrbisGame.requestDm(JSON.stringify({request_id:'d1',system_prompt:'规则摘要',scene_state:'当前状态',player_input:'玩家行动',response_format:'text'}))，监听 window.addEventListener('orbis:dm-turn', e => { /* e.detail: {ok,request_id,narrative,data?,error?} */ })。
+        面对面对弈桌台主题接口（推荐用于精致桌游/卡牌/棋盘画风，与 Orbis 暖木/奶油/暗夜桌布无缝融合）：
+        宿主自动向 :root 注入 CSS 变量 --orbis-table-bg / --orbis-surface / --orbis-card / --orbis-accent / --orbis-ink / --orbis-muted / --orbis-border，并设置 html[data-orbis-table-theme] 与 window 'orbis:theme-change' 事件，也可用 JSON.parse(OrbisGame.theme()) 主动读取。
+        建议在 html[data-orbis-table-theme] 下将 body 背景设为 transparent（让宿主暖木/奶油桌台透出）、用柔和圆角卡片与精致内联 SVG 棋子/卡牌、并省去重复的大标题栏，把主空间留给棋盘与动效。
     """.trimIndent()
 
     val html = """
@@ -26,39 +33,45 @@ internal object OrbisMiniGameTemplates {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>井字棋 · 本地程序对手</title>
         <style>
-          :root { color-scheme: light dark; --gap: 12px; }
+          :root { color-scheme: light dark; --gap: 10px; }
           * { box-sizing: border-box; }
           html { margin: 0; padding: 0; overflow-y: auto; }
-          body { margin: 0; padding: 12px; font: 16px/1.45 system-ui,sans-serif;
-            color: #292739; background: #faf6ed; overflow-wrap: anywhere; }
+          body { margin: 0; padding: 12px; font: 15px/1.45 system-ui,sans-serif;
+            color: var(--orbis-ink, #3b2d22); background: var(--orbis-table-bg, #faf6ed); overflow-wrap: anywhere; }
+          html[data-orbis-table-theme] body { background: transparent; }
           main { width: 100%; max-width: 34rem; margin: 0 auto; display: flex;
             flex-direction: column; align-items: center; gap: var(--gap); }
           header,footer { width: 100%; min-width: 0; }
-          h1 { font-size: 1.35rem; line-height: 1.25; margin: 0 0 6px; }
-          p { margin: 6px 0; }
-          .muted { color: #646078; font-size: .9rem; }
-          #game-status { font-weight: 650; }
+          h1 { font-size: 1.15rem; line-height: 1.25; margin: 0 0 4px; }
+          p { margin: 4px 0; }
+          .muted { color: var(--orbis-muted, #6f6158); font-size: .86rem; }
+          #game-status { font-weight: 650; color: var(--orbis-ink, #3b2d22); }
           #game-board { display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
-            grid-template-rows: repeat(3,minmax(0,1fr)); gap: 6px;
-            width: min(100%,360px); aspect-ratio: 1; flex: none; }
+            grid-template-rows: repeat(3,minmax(0,1fr)); gap: 8px; padding: 10px;
+            border-radius: 20px; background: var(--orbis-surface, rgba(255,253,248,0.88));
+            border: 1px solid var(--orbis-border, #d8c6b0);
+            box-shadow: 0 8px 22px rgba(72,48,26,0.10);
+            width: min(100%,340px); aspect-ratio: 1; flex: none; }
           button { font: inherit; color: inherit; touch-action: manipulation;
-            border: 1px solid #c4bbd2; background: #fffdf8; border-radius: 12px;
-            cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
+            border: 1px solid var(--orbis-border, #d4c2ae); background: var(--orbis-card, #fffdf9); border-radius: 14px;
+            box-shadow: 0 2px 6px rgba(72,48,26,0.06);
+            cursor: pointer; white-space: normal; overflow-wrap: anywhere; transition: transform .12s ease; }
+          button:active:not(:disabled) { transform: scale(0.96); }
           .cell { min-width: 0; min-height: 0; padding: 0;
             font: 700 var(--mark-size,36px)/1 system-ui,sans-serif; }
-          .cell[data-mark="X"] { color: #735a89; }
-          .cell[data-mark="O"] { color: #796116; }
+          .cell[data-mark="X"] { color: var(--orbis-accent, #8c5c42); }
+          .cell[data-mark="O"] { color: #6979a8; }
           .cell:disabled { cursor: default; opacity: 1; }
-          button:focus-visible { outline: 3px solid #8b74ad; outline-offset: 2px; }
-          #game-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-          #game-actions button { min-height: 44px; padding: 8px 12px; max-width: 100%; }
+          button:focus-visible { outline: 3px solid var(--orbis-accent, #8b74ad); outline-offset: 2px; }
+          #game-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+          #game-actions button { min-height: 40px; padding: 6px 12px; max-width: 100%; }
           [hidden] { display: none !important; }
-          #result-receipt { font-size: .9rem; }
+          #result-receipt { font-size: .86rem; }
           @media (prefers-color-scheme: dark) {
-            body { color: #eee8f5; background: #242235; }
-            .muted { color: #c0b7cf; }
-            button { background: #343045; border-color: #736481; }
-            .cell[data-mark="X"] { color: #dfc6f4; }
+            body { color: var(--orbis-ink, #eee8f5); background: var(--orbis-table-bg, #242235); }
+            .muted { color: var(--orbis-muted, #c0b7cf); }
+            button { background: var(--orbis-card, #343045); border-color: var(--orbis-border, #736481); }
+            .cell[data-mark="X"] { color: var(--orbis-accent, #dfc6f4); }
             .cell[data-mark="O"] { color: #f0d986; }
           }
         </style>

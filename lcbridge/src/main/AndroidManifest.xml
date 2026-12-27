@@ -51,6 +51,7 @@
         <receiver android:name="com.lover.connect.AlarmReceiver" android:exported="false" />
         <receiver android:name="com.lover.connect.AppUnlockReceiver" android:exported="false" />
         <receiver android:name="com.lover.connect.UnlockAllReceiver" android:exported="false" />
+        <receiver android:name="com.lover.connect.LockScreenCountdownReceiver" android:exported="false" />
         <receiver android:name="com.lover.connect.LockScreenReceiver" android:exported="false" android:permission="android.permission.BIND_DEVICE_ADMIN">
             <meta-data android:name="android.app.device_admin" android:resource="@xml/lc_device_admin" />
             <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter>

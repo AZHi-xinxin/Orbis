@@ -55,4 +55,46 @@ class GenerationFlowFailureOrderTest {
         }.exceptionOrNull()
         assertFailureOrigin(stop, actual)
     }
+
+    @Test fun `coalesces stale streaming progress while preserving boundaries finals and failure order`() = runBlocking {
+        data class Item(val label: String, val streaming: Boolean, val epoch: Long = 1L)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val producerFinished = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val collected = mutableListOf<String>()
+        val failure = IllegalStateException("stream cut")
+
+        val actual = runCatching {
+            flow {
+                emit(Item("s1", streaming = true))
+                gate.await()
+                emit(Item("s2", streaming = true))
+                emit(Item("s3", streaming = true))
+                emit(Item("s4", streaming = true))
+                emit(Item("boundary", streaming = false))
+                emit(Item("s5", streaming = true))
+                emit(Item("s6", streaming = true))
+                emit(Item("s7-epoch2", streaming = true, epoch = 2L))
+                emit(Item("final", streaming = false, epoch = 2L))
+                producerFinished.complete(Unit)
+                throw failure
+            }.orderedGenerationFlow(
+                context = Dispatchers.Default,
+                canReplacePending = { pending, incoming ->
+                    pending.streaming && incoming.streaming && pending.epoch == incoming.epoch
+                },
+            ).collect { item ->
+                collected += item.label
+                if (item.label == "s1") {
+                    gate.complete(Unit)
+                    producerFinished.await()
+                }
+            }
+        }.exceptionOrNull()
+
+        assertEquals(
+            listOf("s1", "s4", "boundary", "s6", "s7-epoch2", "final"),
+            collected,
+        )
+        assertFailureOrigin(failure, actual)
+    }
 }

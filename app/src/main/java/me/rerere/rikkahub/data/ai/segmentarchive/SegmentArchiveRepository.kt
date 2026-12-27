@@ -101,6 +101,12 @@ class SegmentArchiveRepository(
         }
 
         val state = readState()
+        if (state.deletedRequestDigests.isNotEmpty() && segmentSha256(cleanReqId) in state.deletedRequestDigests) {
+            throw SegmentArchiveRejected(
+                "archive_history_deleted",
+                "该请求对应的归档已恢复并删除。重新归档时请用新的 request_id。",
+            )
+        }
         // Idempotent replay check: same request_id + digest + title + summary returns existing archive cleanly.
         val existingByReq = state.archives.firstOrNull { it.requestId == cleanReqId }
         if (existingByReq != null) {
@@ -185,6 +191,22 @@ class SegmentArchiveRepository(
         val next = state.copy(archives = state.archives.map { if (it.id == cleanId) updated else it })
         commit(next)
         updated
+    }
+
+    /** A human may remove only the exact restored snapshot shown in the confirmation dialog. */
+    internal fun deleteRestored(expected: SegmentArchiveRecord) = storage.locked {
+        val state = readState()
+        val current = state.archives.singleOrNull { it.id == expected.id }
+        if (current == null || current != expected || !current.restored || current.coldArchived ||
+            current.assistantId != assistantId || current.conversationId != conversationId
+        ) {
+            mutable.value = state
+            throw SegmentArchiveRejected("archive_history_changed", "归档状态已变化，请重新核对已恢复记录。")
+        }
+        commit(state.copy(
+            archives = state.archives - current,
+            deletedRequestDigests = state.deletedRequestDigests + segmentSha256(current.requestId),
+        ))
     }
 
     /** Moves one active segment archive into or out of local-only cold archive (0 API tokens). */

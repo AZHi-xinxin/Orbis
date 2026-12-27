@@ -16,11 +16,15 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.model.canUseCallNativeAudio
+import me.rerere.rikkahub.data.model.canUseVideoCallBurstFrames
 import me.rerere.rikkahub.data.model.withAssistantAudioAnalysis
 import me.rerere.rikkahub.data.model.withAssistantCallAudioAnalysis
+import me.rerere.rikkahub.data.model.withAssistantCallNativeAudio
 import me.rerere.rikkahub.data.model.withAssistantAudioSpeakerName
 import me.rerere.rikkahub.data.model.withAssistantAudioSpeakerNameEnabled
 import me.rerere.rikkahub.data.model.withAssistantNativeAudioInput
+import me.rerere.rikkahub.data.model.withAssistantVideoCallBurstFrames
 import me.rerere.rikkahub.data.orbis.audioanalysis.effectiveAudioSpeakerName
 import me.rerere.rikkahub.data.orbis.audioanalysis.hasSupportedAudioAnalysisModel
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -54,6 +58,9 @@ internal fun OrbisAudioAnalysisAssistantSetting(ownerId: Uuid, settings: Setting
     val chatModelProvider = chatModel?.let { cm ->
         settings.providers.firstOrNull { provider -> provider.models.any { it.id == cm.id } }
     }
+    val effectiveChatProvider = chatModel?.providerOverwrite ?: chatModelProvider
+    val canCallNative = assistant?.canUseCallNativeAudio(chatModel, effectiveChatProvider) == true
+    val canVideoBurst = assistant?.canUseVideoCallBurstFrames(chatModel, effectiveChatProvider) == true
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OrbisNativeAudioInputSettingCard(
             enabled = assistant?.orbisNativeAudioInputEnabled == true,
@@ -71,6 +78,18 @@ internal fun OrbisAudioAnalysisAssistantSetting(ownerId: Uuid, settings: Setting
                 } else {
                     navigator.navigate(Screen.SettingProvider)
                 }
+            },
+            showCallNativeAudioToggle = canCallNative || assistant?.orbisCallNativeAudioEnabled == true,
+            callNativeAudioEnabled = assistant?.orbisCallNativeAudioEnabled == true,
+            onCallNativeAudioChange = { enabled ->
+                val capturedOwner = ownerId
+                save { it.withAssistantCallNativeAudio(capturedOwner, enabled) }
+            },
+            showVideoBurstToggle = canVideoBurst || assistant?.orbisVideoCallBurstFramesEnabled == true,
+            videoBurstEnabled = assistant?.orbisVideoCallBurstFramesEnabled == true,
+            onVideoBurstChange = { enabled ->
+                val capturedOwner = ownerId
+                save { it.withAssistantVideoCallBurstFrames(capturedOwner, enabled) }
             },
         )
         OrbisAudioAnalysisSettingContent(
@@ -115,6 +134,12 @@ internal fun OrbisNativeAudioInputSettingCard(
     editable: Boolean,
     onChange: (Boolean) -> Unit,
     onOpenModelSetting: () -> Unit,
+    showCallNativeAudioToggle: Boolean = false,
+    callNativeAudioEnabled: Boolean = false,
+    onCallNativeAudioChange: (Boolean) -> Unit = {},
+    showVideoBurstToggle: Boolean = false,
+    videoBurstEnabled: Boolean = false,
+    onVideoBurstChange: (Boolean) -> Unit = {},
 ) {
     Card(
         colors = CustomColors.cardColorsOnSurfaceContainer,
@@ -145,9 +170,45 @@ internal fun OrbisNativeAudioInputSettingCard(
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                "只直传你最新一条消息里的第一段语音或音频附件（MP3/WAV，最多 1.2 MiB），保留转写供记忆召回。同轮工具调用可复用原声。其余音频和历史语音只带文字，超限或转换失败也按文字发送。",
+                "带转写的语音条同样直传原声（保留转写供记忆召回）。单轮最多直传 4 段短语音（总计 ≤ 60 秒，自动按顺序合成为一段 ≤ 1.2 MiB 的合规 MP3/WAV）。同轮工具调用可复用原声；下一轮与历史语音自动退回文字占位，超限或转换失败也按文字发送。",
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (showCallNativeAudioToggle) {
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("通话原声直传", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Switch(
+                        checked = callNativeAudioEnabled,
+                        onCheckedChange = onCallNativeAudioChange,
+                        enabled = editable,
+                        modifier = Modifier
+                            .testTag("call-native-audio-switch")
+                            .semantics { contentDescription = "通话原声直传" },
+                    )
+                }
+                Text(
+                    "语音/视频通话当轮将原声与 ASR 转写一同直传给当前听觉模型，次轮自动退回纯文字不滚雪球；通过 ST 时仅在网关确认支持原声时直传。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (showVideoBurstToggle) {
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("视频通话说话多帧连拍", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Switch(
+                        checked = videoBurstEnabled,
+                        onCheckedChange = onVideoBurstChange,
+                        enabled = editable,
+                        modifier = Modifier
+                            .testTag("video-call-burst-switch")
+                            .semantics { contentDescription = "视频通话说话多帧连拍" },
+                    )
+                }
+                Text(
+                    "说话期间轻采样并按时间顺序随当轮附带最多 4 帧画面（可与通话原声同时工作，仅当轮生效不存聊天记录）。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (!modelSupportsAudio) {
                 TextButton(onClick = onOpenModelSetting) {
                     Text("查看模型设置")
@@ -171,7 +232,7 @@ internal fun OrbisAudioAnalysisSettingContent(enabled: Boolean, available: Boole
                 Switch(checked = enabled, onCheckedChange = onChange, enabled = editable,
                     modifier = Modifier.testTag("audio-analysis-switch").semantics { contentDescription = "原声分析" })
             }
-            Text("仅此 AI。聊天未使用直传时，所选模型会单独分析新发的语音条和音频附件，把声音线索补充给主模型。分析时不附聊天记录或 ST 人格。",
+            Text("仅此 AI。聊天未使用直传时，所选模型会单独分析新发的语音条、音频附件与非直传视频的原声音轨，把声音线索补充给主模型。分析时不附聊天记录或 ST 人格。",
                 style = MaterialTheme.typography.bodySmall)
             Text(if (available) "分析模型：${modelName ?: "已配置"}"
                 else "未配置可用的原声模型，暂不分析。", style = MaterialTheme.typography.bodyMedium)

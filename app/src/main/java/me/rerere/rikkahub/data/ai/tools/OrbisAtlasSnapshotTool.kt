@@ -34,25 +34,61 @@ import me.rerere.rikkahub.data.orbis.ResolvedSpectrumStar
 import me.rerere.rikkahub.data.orbis.atlasSnapshotErrorHint
 import me.rerere.rikkahub.data.orbis.integration.OrbisAtlasClient
 import me.rerere.rikkahub.data.orbis.integration.OrbisAtlasException
+import me.rerere.rikkahub.data.orbis.integration.OrbisAtlasSummaryLookupResult
 import me.rerere.rikkahub.data.orbis.integration.OrbisIntegration
 import me.rerere.rikkahub.data.orbis.integration.OrbisIntegrationConnections
+import me.rerere.rikkahub.data.orbis.extractCurrentTurnHumanAtlasRefs
 import me.rerere.rikkahub.data.orbis.localMemoryAtlas
 import me.rerere.rikkahub.data.orbis.localMemoryStateLabel
 import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryRepository
+import me.rerere.rikkahub.data.orbis.memoryRefAt
 import me.rerere.rikkahub.data.orbis.parseAtlasSnapshotRequest
 import me.rerere.rikkahub.data.orbis.resolveSpectrumStarTarget
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.pages.orbis.OrbisSpectrumOffscreenCapturer
 import org.koin.core.context.GlobalContext
+import kotlin.uuid.Uuid
 
 internal data class LoadedStAtlasBundle(
     val snapshot: Atlas.Snapshot,
     val orbitPayload: String?,
-)
+    val credentialRevision: Long = 0L,
+    val authorized: () -> Boolean,
+) {
+    fun checkGrant() {
+        if (!authorized()) throw AtlasSnapshotException("atlas_st_unauthorized")
+    }
+}
+
+internal sealed interface AtlasStarSummaryOutcome {
+    data class Available(
+        val line: String,
+        val verifyStillAuthorized: suspend () -> Boolean = { true },
+    ) : AtlasStarSummaryOutcome
+
+    data class Unavailable(
+        val reason: String,
+        val hint: String,
+    ) : AtlasStarSummaryOutcome
+}
+
+private const val ATLAS_SUMMARY_LINE_NOTE =
+    "最多 58 字的单星一句话摘要（优先取已有摘要，缺摘要时可能取自原文首句），并非完整记忆原文。"
 
 internal interface AtlasSnapshotBackend {
     fun isStAtlasConfigured(): Boolean
-    suspend fun loadStAtlas(): LoadedStAtlasBundle
+    suspend fun loadStAtlas(includeOrbit: Boolean = true): LoadedStAtlasBundle
     suspend fun loadLocalAtlas(): OrbisLocalMemoryAtlas
+    suspend fun loadStarSummary(
+        bundle: LoadedStAtlasBundle,
+        starId: String,
+        memoryRef: String,
+    ): AtlasStarSummaryOutcome = AtlasStarSummaryOutcome.Unavailable(
+        reason = "summary_disabled",
+        hint = "尚未开启单星一句话摘要或助手分享授权，当前仅定位到了星点元信息；请如实说明，不要用 atlas-... 引用去 ST 记忆工具多轮盲搜。",
+    )
     suspend fun captureSpectrumWebGl(
         snapshot: Atlas.Snapshot,
         preset: AtlasSpectrumViewPreset,
@@ -74,16 +110,17 @@ internal fun createOrbisAtlasSnapshotTool(
     backend: AtlasSnapshotBackend,
 ): Tool = Tool(
     name = ORBIS_ATLAS_SNAPSHOT_TOOL,
-    description = "截取当前记忆星图画面给 AI 查看（只读，不含私密正文或摘要）。" +
-        "默认自动优先截取已授权的 ST 3D 星海漫游（支持 view=spiral 旋臂 / vista 远眺 / edge 侧影 / nebula 星云 / core 银心 / companion 伴星系 / star 单星特写，单星可传 star_index 或 star_type=情感|学习|规划|工具）；" +
-        "未连接 ST 或指定 source=local 时截取当前助手的本机记忆星盘（style=galaxy 银河 / lightweight 轻量）。" +
-        "也可传 action=status 仅查星图可用性与各类星点数。绝不伪造演示数据。",
+    description = "截取或查询当前授权的 ST 星海或本机记忆星盘。优先用 action=status 加显式 memory_ref（纯文本模型也可用），" +
+        "capture 带同一 memory_ref 行为一致：当人类在本轮主动发出 atlas-... 引用且已开启 ST 单星一句话与当前助手分享授权时，" +
+        "selected_star 返回 summary_available=true 与最多 58 字的 summary_line（可能取自原文首句，非完整原文）；" +
+        "若 summary_available=false，请如实告知仅定位到了星点及原因，不要拿 atlas-... 或时间去 ST MCP 多轮盲搜。" +
+        "按 star_index、star_type 或默认选星仅定位不返回摘要。",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
                 putJsonObject("action") {
                     put("type", "string")
-                    put("description", "capture（默认，截取画面）或 status（仅查星图元信息统计，不渲染图片）。")
+                    put("description", "capture 截取画面（默认），status 查统计或单星元信息。")
                     putJsonArray("enum") { add(JsonPrimitive("capture")); add(JsonPrimitive("status")) }
                 }
                 putJsonObject("source") {
@@ -109,6 +146,10 @@ internal fun createOrbisAtlasSnapshotTool(
                     putJsonArray("enum") {
                         AtlasSnapshotAspect.entries.forEach { add(JsonPrimitive(it.wire)) }
                     }
+                }
+                putJsonObject("memory_ref") {
+                    put("type", "string")
+                    put("description", "从 ST 星点详情复制的 atlas-... 记忆引用，或上次返回的 selected_star.memory_ref。单独传入即可定位；仅当本轮人类主动发出且已授权助手分享单星一句话时可一并返回 summary_line。")
                 }
                 putJsonObject("star_index") {
                     put("type", "integer")
@@ -158,7 +199,8 @@ private suspend fun executeAtlasSnapshot(
     modelSupportsImages: Boolean,
     backend: AtlasSnapshotBackend,
 ): List<UIMessagePart> {
-    if (req.action == AtlasSnapshotAction.STATUS) {
+    val starStatus = req.action == AtlasSnapshotAction.STATUS && req.view == AtlasSpectrumViewPreset.STAR
+    if (req.action == AtlasSnapshotAction.STATUS && !starStatus) {
         return handleStatus(modelSupportsImages, backend)
     }
 
@@ -171,6 +213,7 @@ private suspend fun executeAtlasSnapshot(
         AtlasSnapshotSource.AUTO -> backend.isStAtlasConfigured()
     }
 
+    if (!useSt && (req.memoryRef != null || starStatus)) throw AtlasSnapshotException("atlas_st_not_configured")
     return if (useSt) {
         captureStAtlas(req, modelSupportsImages, backend)
     } else {
@@ -185,6 +228,7 @@ private suspend fun handleStatus(
     val stConfigured = backend.isStAtlasConfigured()
     val stBundle = if (stConfigured) runCatching { backend.loadStAtlas() }.getOrNull() else null
     val local = runCatching { backend.loadLocalAtlas() }.getOrNull()
+    stBundle?.checkGrant()
     val json = buildJsonObject {
         put("ok", true)
         put("read_only", true)
@@ -235,27 +279,81 @@ private suspend fun captureStAtlas(
     modelSupportsImages: Boolean,
     backend: AtlasSnapshotBackend,
 ): List<UIMessagePart> {
-    val bundle = backend.loadStAtlas()
+    val statusOnly = req.action == AtlasSnapshotAction.STATUS
+    val bundle = backend.loadStAtlas(includeOrbit = modelSupportsImages && !statusOnly)
+    bundle.checkGrant()
     val snapshot = bundle.snapshot
     val typeCounts = snapshot.stars.groupingBy { it.type }.eachCount().toSortedMap()
 
     val resolvedStar = if (req.view == AtlasSpectrumViewPreset.STAR) {
-        resolveSpectrumStarTarget(snapshot, req.starIndex1Based, req.starType)
+        resolveSpectrumStarTarget(snapshot, req.starIndex1Based, req.starType, req.memoryRef)
             ?: throw AtlasSnapshotException("atlas_star_not_found")
     } else null
 
-    if (!modelSupportsImages) {
+    val summaryOutcome: AtlasStarSummaryOutcome? = if (resolvedStar != null && req.memoryRef != null) {
+        val starId = snapshot.stars[resolvedStar.originalIndex].id
+        backend.loadStarSummary(bundle, starId, req.memoryRef).also {
+            bundle.checkGrant()
+        }
+    } else null
+
+    suspend fun buildSelectedStarJson(): kotlinx.serialization.json.JsonElement {
+        val star = resolvedStar ?: return JsonNull
+        val ref = snapshot.memoryRefAt(star.originalIndex) ?: throw AtlasSnapshotException("atlas_star_not_found")
+        val finalSummary = when (summaryOutcome) {
+            is AtlasStarSummaryOutcome.Available -> {
+                if (summaryOutcome.verifyStillAuthorized()) summaryOutcome
+                else AtlasStarSummaryOutcome.Unavailable(
+                    reason = "authorization_changed",
+                    hint = "读取期间单星一句话、原消息或助手分享授权已变更，未返回摘要；当前仅保留星点定位。",
+                )
+            }
+            else -> summaryOutcome
+        }
+        return buildJsonObject {
+            put("order", star.displayOrder)
+            put("total", snapshot.stars.size)
+            put("type", star.type)
+            put("family", star.familyName)
+            put("stored_at", star.storedAt)
+            put("memory_ref", ref)
+            when (finalSummary) {
+                is AtlasStarSummaryOutcome.Available -> {
+                    put("summary_available", true)
+                    put("summary_line", finalSummary.line)
+                    put("summary_note", ATLAS_SUMMARY_LINE_NOTE)
+                }
+                is AtlasStarSummaryOutcome.Unavailable -> {
+                    put("summary_available", false)
+                    put("summary_reason", finalSummary.reason)
+                    put("summary_hint", finalSummary.hint)
+                }
+                null -> {
+                    put("summary_available", false)
+                    put("summary_reason", "location_only")
+                }
+            }
+        }
+    }
+
+    if (statusOnly || !modelSupportsImages) {
+        bundle.checkGrant()
+        val selected = buildSelectedStarJson()
         val json = buildJsonObject {
-            put("ok", false)
+            put("ok", statusOnly)
             put("read_only", true)
-            put("error", "atlas_model_no_vision")
-            put("hint", atlasSnapshotErrorHint("atlas_model_no_vision"))
+            if (!statusOnly) {
+                put("error", "atlas_model_no_vision")
+                put("hint", atlasSnapshotErrorHint("atlas_model_no_vision"))
+            }
+            put("selected_star", selected)
             put("source", "st_spectrum")
             put("star_count", snapshot.stars.size)
             put("edge_count", snapshot.edges.size)
             put("truncated", snapshot.truncated)
             putJsonObject("type_counts") { typeCounts.forEach { (k, v) -> put(k, v) } }
         }
+        bundle.checkGrant()
         return listOf(UIMessagePart.Text(json.toString()))
     }
 
@@ -303,6 +401,11 @@ private suspend fun captureStAtlas(
         nativeImg to "native_${req.localStyle.storedValue}_fallback"
     }
 
+    val b64 = Base64.getEncoder().encodeToString(finalImage.bytes)
+    // Perform final grant, summary-auth, and live source-message verification AFTER capture & encoding
+    // so any mid-capture revocation or message recall immediately strips the summary before delivery.
+    bundle.checkGrant()
+    val selectedStarJson = buildSelectedStarJson()
     val meta = buildJsonObject {
         put("ok", true)
         put("read_only", true)
@@ -321,29 +424,18 @@ private suspend fun captureStAtlas(
         put("generated_at", snapshot.generatedAt)
         put("orbit_loaded", bundle.orbitPayload != null && captured != null)
         putJsonObject("type_counts") { typeCounts.forEach { (k, v) -> put(k, v) } }
-        if (resolvedStar != null) {
-            putJsonObject("selected_star") {
-                put("order", resolvedStar.displayOrder)
-                put("total", snapshot.stars.size)
-                put("type", resolvedStar.type)
-                put("family", resolvedStar.familyName)
-                put("stored_at", resolvedStar.storedAt)
-            }
-        } else {
-            put("selected_star", JsonNull)
-        }
+        put("selected_star", selectedStarJson)
         put("available_views", JsonArray(AtlasSpectrumViewPreset.entries.map { JsonPrimitive(it.wire) }))
         put(
             "note",
             if (captured != null) {
-                "画面为 3D 星海漫游纯视觉截屏（不含私密正文或摘要文字）。如需换角度或近看单星，可传 view=spiral|vista|edge|nebula|core|companion|star（单星可选 star_index 或 star_type）再次截取。"
+                "3D 星海漫游截屏。传 memory_ref 可再次定位；若本轮人类主动发送引用且已开启单星一句话与助手分享授权，selected_star 会附带最多 58 字的 summary_line。"
             } else {
                 "当前无可用前台 WebGL 画面（$fallbackReason），已自动以原生记忆星盘渲染同一份真实 ST 元信息快照（未改用演示数据）。"
             },
         )
     }
-
-    val b64 = Base64.getEncoder().encodeToString(finalImage.bytes)
+    bundle.checkGrant()
     return listOf(
         UIMessagePart.Text(meta.toString()),
         UIMessagePart.Image(url = "data:image/jpeg;base64,$b64"),
@@ -422,10 +514,46 @@ private fun errorParts(code: String, hint: String? = null): List<UIMessagePart> 
     ),
 )
 
+internal data class AtlasSummaryAuthSnapshot(
+    val busy: Boolean,
+    val enabled: Boolean,
+    val unreadable: Boolean,
+    val generation: Long,
+)
+
+internal suspend fun isAtlasStarSummaryStillAuthorized(
+    bundleAuthorized: () -> Boolean,
+    verifyHumanProvidedRef: suspend () -> Boolean,
+    readSummaryAuthorization: () -> AtlasSummaryAuthSnapshot,
+    expectedGeneration: Long,
+    isAssistantSummaryShareAllowed: () -> Boolean,
+): Boolean {
+    if (!bundleAuthorized()) return false
+    val validRef = try {
+        verifyHumanProvidedRef()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+    // The source-message lookup can suspend while the user revokes sharing.
+    if (!validRef || !bundleAuthorized()) return false
+    val now = readSummaryAuthorization()
+    if (now.busy || !now.enabled || now.unreadable || now.generation != expectedGeneration) return false
+    return isAssistantSummaryShareAllowed()
+}
+
 internal fun createAndroidOrbisAtlasSnapshotTool(
     context: Context,
     assistantId: String,
     modelSupportsImages: Boolean,
+    verifyHumanProvidedRef: suspend (memoryRef: String) -> Boolean = { false },
+    isAssistantSummaryShareAllowed: () -> Boolean = {
+        runCatching {
+            val uid = Uuid.parse(assistantId)
+            GlobalContext.get().get<SettingsStore>().settingsFlow.value.getAssistantById(uid)?.allowAtlasRefSummary == true
+        }.getOrDefault(false)
+    },
 ): Tool {
     val appContext = context.applicationContext
     val client = OrbisAtlasClient()
@@ -440,7 +568,7 @@ internal fun createAndroidOrbisAtlasSnapshotTool(
             return stState.available && bootState.readAllowed
         }
 
-        override suspend fun loadStAtlas(): LoadedStAtlasBundle {
+        override suspend fun loadStAtlas(includeOrbit: Boolean): LoadedStAtlasBundle {
             val conn = connections()
             val store = conn[OrbisIntegration.ST_ATLAS]
             val stState = store.state.value
@@ -463,10 +591,119 @@ internal fun createAndroidOrbisAtlasSnapshotTool(
                 throw AtlasSnapshotException("atlas_st_unavailable")
             }
             val summaryState = conn.atlasSummary.state.value
-            val orbitPayload = if (summaryState.loaded && summaryState.enabled && !summaryState.unreadable && !summaryState.busy) {
+            val orbitPayload = if (includeOrbit && summaryState.loaded && summaryState.enabled && !summaryState.unreadable && !summaryState.busy) {
                 runCatching { conn.atlasSummary.fetchOrbit(credential.revision, snapshot.stars.map { it.id }) }.getOrNull()
             } else null
-            return LoadedStAtlasBundle(snapshot = snapshot, orbitPayload = orbitPayload)
+            return LoadedStAtlasBundle(
+                snapshot = snapshot,
+                orbitPayload = orbitPayload,
+                credentialRevision = credential.revision,
+            ) {
+                val current = store.state.value
+                current.available && current.revision == credential.revision && conn.atlasBootstrap.state.value.readAllowed
+            }
+        }
+
+        override suspend fun loadStarSummary(
+            bundle: LoadedStAtlasBundle,
+            starId: String,
+            memoryRef: String,
+        ): AtlasStarSummaryOutcome {
+            bundle.checkGrant()
+            val refValidBefore = runCatching { verifyHumanProvidedRef(memoryRef) }.getOrDefault(false)
+            if (!refValidBefore) {
+                return AtlasStarSummaryOutcome.Unavailable(
+                    reason = "not_human_provided_ref",
+                    hint = "当前引用并非人类在本轮有效消息中主动发出（或原消息已撤回/变更），仅定位星点元信息；如需查看这颗星的一句话摘要，请让人类在本轮重新发送该 atlas-... 引用。请勿用 atlas-... 去 ST MCP 多轮盲搜。",
+                )
+            }
+            val conn = connections()
+            if (!conn.atlasSummary.state.value.loaded) {
+                runCatching { conn.atlasSummary.reload() }
+            }
+            val summaryBefore = conn.atlasSummary.state.value
+            if (summaryBefore.busy) {
+                return AtlasStarSummaryOutcome.Unavailable(
+                    reason = "summary_busy",
+                    hint = "星图单星摘要授权正在变更，暂未读取摘要；当前仅保留星点定位，请稍后再试。",
+                )
+            }
+            if (summaryBefore.unreadable) {
+                return AtlasStarSummaryOutcome.Unavailable(
+                    reason = "summary_unreadable",
+                    hint = "本机星图摘要凭据暂时无法读取，仅定位到了星点；请引导人类在「记忆星盘 → 连接设置」重新读取或重新开启，不要去 ST MCP 盲搜。",
+                )
+            }
+            if (!summaryBefore.enabled) {
+                return AtlasStarSummaryOutcome.Unavailable(
+                    reason = "summary_disabled",
+                    hint = "尚未开启「单星一句话摘要」，当前仅定位到了星点元信息；请如实说明，可在「记忆星盘 → 连接设置」开启单星一句话摘要与助手分享授权，不要用 atlas-... 去 ST MCP 多轮盲搜。",
+                )
+            }
+            if (!isAssistantSummaryShareAllowed()) {
+                return AtlasStarSummaryOutcome.Unavailable(
+                    reason = "assistant_share_not_enabled",
+                    hint = "人类尚未为当前助手开启「允许按星图引用查看单星一句话」，当前仅定位到了星点元信息；请如实告知人类可在「记忆星盘 → 连接设置」打开该助手开关后再发一次引用，不要去 ST MCP 多轮盲搜。",
+                )
+            }
+            val genBefore = summaryBefore.generation
+            val lookup = conn.atlasSummary.fetchSummary(bundle.credentialRevision, starId)
+            bundle.checkGrant()
+            suspend fun stillAuthorized(): Boolean = isAtlasStarSummaryStillAuthorized(
+                bundleAuthorized = bundle.authorized,
+                verifyHumanProvidedRef = { verifyHumanProvidedRef(memoryRef) },
+                readSummaryAuthorization = {
+                    val now = conn.atlasSummary.state.value
+                    AtlasSummaryAuthSnapshot(
+                        busy = now.busy,
+                        enabled = now.enabled,
+                        unreadable = now.unreadable,
+                        generation = now.generation,
+                    )
+                },
+                expectedGeneration = genBefore,
+                isAssistantSummaryShareAllowed = isAssistantSummaryShareAllowed,
+            )
+            if (!stillAuthorized()) {
+                return AtlasStarSummaryOutcome.Unavailable(
+                    reason = "authorization_changed",
+                    hint = "读取期间摘要授权、原消息或助手分享开关已变化，未返回摘要；当前仅保留星点定位。",
+                )
+            }
+            return when (lookup) {
+                is OrbisAtlasSummaryLookupResult.Loaded -> {
+                    val line = lookup.line?.trim().orEmpty()
+                    if (line.isNotEmpty()) {
+                        AtlasStarSummaryOutcome.Available(line = line, verifyStillAuthorized = ::stillAuthorized)
+                    } else {
+                        AtlasStarSummaryOutcome.Unavailable(
+                            reason = "empty_or_restricted",
+                            hint = "ST 未返回该星点的一句话摘要（可能无内容或受限），当前仅定位到了星点元信息；请如实告知人类，不要去 ST MCP 多轮盲搜。",
+                        )
+                    }
+                }
+                is OrbisAtlasSummaryLookupResult.AuthInvalid -> when (lookup.reason) {
+                    "unsupported" -> AtlasStarSummaryOutcome.Unavailable(
+                        reason = "st_unsupported",
+                        hint = "当前 ST 服务端暂不支持单星一句话摘要，请先更新 ST；当前仅保留星点定位，请勿去 ST MCP 盲搜。",
+                    )
+                    "grant_changed" -> {
+                        bundle.checkGrant()
+                        AtlasStarSummaryOutcome.Unavailable(
+                            reason = "authorization_changed",
+                            hint = "星图授权已变化，未返回摘要；当前仅保留星点定位。",
+                        )
+                    }
+                    else -> AtlasStarSummaryOutcome.Unavailable(
+                        reason = "summary_unauthorized",
+                        hint = "ST 单星摘要授权未通过，请人类在「记忆星盘 → 连接设置」核对单星一句话摘要授权；当前仅保留星点定位，请勿盲搜。",
+                    )
+                }
+                OrbisAtlasSummaryLookupResult.Unavailable -> AtlasStarSummaryOutcome.Unavailable(
+                    reason = "summary_unavailable",
+                    hint = "暂时无法从 ST 读取该星点一句话摘要，当前仅定位到了星点元信息；请如实告知人类，不要去 ST MCP 多轮盲搜。",
+                )
+            }
         }
 
         override suspend fun loadLocalAtlas(): OrbisLocalMemoryAtlas = withContext(Dispatchers.IO) {

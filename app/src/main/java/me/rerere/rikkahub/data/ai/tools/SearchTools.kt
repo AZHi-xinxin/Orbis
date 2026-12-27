@@ -10,10 +10,8 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.utils.JsonInstantPretty
-import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.search.SearchService
 import me.rerere.search.SearchServiceOptions
-import java.time.LocalDate
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -29,7 +27,6 @@ fun createSearchTools(settings: Settings): Set<Tool> {
                 name = "search_web",
                 concurrencySafe = searchConcurrencySafe,
                 description = """搜索网页中的最新或特定信息。使用具体关键词，可按需要填写发布日期与域名筛选。
-今天：${LocalDate.now().toLocalString(true)}。
 返回retrievedAt（检索时间）、items[]（id、index、title、url、publishedDate、highlights、text）及images[]图片地址。
 核查具体页面可用scrape_web。引用结果时，在相关句后添加`[citation,domain](id)`；多个来源可并列引用。
 需要展示图片时，从images[]选择相关地址，用`![](url)`插入。""".trimIndent(),

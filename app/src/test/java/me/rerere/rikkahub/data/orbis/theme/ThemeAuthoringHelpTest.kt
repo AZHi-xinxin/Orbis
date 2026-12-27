@@ -35,7 +35,7 @@ class ThemeAuthoringHelpTest {
     }
 
     @Test fun requestedTopicsAreCompleteBoundedAndTheirMinimalExamplesReallyDecode() {
-        assertEquals(setOf("overview", "formats", "palette", "design", "drawing", "materials", "expression", "zip", "handoff", "limits"), themeAuthoringTopics.keys)
+        assertEquals(setOf("overview", "formats", "palette", "design", "drawing", "materials", "expression", "zip", "handoff", "fonts", "limits"), themeAuthoringTopics.keys)
         themeAuthoringTopics.keys.forEach { topic ->
             val result = executeThemeTool(store(), query(topic))
             assertEquals(topic, result.getValue("topic").jsonPrimitive.content)

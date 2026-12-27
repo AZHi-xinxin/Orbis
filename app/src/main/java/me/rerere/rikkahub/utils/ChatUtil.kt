@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.utils
 
+import me.rerere.rikkahub.data.model.isOrbisStickerCaption
 import me.rerere.rikkahub.data.orbis.privateroom.privateRoomSafePresentation
 import me.rerere.rikkahub.ui.components.message.phoneVoiceCallPresentation
 
@@ -7,6 +8,8 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.projectHumanThought
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.context.Navigator
 import kotlin.uuid.Uuid
@@ -31,8 +34,17 @@ fun navigateToChatPage(
     )
 }
 
+internal fun visibleCopyText(message: UIMessage): String =
+    message.privateRoomSafePresentation()
+        .phoneVoiceCallPresentation()
+        .projectHumanThought()
+        .parts
+        .filterIsInstance<UIMessagePart.Text>()
+        .filterNot { it.isOrbisStickerCaption() }
+        .joinToString("\n") { it.text }
+
 fun Context.copyMessageToClipboard(message: UIMessage) {
-    this.writeClipboardText(message.privateRoomSafePresentation().phoneVoiceCallPresentation().toText())
+    this.writeClipboardText(visibleCopyText(message))
 }
 
 private val ALLOWED_MIME_TYPES = setOf(

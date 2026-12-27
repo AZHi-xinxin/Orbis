@@ -2,11 +2,14 @@ package me.rerere.ai.provider.providers.openai
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.merge
 import me.rerere.ai.provider.*
 import me.rerere.ai.provider.chatgpt.ChatGptPlanAccounts
 import me.rerere.ai.provider.chatgpt.ChatGptPlanCapabilities
@@ -28,50 +31,143 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+private fun defaultChatGptPlanHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .followRedirects(false).followSslRedirects(false)
+    .retryOnConnectionFailure(false).readTimeout(0, TimeUnit.SECONDS)
+    .addInterceptor { chain -> withChatGptEventStreamType(chain.proceed(chain.request())) }.build()
+
+internal interface ChatGptPlanSession {
+    suspend fun accessToken(accountId: String): String
+    fun track(accountId: String, token: String, onRevoked: () -> Unit): String
+    fun untrack(tracking: String)
+}
+
 /** Account reference is resolved only at the transport boundary and never copied into Settings. */
-internal class ChatGptPlanAPI(private val accounts: ChatGptPlanAccounts) {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).readTimeout(0, TimeUnit.SECONDS)
-        .addInterceptor { chain -> withChatGptEventStreamType(chain.proceed(chain.request())) }.build()
+internal class ChatGptPlanAPI internal constructor(
+    private val session: ChatGptPlanSession,
+    private val client: OkHttpClient = defaultChatGptPlanHttpClient(),
+    private val prefixProbe: DeepSeekPrefixProbe = DeepSeekPrefixProbe.shared,
+    private val endpointUrl: String = "${ChatGptPlanProtocol.RESOURCE}/responses",
+) {
+    constructor(accounts: ChatGptPlanAccounts) : this(
+        session = object : ChatGptPlanSession {
+            override suspend fun accessToken(accountId: String): String = accounts.accessToken(accountId)
+            override fun track(accountId: String, token: String, onRevoked: () -> Unit): String =
+                accounts.track(accountId, token, onRevoked)
+            override fun untrack(tracking: String) = accounts.untrack(tracking)
+        },
+    )
+
     private val encoder = ResponseAPI(client)
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     suspend fun stream(setting: ProviderSetting.OpenAI, messages: List<UIMessage>, params: TextGenerationParams): Flow<StreamChunk> = flow {
         val account = setting.chatGptAccountId ?: error("siwc_not_signed_in")
-        val token = accounts.accessToken(account)
+        val token = session.accessToken(account)
         me.rerere.ai.provider.requireModelAccess(params.model)
         val body = buildChatGptPlanRequestBody(encoder, setting, messages, params)
         emitAll(callbackFlow {
             val source = AtomicReference<EventSource?>()
             val cancelled = AtomicBoolean(false)
-            val tracking = accounts.track(account, token) {
+            val tracking = session.track(account, token) {
                 cancelled.set(true); source.get()?.cancel(); close(ChatGptPlanFailure.from(IllegalStateException("siwc_signed_out")))
             }
-            val request = Request.Builder().url("${ChatGptPlanProtocol.RESOURCE}/responses")
+            val request = Request.Builder().url(endpointUrl)
                 .header("Authorization", "Bearer $token").header("Accept", "text/event-stream")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
             try {
+                fun isStreamLive(): Boolean = !cancelled.get() && !isClosedForSend && isActive
+                if (!isStreamLive()) {
+                    awaitClose { cancelled.set(true) }
+                    return@callbackFlow
+                }
+                val prefixObservation = observeResponsesPrefix(
+                    provider = setting,
+                    params = params,
+                    body = body,
+                    messages = messages,
+                    protocol = "chatgpt_plan_responses",
+                    slotSuffix = "chatgpt_plan",
+                    probe = prefixProbe,
+                )
+                if (!isStreamLive()) {
+                    awaitClose { cancelled.set(true) }
+                    return@callbackFlow
+                }
                 var status: Int? = null
                 var requestId: String? = null
-                val delegate = OpenAIStreamListener(ChatGptPlanDecoder(params.tools.map { it.name }.toSet()), { chunks -> chunks.forEach { trySend(it) } }) { failure ->
+                var prefixUsage: TokenUsage? = null
+                val usageSnapshots = mutableListOf<PrefixUsageSnapshot>()
+                val planDecoder = ChatGptPlanDecoder(params.tools.map { it.name }.toSet())
+                val delegate = OpenAIStreamListener(
+                    planDecoder,
+                    sendChunks@{ chunks ->
+                        if (cancelled.get() || isClosedForSend) return@sendChunks
+                        var finishDelivered = false
+                        for (chunk in chunks) {
+                            if (cancelled.get() || isClosedForSend) return@sendChunks
+                            val sent = trySend(chunk).isSuccess
+                            if (chunk is StreamChunk.Finish && sent) finishDelivered = true
+                        }
+                        if (finishDelivered && !cancelled.get() && !isClosedForSend) {
+                            val verifiedUsages = planDecoder.takeVerifiedUsages()
+                            if (prefixObservation != null && verifiedUsages.isNotEmpty()) {
+                                verifiedUsages.forEach { (usage, raw) ->
+                                    if (!cancelled.get() && !isClosedForSend) {
+                                        prefixUsage = prefixUsage.merge(usage)
+                                        if (usageSnapshots.size == 8) usageSnapshots.removeAt(1)
+                                        usageSnapshots.add(prefixUsageSnapshot(raw))
+                                        reportResponsesPrefixUsage(
+                                            params,
+                                            prefixObservation,
+                                            requireNotNull(prefixUsage),
+                                            usageSnapshots,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) { failure ->
                     close(failure?.let { ChatGptPlanFailure.from(it, status, requestId) })
                 }
                 val listener = object : EventSourceListener() {
                     override fun onOpen(eventSource: EventSource, response: Response) {
+                        if (cancelled.get() || isClosedForSend) {
+                            eventSource.cancel()
+                            return
+                        }
                         status = response.code
                         requestId = ChatGptPlanFailure.safeRequestId(response.header("x-request-id"))
                         delegate.onOpen(eventSource, response)
                     }
-                    override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) = delegate.onEvent(eventSource, id, type, data)
-                    override fun onClosed(eventSource: EventSource) = delegate.onClosed(eventSource)
+                    override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                        if (cancelled.get() || isClosedForSend) {
+                            eventSource.cancel()
+                            return
+                        }
+                        delegate.onEvent(eventSource, id, type, data)
+                    }
+                    override fun onClosed(eventSource: EventSource) {
+                        if (cancelled.get() || isClosedForSend) return
+                        delegate.onClosed(eventSource)
+                    }
                     override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                        if (cancelled.get() || isClosedForSend) return
                         close(ChatGptPlanFailure.http(t, response))
                     }
                 }
                 val eventSource = EventSources.createFactory(client).newEventSource(request, listener)
                 source.set(eventSource)
-                if (cancelled.get()) eventSource.cancel()
-                awaitClose { eventSource.cancel() }
-            } finally { accounts.untrack(tracking) }
+                if (cancelled.get() || isClosedForSend) eventSource.cancel()
+                awaitClose {
+                    cancelled.set(true)
+                    eventSource.cancel()
+                }
+            } finally {
+                cancelled.set(true)
+                session.untrack(tracking)
+            }
         }.buffer(Channel.UNLIMITED))
     }.catch { error ->
         if (error is CancellationException) throw error
@@ -148,9 +244,16 @@ internal fun buildChatGptPlanBody(base: JsonObject): JsonObject = buildJsonObjec
 }
 
 /** Unlike generic compatible gateways, SIWC explicitly requires response.completed (not EOF/[DONE]). */
-internal class ChatGptPlanDecoder(private val allowedFunctions: Set<String>? = null) : StreamChunkDecoder {
-    private val delegate = ResponseApiStreamDecoder()
+internal class ChatGptPlanDecoder(
+    private val allowedFunctions: Set<String>? = null,
+) : StreamChunkDecoder {
+    private val stagedUsages = mutableListOf<Pair<TokenUsage, JsonObject>>()
+    private val delegate = ResponseApiStreamDecoder(onUsage = { usage, raw ->
+        stagedUsages += usage to raw
+    })
     private var completed = false
+    private var usagesTaken = false
+
     override fun accept(event: SseEvent): DecodeResult {
         if (event.data == "[DONE]") { check(completed) { "siwc_stream_interrupted" }; return DecodeResult(completed = true) }
         val body = Json.parseToJsonElement(event.data).jsonObject
@@ -170,7 +273,7 @@ internal class ChatGptPlanDecoder(private val allowedFunctions: Set<String>? = n
         (body["item"] as? JsonObject)?.let(::validateItem)
         ((body["response"] as? JsonObject)?.get("output") as? JsonArray)?.forEach { validateItem(it.jsonObject) }
         require(eventType?.startsWith("response.image_generation_call") != true) { "siwc_capability" }
-        when (eventType) {
+        val completingNow = when (eventType) {
             "response.failed", "error" -> {
                 throw ChatGptPlanFailure.stream(body)
             }
@@ -179,14 +282,37 @@ internal class ChatGptPlanDecoder(private val allowedFunctions: Set<String>? = n
                 val response = body["response"] as? JsonObject ?: error("siwc_stream_interrupted")
                 check(response["status"]?.jsonPrimitive?.contentOrNull == "completed" &&
                     (response["error"] == null || response["error"] is JsonNull)) { "siwc_stream_interrupted" }
-                completed = true
+                true
             }
+            else -> false
         }
-        val decoded = delegate.accept(event)
+        stagedUsages.clear()
+        val decoded = try {
+            delegate.accept(event)
+        } catch (error: Throwable) {
+            stagedUsages.clear()
+            throw error
+        }
+        if (completingNow) completed = true
         // Generic compatible servers may use the SSE event header as a terminal marker.
         // Plan usage still requires the validated completed JSON response above.
-        check(!decoded.completed || completed) { "siwc_stream_interrupted" }
+        if (decoded.completed && !completed) {
+            stagedUsages.clear()
+            error("siwc_stream_interrupted")
+        }
+        if (!completed || decoded.chunks.none { it is StreamChunk.Finish }) {
+            stagedUsages.clear()
+        }
         return decoded
     }
+
+    fun takeVerifiedUsages(): List<Pair<TokenUsage, JsonObject>> {
+        if (usagesTaken || !completed || stagedUsages.isEmpty()) return emptyList()
+        usagesTaken = true
+        val snapshot = stagedUsages.toList()
+        stagedUsages.clear()
+        return snapshot
+    }
+
     override fun onClosed(): List<StreamChunk> { check(completed) { "siwc_stream_interrupted" }; return emptyList() }
 }

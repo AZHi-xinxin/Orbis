@@ -37,6 +37,7 @@ internal class AndroidCompanionRuntime(private val context: Context) : Companion
         val keys = when (name) {
             "configure_sentinel", "test_sentinel" -> listOf("sentinel_url", "sentinel_token", "sentinel_enabled")
             "take_screenshot" -> listOf("vision_api_url", "vision_api_key", "vision_model", "sentinel_url", "sentinel_token", "sentinel_enabled")
+            "lock_screen" -> listOf(LOCK_SCREEN_GRACE_PREF_KEY, LOCK_SCREEN_GENTLE_HOME_PREF_KEY)
             else -> emptyList()
         }
         val prefs = context.getSharedPreferences("lc_config", Context.MODE_PRIVATE)
@@ -58,8 +59,27 @@ internal class AndroidCompanionRuntime(private val context: Context) : Companion
         if (name == "set_alarm" && Build.VERSION.SDK_INT >= 31 &&
             !(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms())
             return "exact_alarm_permission_required"
-        if (name == "lock_screen" && !(context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
-                .isAdminActive(ComponentName(context, LockScreenReceiver::class.java))) return "device_admin_required"
+        if (name == "lock_screen") {
+            if (!(context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
+                    .isAdminActive(ComponentName(context, LockScreenReceiver::class.java))) {
+                return "device_admin_required"
+            }
+            val prefs = context.getSharedPreferences("lc_config", Context.MODE_PRIVATE)
+            val aiGrace = if (arguments.has("grace_seconds") && !arguments.isNull("grace_seconds")) {
+                (arguments.opt("grace_seconds") as? Number)?.toInt()
+            } else null
+            val effectiveGrace = computeEffectiveLockGraceSeconds(readLockScreenGraceSeconds(prefs), aiGrace)
+            if (effectiveGrace > 0) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if ((Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) || !manager.areNotificationsEnabled()) {
+                    return "notification_permission_required"
+                }
+                AndroidCompanionLockScreen.ensureCountdownChannel(manager)
+                if (manager.getNotificationChannel(LOCK_SCREEN_COUNTDOWN_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+                    return "notification_channel_disabled"
+                }
+            }
+        }
         if (name in setOf("lock_app", "focus_orbis", "redirect_to_orbis")) {
             if (!DeviceCompatibility.activeAppInterventionsSupported()) return "device_control_unsupported"
             val disabling = (name == "focus_orbis" && !arguments.optBoolean("enabled", false)) ||
@@ -82,6 +102,9 @@ internal class AndroidCompanionRuntime(private val context: Context) : Companion
 
     override fun execute(name: String, arguments: org.json.JSONObject): String {
         if (name == "get_alarms") return AndroidCompanionAlarms(context).query(arguments)
+        if (name == "set_anniversary") return companionAnniversaries(
+            context.getSharedPreferences("lc_config", Context.MODE_PRIVATE)
+        ).setJson(arguments, java.time.LocalDate.now())
         if (name in setOf("get_runtime_status", "get_l_service_status") && !available())
             return McpServiceController.runtimeStatusJson(context)
         return (McpService.instance ?: error("service_unavailable")).executeNativeTool(name, arguments)

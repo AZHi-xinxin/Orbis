@@ -1,10 +1,14 @@
 package me.rerere.rikkahub.web
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.Inet4Address
 import java.net.InetAddress
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
@@ -27,11 +31,11 @@ class NsdServiceRegistrar(
     private var multicastLock: WifiManager.MulticastLock? = null
 
     suspend fun register(
+        address: Inet4Address,
         port: Int,
         serviceName: String = DEFAULT_SERVICE_NAME,
         serviceType: String = DEFAULT_SERVICE_TYPE,
-        onRegistered: ((RegisteredServiceInfo) -> Unit)? = null
-    ) = withContext(Dispatchers.IO) {
+    ): RegisteredServiceInfo? = withContext(Dispatchers.IO) {
         if (jmdns != null) {
             unregister()
         }
@@ -43,12 +47,6 @@ class NsdServiceRegistrar(
             multicastLock = wifiManager?.createMulticastLock("jmdns-lock")?.apply {
                 setReferenceCounted(true)
                 acquire()
-            }
-
-            val address = getLocalIpAddress()
-            if (address == null) {
-                Log.e(TAG, "Failed to get local IP address")
-                return@withContext
             }
 
             Log.i(TAG, "Creating JmDNS with hostname=$serviceName, address=$address")
@@ -72,17 +70,12 @@ class NsdServiceRegistrar(
                 "Service registered: $serviceName.$serviceType port=$port, hostname=$serviceName.local"
             )
 
-            onRegistered?.invoke(
-                RegisteredServiceInfo(
-                    serviceName = serviceName,
-                    hostname = "$serviceName.local",
-                    port = port,
-                    address = address
-                )
-            )
+            RegisteredServiceInfo(serviceName, "$serviceName.local", port, address)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to register service", e)
             cleanup()
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Failed to register service", e)
+            null
         }
     }
 
@@ -111,25 +104,23 @@ class NsdServiceRegistrar(
         Log.i(TAG, "Service unregistered")
     }
 
-    private fun getLocalIpAddress(): InetAddress? {
-        return try {
-            val wifiManager = context.applicationContext
-                .getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val wifiInfo = wifiManager?.connectionInfo
-            val ipInt = wifiInfo?.ipAddress ?: return null
-
-            if (ipInt == 0) return null
-
-            val ipBytes = byteArrayOf(
-                (ipInt and 0xff).toByte(),
-                (ipInt shr 8 and 0xff).toByte(),
-                (ipInt shr 16 and 0xff).toByte(),
-                (ipInt shr 24 and 0xff).toByte()
-            )
-            InetAddress.getByAddress(ipBytes)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to get local IP address", e)
-            null
-        }
-    }
+    @Suppress("DEPRECATION")
+    internal fun localIpv4(): Inet4Address? = selectLanIpv4(
+        links = {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            if (cm == null) emptySequence() else {
+                // Include Wi-Fi even when another network is the default route.
+                (listOfNotNull(cm.activeNetwork) + cm.allNetworks).asSequence().distinct().flatMap { network ->
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                    ) {
+                        cm.getLinkProperties(network)?.linkAddresses.orEmpty().asSequence().map { it.address }
+                    } else emptySequence()
+                }
+            }
+        },
+        wifiIp = { context.applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo?.ipAddress },
+    )
 }

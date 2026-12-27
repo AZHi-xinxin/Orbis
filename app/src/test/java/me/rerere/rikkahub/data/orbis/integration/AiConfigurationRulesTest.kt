@@ -147,4 +147,57 @@ class AiConfigurationRulesTest {
         assertEquals(JsonNull, currentNoChat["selected_models"]!!.jsonObject["chat"])
         assertFalse(currentNoChat.containsKey("current_model_connection"))
     }
+
+    @Test fun repairMcpUpdatesNonSecretFieldsPreservingSecretsAndEnableSwitch() {
+        val secretHeaders = listOf("Authorization" to "Bearer synthetic-mcp-secret")
+        val original = McpServerConfig.SseTransportServer(
+            commonOptions = McpCommonOptions(name = "OrbisST", displayName = "ST 记忆库", enable = false, headers = secretHeaders),
+            url = "http://127.0.0.1:18794/wrong?key=secret-query-value",
+        )
+        val settings = initial.copy(
+            mcpServers = listOf(original),
+            assistants = listOf(owner.copy(mcpServers = setOf(original.id)), other),
+        )
+        val inspectBefore = configurationInspection(
+            settings,
+            id,
+            buildJsonObject { put("action", "inspect"); put("section", "mcp") },
+            mcpStatuses = mapOf(original.id to McpStatus.Error("Error while sending message: unexpected end of stream on http://127.0.0.1:18794/...")),
+        )
+        val mcpRow = inspectBefore["items"]!!.jsonArray.single().jsonObject
+        assertEquals("sse", mcpRow["transport"]!!.jsonPrimitive.content)
+        assertEquals("http://127.0.0.1:18794/wrong?<redacted>", mcpRow["endpoint"]!!.jsonPrimitive.content)
+        assertEquals(true, mcpRow["has_auth_header"]!!.jsonPrimitive.boolean)
+        assertEquals(true, mcpRow["auth_has_bearer_prefix"]!!.jsonPrimitive.boolean)
+        assertEquals("mcp_eof_stream_closed", mcpRow["error_code"]!!.jsonPrimitive.content)
+        assertFalse(inspectBefore.toString().contains("secret-query-value"))
+        assertFalse(inspectBefore.toString().contains("synthetic-mcp-secret"))
+
+        val repaired = AiConfigurationRules.repairMcp(
+            settings = settings,
+            owner = id,
+            id = original.id.toString(),
+            transport = "streamable_http",
+            endpoint = "http://127.0.0.1:18794/mcp?tool_profile=daily",
+            postOnly = true,
+        )
+        val updated = repaired.mcpServers.single() as McpServerConfig.StreamableHTTPServer
+        assertEquals("http://127.0.0.1:18794/mcp?tool_profile=daily", updated.url)
+        assertTrue(updated.commonOptions.postOnly)
+        assertFalse("repair_mcp must never silently enable a disabled MCP", updated.commonOptions.enable)
+        assertEquals(secretHeaders, updated.commonOptions.headers)
+
+        // Rejects cross-owner, plugin-owned, invalid query secrets, and SSE+postOnly
+        assertTrue(runCatching { AiConfigurationRules.repairMcp(settings, other.id.toString(), original.id.toString(), postOnly = true) }.isFailure)
+        assertTrue(runCatching { AiConfigurationRules.repairMcp(settings, id, original.id.toString(), postOnly = true, isPluginOwned = { true }) }.isFailure)
+        assertTrue(runCatching { AiConfigurationRules.repairMcp(repaired, id, original.id.toString(), endpoint = "http://127.0.0.1:18794/mcp?token=leak") }.isFailure)
+        assertTrue(runCatching { AiConfigurationRules.repairMcp(repaired, id, original.id.toString(), transport = "sse", postOnly = true) }.isFailure)
+
+        // Structured MCP check failure returns closed code & troubleshooting guide without raw secrets
+        val checkFailure = AiConfigurationChecks.failure(
+            McpConnectionProbeFailure("mcp_eof_stream_closed", null, "对端断流提示")
+        )
+        assertEquals("mcp_eof_stream_closed", checkFailure["reason"]!!.jsonPrimitive.content)
+        assertTrue(checkFailure["troubleshooting_guide"]!!.jsonPrimitive.content.contains("troubleshooting"))
+    }
 }

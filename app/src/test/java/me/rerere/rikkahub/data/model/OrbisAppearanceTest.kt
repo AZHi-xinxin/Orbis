@@ -156,4 +156,18 @@ class OrbisAppearanceTest {
             assertEquals("image_empty", expected.message)
         }
     }
+
+    @Test
+    fun `voice transcript font size ratio defaults to 100 percent clamps bounds and survives serialization`() {
+        assertEquals(1.0f, OrbisAppearance().voiceTranscriptFontSizeRatio, 0f)
+        assertEquals(1.0f, json.decodeFromString<OrbisAppearance>("{}").voiceTranscriptFontSizeRatio, 0f)
+        assertEquals(0.70f, OrbisAppearance(voiceTranscriptFontSizeRatio = 0.1f).normalized().voiceTranscriptFontSizeRatio, 0f)
+        assertEquals(1.40f, OrbisAppearance(voiceTranscriptFontSizeRatio = 3.0f).normalized().voiceTranscriptFontSizeRatio, 0f)
+        assertEquals(1.15f, OrbisAppearance(voiceTranscriptFontSizeRatio = 1.15f).normalized().voiceTranscriptFontSizeRatio, 0f)
+        listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY).forEach {
+            assertEquals(1.0f, OrbisAppearance(voiceTranscriptFontSizeRatio = it).normalized().voiceTranscriptFontSizeRatio, 0f)
+        }
+        val saved = OrbisAppearance(voiceTranscriptFontSizeRatio = 1.25f)
+        assertEquals(saved, json.decodeFromString<OrbisAppearance>(json.encodeToString(saved)).normalized())
+    }
 }

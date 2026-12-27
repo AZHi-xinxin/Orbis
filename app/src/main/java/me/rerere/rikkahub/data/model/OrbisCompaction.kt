@@ -22,6 +22,7 @@ data class OrbisCompactionEvent(
     val keptRecent: Int,
     val status: String = "committed",
     val rollbackAvailable: Boolean = false,
+    val hasOriginalArchive: Boolean = false,
 )
 
 data class OrbisCompactionMetadata(

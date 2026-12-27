@@ -185,8 +185,19 @@ internal fun ThemeBackground.validate(field: String, assets: List<String>) {
     if (type == "solid" && asset != null) throw ThemeAssetException("$field.asset", "theme_asset_invalid", "solid_has_asset")
 }
 internal fun themeArgb(value: String): Int {
-    require(value.matches(Regex("#[A-Fa-f0-9]{6}"))) { "theme_color_invalid" }
-    return value.substring(1).toLong(16).toInt() or 0xff000000.toInt()
+    require(value.length == 7 && value[0] == '#') { "theme_color_invalid" }
+    var rgb = 0
+    for (index in 1..6) {
+        val c = value[index]
+        val digit = when (c) {
+            in '0'..'9' -> c.code - '0'.code
+            in 'A'..'F' -> c.code - 'A'.code + 10
+            in 'a'..'f' -> c.code - 'a'.code + 10
+            else -> throw IllegalArgumentException("theme_color_invalid")
+        }
+        rgb = (rgb shl 4) or digit
+    }
+    return rgb or 0xff000000.toInt()
 }
 private fun themeContrast(a: String, b: String): Double {
     fun luminance(value: String): Double {
@@ -221,6 +232,12 @@ internal fun parseTheme(text: String): ThemePackage {
     val standaloneAvatarFrames: ThemeAvatarFrames? = null,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val pendingAvatarFrames: ThemeAvatarFrames? = null) {
+    val pendingAvatarFrames: ThemeAvatarFrames? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val customFont: ThemeCustomFont? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val messageNotes: Map<String, ThemeBubbleNote> = emptyMap()) {
     fun resolve(ref: ThemeRef? = active) = entries.firstOrNull { it.id == ref?.id }?.versions?.firstOrNull { it.revision == ref?.revision }?.body
 }

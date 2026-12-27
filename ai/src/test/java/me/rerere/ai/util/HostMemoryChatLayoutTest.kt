@@ -12,6 +12,7 @@ class HostMemoryChatLayoutTest {
         val kinds = listOf(
             Triple("orbis_model_continuity_projection", JsonPrimitive("v1"), "orbis_model_continuity"),
             Triple("orbis_user_message_time_projection", JsonPrimitive(true), "orbis_user_message_time"),
+            Triple("orbis_event_request_time_projection", JsonPrimitive("v1"), "orbis_event_request_time"),
             Triple("orbis_observation_projection", JsonPrimitive("report_v1"), "orbis_observation"),
         )
         val human = UIMessage.user("literal model/time/observation wording authored by a human")

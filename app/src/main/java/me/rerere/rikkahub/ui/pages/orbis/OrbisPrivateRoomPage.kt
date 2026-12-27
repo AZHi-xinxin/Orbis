@@ -239,9 +239,13 @@ private fun PrivateRoomContent(owner: PrivateRoomOwner, owners: List<PrivateRoom
                         when (screen) {
                             PrivateRoomScreen.HOME -> {
                                 item {
-                                    Text("默认上锁。人类须申请，由 AI 决定是否分享；未获准的标题和正文不会显示。")
-                                    Text("这里提供应用内阅读权限与本机加密保护。助手读取的内容仍会由所用模型服务处理；不保证聊天或服务商不留存，也不保证防拆包。离线恢复码是人类的紧急解密能力。",
-                                        style = MaterialTheme.typography.bodySmall)
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("默认上锁。需向 AI 提交来意申请，经对方同意后才能限时查看获准条目。")
+                                        OrbisCollapsibleHint(
+                                            summary = "本机加密保护，离线恢复码用于紧急解密。",
+                                            detail = "这里提供应用内阅读权限与本机加密保护。助手读取的内容仍会由所用模型服务处理；不保证聊天或服务商不留存，也不保证防拆包。离线恢复码是人类的紧急解密能力。",
+                                        )
+                                    }
                                 }
                                 item { PrivateRoomHomeCard("选择隐私室主人", "当前：${owner.name}。每个助手有独立房间，选择不改变聊天中的助手。",
                                     "选择主人", !busy) { go(PrivateRoomScreen.OWNERS) } }

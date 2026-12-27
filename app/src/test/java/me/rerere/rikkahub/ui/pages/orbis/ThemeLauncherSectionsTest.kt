@@ -10,7 +10,7 @@ class ThemeLauncherSectionsTest {
         assertEquals(themeLauncherCatalog.keys,ids.toSet())
         assertEquals(ids.size,ids.toSet().size)
         assertEquals("work",launcherSectionFor("WORKSPACE"));assertEquals("play",launcherSectionFor("BODY"))
-        assertEquals(listOf("TOPIC_REMINDER","AGENT_WORK","CONNECTIONS","CALLS"),
+        assertEquals(listOf("ENCOUNTER","TOPIC_REMINDER","AGENT_WORK","CONNECTIONS","CALLS"),
             orbisLauncherSections.filter {it.fullWidth}.flatMap {it.ids})
     }
     @Test fun existingSavedOrderAndHiddenEntriesSurviveSectionPresentation() {

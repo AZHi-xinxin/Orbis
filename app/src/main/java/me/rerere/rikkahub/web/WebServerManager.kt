@@ -82,24 +82,7 @@ class WebServerManager(
                 candidate.start(wait = false)
 
                 _state.value = baseState.copy(isRunning = true)
-                // 仅局域网模式注册 mDNS
-                if (!localhostOnly) {
-                    runCatching {
-                        nsdRegistrar.register(
-                            port = port,
-                            serviceName = serviceName,
-                            onRegistered = { info ->
-                                _state.value = _state.value.copy(
-                                    serviceName = info.serviceName,
-                                    hostname = info.hostname,
-                                    address = info.address.hostAddress
-                                )
-                            }
-                        )
-                    }.onFailure {
-                        Log.w(TAG, "NSD register failed", it)
-                    }
-                }
+                refreshAddressLocked()
                 Log.i(TAG, "Web server started successfully on $host:$port")
             } catch (e: Exception) {
                 runCatching { server?.stop(0, 1000) }
@@ -109,6 +92,18 @@ class WebServerManager(
                 _state.value = baseState.copy(error = "Web 服务启动失败，请检查端口与网络权限后重试。")
                 if (e is CancellationException) throw e
             }
+    }
+
+    internal fun refreshAddress() = operations.submit { refreshAddressLocked() }
+
+    private suspend fun refreshAddressLocked() {
+        _state.refreshLanAddress(
+            resolve = nsdRegistrar::localIpv4,
+            unregister = nsdRegistrar::unregister,
+            register = { current, address ->
+                nsdRegistrar.register(address, current.port, current.serviceName)?.hostname
+            },
+        )
     }
 
     fun reportError(message: String) {

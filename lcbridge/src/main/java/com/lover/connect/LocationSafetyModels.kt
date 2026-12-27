@@ -107,7 +107,7 @@ data class SafetyZone(
         require(radiusMeters in 200..2_000) { "radiusMeters must be 200..2000" }
     }
 
-    val enterRadiusMeters: Double get() = max(100, radiusMeters - 150).toDouble()
+    val enterRadiusMeters: Double get() = max(100, radiusMeters - min(50, radiusMeters / 4)).toDouble()
     val exitRadiusMeters: Double get() = (radiusMeters + 100).toDouble()
 }
 
@@ -189,7 +189,8 @@ data class LocationSafetyEvent(
 data class GeofenceTransition(
     val snapshot: GeofenceSnapshot,
     val events: List<LocationSafetyEvent> = emptyList(),
-    val accepted: Boolean = true
+    val accepted: Boolean = true,
+    val rejectReason: String? = null,
 )
 
 object GeoMath {

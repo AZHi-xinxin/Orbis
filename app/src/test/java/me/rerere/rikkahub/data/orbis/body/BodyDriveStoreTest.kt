@@ -230,4 +230,87 @@ class BodyDriveStoreTest {
             }
         }
     }
+
+    @Test fun deferBatchForReasoningRestoresAfterResetRuleAndTransitionPolicyMatchesSpec() {
+        var disk: String? = null
+        val store = BodyDriveStore({ disk }, { disk = it })
+        val rule = store.put(rule().copy(rearm = "after_reset"), 0, definition)
+        val preSnapshots = mapOf(rule.id to rule)
+        val claims = store.reserveBatch(listOf(rule), mapOf("test" to 75.0), 10_000L)
+        assertEquals(1, claims.size)
+        assertFalse(store.get(rule.id)!!.armed)
+        assertEquals("checking", store.get(rule.id)!!.outcome)
+
+        // Deferring solely due to reasoning optimization BEFORE any commit restores armed=true and clears eventId/outcome!
+        assertTrue(store.deferBatchForReasoning(claims, preSnapshots))
+        val restored = store.get(rule.id)!!
+        assertTrue(restored.armed)
+        assertNull(restored.lastFiredAt)
+        assertNull(restored.eventId)
+        assertNull(restored.outcome)
+
+        // Reopen from disk -> same high value 75.0 MUST fire cleanly after optimization ends!
+        val reopened = BodyDriveStore({ disk }, { disk = it })
+        val secondClaims = reopened.reserveBatch(reopened.snapshot().rules, mapOf("test" to 75.0), 20_000L)
+        assertEquals(1, secondClaims.size)
+        // Once finalized (e.g. "continue" or "quiet"), deferBatchForReasoning MUST refuse (never allow replay!).
+        assertTrue(reopened.finishBatch(secondClaims, "continue"))
+        assertFalse(reopened.deferBatchForReasoning(secondClaims, preSnapshots))
+
+        // Transition policy verification:
+        assertEquals(
+            BodyDriveReasoningAction.DEFER_BEFORE_COMMIT,
+            evaluateBodyDriveReasoningTransition(
+                ruleValid = true, nonReasoningPermitted = true,
+                snapshotChanged = true, onlyReasoningEdited = true,
+                reasoningOptimizationRunning = true, reasoningOptimizationOccurred = true,
+                choice = me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.PAT,
+            ),
+        )
+        assertEquals(
+            BodyDriveReasoningAction.PROCEED,
+            evaluateBodyDriveReasoningTransition(
+                ruleValid = true, nonReasoningPermitted = true,
+                snapshotChanged = true, onlyReasoningEdited = true,
+                reasoningOptimizationRunning = true, reasoningOptimizationOccurred = true,
+                choice = me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.CONTINUE,
+            ),
+        )
+        assertEquals(
+            BodyDriveReasoningAction.PROCEED,
+            evaluateBodyDriveReasoningTransition(
+                ruleValid = true, nonReasoningPermitted = true,
+                snapshotChanged = true, onlyReasoningEdited = true,
+                reasoningOptimizationRunning = false, reasoningOptimizationOccurred = true,
+                choice = me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.PAT,
+            ),
+        )
+        assertEquals(
+            BodyDriveReasoningAction.ABORT_CHANGED,
+            evaluateBodyDriveReasoningTransition(
+                ruleValid = true, nonReasoningPermitted = true,
+                snapshotChanged = true, onlyReasoningEdited = false,
+                reasoningOptimizationRunning = false, reasoningOptimizationOccurred = true,
+                choice = me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.CONTINUE,
+            ),
+        )
+        assertEquals(
+            BodyDriveReasoningAction.ABORT_CHANGED,
+            evaluateBodyDriveReasoningTransition(
+                ruleValid = true, nonReasoningPermitted = true,
+                snapshotChanged = true, onlyReasoningEdited = true,
+                reasoningOptimizationRunning = false, reasoningOptimizationOccurred = false,
+                choice = me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.PAT,
+            ),
+        )
+        assertEquals(
+            BodyDriveReasoningAction.ABORT_CHANGED,
+            evaluateBodyDriveReasoningTransition(
+                ruleValid = false, nonReasoningPermitted = true,
+                snapshotChanged = false, onlyReasoningEdited = true,
+                reasoningOptimizationRunning = false, reasoningOptimizationOccurred = true,
+                choice = me.rerere.rikkahub.data.orbis.sentinel.HiddenWakeupChoice.CONTINUE,
+            ),
+        )
+    }
 }

@@ -51,6 +51,7 @@ import me.rerere.rikkahub.data.orbis.toy.OrbisToyController
 import me.rerere.rikkahub.data.orbis.toy.ToyNearbyDevice
 import me.rerere.rikkahub.data.orbis.toy.ToyProfile
 import me.rerere.rikkahub.data.orbis.toy.YutuControlContract
+import me.rerere.rikkahub.data.orbis.toy.lab.ToyLabController
 import me.rerere.rikkahub.ui.pages.orbis.OrbisPageHeader
 import me.rerere.rikkahub.ui.pages.orbis.OrbisPageSurface
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
@@ -64,6 +65,8 @@ fun OrbisToyDevicePage(onBack: () -> Unit, toolSettings: @Composable () -> Unit 
     val controller = remember(context) { OrbisToyController.get(context) }
     val state by controller.state.collectAsState()
     val discovery by controller.discovery.collectAsState()
+    val labController = remember(context) { ToyLabController.get(context) }
+    val labState by labController.state.collectAsState()
     val scope = rememberCoroutineScope()
     var permissionMessage by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<ToyNearbyDevice?>(null) }
@@ -194,6 +197,17 @@ fun OrbisToyDevicePage(onBack: () -> Unit, toolSettings: @Composable () -> Unit 
                             Text("自定义设备调试台", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.ink)
                             Text("不是默认内置型号，或想用自定义多档位 / 精细控制时，点这里连接测试；本机试过能正常停机后，就能开启「持续控制模式」交给 AI 连续操作。",
                                 style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                            if (labState.connected) {
+                                Text(
+                                    "调试台当前已连接：${labState.archive?.report?.name ?: "自定义设备"}。若改用上方原直连，可先点下方停止并断开调试台。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.accent,
+                                )
+                                OutlinedButton(
+                                    onClick = { scope.launch { labController.stop() } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("停止并断开调试台") }
+                            }
                             OutlinedButton(onClick = { showLab = true }, modifier = Modifier.fillMaxWidth()) { Text("进入自定义设备调试台") }
                         }
                     }

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.orbis.tabletop
 
 import kotlinx.datetime.LocalDateTime
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.OrbisEventMetadata
 import org.junit.Assert.*
 import org.junit.Test
@@ -32,5 +33,31 @@ class TabletopArchiveTest {
  @Test fun `another game and unmarked prose never become game sources`() {
   val other=event("other","x");val reply=reply("别局");val fake=UIMessage.user("room 游戏结束");val end=event("room","end")
   assertNull(gameArchiveSource(listOf(other,reply,fake,end,reply("总结")),"room","end"))
+ }
+ @Test fun `summary card strips hidden reasoning tool blank lines and legacy thought tags`() {
+  val start=event("room","first")
+  val play=reply("出牌")
+  val end=event("room","end")
+  val noisySummary=UIMessage(
+   role=me.rerere.ai.core.MessageRole.ASSISTANT,
+   parts=listOf(
+    UIMessagePart.Reasoning("隐藏思考不应该进卡片"),
+    UIMessagePart.Text("   "),
+    UIMessagePart.Tool("c1","tabletop_status","{}",listOf(UIMessagePart.Text("ok"))),
+    UIMessagePart.Text("\n\n<thought>旧式思考块</thought>\n\n\n这局配合很顺。\n\n\n下局继续！\n"),
+   ),
+   finishedAt=LocalDateTime(2026,11,18,1,5),
+  )
+  val (source,done)=checkNotNull(gameArchiveSource(listOf(start,play,end,noisySummary),"room","end"))
+  assertEquals(listOf(start,play,end,noisySummary),source)
+  assertEquals("这局配合很顺。\n\n下局继续！",tabletopSummaryDisplayText(done))
+  assertEquals("这局配合很顺。\n\n下局继续！",sanitizeTabletopSummaryText("\n\n\n<think>先想一下</think>\n\n这局配合很顺。\n\n\n\n下局继续！\n\n"))
+  // Reasoning-only reply without visible prose cannot serve as finished game summary
+  val reasoningOnly=UIMessage(
+   role=me.rerere.ai.core.MessageRole.ASSISTANT,
+   parts=listOf(UIMessagePart.Reasoning("只有思考")),
+   finishedAt=LocalDateTime(2026,11,18,1,5),
+  )
+  assertNull(gameArchiveSource(listOf(start,play,end,reasoningOnly),"room","end"))
  }
 }

@@ -48,6 +48,8 @@ data class SegmentArchiveState(
     val assistantId: String,
     val conversationId: String,
     val archives: List<SegmentArchiveRecord> = emptyList(),
+    // Keep old tool retries from re-archiving a deleted card without retaining its contents.
+    val deletedRequestDigests: Set<String> = emptySet(),
 )
 
 data class SegmentTurnSummary(
@@ -75,3 +77,39 @@ data class SegmentArchivePreview(
     val sourceMessageIds: List<String> = emptyList(),
     val sourceMessageDigests: Map<String, String> = emptyMap(),
 )
+
+data class SegmentArchiveTokenEstimate(
+    val sourceTokens: Long,
+    val replacementTokens: Long,
+    val savedTokens: Long,
+)
+
+/**
+ * Local pre-send estimate of how many context tokens a segment archive saves.
+ * Uses the same text-token estimator as context compaction; never a billing receipt.
+ */
+fun SegmentArchiveRecord.estimateTokenSavings(): SegmentArchiveTokenEstimate {
+    val parsedMessages = runCatching {
+        if (sourceMessagesJson.isBlank()) null
+        else segmentArchiveJson.decodeFromString<List<me.rerere.ai.ui.UIMessage>>(sourceMessagesJson)
+    }.getOrNull()
+    val sourceTokens = if (!parsedMessages.isNullOrEmpty()) {
+        me.rerere.rikkahub.data.ai.compaction.estimateCompactionTokens(parsedMessages)
+    } else {
+        (approximateCharacters / 2L).coerceAtLeast(if (approximateCharacters > 0L) 1L else 0L)
+    }
+    val replacementTokens = if (coldArchived) {
+        0L
+    } else {
+        me.rerere.rikkahub.data.ai.compaction.estimateCompactionTextTokens(summary) +
+            me.rerere.rikkahub.data.ai.compaction.estimateCompactionTextTokens(title) + 24L
+    }
+    return SegmentArchiveTokenEstimate(
+        sourceTokens = sourceTokens,
+        replacementTokens = replacementTokens,
+        savedTokens = (sourceTokens - replacementTokens).coerceAtLeast(0L),
+    )
+}
+
+fun SegmentArchivePreview.estimateSourceTokens(): Long =
+    (approximateCharacters / 2L).coerceAtLeast(if (approximateCharacters > 0L) 1L else 0L)

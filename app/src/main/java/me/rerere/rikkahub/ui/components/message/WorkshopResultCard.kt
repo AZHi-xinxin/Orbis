@@ -51,6 +51,8 @@ internal fun WorkshopResultCard(id: String, images: List<String>, source: String
         images.forEachIndexed { index, uri ->
             ZoomableAsyncImage(model = uri, contentDescription = "工坊原图 ${index + 1}，点按查看与保存",
                 contentScale = ContentScale.Fit,
+                previewImages = images,
+                previewIndex = index,
                 modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(min = 160.dp, max = 560.dp)
                     .clip(MaterialTheme.shapes.large).testTag("workshop-result-image-$index"))
         }

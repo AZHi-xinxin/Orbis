@@ -241,17 +241,21 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                         renderer.Summary(context)
                     }
                     if (images.isNotEmpty()) {
+                        val imageUrls = remember(images) { images.map { it.url } }
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.wrapContentWidth(),
                         ) {
-                            items(images) { image ->
+                            items(images.size) { imageIndex ->
+                                val image = images[imageIndex]
                                 ZoomableAsyncImage(
                                     model = image.url,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .height(64.dp)
                                         .wrapContentWidth(),
+                                    previewImages = imageUrls,
+                                    previewIndex = imageIndex,
                                 )
                             }
                         }

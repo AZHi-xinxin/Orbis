@@ -23,3 +23,28 @@ fun sentinelMayDeliver(state: OrbisSentinelState, event: OrbisInboxEvent): Boole
             it.status == OrbisSentinelExecutionStatus.ACCEPTED
     }
 }
+
+/**
+ * Unified cleanability predicate shared between UI selection and [OrbisSentinelRuleStore.deleteBatch]
+ * under the write lock:
+ * - Never cleans topic reminders, rules with pending outbox/auto-delete delivery, or rules with active inbox events.
+ * - Never cleans an enabled ONCE rule rescheduled to a future due time (`dueAtMs > lastFiredAtMs`).
+ */
+fun OrbisSentinelRule.isCleanableForBatchDelete(
+    nowMs: Long,
+    resumedAtMs: Long?,
+    activeInboxRuleIds: Set<String> = emptySet(),
+): Boolean {
+    if (topicReminder || pendingEventId != null || pendingAutoDeleteEventId != null || id in activeInboxRuleIds) {
+        return false
+    }
+    if (lastError == "target_conversation_unavailable") return true
+    if (!enabled) return true
+    if (type != OrbisSentinelType.ONCE) return false
+    val due = dueAtMs ?: return true
+    if (sentinelOnceExpiredBeforeSchedule(this, resumedAtMs)) return true
+    // A ONCE rule rescheduled to a new dueAtMs > lastFiredAtMs and armed is an ACTIVE future schedule, not done!
+    if (lastFiredAtMs != null && due <= lastFiredAtMs) return true
+    if (due < nowMs && !armed) return true
+    return false
+}

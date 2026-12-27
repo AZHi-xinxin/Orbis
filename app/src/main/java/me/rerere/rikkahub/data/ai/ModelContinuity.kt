@@ -9,9 +9,32 @@ import me.rerere.ai.ui.UIMessagePart
 
 /** Advisory only: no IO, locks, timers, tool calls, queue or user-facing errors. */
 internal object ModelContinuity {
-    fun safeModelId(value: String): String? = value.takeIf {
-        it.length in 1..128 && it.matches(Regex("[A-Za-z0-9._:/@+-]+")) &&
-            !it.contains("://") && !it.startsWith("sk-", true) && !it.contains("token", true) && !it.contains("api_key", true)
+    private const val SAFE_MODEL_ID_EXTRA_CHARS = "._:/@+-[]()【】（）#~,·— "
+    private val SENSITIVE_SEGMENT_REGEX = Regex(
+        pattern = """(^|[^A-Za-z0-9_])(sk-|AIza|ghp_|gho_|xox[bpas]-|bearer\s)""",
+        option = RegexOption.IGNORE_CASE,
+    )
+
+    fun rejectionReason(value: String): String? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return "empty"
+        if (trimmed.length > 128) return "too_long"
+        if (trimmed.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }) return "control_character"
+        if (trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('&') || trimmed.contains('=') ||
+            SENSITIVE_SEGMENT_REGEX.containsMatchIn(trimmed) ||
+            trimmed.contains("token", true) ||
+            trimmed.contains("api_key", true) ||
+            trimmed.contains("api-key", true)
+        ) return "sensitive_or_url"
+        if (trimmed.any { ch -> !Character.isLetterOrDigit(ch) && ch !in SAFE_MODEL_ID_EXTRA_CHARS }) {
+            return "unsupported_characters"
+        }
+        return null
+    }
+
+    fun safeModelId(value: String): String? {
+        val trimmed = value.trim()
+        return trimmed.takeIf { rejectionReason(it) == null }
     }
     fun previous(messages: List<UIMessage>, current: ConfiguredModelReceipt): ConfiguredModelReceipt? =
         messages.asReversed().firstNotNullOfOrNull { message -> message.configuredModelReceipt?.takeIf {

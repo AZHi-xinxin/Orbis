@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.model.callAudioAnalysisEnabled
+import me.rerere.rikkahub.data.model.callNativeAudioEligible
 
 import android.Manifest
 import android.content.Context
@@ -22,8 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import me.rerere.asr.ASRController
@@ -64,6 +67,9 @@ data class OrbisVoiceCallState(
     val audioInterruption: String? = null,
     val canResumeAudio: Boolean = false,
     val reviewingReplies: Boolean = false,
+    val audioRoute: VoiceCallAudioRouteSnapshot = VoiceCallAudioRouteSnapshot(),
+    val audioRouteSwitching: Boolean = false,
+    val assistantId: String? = null,
 ) {
     val isActive: Boolean get() = callId != null && endedAtMillis == null
 }
@@ -73,9 +79,20 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
     companion object {
         @Volatile private var instance: OrbisVoiceCallRuntime? = null
 
+        internal fun getIfInitialized(): OrbisVoiceCallRuntime? = instance
+
         fun get(context: Context): OrbisVoiceCallRuntime = instance ?: synchronized(this) {
             instance ?: OrbisVoiceCallRuntime(context.applicationContext).also { instance = it }
         }
+    }
+
+    internal fun permitsLiveCallNativeAudio(assistantId: String, conversationId: String?, callId: String): Boolean {
+        val state = mutableCallState.value
+        return state.isActive && !state.ending &&
+            state.callId == callId &&
+            state.conversationId != null &&
+            state.conversationId.toString() == conversationId &&
+            (state.assistantId == null || state.assistantId == assistantId)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -151,7 +168,9 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         enqueueRecognizedMessage: ((ASRCorrectionResult) -> Deferred<String?>)? = null,
         checkReplyResume: suspend () -> Boolean = { false },
         audioAnalysisConfig: () -> AudioAnalysisConfig? = { null },
+        callNativeAudioAssistantId: () -> String? = { null },
         enqueueObservedMessage: ((ASRCorrectionResult, VoiceUtteranceAudio?) -> Deferred<String?>)? = null,
+        assistantId: String? = null,
     ): Boolean {
         if (current != null) return false
         val session = Session(callId, conversationId, enqueueMessage, onEnded, checkReplyResume)
@@ -159,7 +178,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         val wakeMicrophone = VoiceWakeRuntime.get(context).microphoneHandoff
         wakeMicrophone.pauseForCall(session.token)
         displayedToken = session.token
-        mutableCallState.value = OrbisVoiceCallState(callId, conversationId, title)
+        mutableCallState.value = OrbisVoiceCallState(callId, conversationId, title, assistantId = assistantId)
         acoustics = runCatching { me.rerere.rikkahub.data.orbis.voice.LiveCallAcoustics(context, callId,
             config = { org.koin.core.context.GlobalContext.get().get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value.callAcoustics },
             usable = {
@@ -220,6 +239,15 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                     onUnavailable = {
                         publishFocusPause(session, "通话音频暂未恢复，收音与朗读已暂停。请点“恢复通话音频”重试。[AUDIO_ROUTE_UNAVAILABLE]", manual = true)
                     },
+                    onRouteChanged = { snapshot ->
+                        if (current === session && !session.ending) {
+                            mutableCallState.value = mutableCallState.value.copy(audioRoute = snapshot)
+                        }
+                    },
+                    onRouteChanging = {
+                        session.audioCapture?.invalidate()
+                        acoustics?.routeChanged()
+                    },
                 )
                 startupFailure = "通话音频输出未能就绪，请检查耳机或扬声器。[CALL_AUDIO_ROUTE_UNAVAILABLE]"
                 check(session.audioRouting?.start() == true) { "Audio route unavailable" }
@@ -235,10 +263,16 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                         session.audioCapture = null
                         val raw = createAsr()
                         val config = runCatching(audioAnalysisConfig).getOrNull()?.takeIf { it.errorCode == null }
-                        val recorder = if (config != null && enqueueObservedMessage != null) {
+                        val nativeAssistantId = runCatching(callNativeAudioAssistantId).getOrNull()?.takeIf { it.isNotBlank() }
+                        val effectiveAssistantId = config?.assistantId ?: nativeAssistantId
+                        val recorder = if ((config != null || nativeAssistantId != null) && enqueueObservedMessage != null) {
                             ObservedVoiceUtteranceAsr(raw, session.callId, Uuid.random().toString(), config,
-                                allowed = { audioCaptureAllowed(session, config) },
-                                possiblePlayback = { voiceSession.state.value.playbackToken != null }).also { session.audioCapture = it }
+                                allowed = {
+                                    (config != null && audioCaptureAllowed(session, config)) ||
+                                        (nativeAssistantId != null && nativeCallAudioCaptureAllowed(session, nativeAssistantId))
+                                },
+                                possiblePlayback = { voiceSession.state.value.playbackToken != null },
+                                assistantId = effectiveAssistantId.orEmpty()).also { session.audioCapture = it }
                         } else raw
                         runCatching { acoustics?.bind(recorder) }
                         recorder
@@ -321,6 +355,17 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
             hasSupportedAudioAnalysisModel(settings)
     }
 
+    private fun nativeCallAudioCaptureAllowed(session: Session, assistantId: String): Boolean {
+        if (current !== session || session.ending || session.focusState != VoiceAudioFocusState.AVAILABLE) return false
+        val call = mutableCallState.value
+        val voice = voiceSession.state.value
+        if (!call.isActive || call.callId != session.callId || call.audioInterruption != null ||
+            !voice.microphoneEnabled || voice.audioFocusSuspended || voice.reconnecting || voice.replyBlocked) return false
+        val settings = org.koin.core.context.GlobalContext.get()
+            .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+        return settings.callNativeAudioEligible(assistantId)
+    }
+
     @MainThread
     fun hangUp() {
         current?.let { finish(it, OrbisVoiceCallEndReason.USER) }
@@ -351,6 +396,54 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
 
     @MainThread
     fun setSpeakerEnabled(enabled: Boolean) { voiceSession.setSpeakerEnabled(enabled) }
+
+    @MainThread
+    fun selectAudioOutput(callId: String, deviceId: Int): Boolean =
+        runManualAudioRouteChange(callId) { it.selectDevice(deviceId) }
+
+    @MainThread
+    fun selectLegacySpeakerOutput(callId: String, speaker: Boolean): Boolean =
+        runManualAudioRouteChange(callId) { it.selectLegacySpeaker(speaker) }
+
+    @MainThread
+    fun restoreAutoAudioOutput(callId: String): Boolean =
+        runManualAudioRouteChange(callId) { it.restoreAuto() }
+
+    private fun runManualAudioRouteChange(
+        callId: String,
+        action: suspend (AndroidVoiceCallAudioRouting) -> Boolean,
+    ): Boolean {
+        val session = current?.takeIf { it.callId == callId && !it.ending } ?: return false
+        val routing = session.audioRouting ?: return false
+        if (session.focusState != VoiceAudioFocusState.AVAILABLE) {
+            val audio = context.getSystemService(AudioManager::class.java)
+            val focus = session.focus ?: return false
+            if (!safeToResumeAudio(audio)) return false
+            if (runCatching { audio.requestAudioFocus(focus) }.getOrNull() != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+            if (current !== session || session.ending) return false
+            session.focusState = VoiceAudioFocusState.AVAILABLE
+        }
+        val previousJob = session.audioResumeJob
+        mutableCallState.value = mutableCallState.value.copy(audioRouteSwitching = true)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                previousJob?.cancelAndJoin()
+                if (current !== session || session.ending) return@launch
+                action(routing)
+            } finally {
+                if (current === session && !session.ending && session.audioResumeJob === currentCoroutineContext().job) {
+                    session.audioResumeJob = null
+                    mutableCallState.value = mutableCallState.value.copy(
+                        audioRouteSwitching = false,
+                        audioRoute = routing.snapshot(),
+                    )
+                }
+            }
+        }
+        session.audioResumeJob = job
+        job.start()
+        return true
+    }
 
     /** Readiness only: handle the chat separately, then explicitly resume future call audio. */
     @MainThread
@@ -533,6 +626,7 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         mutableCallState.value = mutableCallState.value.copy(
             endedAtMillis = endedAt, durationMillis = duration, ending = true, error = cleanupError,
             audioInterruption = null, canResumeAudio = false,
+            audioRoute = VoiceCallAudioRouteSnapshot(), audioRouteSwitching = false,
         )
         scope.launch {
             completeVoiceCallShutdown(

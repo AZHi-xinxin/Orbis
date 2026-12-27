@@ -25,23 +25,31 @@ import me.rerere.rikkahub.data.orbis.sentinel.OrbisWakeupRefusalMode
 import me.rerere.rikkahub.data.orbis.sentinel.wakeupRefusalModeLabel
 import me.rerere.rikkahub.ui.context.LocalNavController
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.GatewayConflictReview
+import me.rerere.rikkahub.service.GatewayReviewCheck
 import me.rerere.rikkahub.service.QueueRecoveryPhase
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
@@ -68,32 +76,221 @@ internal fun OrbisSentinelSettingsPanel() {
     val targetIds = remember(state.rules, inbox.bindings) {
         (state.rules.map { it.conversationId } + inbox.bindings.values.map { it.conversationId }).distinct()
     }
+    val ruleAssistantIds = remember(state.rules) { state.rules.map { it.assistantId }.distinct() }
+    var primaryConversationByAssistant by remember { mutableStateOf(emptyMap<String, String>()) }
     var conversationNames by remember { mutableStateOf(emptyMap<String, String>()) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var migratingAssistantId by remember { mutableStateOf<String?>(null) }
+    var migrationNotice by remember { mutableStateOf<String?>(null) }
+    var switchingProfile by remember { mutableStateOf(false) }
+    var profileNotice by remember { mutableStateOf<String?>(null) }
+    var cleaningRules by remember { mutableStateOf(false) }
+    var cleanupNotice by remember { mutableStateOf<String?>(null) }
     var addressSaving by remember { mutableStateOf(false) }
     var addressNotice by remember { mutableStateOf<String?>(null) }
     var recoveryConversationIds by remember { mutableStateOf(emptySet<String>()) }
+    var recoveryReasonLabels by remember { mutableStateOf(emptyMap<String, List<String>>()) }
     var recoveryNotices by remember { mutableStateOf(emptyMap<String, String>()) }
+    var recoveryNoticeResolved by remember { mutableStateOf(emptySet<String>()) }
     var recoveringConversationId by remember { mutableStateOf<String?>(null) }
+    var pendingReview by remember { mutableStateOf<GatewayConflictReview?>(null) }
+    var pendingReviewLocalHoldReason by remember { mutableStateOf<String?>(null) }
+    var pendingReviewLocalHoldLabels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingLocalHoldReview by remember {
+        mutableStateOf<Pair<String, ChatService.FutureAutomaticWakeRecoveryInspection>?>(null)
+    }
+    var resumeRefreshTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeRefreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(targetIds, inbox.events, recoveringConversationId) {
+    LaunchedEffect(targetIds, inbox.events, recoveringConversationId, resumeRefreshTick) {
         if (recoveringConversationId == null) {
-            recoveryConversationIds = withContext(Dispatchers.IO) {
-                targetIds.filter { id ->
-                    runCatching { chat.futureAutomaticWakeRecoveryNeeded(Uuid.parse(id)) }.getOrDefault(true)
-                }.toSet()
+            val inspections = withContext(Dispatchers.IO) {
+                targetIds.associateWith { id ->
+                    runCatching { chat.inspectFutureAutomaticWakeRecovery(Uuid.parse(id)) }
+                        .getOrElse {
+                            ChatService.FutureAutomaticWakeRecoveryInspection(
+                                needed = true,
+                                reasonLabels = listOf("保护记录暂时不可读，请检查本机存储"),
+                            )
+                        }
+                }
+            }
+            val nextRecoveryIds = inspections.filterValues { it.needed }.keys
+            recoveryConversationIds = nextRecoveryIds
+            recoveryReasonLabels = inspections.filterValues { it.needed && it.reasonLabels.isNotEmpty() }
+                .mapValues { it.value.reasonLabels }
+            // Drop stale success notices for conversations that need recovery again or left targetIds.
+            val staleResolvedIds = recoveryNoticeResolved.filter { it in nextRecoveryIds || it !in targetIds }.toSet()
+            if (staleResolvedIds.isNotEmpty()) {
+                recoveryNoticeResolved = recoveryNoticeResolved - staleResolvedIds
+                recoveryNotices = recoveryNotices - staleResolvedIds
+            }
+            val removedTargets = recoveryNotices.keys - targetIds.toSet()
+            if (removedTargets.isNotEmpty()) {
+                recoveryNotices = recoveryNotices - removedTargets
+            }
+            pendingReview?.let { current ->
+                val reviewId = current.conversationId.toString()
+                val live = inspections[reviewId]
+                if (live == null || !live.needed || live.explicitLocalHoldReason != pendingReviewLocalHoldReason) {
+                    pendingReview = null
+                    pendingReviewLocalHoldReason = null
+                    pendingReviewLocalHoldLabels = emptyList()
+                }
+            }
+            pendingLocalHoldReview?.let { (reviewId, captured) ->
+                val live = inspections[reviewId]
+                if (live == null || !live.needed || live.explicitLocalHoldReason != captured.explicitLocalHoldReason) {
+                    pendingLocalHoldReview = null
+                }
             }
         }
     }
-    LaunchedEffect(targetIds) {
+    LaunchedEffect(ruleAssistantIds) {
+        primaryConversationByAssistant = withContext(Dispatchers.IO) {
+            ruleAssistantIds.mapNotNull { assistantId ->
+                try {
+                    // Prefer the most recently updated non-consultation window (not a stale pinned conversation).
+                    val primary = repository.getConversationsOfAssistant(Uuid.parse(assistantId)).first()
+                        .maxByOrNull { it.updateAt }
+                    primary?.let { assistantId to it.id.toString() }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }.toMap()
+        }
+    }
+    val allConversationIds = remember(targetIds, primaryConversationByAssistant) {
+        (targetIds + primaryConversationByAssistant.values).distinct()
+    }
+    LaunchedEffect(allConversationIds) {
         conversationNames = withContext(Dispatchers.IO) {
-            targetIds.mapNotNull { id ->
+            allConversationIds.mapNotNull { id ->
                 try {
                     repository.getConversationById(Uuid.parse(id))?.let { id to it.title.ifBlank { "未命名会话" } }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
             }.toMap()
+        }
+    }
+    fun recover(
+        id: String,
+        review: GatewayConflictReview? = null,
+        checked: Set<Int> = emptySet(),
+        acknowledgedLocalHoldReason: String? = null,
+    ) {
+        if (saving || recoveringConversationId != null || id !in recoveryConversationIds ||
+            id !in targetIds || pendingReview !== review
+        ) return
+        if (review != null && (review.conversationId.toString() != id || !review.fullyChecked(checked))) return
+        pendingReview = null
+        pendingReviewLocalHoldReason = null
+        pendingReviewLocalHoldLabels = emptyList()
+        pendingLocalHoldReview = null
+        recoveringConversationId = id
+        recoveryNotices = recoveryNotices - id
+        recoveryNoticeResolved = recoveryNoticeResolved - id
+        scope.launch {
+            var submitted = false
+            try {
+                val conversationId = Uuid.parse(id)
+                if (review == null) {
+                    val inspection = withContext(Dispatchers.IO) {
+                        chat.inspectFutureAutomaticWakeRecovery(conversationId)
+                    }
+                    when (val candidate = chat.gatewayConflictReview(conversationId)) {
+                        GatewayReviewCheck.NoConflict -> Unit
+                        is GatewayReviewCheck.Blocked -> {
+                            recoveryNotices = recoveryNotices + (id to candidate.message)
+                            recoveryNoticeResolved = recoveryNoticeResolved - id
+                            return@launch
+                        }
+                        is GatewayConflictReview -> {
+                            if (candidate.conversationId != conversationId || candidate.rows.isEmpty() ||
+                                candidate.rows.any { it.isBlank() }
+                            ) {
+                                recoveryNotices = recoveryNotices + (id to "连接明细尚未就绪，请稍后重新核对。")
+                                recoveryNoticeResolved = recoveryNoticeResolved - id
+                            } else {
+                                pendingReview = candidate
+                                pendingReviewLocalHoldReason = inspection.explicitLocalHoldReason
+                                pendingReviewLocalHoldLabels = if (inspection.explicitLocalHoldReason != null) {
+                                    inspection.reasonLabels.ifEmpty {
+                                        listOfNotNull(me.rerere.rikkahub.service.automaticWakeHoldReasonLabel(inspection.explicitLocalHoldReason))
+                                    }
+                                } else emptyList()
+                            }
+                            return@launch
+                        }
+                    }
+                    if (acknowledgedLocalHoldReason == null && inspection.explicitLocalHoldReason != null) {
+                        pendingLocalHoldReview = id to inspection
+                        return@launch
+                    }
+                }
+                // Finish the explicit acknowledgement even if the settings page closes.
+                submitted = true
+                val result = withContext(NonCancellable) {
+                    if (review == null) chat.recoverFutureAutomaticWakes(conversationId, acknowledgedLocalHoldReason)
+                    else chat.recoverReviewedGatewayConflict(review, checked, acknowledgedLocalHoldReason)
+                }
+                recoveryNotices = recoveryNotices + (id to result.message)
+                if (result.phase == QueueRecoveryPhase.SUCCESS) {
+                    recoveryNoticeResolved = recoveryNoticeResolved + id
+                    recoveryConversationIds = recoveryConversationIds - id
+                    recoveryReasonLabels = recoveryReasonLabels - id
+                } else {
+                    recoveryNoticeResolved = recoveryNoticeResolved - id
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                val message = if (submitted) "恢复结果尚未确认，请稍后重新检查投递状态。"
+                    else "暂时无法读取旧连接，请稍后重新核对。"
+                recoveryNotices = recoveryNotices + (id to message)
+                recoveryNoticeResolved = recoveryNoticeResolved - id
+            } finally { recoveringConversationId = null }
+        }
+    }
+    pendingReview?.let { review ->
+        val id = review.conversationId.toString()
+        val capturedLocalHold = pendingReviewLocalHoldReason
+        val capturedLocalLabels = pendingReviewLocalHoldLabels
+        GatewayConflictDialog(
+            conversationName = conversationNames[id] ?: "固定会话",
+            rows = review.rows,
+            ready = id in targetIds && id in recoveryConversationIds && !saving && recoveringConversationId == null,
+            localHoldReasonLabels = capturedLocalLabels,
+            requireLocalHoldAck = capturedLocalHold != null,
+            onConfirm = { checked -> recover(id, review, checked, acknowledgedLocalHoldReason = capturedLocalHold) },
+            onDismiss = {
+                if (pendingReview === review) {
+                    pendingReview = null
+                    pendingReviewLocalHoldReason = null
+                    pendingReviewLocalHoldLabels = emptyList()
+                }
+            },
+        )
+    }
+    pendingLocalHoldReview?.let { (id, inspection) ->
+        val holdReason = inspection.explicitLocalHoldReason
+        if (holdReason != null) {
+            LocalAutomaticHoldReviewDialog(
+                conversationName = conversationNames[id] ?: "固定会话",
+                reasonLabels = inspection.reasonLabels.ifEmpty {
+                    listOfNotNull(me.rerere.rikkahub.service.automaticWakeHoldReasonLabel(holdReason))
+                },
+                hasTransportHold = inspection.hasTransportHold,
+                ready = id in targetIds && id in recoveryConversationIds && !saving && recoveringConversationId == null,
+                onConfirm = { recover(id, acknowledgedLocalHoldReason = holdReason) },
+                onDismiss = { if (pendingLocalHoldReview?.first == id) pendingLocalHoldReview = null },
+            )
         }
     }
     ExternalWakeDisplayPanel()
@@ -148,31 +345,13 @@ internal fun OrbisSentinelSettingsPanel() {
         saving = saving,
         notice = notice,
         recoveryConversationIds = recoveryConversationIds,
+        recoveryReasonLabels = recoveryReasonLabels,
         recoveryNotices = recoveryNotices,
+        recoveryNoticeResolved = recoveryNoticeResolved,
         recoveringConversationId = recoveringConversationId,
-        onRecoverFutureAutomaticWakes = { id ->
-            if (!saving && recoveringConversationId == null && id in recoveryConversationIds) {
-                recoveringConversationId = id
-                recoveryNotices = recoveryNotices - id
-                scope.launch {
-                    try {
-                        // A deliberate one-tap acknowledgement must finish even if the page closes.
-                        val result = withContext(NonCancellable) {
-                            chat.recoverFutureAutomaticWakes(Uuid.parse(id))
-                        }
-                        recoveryNotices = recoveryNotices + (id to result.message)
-                        if (result.phase == QueueRecoveryPhase.SUCCESS) {
-                            recoveryConversationIds = recoveryConversationIds - id
-                        }
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) {
-                        recoveryNotices = recoveryNotices + (id to "恢复结果尚未确认，原记录仍保留；没有补发旧提醒。请稍后重新检查。")
-                    } finally { recoveringConversationId = null }
-                }
-            }
-        },
+        onRecoverFutureAutomaticWakes = { id -> recover(id) },
         onHumanMasterChange = { enabled ->
-            if (!saving && recoveringConversationId == null) {
+            if (!saving && recoveringConversationId == null && pendingReview == null) {
                 saving = true
                 notice = null
                 scope.launch {
@@ -182,6 +361,93 @@ internal fun OrbisSentinelSettingsPanel() {
                     catch (_: Exception) {
                         notice = "总开关操作未确认完成，请核对实际开关与运行状态；没有创建或修改任何规则。"
                     } finally { saving = false }
+                }
+            }
+        },
+        primaryConversationByAssistant = primaryConversationByAssistant,
+        migratingAssistantId = migratingAssistantId,
+        migrationNotice = migrationNotice,
+        onMigrateStaleRulesToPrimary = { assistantId, targetConversationId, ruleIds ->
+            if (!saving && migratingAssistantId == null && recoveringConversationId == null && !switchingProfile) {
+                migratingAssistantId = assistantId
+                migrationNotice = null
+                scope.launch {
+                    try {
+                        val moved = withContext(NonCancellable + Dispatchers.IO) {
+                            sentinels.rebindRulesToConversation(assistantId, targetConversationId, ruleIds)
+                        }
+                        val targetName = conversationNames[targetConversationId] ?: "当前主窗"
+                        migrationNotice = if (moved > 0) "已将 $moved 条旧窗口哨兵迁回「$targetName」（原文、启停与历史已保留，旧事件不补发）。"
+                        else "没有需要迁移的规则，原配置保持不变。"
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        migrationNotice = "迁移未确认完成，请刷新核对规则目标；未删除任何规则。"
+                    } finally { migratingAssistantId = null }
+                }
+            }
+        },
+        switchingProfile = switchingProfile,
+        profileNotice = profileNotice,
+        onSwitchProfileGroup = { assistantId, groupName ->
+            if (!saving && !switchingProfile && migratingAssistantId == null && recoveringConversationId == null) {
+                switchingProfile = true
+                profileNotice = null
+                scope.launch {
+                    try {
+                        val res = withContext(NonCancellable + Dispatchers.IO) {
+                            sentinels.switchProfileGroup(assistantId, groupName)
+                        }
+                        profileNotice = if (!res.switched) {
+                            val expiredHint = if (res.skippedExpiredOnceIds.isNotEmpty()) {
+                                "（含 ${res.skippedExpiredOnceIds.size} 条已过期的一次性预约）"
+                            } else ""
+                            "未切换：套组「${res.activeGroup}」没有可启用的有效哨兵$expiredHint，原生效方案保持不变。"
+                        } else {
+                            val skippedNote = if (res.skippedExpiredOnceIds.isNotEmpty()) {
+                                "；另有 ${res.skippedExpiredOnceIds.size} 条已过期的一次性预约保持停用"
+                            } else ""
+                            "已切到「${res.activeGroup}」：启用 ${res.enabledCount} 条、停用其他套组 ${res.disabledCount} 条（未分组规则保持不变$skippedNote）。"
+                        }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        profileNotice = "套组切换未确认完成，请刷新核对规则启停状态。"
+                    } finally { switchingProfile = false }
+                }
+            }
+        },
+        onAutoCleanCompletedOnceChange = { enabled ->
+            if (!saving && !cleaningRules && recoveringConversationId == null) {
+                cleaningRules = true
+                cleanupNotice = null
+                scope.launch {
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) { sentinels.setAutoCleanCompletedOnce(enabled) }
+                        cleanupNotice = if (enabled) "已开启：后续一次性哨兵触发入箱后将自动移除（保留执行历史）。"
+                        else "已关闭：后续一次性哨兵触发后保持停用留在列表中。"
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        cleanupNotice = "设置保存未确认，请刷新核对。"
+                    } finally { cleaningRules = false }
+                }
+            }
+        },
+        cleaningRules = cleaningRules,
+        cleanupNotice = cleanupNotice,
+        onDeleteRulesBatch = { ruleIds ->
+            if (!saving && !cleaningRules && !switchingProfile && migratingAssistantId == null && recoveringConversationId == null) {
+                cleaningRules = true
+                cleanupNotice = null
+                scope.launch {
+                    try {
+                        val removed = withContext(NonCancellable + Dispatchers.IO) {
+                            sentinels.deleteRulesBatch(ruleIds)
+                        }
+                        cleanupNotice = if (removed > 0) "已移除 $removed 条旧哨兵规则（执行记录与送达历史已保留）。"
+                        else "没有可移除的规则，原有配置保持不变。"
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        cleanupNotice = "批量清理未确认完成，请刷新核对规则列表。"
+                    } finally { cleaningRules = false }
                 }
             }
         },

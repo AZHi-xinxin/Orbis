@@ -19,8 +19,11 @@ internal val LocalEmotionDisplay = staticCompositionLocalOf { EmotionDisplay() }
 internal val LocalEmotionTextEnabled = staticCompositionLocalOf { false }
 internal val LocalEmotionAnimate = staticCompositionLocalOf { false }
 internal val LocalMessageExpressions = staticCompositionLocalOf<Map<String, ChatTheme>> { emptyMap() }
+internal val LocalMessageNotes = staticCompositionLocalOf<Map<String, ResolvedBubbleNote>> { emptyMap() }
 internal data class ThemePresentation(val theme: ChatTheme? = null, val emotion: EmotionDisplay = EmotionDisplay(),
-    val messages: Map<String, ChatTheme> = emptyMap(), val state: ThemeState? = null)
+    val messages: Map<String, ChatTheme> = emptyMap(), val state: ThemeState? = null,
+    val customFont: me.rerere.rikkahub.ui.theme.ActiveCustomFont? = null,
+    val messageNotes: Map<String, ResolvedBubbleNote> = emptyMap())
 
 /** Resolves only host-bound display data; message content is never parsed as an instruction. */
 @Composable internal fun MessageExpressionProvider(messageId: String, assistant: Boolean, content: @Composable () -> Unit) {
@@ -37,6 +40,10 @@ internal data class ThemePresentation(val theme: ChatTheme? = null, val emotion:
     val effects = display.effects?.takeIf { display.enabled } ?: return
     val drawing = effects.backdrop ?: return
     val paths = remember(drawing) { drawing.layers.map { parseThemePath(it.path).asThemePath() } }
-    val elapsed = expressionElapsedMillis(effects)
-    Canvas(modifier) { drawThemeLayers(drawing, paths, expressionMotionTime(elapsed, effects.playback), 1f) }
+    val hasMotion = remember(drawing) { drawing.layers.any { it.motion != null } }
+    val sampleElapsed = rememberExpressionElapsedSampler(effects, eligible = hasMotion)
+    Canvas(modifier) {
+        val elapsed = if (hasMotion) sampleElapsed() else 0L
+        drawThemeLayers(drawing, paths, expressionMotionTime(elapsed, effects.playback), 1f)
+    }
 }

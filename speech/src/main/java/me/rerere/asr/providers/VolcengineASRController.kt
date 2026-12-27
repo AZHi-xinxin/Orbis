@@ -16,8 +16,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.asr.VOLCENGINE_ASR_WEBSOCKET_URL
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +31,7 @@ import me.rerere.asr.ASRFailureKind
 import me.rerere.asr.classifyASRTransportFailure
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
+import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
 import me.rerere.asr.EchoCancellationSession
 import me.rerere.asr.nativeEchoCancellation
@@ -68,6 +67,7 @@ class VolcengineASRController(
     @Volatile private var audioRecord: AudioRecord? = null
     private val recorderLock = Any()
     private var echoCancellation: EchoCancellationSession? = null
+    private var detachRoutingObserver: (() -> Unit)? = null
     private var onTranscriptChange: ((String) -> Unit)? = null
     private var finishJob: Job? = null
 
@@ -203,11 +203,11 @@ class VolcengineASRController(
         try {
             val response = VolcengineASRProtocol.decode(data)
             response.error?.let { setError(it); return }
-            val text = response.result?.get("text")?.jsonPrimitive?.contentOrNull
+            val text = VolcengineASRProtocol.transcript(response.result)
             _state.update {
                 it.copy(
                     transcript = text ?: it.transcript,
-                    voiceTurn = VolcengineASRProtocol.voiceTurn(it.voiceTurn, response.result),
+                    voiceTurn = VolcengineASRProtocol.voiceTurn(it.voiceTurn, response.result, text),
                 )
             }
             if (text != null) onTranscriptChange?.invoke(text)
@@ -271,6 +271,9 @@ class VolcengineASRController(
                             echoCancellationAvailable = echo.available, echoCancellationActive = echo.active) else it }
                     }
                     recorder.startRecording()
+                    detachRoutingObserver = recorder.attachRoutedInputObserver { inputDevice ->
+                        _state.update { if (audioRecord === recorder) it.copy(routedInputDevice = inputDevice) else it }
+                    }
                 }
                 val buffer = ByteArray(chunkSize)
                 while (isActive) {
@@ -311,7 +314,9 @@ class VolcengineASRController(
         audioRecord = null
         echoCancellation?.close()
         echoCancellation = null
-        _state.update { it.copy(echoCancellationAvailable = false, echoCancellationActive = false) }
+        detachRoutingObserver?.invoke()
+        detachRoutingObserver = null
+        _state.update { it.copy(echoCancellationAvailable = false, echoCancellationActive = false, routedInputDevice = null) }
         runCatching { old?.stop() }
         runCatching { old?.release() }
     }

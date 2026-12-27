@@ -26,12 +26,22 @@ enum class OrbisIntegration(val key: String, val title: String) {
 
 data class OrbisConnectionState(val loaded: Boolean = false, val enabled: Boolean = false,
     val configured: Boolean = false, val baseUrl: String = "", val revision: Long = 0,
-    val canEdit: Boolean = false, val error: String? = null) {
+    val canEdit: Boolean = false, val error: String? = null,
+    val secondaryBaseUrl: String = "", val usingSecondary: Boolean = false) {
     val available: Boolean get() = loaded && enabled && configured && error == null
+    val hasSecondaryBaseUrl: Boolean get() = secondaryBaseUrl.isNotBlank()
+    val activeBaseUrl: String get() = if (usingSecondary && secondaryBaseUrl.isNotBlank()) secondaryBaseUrl else baseUrl
 }
 
 /** Not a data class: the default toString must never expose the bearer. */
-internal class OrbisConnectionCredential(val baseUrl: String, val token: String, val revision: Long)
+internal class OrbisConnectionCredential(
+    val baseUrl: String,
+    val token: String,
+    val revision: Long,
+    val primaryBaseUrl: String = baseUrl,
+    val secondaryBaseUrl: String = "",
+    val usingSecondary: Boolean = false,
+)
 internal interface OrbisConnectionPersistence {
     suspend fun read(): String?
     suspend fun write(value: String?)
@@ -62,8 +72,17 @@ internal fun validateOrbisIntegrationToken(token: String): String = token.trim()
 }
 
 class OrbisIntegrationConnections(context: Context, scope: CoroutineScope) {
-    private val stores = OrbisIntegration.entries.associateWith {
-        OrbisConnectionStore(AndroidOrbisConnectionPersistence(context.applicationContext, it.key), scope)
+    private val stores = OrbisIntegration.entries.associateWith { kind ->
+        val normalizer: (String) -> String = if (kind == OrbisIntegration.TECH_HUB) {
+            ::normalizeTechHubBaseUrl
+        } else {
+            ::normalizeOrbisIntegrationUrl
+        }
+        OrbisConnectionStore(
+            persistence = AndroidOrbisConnectionPersistence(context.applicationContext, kind.key),
+            scope = scope,
+            urlNormalizer = normalizer,
+        )
     }
     operator fun get(kind: OrbisIntegration): OrbisConnectionStore = stores.getValue(kind)
     val atlasBootstrap = OrbisAtlasBootstrapStore(
@@ -86,7 +105,11 @@ class OrbisIntegrationConnections(context: Context, scope: CoroutineScope) {
 }
 
 /** Separate from exported Settings and provider/MCP credentials; only the user's explicit save enables it. */
-class OrbisConnectionStore internal constructor(private val persistence: OrbisConnectionPersistence, scope: CoroutineScope) {
+class OrbisConnectionStore internal constructor(
+    private val persistence: OrbisConnectionPersistence,
+    scope: CoroutineScope,
+    private val urlNormalizer: (String) -> String = ::normalizeOrbisIntegrationUrl,
+) {
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow(OrbisConnectionState())
     val state = mutableState.asStateFlow()
@@ -96,20 +119,90 @@ class OrbisConnectionStore internal constructor(private val persistence: OrbisCo
 
     suspend fun reload() = mutex.withLock { loadLocked() }
 
-    suspend fun save(baseUrl: String, newToken: String, enabled: Boolean) = withContext(NonCancellable) {
+    suspend fun save(
+        baseUrl: String,
+        newToken: String,
+        enabled: Boolean,
+        secondaryBaseUrl: String = "",
+        usingSecondary: Boolean = false,
+    ) = withContext(NonCancellable) {
         mutex.withLock {
             if (!state.value.loaded) loadLocked()
             check(state.value.canEdit) { "配置尚未安全读取，请先重试或明确清除。" }
-            val url = normalizeOrbisIntegrationUrl(baseUrl)
+            val url = urlNormalizer(baseUrl)
+            val secondary = secondaryBaseUrl.trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { urlNormalizer(it) }
+                .orEmpty()
+                .let { if (it == url) "" else it }
+            val effectiveUsingSecondary = usingSecondary && secondary.isNotEmpty()
             val token = if (newToken.isNotBlank()) validateOrbisIntegrationToken(newToken) else {
-                connectionInput(credential?.baseUrl == url, "token_required")
+                val trustedUrls = buildSet {
+                    credential?.primaryBaseUrl?.takeIf { it.isNotBlank() }?.let(::add)
+                    credential?.secondaryBaseUrl?.takeIf { it.isNotBlank() }?.let(::add)
+                }
+                val requestedUrls = buildSet {
+                    add(url)
+                    if (secondary.isNotEmpty()) add(secondary)
+                }
+                connectionInput(trustedUrls.isNotEmpty() && requestedUrls.all { it in trustedUrls }, "token_required")
                 credential?.token ?: throw OrbisConnectionInputException("token_required")
             }
             val revision = state.value.revision + 1
-            val json = buildJsonObject { put("baseUrl", url); put("token", token); put("enabled", enabled) }.toString()
+            val json = buildJsonObject {
+                put("baseUrl", url)
+                if (secondary.isNotEmpty()) {
+                    put("secondaryBaseUrl", secondary)
+                    put("usingSecondary", effectiveUsingSecondary)
+                }
+                put("token", token)
+                put("enabled", enabled)
+            }.toString()
             try { persistence.write(json) } catch (_: Exception) { error("配置保存失败，旧设置仍保留。") }
-            credential = OrbisConnectionCredential(url, token, revision)
-            mutableState.value = OrbisConnectionState(true, enabled, true, url, revision, true)
+            val activeUrl = if (effectiveUsingSecondary) secondary else url
+            credential = OrbisConnectionCredential(activeUrl, token, revision, url, secondary, effectiveUsingSecondary)
+            mutableState.value = OrbisConnectionState(
+                loaded = true,
+                enabled = enabled,
+                configured = true,
+                baseUrl = url,
+                revision = revision,
+                canEdit = true,
+                secondaryBaseUrl = secondary,
+                usingSecondary = effectiveUsingSecondary,
+            )
+        }
+    }
+
+    suspend fun switchActiveEndpoint(useSecondary: Boolean) = withContext(NonCancellable) {
+        mutex.withLock {
+            if (!state.value.loaded) loadLocked()
+            check(state.value.canEdit) { "配置尚未安全读取，请先重试或明确清除。" }
+            val current = credential ?: error("尚未配置连接。")
+            if (current.secondaryBaseUrl.isBlank()) return@withLock
+            if (current.usingSecondary == useSecondary) return@withLock
+            val revision = state.value.revision + 1
+            val json = buildJsonObject {
+                put("baseUrl", current.primaryBaseUrl)
+                put("secondaryBaseUrl", current.secondaryBaseUrl)
+                put("usingSecondary", useSecondary)
+                put("token", current.token)
+                put("enabled", state.value.enabled)
+            }.toString()
+            try { persistence.write(json) } catch (_: Exception) { error("切换路线失败，旧设置仍保留。") }
+            val activeUrl = if (useSecondary) current.secondaryBaseUrl else current.primaryBaseUrl
+            credential = OrbisConnectionCredential(
+                baseUrl = activeUrl,
+                token = current.token,
+                revision = revision,
+                primaryBaseUrl = current.primaryBaseUrl,
+                secondaryBaseUrl = current.secondaryBaseUrl,
+                usingSecondary = useSecondary,
+            )
+            mutableState.value = state.value.copy(
+                revision = revision,
+                usingSecondary = useSecondary,
+            )
         }
     }
 
@@ -193,13 +286,31 @@ class OrbisConnectionStore internal constructor(private val persistence: OrbisCo
             }
             require(saved.toByteArray().size <= 16384)
             val root = Json.parseToJsonElement(saved).jsonObject
-            require(root.keys == setOf("baseUrl", "token", "enabled"))
+            val legacyKeys = setOf("baseUrl", "token", "enabled")
+            val dualKeys = setOf("baseUrl", "secondaryBaseUrl", "usingSecondary", "token", "enabled")
+            require(root.keys == legacyKeys || root.keys == dualKeys)
             fun text(key: String) = root.getValue(key).jsonPrimitive.let { require(it.isString); it.content }
-            val url = normalizeOrbisIntegrationUrl(text("baseUrl"))
+            val url = urlNormalizer(text("baseUrl"))
+            val secondary = if ("secondaryBaseUrl" in root) {
+                urlNormalizer(text("secondaryBaseUrl")).let { if (it == url) "" else it }
+            } else ""
+            val usingSecondary = if ("usingSecondary" in root) {
+                root.getValue("usingSecondary").jsonPrimitive.let { require(!it.isString); it.boolean } && secondary.isNotEmpty()
+            } else false
             val token = validateOrbisIntegrationToken(text("token"))
             val enabled = root.getValue("enabled").jsonPrimitive.let { require(!it.isString); it.boolean }
-            credential = OrbisConnectionCredential(url, token, revision)
-            mutableState.value = OrbisConnectionState(true, enabled, true, url, revision, true)
+            val activeUrl = if (usingSecondary) secondary else url
+            credential = OrbisConnectionCredential(activeUrl, token, revision, url, secondary, usingSecondary)
+            mutableState.value = OrbisConnectionState(
+                loaded = true,
+                enabled = enabled,
+                configured = true,
+                baseUrl = url,
+                revision = revision,
+                canEdit = true,
+                secondaryBaseUrl = secondary,
+                usingSecondary = usingSecondary,
+            )
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (_: Exception) {
             mutableState.value = OrbisConnectionState(loaded = true, revision = revision,

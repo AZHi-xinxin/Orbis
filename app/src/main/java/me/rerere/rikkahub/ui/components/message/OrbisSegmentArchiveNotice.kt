@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import me.rerere.rikkahub.data.ai.segmentarchive.SegmentArchiveRecord
+import me.rerere.rikkahub.data.ai.segmentarchive.estimateTokenSavings
+import me.rerere.rikkahub.data.model.formatOrbisTokenCount
 import me.rerere.rikkahub.data.model.MessageNode
 
 /**
@@ -91,11 +93,17 @@ internal fun OrbisSegmentArchiveTimelineCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val tokenEstimate = remember(archive.id, archive.coldArchived, archive.summary, archive.sourceMessagesJson) {
+                        archive.estimateTokenSavings()
+                    }
+                    val savedText = if (tokenEstimate.savedTokens > 0L) {
+                        " · 预计省 ~${formatOrbisTokenCount(tokenEstimate.savedTokens)} Token"
+                    } else ""
                     Text(
                         text = if (archive.coldArchived) {
-                            "${archive.authorLabel} · 不占上下文 · 已收纳 ${archive.sourceMessageIds.size} 条原文（约 ${archive.approximateCharacters} 字符）"
+                            "${archive.authorLabel} · 不占上下文 · 已收纳 ${archive.sourceMessageIds.size} 条原文（约 ${archive.approximateCharacters} 字符）$savedText"
                         } else {
-                            "${archive.authorLabel} · 已收纳 ${archive.sourceMessageIds.size} 条原文（约 ${archive.approximateCharacters} 字符）· 原文保留"
+                            "${archive.authorLabel} · 已收纳 ${archive.sourceMessageIds.size} 条原文（约 ${archive.approximateCharacters} 字符）$savedText · 原文保留"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -227,8 +235,14 @@ internal fun OrbisSegmentArchiveNotice(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val noticeEstimate = remember(archive.id, archive.coldArchived, archive.summary, archive.sourceMessagesJson) {
+                archive.estimateTokenSavings()
+            }
+            val noticeSaved = if (noticeEstimate.savedTokens > 0L) {
+                "，预计省 ~${formatOrbisTokenCount(noticeEstimate.savedTokens)} Token"
+            } else ""
             Text(
-                text = "以上 ${archive.sourceMessageIds.size} 条原文（约 ${archive.approximateCharacters} 字符）已由${archive.authorLabel}摘要代传；聊天原文完整保留。",
+                text = "以上 ${archive.sourceMessageIds.size} 条原文（约 ${archive.approximateCharacters} 字符$noticeSaved）已由${archive.authorLabel}摘要代传；聊天原文完整保留。",
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

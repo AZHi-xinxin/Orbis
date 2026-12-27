@@ -1,10 +1,23 @@
 package me.rerere.ai.provider
 
 import androidx.compose.runtime.Composable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlin.uuid.Uuid
+
+@Serializable
+enum class ApiKeyPoolMode {
+    /** Legacy round-robin / LRU across comma or newline separated keys. */
+    @SerialName("round_robin")
+    ROUND_ROBIN,
+
+    /** Ordered primary-to-backup failover on explicit 402/429 quota/rate-limit errors with cooldown. */
+    @SerialName("ordered_failover")
+    ORDERED_FAILOVER,
+}
 
 @Serializable
 data class BalanceOption(
@@ -49,6 +62,7 @@ sealed class ProviderSetting {
         shortDescription: @Composable (() -> Unit) = this.shortDescription,
     ): ProviderSetting
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("openai")
     data class OpenAI(
@@ -61,6 +75,8 @@ sealed class ProviderSetting {
         @Transient override val description: @Composable (() -> Unit) = {},
         @Transient override val shortDescription: @Composable (() -> Unit) = {},
         var apiKey: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val keyPoolMode: ApiKeyPoolMode = ApiKeyPoolMode.ROUND_ROBIN,
         var baseUrl: String = "https://api.openai.com/v1",
         var chatCompletionsPath: String = "/chat/completions",
         var useResponseApi: Boolean = false,
@@ -116,6 +132,7 @@ sealed class ProviderSetting {
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("google")
     data class Google(
@@ -128,6 +145,8 @@ sealed class ProviderSetting {
         @Transient override val description: @Composable (() -> Unit) = {},
         @Transient override val shortDescription: @Composable (() -> Unit) = {},
         var apiKey: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val keyPoolMode: ApiKeyPoolMode = ApiKeyPoolMode.ROUND_ROBIN,
         var baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
         var vertexAI: Boolean = false,
         var useServiceAccount: Boolean = false,
@@ -182,6 +201,7 @@ sealed class ProviderSetting {
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("claude")
     data class Claude(
@@ -194,6 +214,8 @@ sealed class ProviderSetting {
         @Transient override val description: @Composable (() -> Unit) = {},
         @Transient override val shortDescription: @Composable (() -> Unit) = {},
         var apiKey: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val keyPoolMode: ApiKeyPoolMode = ApiKeyPoolMode.ROUND_ROBIN,
         var baseUrl: String = "https://api.anthropic.com/v1",
         var promptCaching: Boolean = false,
         var promptCacheTtl: ClaudePromptCacheTtl = ClaudePromptCacheTtl.FIVE_MINUTES,

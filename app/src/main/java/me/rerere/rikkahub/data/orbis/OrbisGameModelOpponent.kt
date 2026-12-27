@@ -76,7 +76,7 @@ internal fun selectGomokuModel(model: Model, providers: List<ProviderSetting>): 
     return model
 }
 
-private fun gameHeaders(headers: List<CustomHeader>): List<CustomHeader> = headers.filterNot {
+internal fun gameHeaders(headers: List<CustomHeader>): List<CustomHeader> = headers.filterNot {
     val name = it.name.trim().lowercase()
     name.startsWith("x-st-") || name in setOf(
         "x-session-id", "x-conversation-id", "x-thread-id", "x-client-id", "x-opencode-session",
@@ -85,7 +85,7 @@ private fun gameHeaders(headers: List<CustomHeader>): List<CustomHeader> = heade
 }
 
 /** Only scalar sampling preferences are safe to merge after the provider builds its task envelope. */
-private fun gameBody(bodies: List<CustomBody>): List<CustomBody> = bodies.filter {
+internal fun gameBody(bodies: List<CustomBody>): List<CustomBody> = bodies.filter {
     it.key in setOf("temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty",
         "seed", "repetition_penalty", "min_p") && (it.value as? JsonPrimitive)?.isString == false
 }

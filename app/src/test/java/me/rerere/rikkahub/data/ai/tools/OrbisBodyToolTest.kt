@@ -29,6 +29,24 @@ class OrbisBodyToolTest {
         override fun read(): String? = null; override fun write(text: String) {}
     }) { BodyClock("p", 0, 1000) }
     @Test fun settingsDefaultOff() { assertFalse(Assistant().orbisBodyEnabled); assertFalse(Assistant().orbisBodyKeywordsEnabled) }
+    @Test fun explicitHistoryLookupStillUsesModulePermissionWhenAutoHistoryIsOff() = runBlocking {
+        var owner = Assistant(orbisBodyEnabled = true, orbisBodyDriveHistoryAutoInject = false)
+        var reads = 0
+        val tool = bodyTool("chat", { owner.orbisBodyEnabled }, drive = { action, args, _ ->
+            assertEquals("drive_history", action)
+            assertEquals(1, args.getValue("limit").jsonPrimitive.int)
+            reads++
+            buildJsonObject { put("ok", true) }
+        }) { repo() }
+        suspend fun query() = (tool.execute(buildJsonObject {
+            put("action", "drive_history")
+            put("limit", 1)
+        }).single() as UIMessagePart.Text).text
+        assertTrue(Json.parseToJsonElement(query()).jsonObject.getValue("ok").jsonPrimitive.boolean)
+        owner = owner.copy(orbisBodyEnabled = false)
+        assertTrue(query().contains("body_disabled"))
+        assertEquals(1, reads)
+    }
     @Test fun disabledToolNeverOpensStore() = runBlocking {
         val tool = bodyTool("chat", { false }) { error("opened") }
         val text = (tool.execute(Json.parseToJsonElement("{\"action\":\"rules\"}")).single() as UIMessagePart.Text).text

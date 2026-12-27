@@ -33,6 +33,7 @@ internal fun wakeupHiddenJudgmentPrompt(
     val header = when (facts.sourceKind) {
         "body_drive" -> "[Orbis 身体驱动的私人提醒]"
         "screen_unlock" -> "[Orbis 刚解锁唤醒 · 隐藏判断]"
+        "screen_observation" -> "[Orbis 屏幕观察 · 隐藏判断]"
         "human_pat" -> "[Orbis 她拍了拍你 · 隐藏判断]"
         else -> "[Orbis 约定唤醒 · 隐藏判断]"
     }

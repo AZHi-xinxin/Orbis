@@ -17,14 +17,28 @@ internal data class ObservationFacts(
     val longestWindow: String? = null, val windowCount: Long = 0,
     val assistantCount: Int = 0, val lastActive: String? = null,
     val tts: String, val toolModels: Map<String, String>, val themeReturn: String? = null,
+    val modelIdRejectionReason: String? = null,
 )
+
+private const val UNSAFE_MODEL_PLACEHOLDER = "已隐藏（未通过安全校验）"
+
+private fun safeObservationModel(value: String): String {
+    if (value == "未配置") return value
+    return me.rerere.rikkahub.data.ai.ModelContinuity.safeModelId(value) ?: UNSAFE_MODEL_PLACEHOLDER
+}
 
 /** A compact report only. No command, advice, model-authorship claim or copied conversation text. */
 internal fun observationReport(f: ObservationFacts): String = buildJsonObject {
     fun label(text: String) = text.filterNot { it.isISOControl() }.take(160)
+    val safeMainModel = me.rerere.rikkahub.data.ai.ModelContinuity.safeModelId(f.model)
+    val mainModelRejected = f.modelIdRejectionReason != null || safeMainModel == null
     put("窗口", label(f.window)); put("助手", label(f.assistant))
-    put("模型", label(f.model))
-    put("换模型", f.modelChanged?.let(::JsonPrimitive) ?: JsonPrimitive("尚无上轮记录"))
+    put("模型", safeMainModel ?: UNSAFE_MODEL_PLACEHOLDER)
+    put("换模型", if (mainModelRejected) {
+        JsonPrimitive("当前模型名未通过安全校验，未记录对比")
+    } else {
+        f.modelChanged?.let(::JsonPrimitive) ?: JsonPrimitive("尚无上轮记录")
+    })
     if (f.regeneration > 0) put("本条重刷", f.regeneration)
     if (f.deleted > 0) put("已删消息", f.deleted)
     put("本窗自压缩", f.compactions)
@@ -35,12 +49,12 @@ internal fun observationReport(f: ObservationFacts): String = buildJsonObject {
     put("同助手窗口数", f.windowCount); put("助手总数", f.assistantCount)
     put("本助手最近活跃", f.lastActive ?: "尚无记录")
     put("TTS", label(f.tts))
-    put("工具模型", buildJsonObject { f.toolModels.forEach { (key, value) -> put(key, label(value)) } })
+    put("工具模型", buildJsonObject { f.toolModels.forEach { (key, value) -> put(key, safeObservationModel(value)) } })
     f.themeReturn?.let { put("用户界面操作", it) }
 }.toString()
 
 internal fun observationToolModels(settings: Settings): Map<String, String> {
-    fun name(id: Uuid?): String = id?.let(settings::findModelById)?.modelId ?: "未配置"
+    fun name(id: Uuid?): String = id?.let(settings::findModelById)?.modelId?.let(::safeObservationModel) ?: "未配置"
     return linkedMapOf(
         "快速" to name(settings.fastModelId), "翻译" to name(settings.translateModeId),
         "图像" to name(settings.imageGenerationModelId), "OCR" to name(settings.ocrModelId),

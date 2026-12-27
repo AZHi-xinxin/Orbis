@@ -22,7 +22,10 @@ import org.koin.compose.koinInject
 
 /** Full-screen entry for Appearance DIY reached from Beidou navigation search. */
 @Composable
-fun OrbisAppearancePage(assistantId: String? = null) {
+fun OrbisAppearancePage(
+    assistantId: String? = null,
+    initialSection: String? = null,
+) {
     val navigator = LocalNavController.current
     val toaster = LocalToaster.current
     val settingsStore = koinInject<SettingsStore>()
@@ -109,6 +112,7 @@ fun OrbisAppearancePage(assistantId: String? = null) {
             onBack = { navigator.popBackStack() },
             embedded = false,
             showDoneButton = false,
+            initialSection = initialSection,
             modifier = Modifier.fillMaxSize().padding(padding),
         )
     }

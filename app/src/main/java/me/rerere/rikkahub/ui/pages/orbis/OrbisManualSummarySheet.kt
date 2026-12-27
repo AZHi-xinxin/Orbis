@@ -33,10 +33,14 @@ internal fun OrbisManualSummarySheet(conversation: Conversation, controller: Man
             contentColor = colors.ink, sheetGesturesEnabled = !busy && !hasEdits,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !busy && !hasEdits,
                 shouldDismissOnClickOutside = !busy && !hasEdits)) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().padding(horizontal = 16.dp)) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
                 Text("分段生成摘要", style = MaterialTheme.typography.titleLarge)
-                OrbisScrollablePanel(Modifier.weight(1f), windowInsets = WindowInsets(0,0,0,0)) {
-                    Text("适合已经超过模型上限的窗口。只发送所选范围的公开文字，按顺序切成多段；不带完整聊天、世界书、工具、思考过程或图片音频。原文及附件会保留在存档中。")
+                OrbisScrollablePanel(Modifier.weight(1f), windowInsets = WindowInsets(0,0,0,0),
+                    contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 32.dp)) {
+                    OrbisCollapsibleHint(
+                        summary = "适合超上限的长窗口，按顺序分段总结，原文完整保留在存档中。",
+                        detail = "只发送所选范围的公开文字并按顺序切成多段，不携带世界书、工具、思考过程或图片音频。整理确认后会自动保留完整原文存档。",
+                    )
                     if (controller.archiveId != null) {
                         Text("整理完成：全部分段摘要已进入当前上下文，并分别存入本机记忆库。聊天列表保留一个完整原文存档，没有自动续聊。",
                             modifier = Modifier.testTag("manual-summary-applied"))
@@ -60,8 +64,10 @@ internal fun OrbisManualSummarySheet(conversation: Conversation, controller: Man
                             modifier = Modifier.testTag("summary-progress"))
                         Text("单段最长 ${draft.chunks.maxOf { it.length }} 字符，另加摘要要求与输出。字符数不是 token 数；自选段数需按模型容量留余量。")
                         Text("摘要要求：${draft.prompt.ifBlank { "按原文语言细致总结，保留说话者归属。" }}")
-                        Text("每段会分别调用当前模型并可能计费，不自动重试。已完成段逐段保存在本机草稿，关闭重开后可以继续；未完成的在途请求也可能已计费。草稿不随备份导出，请勿清除应用数据。",
-                            style = MaterialTheme.typography.bodySmall)
+                        OrbisCollapsibleHint(
+                            summary = "每段分别请求当前模型，已完成的段自动存草稿支持断点续做。",
+                            detail = "每段会分别调用当前模型并可能计费，不自动重试。已完成段逐段保存在本机草稿，关闭重开后可以继续；未完成的在途请求也可能已计费。草稿不随备份导出，请勿清除应用数据。",
+                        )
                         Text("同时请求")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             (1..4).forEach { n -> FilterChip(selected = concurrency == n, onClick = { concurrency = n }, enabled = !busy && !hasEdits, label = { Text("$n 段") }) }
@@ -80,7 +86,7 @@ internal fun OrbisManualSummarySheet(conversation: Conversation, controller: Man
                         ) { Text("暂停，保留已完成段") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { selected-- }, enabled = !hasEdits && selected > 0) { Text("上一段") }
-                            Text("第 ${selected + 1} / ${draft.chunks.size} 段", Modifier.padding(top = 12.dp))
+                            Text("第 ${selected + 1} / ${draft.chunks.size} 段${current?.let { "（${it.length} 字）" }.orEmpty()}", Modifier.padding(top = 12.dp))
                             TextButton(onClick = { selected++ }, enabled = !hasEdits && selected < draft.chunks.lastIndex) { Text("下一段") }
                         }
                         var segmentSaved by remember(selected) { mutableStateOf(false) }
@@ -106,7 +112,10 @@ internal fun OrbisManualSummarySheet(conversation: Conversation, controller: Man
                             modifier = Modifier.fillMaxWidth().testTag("summary-preview"),
                         ) { Text("预览全部摘要的整理结果") }
                         if (preview != null && !hasEdits) {
-                            Text("实际归档 ${preview.archivedCount} 条，保留 ${preview.keptCount} 条原文；${draft.chunks.size} 段摘要全部保留。文字估算 ${preview.beforeTokens} → ${preview.afterTokens} tokens。")
+                            val bytesNote = if (preview.summaryNodeBytes > 0) {
+                                "合并摘要编码占用约 ${String.format(java.util.Locale.US, "%.1f", preview.summaryNodeBytes / 1024.0)} / 768 KiB。"
+                            } else ""
+                            Text("实际归档 ${preview.archivedCount} 条，保留 ${preview.keptCount} 条原文；${draft.chunks.size} 段摘要全部保留。$bytesNote 文字估算 ${preview.beforeTokens} → ${preview.afterTokens} tokens。")
                             if (preview.afterTokens >= preview.beforeTokens) Text("本次估算没有减小上下文，请精简摘要或扩大归档范围。")
                             Text("估算不是服务商精确用量，系统提示与输出预留还会占用空间；不能保证一定低于模型上限。")
                             Button(onClick = { confirm = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("summary-apply")) { Text("确认摘要并应用…") }

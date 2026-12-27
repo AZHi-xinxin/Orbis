@@ -6,6 +6,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ModelAccessContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.orbis.video.ExtractedVideoAudioAnalysis
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
@@ -92,8 +93,55 @@ internal class AudioAnalysisCoordinator(
         return message.copy(parts = parts)
     }
 
+    /**
+     * Runs the exact same durable, non-double-billing audio-analysis pipeline on an extracted
+     * video WAV track under a dedicated `"video:<partIndex>"` task identity so it never collides
+     * with independent audio attachments on the same user message.
+     */
+    suspend fun analyzeManagedVideoAudio(
+        capturedConfig: AudioAnalysisConfig?,
+        conversationId: String,
+        messageId: String,
+        partIndex: Int,
+        wavFile: File,
+        truncatedByDurationCap: Boolean = false,
+    ): ExtractedVideoAudioAnalysis? {
+        if (capturedConfig == null) return null
+        val syntheticPart = UIMessagePart.Audio(wavFile.toURI().toString())
+        val slotKey = "video:$partIndex"
+        val id = taskIdForSlot(capturedConfig, conversationId, messageId, slotKey)
+        val resultJson = withTimeoutOrNull(timeoutMs) {
+            try {
+                analyzePartWithSlot(capturedConfig, conversationId, messageId, slotKey, syntheticPart)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                record(capturedConfig, id, syntheticPart, "failed", "local_state_unavailable")
+            }
+        } ?: withContext(Dispatchers.IO) {
+            runCatching {
+                store.read(id)?.let { existing -> reuse(capturedConfig, id, syntheticPart, existing) }
+                    ?: saveUnsent(capturedConfig, id, syntheticPart, "analysis_budget_expired")
+            }.getOrElse {
+                record(capturedConfig, id, syntheticPart, "failed", "local_state_unavailable")
+            }
+        }
+        return ExtractedVideoAudioAnalysis(
+            status = resultJson["status"]?.jsonPrimitive?.contentOrNull ?: "failed",
+            modelName = resultJson["model_name"]?.jsonPrimitive?.contentOrNull ?: capturedConfig.modelName,
+            observation = resultJson["observation"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            transcript = resultJson["transcript"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            errorCode = resultJson["error_code"]?.jsonPrimitive?.contentOrNull,
+            truncatedByDurationCap = truncatedByDurationCap,
+            origin = resultJson["origin"]?.jsonPrimitive?.contentOrNull ?: "model",
+        )
+    }
+
     private fun taskId(config: AudioAnalysisConfig, conversation: String, message: String, part: Int): String =
-        audioSha256(JsonArray(listOf(config.assistantId, conversation, message, part.toString()).map(::JsonPrimitive)).toString().toByteArray())
+        taskIdForSlot(config, conversation, message, part.toString())
+
+    private fun taskIdForSlot(config: AudioAnalysisConfig, conversation: String, message: String, slot: String): String =
+        audioSha256(JsonArray(listOf(config.assistantId, conversation, message, slot).map(::JsonPrimitive)).toString().toByteArray())
 
     private fun record(config: AudioAnalysisConfig, id: String, part: UIMessagePart.Audio, status: String,
         error: String? = null, sourceHash: String? = null, result: AudioAnalysisResult? = null,
@@ -127,8 +175,12 @@ internal class AudioAnalysisCoordinator(
         metadata = JsonObject(part.metadata.orEmpty() + (AUDIO_OBSERVATION_KEY to JsonObject(result.filterKeys { it != "source_ref_sha256" }))))
 
     private suspend fun analyzePart(config: AudioAnalysisConfig, conversation: String, message: String,
-        index: Int, part: UIMessagePart.Audio): JsonObject = withContext(Dispatchers.IO) {
-        val id = taskId(config, conversation, message, index)
+        index: Int, part: UIMessagePart.Audio): JsonObject =
+        analyzePartWithSlot(config, conversation, message, index.toString(), part)
+
+    private suspend fun analyzePartWithSlot(config: AudioAnalysisConfig, conversation: String, message: String,
+        slot: String, part: UIMessagePart.Audio): JsonObject = withContext(Dispatchers.IO) {
+        val id = taskIdForSlot(config, conversation, message, slot)
         store.read(id)?.let { previous ->
             return@withContext reuse(config, id, part, previous)
         }

@@ -60,8 +60,29 @@ class LocalTools(
             tools.add(calendarCreateTool)
         }
         if (LocalToolOption.CompanionDevice in options || LocalToolOption.CompanionMemory in options) {
+            val lockerIdentity: (() -> Pair<String?, String?>)? = speechScope?.let { scope ->
+                {
+                    val assistant = settingsStore.settingsFlow.value.assistants
+                        .firstOrNull { it.id.toString() == scope.assistantId }
+                    val name = assistant?.name?.trim()?.takeIf { it.isNotEmpty() }
+                    val avatarPath = when (val avatar = assistant?.avatar) {
+                        is me.rerere.rikkahub.data.model.Avatar.Image -> {
+                            val raw = avatar.url.trim()
+                            when {
+                                raw.startsWith("file://") -> runCatching { android.net.Uri.parse(raw).path }.getOrNull()
+                                raw.startsWith("/") -> raw
+                                else -> null
+                            }
+                        }
+                        else -> null
+                    }
+                    name to avatarPath
+                }
+            }
             tools.addAll(createCompanionTools(context,
-                selectedCompanionToolNames(options, CompanionNativeTools.descriptors().map { it.name }), speechScope))
+                selectedCompanionToolNames(options, CompanionNativeTools.descriptors().map { it.name }),
+                speechScope,
+                lockerIdentity = lockerIdentity))
         }
         if (LocalToolOption.CompanionDevice in options && speechScope != null) {
             tools.add(me.rerere.rikkahub.data.ai.tools.createOrbisForegroundTool(context, speechScope.conversationId))

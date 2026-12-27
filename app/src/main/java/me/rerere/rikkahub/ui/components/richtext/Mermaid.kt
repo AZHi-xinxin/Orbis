@@ -55,28 +55,31 @@ fun Mermaid(
     val jsInterface = remember {
         MermaidInterface(
             onExportImage = { base64Image ->
-                runCatching {
-                    activity?.let {
-                        try {
-                            val imageBytes = Base64.decode(base64Image, Base64.DEFAULT)
-                            val bitmap =
-                                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                            context.exportImage(
-                                it,
-                                bitmap,
-                                "mermaid_${System.currentTimeMillis()}.png"
-                            )
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
+                val outcome = runCatching {
+                    val host = activity ?: return@runCatching me.rerere.rikkahub.utils.ImageExportOutcome.FAILED
+                    val imageBytes = Base64.decode(base64Image, Base64.DEFAULT)
+                    val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                        ?: return@runCatching me.rerere.rikkahub.utils.ImageExportOutcome.FAILED
+                    try {
+                        context.exportImage(
+                            host,
+                            bitmap,
+                            "mermaid_${System.currentTimeMillis()}.png"
+                        )
+                    } finally {
+                        bitmap.recycle()
                     }
-                    toaster.show(
+                }.getOrDefault(me.rerere.rikkahub.utils.ImageExportOutcome.FAILED)
+                when (outcome) {
+                    me.rerere.rikkahub.utils.ImageExportOutcome.SAVED -> toaster.show(
                         context.getString(R.string.mermaid_export_success),
                         type = ToastType.Success
                     )
-                }.onFailure {
-                    it.printStackTrace()
-                    toaster.show(
+                    me.rerere.rikkahub.utils.ImageExportOutcome.PERMISSION_REQUESTED -> toaster.show(
+                        "请先授予存储权限后再导出",
+                        type = ToastType.Warning
+                    )
+                    me.rerere.rikkahub.utils.ImageExportOutcome.FAILED -> toaster.show(
                         context.getString(R.string.mermaid_export_failed),
                         type = ToastType.Error
                     )

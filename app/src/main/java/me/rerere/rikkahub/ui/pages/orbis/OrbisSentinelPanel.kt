@@ -6,13 +6,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,19 +33,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lover.connect.ui.components.StarSwitch
 import me.rerere.rikkahub.data.orbis.OrbisInboxState
 import me.rerere.rikkahub.data.ai.tools.orbisSentinelGuide
+import me.rerere.rikkahub.data.orbis.sentinel.isCleanableForBatchDelete
 import me.rerere.rikkahub.data.orbis.sentinel.sentinelNextDueAtMs
 import me.rerere.rikkahub.data.orbis.sentinel.sentinelOnceExpiredBeforeSchedule
 import me.rerere.rikkahub.data.orbis.sentinel.SENTINEL_SYSTEM_TYPES
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelAction
+import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelDecisionOutcome
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelExecution
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelExecutionStatus
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelNotificationLevel
@@ -45,14 +57,83 @@ import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelRearm
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelRule
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelState
 import me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelType
+import me.rerere.rikkahub.data.orbis.sentinel.SentinelDecisionOutcomeKind
 import me.rerere.rikkahub.ui.components.message.orbisEventReceivedTime
 import me.rerere.rikkahub.ui.components.message.orbisEventSourceLabel
+
+internal data class SentinelStaleWindowSummary(
+    val assistantId: String,
+    val targetConversationId: String,
+    val staleRules: List<OrbisSentinelRule>,
+)
+
+internal fun findStaleWindowSentinelSummaries(
+    rules: List<OrbisSentinelRule>,
+    primaryConversationByAssistant: Map<String, String>,
+): List<SentinelStaleWindowSummary> {
+    if (primaryConversationByAssistant.isEmpty()) return emptyList()
+    return rules
+        .filter { rule ->
+            rule.enabled && !rule.topicReminder && rule.plugin == null &&
+                primaryConversationByAssistant[rule.assistantId]?.let { primary -> rule.conversationId != primary } == true
+        }
+        .groupBy { it.assistantId }
+        .mapNotNull { (assistantId, staleRules) ->
+            val target = primaryConversationByAssistant[assistantId] ?: return@mapNotNull null
+            SentinelStaleWindowSummary(assistantId, target, staleRules)
+        }
+}
+
+internal data class SentinelProfileGroupSummary(
+    val assistantId: String,
+    val groupName: String,
+    val enabledCount: Int,
+    val totalCount: Int,
+) {
+    val allEnabled: Boolean get() = totalCount > 0 && enabledCount == totalCount
+}
+
+internal fun buildSentinelProfileGroupSummaries(
+    rules: List<OrbisSentinelRule>,
+): Map<String, List<SentinelProfileGroupSummary>> {
+    val tagged = rules.filter { !it.topicReminder && !it.profileGroup.isNullOrBlank() }
+    if (tagged.isEmpty()) return emptyMap()
+    return tagged.groupBy { it.assistantId }.mapValues { (assistantId, assistantRules) ->
+        assistantRules.groupBy { checkNotNull(it.profileGroup) }
+            .toSortedMap()
+            .map { (groupName, groupRules) ->
+                SentinelProfileGroupSummary(
+                    assistantId = assistantId,
+                    groupName = groupName,
+                    enabledCount = groupRules.count { it.enabled },
+                    totalCount = groupRules.size,
+                )
+            }
+    }
+}
+
+internal fun findCleanableSentinelRules(
+    state: OrbisSentinelState,
+    nowMs: Long = System.currentTimeMillis(),
+    activeInboxRuleIds: Set<String> = emptySet(),
+): List<OrbisSentinelRule> = state.rules.filter { rule ->
+    rule.isCleanableForBatchDelete(nowMs, state.resumedAtMs, activeInboxRuleIds)
+}
+
+internal fun cleanableSentinelReasonLabel(rule: OrbisSentinelRule, resumedAtMs: Long?): String = when {
+    rule.lastError == "target_conversation_unavailable" -> "原会话已失效"
+    rule.type == OrbisSentinelType.ONCE && rule.effectiveLastAcceptedAtMs() != null -> "已完成一次性"
+    rule.type == OrbisSentinelType.ONCE && sentinelOnceExpiredBeforeSchedule(rule, resumedAtMs) -> "已过期一次性"
+    rule.type == OrbisSentinelType.ONCE && !rule.enabled -> "已停用一次性"
+    else -> "已停用"
+}
 
 /**
  * Human-facing inspection. Only the master switch changes rule configuration; explicit recovery
  * acknowledges old undelivered events without changing rules or replaying them.
  * No service/store lookup, permission request, rule editor or prompt transformation lives here.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OrbisSentinelPanel(
     state: OrbisSentinelState,
@@ -67,23 +148,172 @@ internal fun OrbisSentinelPanel(
     notice: String? = null,
     recoveryConversationIds: Set<String> = emptySet(),
     recoveryNotices: Map<String, String> = emptyMap(),
+    recoveryNoticeResolved: Set<String> = emptySet(),
     recoveringConversationId: String? = null,
     onRecoverFutureAutomaticWakes: (String) -> Unit = {},
     onHumanMasterChange: (Boolean) -> Unit,
     addressSaving: Boolean = false,
     addressNotice: String? = null,
     onSaveAddress: (Boolean, String) -> Unit = { _, _ -> },
+    primaryConversationByAssistant: Map<String, String> = emptyMap(),
+    migratingAssistantId: String? = null,
+    migrationNotice: String? = null,
+    onMigrateStaleRulesToPrimary: ((assistantId: String, targetConversationId: String, ruleIds: List<String>) -> Unit)? = null,
+    switchingProfile: Boolean = false,
+    profileNotice: String? = null,
+    onSwitchProfileGroup: ((assistantId: String, groupName: String) -> Unit)? = null,
+    onAutoCleanCompletedOnceChange: ((Boolean) -> Unit)? = null,
+    cleaningRules: Boolean = false,
+    cleanupNotice: String? = null,
+    onDeleteRulesBatch: ((List<String>) -> Unit)? = null,
+    recoveryReasonLabels: Map<String, List<String>> = emptyMap(),
 ) {
     var recordLimit by rememberSaveable { mutableIntStateOf(10) }
     var receiptLimit by rememberSaveable { mutableIntStateOf(10) }
+    var pendingMigration by remember { mutableStateOf<SentinelStaleWindowSummary?>(null) }
+    var showBatchCleanDialog by remember { mutableStateOf(false) }
+    var selectedCleanIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val sortedRecords = remember(records) { records.sortedByDescending { it.updatedAtMs } }
     val sortedReceipts = remember(inbox.events) { inbox.events.filterNot { me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(it.source) }.sortedByDescending { it.receivedAt } }
     val latestByRule = remember(sortedRecords) { sortedRecords.groupBy { it.ruleId }.mapValues { it.value.first() } }
+    val staleSummaries = remember(state.rules, primaryConversationByAssistant) {
+        findStaleWindowSentinelSummaries(state.rules, primaryConversationByAssistant)
+    }
+    val profileGroupsByAssistant = remember(state.rules) {
+        buildSentinelProfileGroupSummaries(state.rules)
+    }
+    val activeInboxRuleIds = remember(inbox.events) {
+        inbox.events.asSequence()
+            .filter {
+                me.rerere.rikkahub.data.orbis.isNativeSentinelSource(it.source) &&
+                    it.state in setOf("accepted", "queued", "generating", "pending_tool")
+            }
+            .map { it.source.removePrefix("native_sentinel.") }
+            .toSet()
+    }
+    val cleanableRules = remember(state.rules, state.resumedAtMs, activeInboxRuleIds) {
+        findCleanableSentinelRules(state, activeInboxRuleIds = activeInboxRuleIds)
+    }
+    val controlsBusy = saving || recoveringConversationId != null || migratingAssistantId != null || switchingProfile || cleaningRules
+    if (showBatchCleanDialog) {
+        val validSelection = selectedCleanIds.intersect(cleanableRules.map { it.id }.toSet())
+        AlertDialog(
+            onDismissRequest = { showBatchCleanDialog = false },
+            title = { Text("批量清理旧哨兵规则") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "仅移除所选规则，保留执行记录与送达历史，不删除聊天记录；运行中的长期规则不会出现在这里。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { selectedCleanIds = cleanableRules.map { it.id }.toSet() }) { Text("全选") }
+                        TextButton(onClick = {
+                            selectedCleanIds = cleanableRules.filter { it.type == OrbisSentinelType.ONCE }.map { it.id }.toSet()
+                        }) { Text("仅一次性") }
+                        TextButton(onClick = { selectedCleanIds = emptySet() }) { Text("清空") }
+                    }
+                    cleanableRules.forEach { rule ->
+                        val checked = rule.id in validSelection
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedCleanIds = if (checked) validSelection - rule.id else validSelection + rule.id
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { next ->
+                                    selectedCleanIds = if (next) validSelection + rule.id else validSelection - rule.id
+                                },
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    rule.name.ifBlank { orbisSentinelConditionLabel(rule) },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    "${assistantNames[rule.assistantId] ?: "当前 AI"} · ${cleanableSentinelReasonLabel(rule, state.resumedAtMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !controlsBusy && validSelection.isNotEmpty(),
+                    onClick = {
+                        val toDelete = validSelection.toList()
+                        showBatchCleanDialog = false
+                        onDeleteRulesBatch?.invoke(toDelete)
+                    },
+                ) { Text("确认移除（${validSelection.size} 条）") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchCleanDialog = false }) { Text("取消") }
+            },
+        )
+    }
+    pendingMigration?.let { summary ->
+        val assistantLabel = assistantNames[summary.assistantId] ?: "当前 AI"
+        val targetLabel = conversationNames[summary.targetConversationId] ?: "当前主窗"
+        AlertDialog(
+            onDismissRequest = { pendingMigration = null },
+            title = { Text("一键迁回当前主窗") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "将把「$assistantLabel」绑在旧窗口的 ${summary.staleRules.size} 条启用中哨兵迁到「$targetLabel」：",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    summary.staleRules.take(8).forEach { r ->
+                        val fromTitle = conversationNames[r.conversationId] ?: "已删除或旧会话"
+                        Text("• ${r.name.ifBlank { r.type.name.lowercase() }}（原：$fromTitle）", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (summary.staleRules.size > 8) {
+                        Text("…等共 ${summary.staleRules.size} 条规则", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        "保留规则原文、启停状态与历史记录；旧窗口未发事件不会补发。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !controlsBusy,
+                    onClick = {
+                        pendingMigration = null
+                        onMigrateStaleRulesToPrimary?.invoke(
+                            summary.assistantId,
+                            summary.targetConversationId,
+                            summary.staleRules.map { it.id },
+                        )
+                    },
+                ) { Text("确认迁移") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMigration = null }) { Text("取消") }
+            },
+        )
+    }
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SentinelAddressHeader(state.addressSettings, addressSaving, addressNotice, onSaveAddress)
-            Text("AI 自由选择类别、时间和内容；人类控制总开关，也可处理投递暂停。以下均可展开查看，没有分项修改开关。",
+            Text("规则由 AI 按聊天约定自主安排；你可以随时开关总闸、切换作息套组或清理旧规则。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -101,28 +331,241 @@ internal fun OrbisSentinelPanel(
             }
             if (saving) Text("正在保存总开关…", style = MaterialTheme.typography.bodySmall)
             if (notice != null) Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (staleSummaries.isNotEmpty() || migrationNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFFFF4DC),
+                    border = BorderStroke(1.dp, Color(0xFFD99B26)),
+                    modifier = Modifier.fillMaxWidth().testTag("sentinel-stale-window-banner"),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (staleSummaries.isNotEmpty()) {
+                            val totalStale = staleSummaries.sumOf { it.staleRules.size }
+                            Text(
+                                "⚠ 发现 $totalStale 条启用中的哨兵仍绑在旧窗口",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF6B4200),
+                            )
+                            staleSummaries.forEach { summary ->
+                                val aiName = assistantNames[summary.assistantId] ?: "当前 AI"
+                                val targetName = conversationNames[summary.targetConversationId] ?: "当前主窗"
+                                val sampleNames = summary.staleRules.take(2).joinToString("、") { it.name.ifBlank { it.type.name.lowercase() } }
+                                val suffix = if (summary.staleRules.size > 2) " 等 ${summary.staleRules.size} 条" else ""
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "$aiName：$sampleNames$suffix 仍在旧会话，最近主窗为「$targetName」。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF5C3A00),
+                                    )
+                                    if (onMigrateStaleRulesToPrimary != null) {
+                                        OutlinedButton(
+                                            enabled = !controlsBusy,
+                                            onClick = { pendingMigration = summary },
+                                            modifier = Modifier.testTag("sentinel-migrate-stale-${summary.assistantId}"),
+                                        ) {
+                                            Text(if (migratingAssistantId == summary.assistantId) "正在迁移…" else "一键迁回当前主窗")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (migrationNotice != null) {
+                            Text(
+                                migrationNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF5C3A00),
+                                modifier = Modifier.testTag("sentinel-migration-notice"),
+                            )
+                        }
+                    }
+                }
+            }
+            if ((profileGroupsByAssistant.isNotEmpty() && onSwitchProfileGroup != null) || profileNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().testTag("sentinel-profile-switcher"),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("作息套组一键切换", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "点选一套即启用该组规则并自动停用其他套组；未分组规则保持常驻不变。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        profileGroupsByAssistant.forEach { (assistantId, groups) ->
+                            if (profileGroupsByAssistant.size > 1) {
+                                Text(
+                                    assistantNames[assistantId] ?: "未命名 AI",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                groups.forEach { group ->
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (group.allEnabled) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (group.allEnabled) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outlineVariant,
+                                        ),
+                                        modifier = Modifier
+                                            .testTag("sentinel-profile-${assistantId}-${group.groupName}")
+                                            .clickable(enabled = !controlsBusy) {
+                                                onSwitchProfileGroup?.invoke(assistantId, group.groupName)
+                                            },
+                                    ) {
+                                        Text(
+                                            text = "${if (group.allEnabled) "● " else "○ "}${group.groupName} (${group.enabledCount}/${group.totalCount})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (group.allEnabled) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (profileNotice != null) {
+                            Text(
+                                profileNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("sentinel-profile-notice"),
+                            )
+                        }
+                    }
+                }
+            }
+            if (onAutoCleanCompletedOnceChange != null || onDeleteRulesBatch != null || cleanupNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().testTag("sentinel-cleanup-card"),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("旧哨兵与一次性规则清理", style = MaterialTheme.typography.titleSmall)
+                        if (onAutoCleanCompletedOnceChange != null) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("一次性哨兵触发后自动清理", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "开启后，一次性预约触发入箱后自动移出规则列表，触发与送达历史保留供追溯。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                StarSwitch(
+                                    checked = state.autoCleanCompletedOnce,
+                                    enabled = !controlsBusy,
+                                    onCheckedChange = onAutoCleanCompletedOnceChange,
+                                    modifier = Modifier.testTag("sentinel-auto-clean-once-switch"),
+                                )
+                            }
+                        }
+                        if (onDeleteRulesBatch != null) {
+                            if (cleanableRules.isNotEmpty()) {
+                                OutlinedButton(
+                                    enabled = !controlsBusy,
+                                    onClick = {
+                                        selectedCleanIds = cleanableRules.map { it.id }.toSet()
+                                        showBatchCleanDialog = true
+                                    },
+                                    modifier = Modifier.testTag("sentinel-batch-clean-button"),
+                                ) {
+                                    Text(if (cleaningRules) "正在清理…" else "批量勾选/清理旧哨兵（${cleanableRules.size} 条）")
+                                }
+                            } else {
+                                Text(
+                                    "当前没有已停用或已完成的旧哨兵规则需要清理。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (cleanupNotice != null) {
+                            Text(
+                                cleanupNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("sentinel-cleanup-notice"),
+                            )
+                        }
+                    }
+                }
+            }
             (recoveryConversationIds + recoveryNotices.keys).forEach { conversationId ->
                 Column(Modifier.fillMaxWidth().testTag("sentinel-recovery-$conversationId"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对",
                         style = MaterialTheme.typography.titleSmall)
                     if (conversationId in recoveryConversationIds) {
-                        Text("这里保留旧轮的保护记录，供你核对；新通知已独立投递，不需要先点恢复。旧积压提醒不补发，未知工具不重做，旧通话不重连。",
+                        Text("这里保留旧轮的保护记录，供你核对；「必须回复」的新通知仍会独立投递，但「拍一拍回复 / 可以拒绝」需先解除旧连接冲突。旧积压提醒不补发，未知工具不重做，旧通话不重连。",
                             style = MaterialTheme.typography.bodySmall)
+                        recoveryReasonLabels[conversationId].orEmpty().takeIf { it.isNotEmpty() }?.let { reasons ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "当前待核对原因：",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                reasons.forEach { reason ->
+                                    Text(
+                                        "• $reason",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                         TextButton(onClick = { onRecoverFutureAutomaticWakes(conversationId) },
                             enabled = !saving && recoveringConversationId == null,
                             modifier = Modifier.testTag("sentinel-recover-future-$conversationId")) {
                             Text(if (recoveringConversationId == conversationId) "正在检查并保存…" else "恢复后续哨兵")
                         }
                     }
-                    recoveryNotices[conversationId]?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.testTag("sentinel-recovery-result-$conversationId"))
+                    recoveryNotices[conversationId]?.let { msg ->
+                        val resolved = conversationId in recoveryNoticeResolved
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (resolved) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                            },
+                        ) {
+                            Text(
+                                msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (resolved) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("sentinel-recovery-result-$conversationId"),
+                            )
+                        }
                     }
                 }
             }
             orbisSentinelCategories.forEach { category ->
-                val matching = state.rules.filter { it.type in category.types }
+                val matching = state.rules.filter { it.type in category.types && it.pendingAutoDeleteEventId == null }
                 SentinelReadOnlyDisclosure("sentinel-category-${category.id}", category.title,
                     subtitle = "${matching.count { it.enabled }} 条已启用 · ${matching.size} 条规则") {
                     category.types.forEach { type ->
@@ -130,7 +573,7 @@ internal fun OrbisSentinelPanel(
                         SentinelReadOnlyField(guide.title, guide.instructions)
                     }
                     if (matching.isEmpty()) Text("未设置此类哨兵；由 AI 自行决定是否设置。", style = MaterialTheme.typography.bodySmall)
-                    matching.forEach { rule -> SentinelRuleReadOnlyCard(rule, state.enabled, latestByRule[rule.id], assistantNames, conversationNames, state.resumedAtMs) }
+                    matching.forEach { rule -> SentinelRuleReadOnlyCard(rule, state.enabled, latestByRule[rule.id], assistantNames, conversationNames, state.resumedAtMs, primaryConversationByAssistant[rule.assistantId]) }
                 }
             }
             SentinelReadOnlyDisclosure("sentinel-category-other", "一次性与其他自定义",
@@ -138,7 +581,7 @@ internal fun OrbisSentinelPanel(
                 Text("一次性预约收到一次即停用；间隔、用户消息静默、离开聊天和指定应用等旧规则仍可使用。由 AI 创建或修改，不需要每天重设长期规则。", style = MaterialTheme.typography.bodySmall)
                 val other = state.rules.filter { rule -> orbisSentinelCategories.none { rule.type in it.types } }
                 if (other.isEmpty()) Text("暂无一次性或其他自定义规则。", style = MaterialTheme.typography.bodySmall)
-                other.forEach { rule -> SentinelRuleReadOnlyCard(rule, state.enabled, latestByRule[rule.id], assistantNames, conversationNames, state.resumedAtMs) }
+                other.forEach { rule -> SentinelRuleReadOnlyCard(rule, state.enabled, latestByRule[rule.id], assistantNames, conversationNames, state.resumedAtMs, primaryConversationByAssistant[rule.assistantId]) }
             }
             SentinelReadOnlyDisclosure("sentinel-diagnostics", "运行状态与说明",
                 subtitle = when { !state.enabled -> "总开关暂停"; runtimeRunning -> "本机调度运行中"; else -> "本机调度当前未运行" }) {
@@ -161,15 +604,23 @@ internal fun OrbisSentinelPanel(
                 if (records.isEmpty()) Text("暂无本机执行记录。", style = MaterialTheme.typography.bodySmall)
                 sortedRecords.take(recordLimit).forEach { record ->
                 SentinelReadOnlyDisclosure("sentinel-execution-${record.eventId}",
-                    "${orbisSentinelExecutionStatusLabel(record.status)} · ${orbisEventReceivedTime(record.updatedAtMs)}",
+                    "${orbisSentinelExecutionRecordStatusLabel(record)} · ${orbisEventReceivedTime(record.updatedAtMs)}",
                     subtitle = record.timingSummary()) {
                     SentinelReadOnlyField("规则", state.rules.firstOrNull { it.id == record.ruleId }?.name?.ifBlank { record.ruleId } ?: record.ruleId)
                     SentinelTarget(record.assistantId, record.conversationId, assistantNames, conversationNames)
                     SentinelReadOnlyField("时序", record.timingSummary())
                     SentinelReadOnlyField("动作", orbisSentinelActionLabel(record.action))
                     SentinelReadOnlyField("事件标识", record.eventId)
-                    record.detail?.let { SentinelReadOnlyField("执行说明", it) }
-                    record.diagnostic?.let { SentinelReadOnlyField("失败阶段（非根因）", "${it.stage.label} · ${it.code}\n${it.stage.location} · ${orbisEventReceivedTime(it.atMs)}") }
+                    val outcomeDisplay = sentinelExecutionOutcomeDisplay(record)
+                    outcomeDisplay.outcomeLabel?.let { label ->
+                        outcomeDisplay.outcomeValue?.let { SentinelReadOnlyField(label, it) }
+                    }
+                    outcomeDisplay.errorLabel?.let { label ->
+                        outcomeDisplay.errorValue?.let { SentinelReadOnlyField(label, it) }
+                    }
+                    outcomeDisplay.failureLabel?.let { label ->
+                        outcomeDisplay.failureValue?.let { SentinelReadOnlyField(label, it) }
+                    }
                 }
                 }
                 if (recordLimit < records.size) TextButton(onClick = { recordLimit += 20 }) { Text("查看更多执行记录") }
@@ -228,15 +679,28 @@ private fun SentinelRuleReadOnlyCard(
     assistantNames: Map<String, String>,
     conversationNames: Map<String, String>,
     resumedAtMs: Long? = null,
+    primaryConversationId: String? = null,
 ) {
+    val isStaleWindow = rule.enabled && !rule.topicReminder && rule.plugin == null &&
+        primaryConversationId != null && rule.conversationId != primaryConversationId
+    val groupTag = rule.profileGroup?.takeIf { it.isNotBlank() }?.let { " · 套组：$it" }.orEmpty()
+    val staleTag = if (isStaleWindow) " · ⚠ 绑在旧窗口" else ""
     SentinelReadOnlyDisclosure("sentinel-rule-${rule.id}", rule.name.ifBlank { "未命名规则" },
         subtitle = when {
-            rule.lastError == "target_conversation_unavailable" -> "固定会话已失效 · 无法唤醒"
-            !masterEnabled -> "总开关已暂停 · ${if (rule.enabled) "AI 已启用此规则" else "AI 已停用此规则"}"
-            rule.enabled -> "AI 已启用此规则"
-            else -> "AI 已停用此规则"
+            rule.lastError == "target_conversation_unavailable" -> "固定会话已失效 · 无法唤醒$groupTag"
+            !masterEnabled -> "总开关已暂停 · ${if (rule.enabled) "AI 已启用此规则" else "AI 已停用此规则"}$groupTag"
+            rule.enabled -> "AI 已启用此规则$groupTag$staleTag"
+            else -> "AI 已停用此规则$groupTag"
         }) {
         SentinelTarget(rule.assistantId, rule.conversationId, assistantNames, conversationNames)
+        if (isStaleWindow) {
+            Text(
+                "⚠ 此规则绑在旧窗口，不是该 AI 最近常用的主窗（${conversationNames[primaryConversationId] ?: "当前主窗"}）；可在页面顶部一键迁回当前主窗。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF9A5B00),
+            )
+        }
+        rule.profileGroup?.takeIf { it.isNotBlank() }?.let { SentinelReadOnlyField("所属作息套组", it) }
         if (rule.lastError == "target_conversation_unavailable") Text(
             if (rule.plugin == null) "原会话已删除或不再属于该 AI。请在希望接收提醒的窗口，让 AI 将这条哨兵重新绑定到当前窗口；原文和历史会保留，旧通知不会补发。"
             else "原会话已删除或不再属于该 AI。此规则由插件创建，请从插件设置重新绑定。",
@@ -252,8 +716,13 @@ private fun SentinelRuleReadOnlyCard(
         SentinelReadOnlyField("称呼", rule.customAddress?.let { "AI 单条设置：$it" } ?: "跟随全局称呼")
         SentinelReadOnlyField("时间标记", "每次事件由宿主自动加入真实日期、时间和时区")
         SentinelReadOnlyField("时区", rule.timezone ?: "跟随手机")
-        if (rule.type == OrbisSentinelType.AGREEMENT) {
+        if (rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.SCREEN_OBSERVATION)) {
             SentinelReadOnlyField("静默时段", rule.quietStartLocal?.let { "$it–${rule.quietEndLocal}" } ?: "不设置静默")
+            rule.refusalConfig?.refusable?.let { allow ->
+                SentinelReadOnlyField("回应自主权", if (allow) "跟随助手唤醒档位（可自主回复 / 拍一拍 / 安静）" else "强制直接唤醒（不进入隐藏判断）")
+            }
+        }
+        if (rule.type == OrbisSentinelType.AGREEMENT) {
             SentinelReadOnlyField("连续唤醒次数", "${rule.policy.consecutiveCount} 次；人类新消息后重置")
             rule.escalationAfter?.let { SentinelReadOnlyField("连续提示升级", "超过 $it 次后：${rule.escalationPrompt.orEmpty()}") }
         }
@@ -261,10 +730,21 @@ private fun SentinelRuleReadOnlyCard(
             else if (sentinelOnceExpiredBeforeSchedule(rule, resumedAtMs)) "预约早于调度起点，已过期且不会补发；请让助手更新为未来时间"
             else if (!masterEnabled || !rule.enabled) "已暂停，没有自动唤醒" else sentinelNextDueAtMs(rule, resumedAtMs)?.let { "${orbisEventReceivedTime(it)}（计划时间，非准时保证）" }
             ?: if (rule.type == OrbisSentinelType.RITUAL) "等待调度器确定下一日历时刻" else "等待条件满足或外部真实事件")
-        rule.lastFiredAtMs?.let { SentinelReadOnlyField("最近进入收件箱", orbisEventReceivedTime(it)) }
-        latest?.let { SentinelReadOnlyField("最近执行结果", "${orbisSentinelExecutionStatusLabel(it.status)} · ${orbisEventReceivedTime(it.updatedAtMs)}") }
-        rule.lastError?.let { SentinelReadOnlyField("最近错误", it) }
-        rule.lastDiagnostic?.let { SentinelReadOnlyField("最近失败阶段（非根因）", "${it.stage.label} · ${it.code}\n${it.stage.location} · ${orbisEventReceivedTime(it.atMs)}") }
+        rule.effectiveLastAcceptedAtMs()?.let { SentinelReadOnlyField("最近进入收件箱", orbisEventReceivedTime(it)) }
+        rule.lastFiredAtMs?.takeIf { it != rule.effectiveLastAcceptedAtMs() }?.let {
+            SentinelReadOnlyField("最近评估结算", orbisEventReceivedTime(it))
+        }
+        latest?.let { SentinelReadOnlyField("最近执行结果", "${orbisSentinelExecutionRecordStatusLabel(it)} · ${orbisEventReceivedTime(it.updatedAtMs)}") }
+        val ruleOutcomeDisplay = sentinelRuleOutcomeDisplay(rule)
+        ruleOutcomeDisplay.outcomeLabel?.let { label ->
+            ruleOutcomeDisplay.outcomeValue?.let { SentinelReadOnlyField(label, it) }
+        }
+        ruleOutcomeDisplay.errorLabel?.let { label ->
+            ruleOutcomeDisplay.errorValue?.let { SentinelReadOnlyField(label, it) }
+        }
+        ruleOutcomeDisplay.failureLabel?.let { label ->
+            ruleOutcomeDisplay.failureValue?.let { SentinelReadOnlyField(label, it) }
+        }
         if (rule.pendingBlocked) Text("此前待发事件已暂停；不会因重新开启而自动补发。", style = MaterialTheme.typography.bodySmall)
         else if (rule.pendingEventId != null) Text("有待处理事件；这不表示 AI 已回复。", style = MaterialTheme.typography.bodySmall)
         SentinelReadOnlyField("规则标识", rule.id)
@@ -318,7 +798,15 @@ internal fun orbisSentinelConditionLabel(rule: OrbisSentinelRule): String = when
     OrbisSentinelType.RITUAL -> "每天 ${rule.dailyAtLocal ?: "未设置"}${rule.dailyWindowEndLocal?.let { "–$it 内随机一次" } ?: " 定点一次"}"
     OrbisSentinelType.AGREEMENT -> "会话无新活动达到 ${orbisSentinelDurationLabel(rule.thresholdMs)}，按 ${rule.probabilityPercent}% 概率唤醒"
     OrbisSentinelType.SCREEN_UNLOCK -> "息屏达到 ${orbisSentinelDurationLabel(rule.thresholdMs)} 后刚解锁时触发"
-    OrbisSentinelType.SCREEN_OBSERVATION -> "每 ${orbisSentinelDurationLabel(rule.intervalMs)} 观察一次屏幕"
+    OrbisSentinelType.SCREEN_OBSERVATION -> if (rule.isFlexibleScreenObservation()) {
+        val parts = buildList {
+            rule.leaveOrbisThresholdMs?.let { add("离开 Orbis 达 ${orbisSentinelDurationLabel(it)}") }
+            rule.chatIdleThresholdMs?.let { add("对话静默达 ${orbisSentinelDurationLabel(it)}") }
+        }.joinToString("且")
+        "灵活观察 · ${parts.ifBlank { "条件未设" }}后，外部亮屏时观察"
+    } else {
+        "固定间隔 · 每 ${orbisSentinelDurationLabel(rule.intervalMs)} 观察一次屏幕"
+    }
     OrbisSentinelType.NIGHT_USAGE -> "${rule.windowStartLocal}–${rule.windowEndLocal}，非聊天应用持续使用 ${orbisSentinelDurationLabel(rule.thresholdMs)}"
     OrbisSentinelType.SCREEN_ON -> "屏幕持续亮起 ${orbisSentinelDurationLabel(rule.thresholdMs)}"
     OrbisSentinelType.LOW_BATTERY -> "低电量情景，${rule.probabilityPercent}% 概率播报一次"
@@ -356,6 +844,28 @@ internal fun orbisSentinelExecutionStatusLabel(status: OrbisSentinelExecutionSta
     OrbisSentinelExecutionStatus.SKIPPED -> "已跳过过期计划点"
 }
 
+/**
+ * Presentation-only status title for an execution record. Keeps persisted
+ * [OrbisSentinelExecutionStatus.CANCELLED] unchanged for rollback compatibility while
+ * distinguishing normal autonomous pat/quiet outcomes from genuine cancellations.
+ */
+internal fun orbisSentinelExecutionRecordStatusLabel(record: OrbisSentinelExecution): String =
+    if (record.status == OrbisSentinelExecutionStatus.CANCELLED) {
+        when (record.decisionOutcome?.kind) {
+            SentinelDecisionOutcomeKind.AUTONOMOUS_PAT -> "已轻拍"
+            SentinelDecisionOutcomeKind.AUTONOMOUS_QUIET -> "保持安静"
+            null -> when (record.detail) {
+                // Legacy records before structured decisionOutcome lacked a committed-pat receipt.
+                "refusable_pat_only" -> "选择轻拍（旧记录）"
+                "refusable_no_action", "proactive_no_action" -> "保持安静"
+                else -> orbisSentinelExecutionStatusLabel(record.status)
+            }
+            else -> orbisSentinelExecutionStatusLabel(record.status)
+        }
+    } else {
+        orbisSentinelExecutionStatusLabel(record.status)
+    }
+
 internal fun orbisSentinelReceiptStateLabel(state: String): String = when (state) {
     "suppressed" -> "已暂停，未唤醒"
     else -> orbisReceiptStateLabel(state)
@@ -378,5 +888,94 @@ internal fun orbisWakeReasonLabel(reason: String): String = when (reason) {
     "wake_restart_no_replay" -> "这是重启前未发送的旧提醒，已结束本次，不再补发。"
     "wake_preflight_failed" -> "本次发送准备未完成，尚未调用模型或工具。"
     "wake_admission_changed" -> "发送前状态发生变化，本次未发送。"
+    "superseded_by_human_continuation" -> "生成期间你发了新消息并接管会话，提醒卡片已保留在聊天记录中，未重复自动发送。"
+    "input_save_interrupted_no_auto_retry" -> "提醒写入聊天时发生中断（保存结果未确认），为防重复未自动重试。"
+    "interrupted_before_generation_no_auto_retry" -> "提醒已写入聊天，但在调用模型前被中断，为防重复未自动重试。"
+    "dispatch_interrupted_no_auto_retry" -> "提醒生成过程中被中断或切换会话，为防重复未自动重试。"
+    "interrupted_generation_no_auto_retry" -> "应用重启前该提醒仍在生成中，为防重复未自动重试。"
+    "interrupted_before_dispatch_no_auto_retry" -> "提醒尚未进入生成前被中断，为防重复未自动重试。"
     else -> reason
+}
+
+internal data class SentinelPanelOutcomeDisplay(
+    val outcomeLabel: String?,
+    val outcomeValue: String?,
+    val errorLabel: String?,
+    val errorValue: String?,
+    val failureLabel: String?,
+    val failureValue: String?,
+)
+
+internal fun orbisSentinelDecisionOutcomeCodeLabel(code: String): String = when (code) {
+    "proactive_autonomous_pat" -> "仅发送无声轻拍，未打扰聊天"
+    "proactive_autonomous_quiet" -> "本次保持安静，未发消息"
+    "pat_empty_receipt_no_write" -> "模型未产生轻拍动作，未写入"
+    "pat_target_deleted" -> "目标会话已不存在，未写入"
+    "pat_target_owner_changed" -> "目标会话归属已变化，未写入"
+    "pat_target_concurrent_edit" -> "判断期间会话有新变更，未写入"
+    "proactive_target_conversation_missing" -> "目标会话已不存在或归属变化"
+    "proactive_session_not_synced" -> "活跃会话尚未同步或有未落盘变动"
+    "proactive_target_fingerprint_unavailable" -> "当前无法确认会话快照或模型配置"
+    "proactive_context_changed_during_judgment" -> "判断期间会话内容或设置已变化"
+    "proactive_rule_changed_during_judgment" -> "判断期间规则或总开关已变化"
+    "proactive_timeout_or_cancelled" -> "本次判断已超时或取消，未写入"
+    "pre_judgment_conversation_missing" -> "判断前目标会话不存在或归属变化"
+    "pre_judgment_fingerprint_unavailable" -> "判断前无法确认会话快照或模型配置"
+    "pre_judgment_chat_busy_or_blocked" -> "判断前会话正忙或处于保护暂停状态"
+    "pre_judgment_presence_active" -> "判断前人类仍停留在聊天窗口内"
+    "pre_judgment_rule_inactive" -> "判断前规则或总开关已停用"
+    "post_judgment_context_changed" -> "判断完成后会话上下文已变化，放弃投递"
+    "post_judgment_rule_changed" -> "判断完成后规则或总开关已变化，放弃投递"
+    "decision_gateway_scope_conflict" -> me.rerere.rikkahub.service.GATEWAY_SCOPE_CONFLICT_GUIDANCE
+    "decision_mixed_queue_pause_protected",
+    "decision_queue_pause_protected",
+    "decision_memory_queue_paused" -> "会话当前处于队列暂停保护状态"
+    "decision_fresh_human_only",
+    "decision_fresh_detached_not_idle_proof" -> "当前仅允许人类主动续聊，不自动触发"
+    "decision_reply_in_progress",
+    "decision_continuation_busy",
+    "decision_save_in_progress",
+    "decision_human_input_first",
+    "decision_tool_pending" -> "会话正在处理回复、保存、工具或人类输入"
+    else -> "本次未投递"
+}
+
+internal fun formatSentinelDecisionOutcomeSummary(outcome: OrbisSentinelDecisionOutcome): String =
+    "${outcome.kind.label} · ${orbisSentinelDecisionOutcomeCodeLabel(outcome.code)}（${outcome.code}）\n${orbisEventReceivedTime(outcome.atMs)}"
+
+internal fun formatSentinelDiagnosticDisplay(diag: me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinelDiagnostic): String {
+    val detailSuffix = diag.detailCode?.let { code ->
+        val label = me.rerere.rikkahub.data.orbis.sentinel.sentinelDiagnosticDetailLabel(code)
+        if (label != null) "（$label / $code）" else "（$code）"
+    } ?: ""
+    return "${diag.stage.label} · ${diag.code}$detailSuffix\n${diag.stage.location} · ${orbisEventReceivedTime(diag.atMs)}"
+}
+
+internal fun sentinelExecutionOutcomeDisplay(record: OrbisSentinelExecution): SentinelPanelOutcomeDisplay {
+    val outcome = record.decisionOutcome
+    val diag = record.diagnostic
+    return SentinelPanelOutcomeDisplay(
+        outcomeLabel = if (outcome != null) "判断结果" else null,
+        outcomeValue = outcome?.let(::formatSentinelDecisionOutcomeSummary),
+        errorLabel = if (record.detail != null) "执行说明" else null,
+        errorValue = record.detail,
+        failureLabel = if (diag != null) "失败阶段（非根因）" else null,
+        failureValue = diag?.let(::formatSentinelDiagnosticDisplay),
+    )
+}
+
+internal fun sentinelRuleOutcomeDisplay(rule: OrbisSentinelRule): SentinelPanelOutcomeDisplay {
+    val outcome = rule.lastDecisionOutcome
+    val diag = rule.lastDiagnostic
+    val isNormalAutonomous = outcome?.kind == SentinelDecisionOutcomeKind.AUTONOMOUS_PAT ||
+        outcome?.kind == SentinelDecisionOutcomeKind.AUTONOMOUS_QUIET ||
+        rule.lastError in setOf("refusable_pat_only", "proactive_no_action", "refusable_no_action")
+    return SentinelPanelOutcomeDisplay(
+        outcomeLabel = if (outcome != null) "最近判断结果" else null,
+        outcomeValue = outcome?.let(::formatSentinelDecisionOutcomeSummary),
+        errorLabel = if (rule.lastError != null) if (isNormalAutonomous) "最近执行说明" else "最近错误" else null,
+        errorValue = rule.lastError,
+        failureLabel = if (diag != null) "最近失败阶段（非根因）" else null,
+        failureValue = diag?.let(::formatSentinelDiagnosticDisplay),
+    )
 }

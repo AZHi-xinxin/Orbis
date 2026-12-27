@@ -11,6 +11,7 @@ import me.rerere.ai.provider.providers.claude.ClaudeProvider
 import me.rerere.ai.provider.providers.google.GoogleProvider
 import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
 import me.rerere.ai.provider.providers.openai.ResponseAPI
+import me.rerere.ai.ui.OrbisEventMetadata
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -19,6 +20,7 @@ import me.rerere.rikkahub.data.ai.GenerationInputSnapshot
 import me.rerere.rikkahub.data.ai.ModelContinuity
 import me.rerere.rikkahub.data.ai.transformers.applyOrbisUserMessageTimes
 import me.rerere.rikkahub.data.ai.transformers.captureOrbisUserMessageTime
+import me.rerere.rikkahub.data.ai.transformers.markOrbisEvents
 import me.rerere.ai.ui.ConfiguredModelReceipt
 import me.rerere.rikkahub.data.ai.compaction.COMPACTION_SUMMARY_MARKER
 import me.rerere.rikkahub.data.orbis.observation.projectObservation
@@ -208,6 +210,43 @@ class ObservationProviderWireTest(private val protocol: String) {
         assertTrue(projectedMessages.last().toString().contains(marker))
         assertEquals(1, marker.toRegex(RegexOption.LITERAL).findAll(projectedWire.toString()).count())
         assertTrue(projectedWire.toString().contains("synthetic durable compaction receipt"))
+    }
+
+    @Test fun nativeSentinelEventBodyStaysImmutableWhileCurrentPreparedTimeIsTemporaryHostDataAcrossProtocols() {
+        val sentinelEvent = UIMessage.user("合成哨兵提醒正文").copy(
+            orbisEvent = OrbisEventMetadata(
+                recordId = "rec-sent-wire-1",
+                source = "native_sentinel.wire_test",
+                eventId = "ev-sent-wire-1",
+                receivedAt = 1_797_663_600_000L,
+                occurredAt = 1_797_663_595_000L,
+            ),
+        )
+        val activeTurn = markOrbisEvents(listOf(main, oldHuman, oldAnswer, sentinelEvent), preparedAtMs = 1_797_663_602_000L)
+        val nextTurn = markOrbisEvents(
+            listOf(main, oldHuman, oldAnswer, sentinelEvent, UIMessage.assistant("收到哨兵提醒。"), currentHuman),
+            preparedAtMs = 1_797_663_902_000L,
+        )
+        val activeWire = request(activeTurn)
+        val nextWire = request(nextTurn)
+
+        assertEquals(system(activeWire), system(nextWire))
+        assertFalse(system(activeWire).contains("[Orbis当前请求时刻]"))
+        assertTrue(activeWire.toString().contains("[Orbis当前请求时刻]"))
+        assertTrue(activeWire.toString().contains("本轮请求准备时间（此刻）"))
+        assertFalse(nextWire.toString().contains("[Orbis当前请求时刻]"))
+        assertFalse(nextWire.toString().contains("本轮请求准备时间（此刻）"))
+        // On ChatCompletions/ST, [Orbis当前请求时刻] lifts into orbis_host_data_v1 so the sentinel
+        // authored USER message is 100% byte-identical between active wake and historical turn.
+        if (protocol == "chat") {
+            assertTrue(hostMessages(activeWire).single().toString().contains("[Orbis当前请求时刻]"))
+            assertFalse(authoredMessages(activeWire).last().toString().contains("[Orbis当前请求时刻]"))
+            assertEquals(authoredMessages(activeWire).last(), authoredMessages(nextWire)[3])
+        } else {
+            assertTrue(authoredMessages(activeWire).last().toString().contains("[Orbis当前请求时刻]"))
+            assertTrue(authoredMessages(nextWire)[2].toString().contains("ORBIS_EVENT_V1"))
+            assertFalse(authoredMessages(nextWire)[2].toString().contains("request_prepared_at_ms"))
+        }
     }
 
     private fun request(messages: List<UIMessage>): JsonObject = when (protocol) {

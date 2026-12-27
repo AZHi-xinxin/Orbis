@@ -76,6 +76,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -147,6 +149,7 @@ fun OrbisAppearancePanel(
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
     showDoneButton: Boolean = true,
+    initialSection: String? = null,
 ) {
     if (!BuildConfig.ORBIS_ENABLED) return
     val deepSeek = LocalOrbisDeepSeekStyle.current
@@ -168,6 +171,20 @@ fun OrbisAppearancePanel(
         labelLarge = typography.labelLarge.copy(fontSize = 12.sp, lineHeight = 17.sp),
     )) {
     CompositionLocalProvider(LocalInlineAppearance provides embedded) {
+    val panelScrollState = rememberScrollState()
+    val sectionOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    var scrolledToInitialSection by remember(initialSection) { mutableStateOf(false) }
+    val targetSectionKey = initialSection?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val targetSectionOffset = targetSectionKey?.let { sectionOffsets[it] }
+    LaunchedEffect(targetSectionKey, targetSectionOffset, embedded) {
+        if (!embedded && targetSectionKey != null && targetSectionOffset != null && !scrolledToInitialSection) {
+            scrolledToInitialSection = true
+            panelScrollState.animateScrollTo((targetSectionOffset - 16).coerceAtLeast(0))
+        }
+    }
+    fun sectionAnchor(key: String): Modifier = Modifier.onGloballyPositioned { coords ->
+        sectionOffsets[key] = coords.positionInParent().y.roundToInt()
+    }
     val panelBody: @Composable () -> Unit = {
     Column(
         modifier = if (embedded) {
@@ -175,7 +192,7 @@ fun OrbisAppearancePanel(
         } else {
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(panelScrollState)
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         },
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -187,10 +204,10 @@ fun OrbisAppearancePanel(
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
             }
         }
-        Text("外观更改即时保存；昵称与系统注入称呼需分别保存。头像与背景不改变聊天、模型或身份。", style = MaterialTheme.typography.bodySmall,
-            color = colors.mutedInk)
-
-        if (!embedded) AppearanceCard("即时预览") {
+        var appearanceQa by remember { mutableStateOf(false) }
+        if (!embedded) AppearanceCard("即时预览", trailing = {
+            OrbisHelpQuestionButton("查看自定义美化说明", onClick = { appearanceQa = true })
+        }) {
             Box(Modifier.fillMaxWidth().heightIn(min = 90.dp).clip(RoundedCornerShape(16.dp)).background(colors.page),
                 contentAlignment = Alignment.Center) {
                 if (!appearance.backgroundEnabled && !assistant?.background.isNullOrBlank()) {
@@ -214,16 +231,33 @@ fun OrbisAppearancePanel(
                 }
             }
         }
-
-        assistant?.let { ThemePackageManager(it.id.toString()) }
-        assistant?.let {
-            AvatarFrameAppearanceCard(
-                owner = it.id.toString(),
-                assistantName = assistantName,
-                assistantAvatar = it.avatar,
-                userName = userName,
-                userAvatar = it.effectiveUserAvatar(displaySetting.userAvatar),
+        if (appearanceQa) {
+            OrbisQaHelpDialog(
+                title = "自定义美化 · 常见问题",
+                items = listOf(
+                    OrbisQaEntry("改完要手动点保存吗？", "颜色、气泡、壁纸、主题这些改完立刻生效保存；只有「昵称」和「系统注入称呼」需要点输入框旁的保存按钮。"),
+                    OrbisQaEntry("换皮肤或背景会影响聊天、模型或头像吗？", "完全不会，只改变界面视觉。这里上传的背景图也只存在手机本地，不会发给模型。"),
+                    OrbisQaEntry("底下点「恢复默认」会清掉我的头像和主题吗？", "不会！只把气泡、顶栏、输入框底色、壁纸和星光调回默认，头像、字体和已保存的主题都会原封不动留着。"),
+                ),
+                onDismiss = { appearanceQa = false },
             )
+        }
+
+        assistant?.let {
+            Box(modifier = sectionAnchor("theme")) {
+                ThemePackageManager(it.id.toString())
+            }
+        }
+        assistant?.let {
+            Box(modifier = sectionAnchor("frames")) {
+                AvatarFrameAppearanceCard(
+                    owner = it.id.toString(),
+                    assistantName = assistantName,
+                    assistantAvatar = it.avatar,
+                    userName = userName,
+                    userAvatar = it.effectiveUserAvatar(displaySetting.userAvatar),
+                )
+            }
         }
 
         AppearanceCard("个人设置 · 昵称与头像") {
@@ -243,7 +277,15 @@ fun OrbisAppearancePanel(
             AppearanceToggle("显示用户头像", displaySetting.showUserAvatar) { checked ->
                 onUpdateDisplay { it.copy(showUserAvatar = checked) }
             }
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+            OrbisChatAvatarSizeControl(
+                appearance = appearance,
+                previewName = assistantName,
+                previewAvatar = assistant?.avatar ?: displaySetting.userAvatar,
+                onUpdateAppearance = ::updateAppearance,
+            )
         }
+        Box(modifier = sectionAnchor("avatar")) {
         AppearanceCard("当前 AI 头像") {
             if (assistant != null) {
                 val avatarSettingsStore = remember {
@@ -337,6 +379,8 @@ fun OrbisAppearancePanel(
                 Text("此会话尚未关联可编辑的 AI 配置。", style = MaterialTheme.typography.bodySmall)
             }
         }
+        }
+        Box(modifier = sectionAnchor("background")) {
         AppearanceCard("聊天背景") {
             if (LocalOrbisSeason.current != OrbisSeason.NONE) {
                 Text("${LocalOrbisSeason.current.title} · 自带季节壁纸，自选图片仍可覆盖。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
@@ -363,6 +407,8 @@ fun OrbisAppearancePanel(
             Text(if (!appearance.backgroundEnabled) "正沿用原背景；未设置原图时显示纸页底色。" else "正在使用 Orbis 自选背景，原背景仍保留。",
                 style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
         }
+        }
+        Box(modifier = sectionAnchor("bubbles")) {
         AppearanceCard("气泡款式") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OrbisBubbleStyle.entries.forEach { style ->
@@ -444,6 +490,7 @@ fun OrbisAppearancePanel(
                 )
             }
         }
+        }
         AppearanceCard("星光与动效") {
             AppearanceToggle(if (LocalOrbisSeason.current == OrbisSeason.NONE) "向上漂浮的星光" else "季节漂浮物", appearance.floatingStars) { checked ->
                 updateAppearance { it.copy(floatingStars = checked) }
@@ -471,6 +518,166 @@ fun OrbisAppearancePanel(
         AppearanceCard("气泡不透明度") {
             OrbisBubbleOpacityControls(appearance, ::updateAppearance)
             Text("0% 为全透明，气泡底色、边框和阴影都隐藏。文字看不清时，可在“外观高级 → 界面偏好”调整聊天文字颜色与亮度。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+        }
+        AppearanceCard("语音条转文字") {
+            val normAppearance = appearance.normalized()
+            val previewTheme = LocalChatTheme.current
+            val previewSpec = me.rerere.rikkahub.ui.components.message.resolveVoiceTranscriptPresentation(
+                appearance = normAppearance,
+                voiceBubble = previewTheme?.body?.bubbles?.voiceAssistant,
+                proseBubble = previewTheme?.body?.bubbles?.assistant,
+                panelColor = colors.panel,
+                pageColor = colors.page,
+                fallbackInk = colors.ink,
+                overWallpaper = appearance.backgroundEnabled && !appearance.backgroundImage.isNullOrBlank(),
+            )
+            val previewType = me.rerere.rikkahub.ui.components.message.computeVoiceTranscriptTypography(
+                baseFontSizeSp = 14f,
+                ratio = normAppearance.voiceTranscriptFontSizeRatio,
+            )
+            val previewTextStyle = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = previewType.fontSizeSp.sp,
+                lineHeight = previewType.lineHeightSp.sp,
+            )
+            var voiceColorOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.page)
+                    .padding(10.dp),
+            ) {
+                if (previewSpec.cardBackgroundColor != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = previewSpec.cardBackgroundColor,
+                        border = previewSpec.cardBorderColor?.let { BorderStroke(0.8.dp, it) },
+                    ) {
+                        Text(
+                            text = "语音转文字示例：路上注意保暖，到家给我发个消息。",
+                            color = previewSpec.textColor,
+                            style = previewTextStyle,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "语音转文字示例：路上注意保暖，到家给我发个消息。",
+                        color = previewSpec.textColor,
+                        style = previewTextStyle,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val fontPct = (normAppearance.voiceTranscriptFontSizeRatio * 100).roundToInt()
+                Text(
+                    text = "转文字字号缩放 $fontPct%",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (kotlin.math.abs(normAppearance.voiceTranscriptFontSizeRatio - me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO) > 0.01f) {
+                    TextButton(
+                        onClick = {
+                            updateAppearance {
+                                it.copy(voiceTranscriptFontSizeRatio = me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO)
+                            }
+                        },
+                    ) { Text("恢复 100%") }
+                }
+            }
+            Slider(
+                value = normAppearance.voiceTranscriptFontSizeRatio,
+                onValueChange = { v ->
+                    val clamped = me.rerere.rikkahub.data.model.normalizeVoiceTranscriptFontSizeRatio(v)
+                    updateAppearance { it.copy(voiceTranscriptFontSizeRatio = clamped) }
+                },
+                valueRange = me.rerere.rikkahub.data.model.MIN_VOICE_TRANSCRIPT_FONT_SIZE_RATIO..me.rerere.rikkahub.data.model.MAX_VOICE_TRANSCRIPT_FONT_SIZE_RATIO,
+                steps = 13,
+                modifier = Modifier.semantics { contentDescription = "语音条转文字字号缩放" },
+            )
+            Text(
+                text = "长语音转文字觉得占屏时，可把字号调小（最低 70%），不影响普通聊天气泡字号。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val cardPct = (normAppearance.voiceTranscriptCardOpacity * 100).roundToInt()
+                Text(
+                    text = if (cardPct == 0) "转文字轻底卡：关闭（裸字显示）" else "转文字轻底卡不透明度 $cardPct%",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                TextButton(
+                    onClick = {
+                        updateAppearance {
+                            val next = if (it.voiceTranscriptCardOpacity > 0.01f) 0f else 0.72f
+                            it.copy(voiceTranscriptCardOpacity = next)
+                        }
+                    },
+                ) {
+                    Text(if (cardPct > 0) "关闭底卡" else "一键轻底卡")
+                }
+            }
+            Slider(
+                value = normAppearance.voiceTranscriptCardOpacity,
+                onValueChange = { v -> updateAppearance { it.copy(voiceTranscriptCardOpacity = v.coerceIn(0f, 1f)) } },
+                valueRange = 0f..1f,
+                steps = 19,
+                modifier = Modifier.semantics { contentDescription = "语音条转文字轻底卡不透明度" },
+            )
+            Text(
+                text = "复杂壁纸或深泡配浅壁纸看不清转文字时，可开启轻底卡（自动做对比度保护）或下方单独指定文字颜色。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { voiceColorOpen = !voiceColorOpen }) {
+                    Text(
+                        if (voiceColorOpen) "收起转文字颜色"
+                        else if (normAppearance.voiceTranscriptTextColor == null) "单独设置转文字颜色"
+                        else "调整转文字颜色",
+                    )
+                }
+                if (normAppearance.voiceTranscriptTextColor != null ||
+                    normAppearance.voiceTranscriptCardOpacity > 0.01f ||
+                    kotlin.math.abs(normAppearance.voiceTranscriptFontSizeRatio - me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO) > 0.01f
+                ) {
+                    TextButton(
+                        onClick = {
+                            updateAppearance {
+                                it.copy(
+                                    voiceTranscriptTextColor = null,
+                                    voiceTranscriptCardOpacity = 0f,
+                                    voiceTranscriptFontSizeRatio = me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO,
+                                )
+                            }
+                        },
+                    ) { Text("恢复自动") }
+                }
+            }
+            if (voiceColorOpen) {
+                me.rerere.rikkahub.ui.pages.setting.components.OrbisChatTextColorEditor(
+                    color = normAppearance.voiceTranscriptTextColor,
+                    defaultColor = colors.ink,
+                    onColorChange = { color ->
+                        updateAppearance { it.copy(voiceTranscriptTextColor = color) }
+                    },
+                    defaultLabel = "自动对比度",
+                    resetLabel = "恢复自动",
+                    tagPrefix = "voice-transcript-color-panel",
+                    lightnessDescription = "语音转文字颜色亮度",
+                )
+            }
         }
         AppearanceCard("聊天输入框底色") {
             Text("背景不透明度 ${(appearance.composerOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
@@ -503,14 +710,23 @@ fun OrbisAppearancePanel(
             TextButton(onClick = { onNavigate(Screen.SettingPreferencesTheme) }) { Text("主题与深色细节 ›") }
             TextButton(onClick = { onNavigate(Screen.SettingPreferencesUI) }) { Text("字号、字体与显示细节 ›") }
         }
-        Text("图片使用应用现有的本地文件管理；导出包含文件的备份可能带上这些素材。此面板不会主动把图片发给模型。",
-            style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
-        TextButton(onClick = { onUpdateDisplay { it.withAppearanceForStyle(deepSeek) {
-            if (deepSeek) deepSeekDefaultAppearance() else OrbisAppearance()
-        } } }, modifier = Modifier.fillMaxWidth()) {
-            Text("恢复气泡、顶部导航、输入框与背景默认")
+        AppearanceCard("重置外观") {
+            OutlinedButton(
+                colors = orbisTonalButtonColors(),
+                border = orbisTonalButtonBorder(enabled = true),
+                onClick = {
+                    onUpdateDisplay {
+                        it.withAppearanceForStyle(deepSeek) {
+                            if (deepSeek) deepSeekDefaultAppearance() else OrbisAppearance()
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("恢复气泡、顶部导航、输入框与背景默认")
+            }
+            Text("不影响头像、字体和已保存的主题。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
         }
-        Text("重置气泡、顶部导航与输入框底色、背景与星光；头像、字体和主题保持原样。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
         if (showDoneButton) Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(if (embedded) "完成预览" else "完成，回到会话") }
     }
     }
@@ -541,12 +757,19 @@ fun OrbisAppearancePanel(
 }
 
 @Composable
-private fun AppearanceCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun AppearanceCard(
+    title: String,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = OrbisTheme.colors
     if (LocalInlineAppearance.current) {
         Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
-                color = colors.mutedInk, modifier = Modifier.semantics { heading() })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
+                    color = colors.mutedInk, modifier = Modifier.weight(1f).semantics { heading() })
+                trailing?.invoke()
+            }
             content()
             HorizontalDivider(Modifier.padding(top = 5.dp), color = colors.border)
         }
@@ -562,8 +785,11 @@ private fun AppearanceCard(title: String, content: @Composable ColumnScope.() ->
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.semantics { heading() })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f).semantics { heading() })
+                trailing?.invoke()
+            }
             content()
         }
     }

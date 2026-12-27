@@ -44,13 +44,17 @@ internal fun orbisSettingsWithToolFolding(
     ownerId: String,
     enabled: Boolean,
     config: OrbisToolFoldingConfig,
-): Settings {
-    val owner = orbisSettingsAssistant(current, ownerId) ?: return current
-    val sanitized = config.copy(
-        foldedTools = config.foldedTools.map { it.trim() }.filter { it.isNotEmpty() }.take(500).toSet(),
-        pinnedDirectTools = config.pinnedDirectTools.map { it.trim() }.filter { it.isNotEmpty() }.take(500).toSet(),
-    )
-    return current.copy(assistants = current.assistants.map { assistant ->
+): Settings = orbisSettingsWithToolFoldingChecked(current, ownerId, enabled, config).first
+
+internal fun orbisSettingsWithToolFoldingChecked(
+    current: Settings,
+    ownerId: String,
+    enabled: Boolean,
+    config: OrbisToolFoldingConfig,
+): Pair<Settings, Boolean> {
+    val owner = orbisSettingsAssistant(current, ownerId) ?: return current to false
+    val sanitized = me.rerere.rikkahub.data.orbis.agentwork.sanitizeToolFoldingConfig(config)
+    val next = current.copy(assistants = current.assistants.map { assistant ->
         if (assistant.id == owner.id) {
             assistant.copy(
                 orbisDeferredToolsEnabled = enabled,
@@ -58,4 +62,5 @@ internal fun orbisSettingsWithToolFolding(
             )
         } else assistant
     })
+    return next to true
 }

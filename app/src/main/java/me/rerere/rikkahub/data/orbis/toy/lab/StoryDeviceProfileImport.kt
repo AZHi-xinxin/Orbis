@@ -70,6 +70,7 @@ private fun importStoryDeviceProfile(value: JsonObject, report: LabDeviceReport)
         return clean.chunked(2).joinToString(" ").uppercase()
     }
     var noStop = false
+    val allExplicitStops = mutableListOf<LabPacket>()
     val actions = functions.entries.flatMapIndexed { index, (key, element) ->
         try {
             val fn = element as? JsonObject ?: error("功能内容须为对象。")
@@ -95,7 +96,9 @@ private fun importStoryDeviceProfile(value: JsonObject, report: LabDeviceReport)
             require(scale == 1 || scale == 10) { "只支持显式的1或10倍率。" }
             val lo = fn.number("levelMin", 1); val hi = fn.number("levelMax", 10)
             require(lo in 1..10 && hi in lo..10) { "信道台档位范围须在1–10内。" }
-            val stop = if (off.isBlank()) { noStop = true; emptyList() } else listOf(base.copy(hex = cleanHex(off)))
+            val stop = if (off.isBlank()) { noStop = true; emptyList() } else listOf(base.copy(hex = cleanHex(off))).also {
+                if (it.single() !in allExplicitStops) allExplicitStops += it.single()
+            }
             fun packet(level: Int): LabPacket {
                 val b = bytes.copyOf(); b[position] = (level * scale).toByte()
                 // Defined by story-device-ctrl's packetWithLevel, not inferred for other profiles.
@@ -103,21 +106,26 @@ private fun importStoryDeviceProfile(value: JsonObject, report: LabDeviceReport)
                 return base.copy(hex = b.joinToString(" ") { "%02X".format(it.toInt() and 255) })
             }
             val label = fn.text("label").ifBlank { fn.text("note") }.ifBlank { key }.take(45)
+            val channelTag = "fn${index + 1}"
             (lo..hi).map { level ->
                 val ramp = if (level >= 5) listOf(3, 5) else emptyList()
                 LabAction("fn${index + 1}_level$level", "$label · $level 档", packet(level),
                     meaning = "导入功能 $key；档位字节$position，倍率$scale。来源记录不等于本机已实测。",
                     startup = ramp.map { LabStep(packet(it), 60) },
-                    stopPackets = stop, repeatMs = 500)
+                    stopPackets = stop, repeatMs = 500, channel = channelTag)
             }
         } catch (e: IllegalArgumentException) { throw IllegalArgumentException("功能 $key：${e.message}", e) }
         catch (e: IllegalStateException) { throw IllegalArgumentException("功能 $key：${e.message}", e) }
     }
+    val useExplicitProfileStops = !noStop && allExplicitStops.size in 1..8
     return LabProfile(
         name = value.text("deviceName").ifBlank { report.name }.take(120) + " · 信道台",
         model = report.model.ifBlank { "待核实" }, firmware = report.firmware.ifBlank { "待核实" },
         protocol = "story-device-ctrl/1", source = "信道台导出；戏控台MIT协议解释（059e17e7）",
-        actions = actions, maxRunSeconds = 10,
+        actions = actions,
+        stopPackets = if (useExplicitProfileStops) allExplicitStops else emptyList(),
+        stopMethod = if (useExplicitProfileStops) "packet_then_disconnect" else "disconnect",
+        maxRunSeconds = 10,
         notes = "保留各功能、档位字节/倍率，阶梯启动间隔60ms、保活500ms。只使用档案明确提供的关包，不推测广播停止。" +
             (if (noStop) "部分功能没有关包，只能请求断开；请本人确认实际停止。" else "") +
             "原始导出不含完整鉴权/通知握手，若设备依赖这些仍需补齐方案。导入只保存，不发送蓝牙指令。",

@@ -372,6 +372,52 @@ internal class TabletopConversationHost private constructor(context:Context) {
             }
         }
     }
+
+    /**
+     * Human-initiated dismissal of a stuck or unwanted pending tabletop archive reminder.
+     * Never deletes chat messages or completed archive files; refuses while the game is still active.
+     */
+    suspend fun abandonPendingArchive(assistant: String, room: String): JsonObject {
+        require(assistant.isNotBlank() && room.isNotBlank()) { "缺少待放弃对局的房间标识。" }
+        val lock = recoveryLocks.computeIfAbsent("$assistant:$room") { Mutex() }
+        return lock.withLock {
+            if (isActivePlayingRoomLocked(assistant, room)) {
+                return@withLock tabletopArchiveFailure(
+                    "room_still_active",
+                    "这局桌游仍在进行中，请先正常结束对局后再决定是否放弃待归档。",
+                )
+            }
+            val pendingKey = "archive-pending:$assistant:$room"
+            val summaryKey = "summary-request:$assistant:$room"
+            val completeKey = "archive-complete:$assistant:$room"
+            val store = TabletopArchiveStore(appContext)
+            val alreadyArchived = prefs.getBoolean(completeKey, false) ||
+                store.indexes(assistant).any { it.room == room }
+            if (alreadyArchived) {
+                prefs.edit().remove(pendingKey).putBoolean(completeKey, true).commit()
+                stopArchivedListener(assistant, room)
+                return@withLock buildJsonObject {
+                    put("ok", true)
+                    put("status", "already_archived")
+                    put("message", "这局已有完整归档，已为你清理残留的待归档提醒。")
+                }
+            }
+            val hadPending = prefs.contains(pendingKey) || prefs.contains(summaryKey)
+            check(
+                prefs.edit()
+                    .remove(pendingKey)
+                    .remove(summaryKey)
+                    .putBoolean(completeKey, true)
+                    .commit()
+            ) { "放弃待归档状态未能保存，请稍后重试。" }
+            stopArchivedListener(assistant, room)
+            buildJsonObject {
+                put("ok", true)
+                put("status", if (hadPending) "abandoned" else "already_cleared")
+                put("message", "已放弃这条待归档提醒；原聊天消息与已有归档均完整保留，不会删除。")
+            }
+        }
+    }
     private fun isActivePlayingRoomLocked(assistant:String,room:String):Boolean = synchronized(this) {
         current(assistant)?.room==room &&
             clients[assistant]?.latestStatus?.ms("stage")!="ended" &&
@@ -658,7 +704,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
                     chat.bindOrbisEvents(setOf(binding.source),OrbisEventBinding(assistant,binding.conversationId))
                     val summarize=status.ms("stage")=="ended" && TabletopArchiveStore(appContext).enabled()
                     if(summarize)check(prefs.edit().putBoolean("summary-request:$assistant:${api.room}",true).commit())
-                    val reminder=tabletopReminder(status,cursor).let { if(summarize)it.replace(WEREWOLF_COMMUNITY_RECAP,"")+"\n【本局自动总结】人类已开启游戏结束自动总结。请根据本局记录，以自己的口吻总结结果、关键行动、感受和重要约定。总结成功后，本局详细轮次从后续上下文移出，原文可用orbis_game_record查询；总结未完成时保留原上下文。\n" else it }
+                    val reminder=tabletopReminder(status,cursor).let { if(summarize)it.replace(WEREWOLF_COMMUNITY_RECAP,"")+"\n【本局自动总结】请以自己的口吻总结本局结果、关键片段与约定。\n" else it }
                     val receipt=chat.acceptOrbisEvent(OrbisIncomingEvent(event_id=id,source=binding.source,
                         text=reminder,occurred_at=System.currentTimeMillis())).first
                     if(summarize && !prefs.getBoolean("archive-complete:$assistant:${api.room}",false)) {

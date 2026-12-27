@@ -98,7 +98,45 @@ class OrbisSentinelLocationStore(
     }
 
     @Synchronized fun due(now: Long): List<SentinelLocationJob> = load().jobs.filter { it.status == "pending" && it.dueAtMs <= now }
+    @Synchronized fun pendingForRule(ruleId: String): List<SentinelLocationJob> =
+        load().jobs.filter { it.ruleId == ruleId && it.status == "pending" }
+    @Synchronized fun job(eventId: String): SentinelLocationJob? = load().jobs.firstOrNull { it.eventId == eventId }
+    @Synchronized fun initialJobForTrip(tripKey: String): SentinelLocationJob? =
+        load().jobs.firstOrNull { it.tripKey == tripKey && it.kind == "initial" }
     @Synchronized fun trip(job: SentinelLocationJob): SentinelTrip? = load().trips.firstOrNull { it.key == job.tripKey }
+
+    /**
+     * Reconciles a previously accepted location delivery whose inbox receipt later became
+     * unknown/failed/cancelled asynchronously. Never resends the delivery; clears [firstSentAtMs]
+     * and cancels any pending distance reminder if the initial departure delivery did not settle.
+     */
+    @Synchronized fun reconcileDeliveredReceipt(eventId: String, receiptState: String?): Boolean {
+        val mapped = sentinelLocationJobStatusFromReceipt(receiptState)
+        if (mapped !in setOf("unknown", "cancelled")) return false
+        val before = load()
+        val existing = before.jobs.firstOrNull { it.eventId == eventId } ?: return false
+        if (existing.status != "accepted") return false
+        var jobs = before.jobs.map { if (it.eventId == eventId) it.copy(status = mapped) else it }
+        var trips = before.trips
+        if (existing.kind == "initial") {
+            trips = trips.map { if (it.key == existing.tripKey) it.copy(firstSentAtMs = null) else it }
+            jobs = jobs.map {
+                if (it.tripKey == existing.tripKey && it.kind == "distance" && it.status == "pending") {
+                    it.copy(status = "cancelled")
+                } else it
+            }
+        }
+        save(before.copy(trips = trips, jobs = jobs))
+        return true
+    }
+
+    /** Latest arrival/closure timestamp for an earlier trip of the same rule before [beforeMs]. */
+    @Synchronized fun latestClosedAtBefore(ruleId: String, beforeMs: Long, excludeTripKey: String? = null): Long? =
+        load().trips.asSequence()
+            .filter { it.ruleId == ruleId && it.key != excludeTripKey }
+            .mapNotNull { it.closedAtMs }
+            .filter { it < beforeMs }
+            .maxOrNull()
 
     @Synchronized fun mark(job: SentinelLocationJob, status: String, now: Long) {
         require(status in setOf("accepted", "cancelled", "reported", "unknown"))
@@ -171,29 +209,119 @@ class OrbisSentinelLocationStore(
     }
     companion object {
         const val SECOND_DELAY = 15 * 60_000L
+        const val PRE_DEPARTURE_REPORT_LOOKBACK_MS = 2 * 3_600_000L
         val CHECKS = setOf("initial", "distance")
     }
 }
 
+data class TimedHumanMessage(val timestampMs: Long, val text: String)
+
+fun sentinelHumanReportWindowStartMs(
+    departedAtMs: Long,
+    previousClosedAtMs: Long?,
+    lookbackMs: Long = OrbisSentinelLocationStore.PRE_DEPARTURE_REPORT_LOOKBACK_MS,
+): Long {
+    val lookbackStart = (departedAtMs - lookbackMs).coerceAtLeast(0L)
+    return if (previousClosedAtMs != null && previousClosedAtMs < departedAtMs) {
+        maxOf(lookbackStart, previousClosedAtMs)
+    } else {
+        lookbackStart
+    }
+}
+
+private const val TRAVEL_ACTION_PATTERN =
+    "出门|外出|出发|离开|回家|回学校|回宿舍|去学校|去公司|返程|到家|到学校|到宿舍|到公司|到了|在外面|报备"
+private const val PHYSICAL_PLACE_PATTERN =
+    "家|这里|这儿|学校|宿舍|公司|单位|教室|实验室|图书馆|安全区|安全区域"
+
+private const val SELF_SUBJECT_PATTERN =
+    "(?:我|咱)(?![爸妈爹娘哥姐弟妹爷奶叔姨姑舅嫂侄娃孩儿女媳夫妻对象伴侣男友女友朋友同学室友同事老板领导老师猫狗])"
+private val REPORT_CANCEL_INLINE_REGEX = Regex(
+    "$SELF_SUBJECT_PATTERN.*(?:不出门(?:了|啦|咯)?|不出去了?|不去了|不走了|(?:不打算|不想)(?:出门|出去|去了|走了)(?:了|啦|咯)?)|" +
+        "$SELF_SUBJECT_PATTERN.*(?<!不打算)(?<!不想)(?<!不会)(?<!不要)(?<!没打算)(?<!没有)取消.*(?:出门|外出|出发|行程|返程)(?:了|啦|咯)?"
+)
+private val REPORT_CANCEL_CLAUSE_REGEX = Regex(
+    "^(?:还是|先|暂时|决定|临时|突然|那就|干脆|算了)?(?:不出门(?:了|啦|咯)?|不出去了?|不去了|不走了|(?:不打算|不想)(?:出门|出去|去了|走了)(?:了|啦|咯)?|(?:已经|已)?取消.*(?:出门|外出|出发|行程|返程)(?:了|啦|咯)?)$"
+)
+private val REPORT_NEGATIVE_REGEXES = listOf(
+    "我.*(不出门了|不出去了|不去了|不走了)",
+    "我.*取消.*(出门|外出|出发|行程|返程)",
+    "如果我.*($TRAVEL_ACTION_PATTERN)",
+    "假如我.*($TRAVEL_ACTION_PATTERN)",
+    "不是我.*(出门|外出|出发|离开|回家|返程|报备)",
+    "我.*($TRAVEL_ACTION_PATTERN).*(吗|么|没|没有|\\?|？)$",
+).map(::Regex)
+private val REPORT_DEPARTURE_POSITIVE_REGEXES = listOf(
+    "我(已经|刚刚|刚|现在|已)?(出门|出发|离开($PHYSICAL_PLACE_PATTERN))了?",
+    "我(已经|现在)?在外面",
+    "我(今天|现在|一会儿|等会儿|待会儿|马上|稍后)?(要|准备|打算|计划|会)(出门|出发|离开($PHYSICAL_PLACE_PATTERN)|去学校|去公司|回家|回学校|回宿舍)",
+    "我(一会儿|等会儿|待会儿|马上|稍后)(出门|出发|离开($PHYSICAL_PLACE_PATTERN)|去学校|去公司|回家|回学校|回宿舍)",
+    "我已(经)?(向.*)?报备(?:过了|完了|过|完|了)?$",
+    "我已(经)?(向.*)?报备(?:过了|完了|过|完|了)?(出门|外出|出发|离开($PHYSICAL_PLACE_PATTERN)|行程|去向|返程|回家|回学校|回宿舍|去学校|去公司)",
+    "我已(经)?向.*(说明|告诉).*(出门|外出|出发|离开($PHYSICAL_PLACE_PATTERN)|行程|去向|返程|回家|回学校|回宿舍|去学校|去公司)",
+    "我已(经)?(告诉|告知)(你|对方|联系人).*(出门|外出|出发|离开($PHYSICAL_PLACE_PATTERN)|行程|去向|返程|回家|回学校|回宿舍|去学校|去公司)",
+).map(::Regex)
+private val REPORT_ARRIVAL_POSITIVE_REGEXES = listOf(
+    "我(已经|刚刚|刚|现在|已)?(到家|到学校|到宿舍|到公司|到了)了?",
+).map(::Regex)
+
+private val REPORT_CLAUSE_SPLIT_REGEX = Regex("(?<=[，,。！？!?;；\\n])")
+private val REPORT_TRAILING_NON_QUESTION_PUNCT = Regex("[，,。！!;；\\n]+$")
+
+private fun splitReportClauses(raw: String): List<String> =
+    raw.split(REPORT_CLAUSE_SPLIT_REGEX)
+        .map { it.replace(Regex("\\s+"), "").replace(REPORT_TRAILING_NON_QUESTION_PUNCT, "") }
+        .filter { it.isNotEmpty() }
+
+private fun isReportCancelClause(clause: String): Boolean =
+    !clause.endsWith("?") && !clause.endsWith("？") &&
+        (REPORT_CANCEL_INLINE_REGEX.containsMatchIn(clause) || REPORT_CANCEL_CLAUSE_REGEX.matches(clause))
+
+fun sentinelLocationJobStatusFromReceipt(receiptState: String?): String = when (receiptState) {
+    null, "unknown", "failed", "target_invalid" -> "unknown"
+    "suppressed", "skipped" -> "cancelled"
+    else -> "accepted"
+}
+
 /** Human messages only are passed here; sentinel/assistant text must never count as reporting. */
-fun sentinelHumanReported(messages: List<String>): Boolean {
-    val negative = listOf("我.*(不出门了|不出去了|不去了|不走了)", "我.*取消.*(出门|外出|行程|返程)",
-        "如果我.*(出门|外出|回家|返程)", "假如我.*(出门|外出|回家|返程)", "不是我.*出门",
-        "我.*(出门|外出|回家|返程).*(吗|么|没|没有|\\?|？)$").map(::Regex)
-    val positive = listOf("我(已经|刚刚|刚|现在|已)?(出门|出发|离开家|离开学校|离开宿舍)了?",
-        "我(已经|刚刚|刚|现在|已)?(到家|到学校|到宿舍|到公司|到了)了?", "我(已经|现在)?在外面",
-        "我(今天|现在|一会儿|等会儿|待会儿|马上|稍后)?(要|准备|打算|计划|会)(出门|出发|离开|去学校|去公司|回家|回学校|回宿舍)",
-        "我(一会儿|等会儿|待会儿|马上|稍后)(出门|出发|去学校|去公司|回家|回学校|回宿舍)",
-        "我已(经)?向.*(报备|说明|告诉)", "我已(经)?(告诉|告知)(你|对方|联系人)").map(::Regex)
+fun sentinelHumanReported(messages: List<String>, includeArrivalPhrases: Boolean = true): Boolean {
     var remaining = 6000
     for (raw in messages.takeLast(20).asReversed()) {
         if (remaining == 0) break
         val bounded = raw.takeLast(remaining)
         remaining -= bounded.length
-        val text = bounded.replace(Regex("\\s+"), "")
-        if (Regex("我.*(不出门了|不出去了|不去了|不走了)|我.*取消.*(出门|外出|行程|返程)").containsMatchIn(text)) return false
-        if (negative.any { it.containsMatchIn(text) }) continue
-        if (positive.any { it.containsMatchIn(text) }) return true
+        for (clause in splitReportClauses(bounded).asReversed()) {
+            if (isReportCancelClause(clause)) return false
+            if (REPORT_NEGATIVE_REGEXES.any { it.containsMatchIn(clause) }) continue
+            if (REPORT_DEPARTURE_POSITIVE_REGEXES.any { it.containsMatchIn(clause) }) return true
+            if (includeArrivalPhrases && REPORT_ARRIVAL_POSITIVE_REGEXES.any { it.containsMatchIn(clause) }) return true
+        }
+    }
+    return false
+}
+
+/**
+ * Trip-aware report check:
+ * - For departure (`initial`), arrival phrases like "我到学校了" never suppress leaving that zone.
+ * - For `distance`, arrival phrases only count if spoken AT/AFTER [departedAtMs] (the current trip).
+ */
+fun sentinelHumanReportedForTrip(
+    messages: List<TimedHumanMessage>,
+    departedAtMs: Long,
+    jobKind: String,
+): Boolean {
+    var remaining = 6000
+    for (item in messages.takeLast(20).asReversed()) {
+        if (remaining == 0) break
+        val bounded = item.text.takeLast(remaining)
+        remaining -= bounded.length
+        val allowArrival = jobKind == "distance" && item.timestampMs >= departedAtMs
+        for (clause in splitReportClauses(bounded).asReversed()) {
+            if (isReportCancelClause(clause)) return false
+            if (REPORT_NEGATIVE_REGEXES.any { it.containsMatchIn(clause) }) continue
+            if (REPORT_DEPARTURE_POSITIVE_REGEXES.any { it.containsMatchIn(clause) }) return true
+            if (allowArrival && REPORT_ARRIVAL_POSITIVE_REGEXES.any { it.containsMatchIn(clause) }) return true
+        }
     }
     return false
 }

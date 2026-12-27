@@ -70,7 +70,10 @@ internal fun OrbisOriginalArchives(owner: Uuid, onDismiss: () -> Unit) {
         finally { loading = false }
     }
     Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.96f).fillMaxHeight(.92f), shape = MaterialTheme.shapes.large) {
+        OrbisInterfaceTheme {
+        val colors = OrbisTheme.colors
+        Surface(Modifier.fillMaxWidth(.96f).fillMaxHeight(.92f), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+            color = colors.panel, contentColor = colors.ink) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("压缩前原文保留", style = MaterialTheme.typography.titleLarge)
@@ -78,15 +81,15 @@ internal fun OrbisOriginalArchives(owner: Uuid, onDismiss: () -> Unit) {
                 }
                 if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
                 if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OrbisCompactionBranchSetting(
                         checked = assistant?.preserveCompactionBranch == true,
                         writable = !busy && assistant != null && !settings.init,
                         onCheckedChange = { enabled -> perform { settingsStore.updateCompactionBranchRetention(owner, enabled) } },
                     )
-                    HorizontalDivider()
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
                     Text("只读原文档案", style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text("为 ${assistant?.name ?: "当前助手"} 保留只读档案", Modifier.weight(1f))
                         Switch(checked = assistant?.retainCompactionOriginals == true,
                             enabled = !busy && assistant != null && !settings.init,
@@ -95,8 +98,11 @@ internal fun OrbisOriginalArchives(owner: Uuid, onDismiss: () -> Unit) {
                                 else perform { settingsStore.updateOriginalArchiveRetention(owner, false) }
                             })
                     }
-                    Text("默认关闭，仅由你开启。关闭后不再新增；已有档案可删除，不补存以前的聊天，也不发送给 AI。最近一次压缩撤销点独立保留。", style = MaterialTheme.typography.bodySmall)
-                    Text("${stats.count} 份 · 原文数据 ${archiveSize(stats.bytes)}（不含附件和数据库开销）", style = MaterialTheme.typography.bodySmall)
+                    OrbisCollapsibleHint(
+                        summary = "默认关闭，开启后仅存本机只读副本，不会发给 AI。",
+                        detail = "默认关闭，仅由你开启。关闭后不再新增；已有档案可随时删除，不补存以前的聊天，也不发送给 AI。最近一次压缩撤销点独立保留。",
+                    )
+                    Text("${stats.count} 份 · 原文数据 ${archiveSize(stats.bytes)}", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
                     Row {
                         TextButton(onClick = { selected = records.map { it.eventId }.toSet() }, enabled = !loading && !busy) { Text("选中本页") }
                         TextButton(onClick = { deletion = selected to false }, enabled = selected.isNotEmpty() && !busy) { Text("删除选中 (${selected.size})") }
@@ -129,6 +135,7 @@ internal fun OrbisOriginalArchives(owner: Uuid, onDismiss: () -> Unit) {
                 }
             }
         }
+        }
     }
     if (confirmEnable) AlertDialog(onDismissRequest = { confirmEnable = false }, title = { Text("开启后续原文保留？") },
         text = { Text("此助手下一次及以后的 AI 压缩会额外保存完整原文，占用本机存储。可以随时关闭、单份删除或批量清理；不会补回已经丢弃的旧原文。") },
@@ -146,15 +153,17 @@ internal fun OrbisOriginalArchives(owner: Uuid, onDismiss: () -> Unit) {
 /** A direct, assistant-scoped local preference; toggling it never compacts or starts a chat. */
 @Composable
 internal fun OrbisCompactionBranchSetting(checked: Boolean, writable: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth()) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text("AI 压缩前自动开分支", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         Switch(checked = checked, enabled = writable, onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag("orbis-compaction-branch-switch"))
     }
-    Text("默认开启，可随时关闭，仅对当前助手生效。AI 执行压缩时，先将压缩前的完整对话另存为“AI 压缩前原文”窗口；当前窗口继续压缩，不自动切换。关闭只停止新增，已有分支在会话列表管理，不补存旧原文。",
-        style = MaterialTheme.typography.bodySmall)
-    Text("保存分支只在本机完成，不增加工具、模型请求或工具回传字段，也不自动注入上下文。会占用本机存储；切回续聊或通过已开启的聊天检索读取时，原文才可能计入请求 token。与下方只读档案可分别开关，两项都开会保留两种副本。",
-        style = MaterialTheme.typography.bodySmall)
+    Text("默认开启。AI 压缩前会先把完整对话另存为“AI 压缩前原文”窗口，保存分支只在本机完成，不占当前上下文。",
+        style = MaterialTheme.typography.bodySmall, color = OrbisTheme.colors.mutedInk)
+    OrbisCollapsibleHint(
+        summary = "可随时关闭，不影响已有分支与当前聊天。",
+        detail = "仅对当前助手生效，不增加模型请求或自动注入上下文。关闭后只停止新增，已有分支可在会话列表管理，不补存旧原文；与下方只读档案互不冲突，同时开启会各留一份。",
+    )
 }
 
 @Composable

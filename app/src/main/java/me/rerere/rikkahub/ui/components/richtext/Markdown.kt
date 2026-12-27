@@ -430,9 +430,10 @@ private fun MarkdownNode(
         // Checkbox
         GFMTokenTypes.CHECK_BOX -> {
             val isChecked = node.getTextInNode(content).trim() == "[x]"
+            val accentColor = adaptiveMarkdownAccentColor()
             Surface(
                 shape = RoundedCornerShape(2.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                color = accentColor.copy(alpha = 0.14f),
                 modifier = modifier,
             ) {
                 Box(
@@ -445,7 +446,7 @@ private fun MarkdownNode(
                         Icon(
                             imageVector = HugeIcons.Tick01,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = accentColor
                         )
                     }
                 }
@@ -487,7 +488,7 @@ private fun MarkdownNode(
             val uriHandler = LocalUriHandler.current
             Text(
                 text = linkText,
-                color = MaterialTheme.colorScheme.primary,
+                color = adaptiveMarkdownAccentColor(),
                 textDecoration = TextDecoration.Underline,
                 modifier = modifier.clickable {
                     uriHandler.openUri(linkDest)
@@ -529,7 +530,7 @@ private fun MarkdownNode(
         MarkdownTokenTypes.HORIZONTAL_RULE -> {
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 16.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                color = adaptiveMarkdownAccentColor().copy(alpha = 0.5f),
                 thickness = 0.5.dp
             )
         }
@@ -730,11 +731,12 @@ private fun ListItemNode(
         val (directContent, nestedLists) = separateContentAndLists(node)
         // directContent 渲染处理
         if (directContent.isNotEmpty()) {
+            val accentColor = adaptiveMarkdownAccentColor()
             Row {
                 Text(
                     text = bulletText,
                     modifier = Modifier.alignByBaseline(),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = accentColor,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -798,7 +800,7 @@ private fun Paragraph(
         return
     }
 
-    val colorScheme = MaterialTheme.colorScheme
+    val colorScheme = adaptiveMarkdownColorScheme()
     val inlineContents = remember {
         mutableStateMapOf<String, InlineTextContent>()
     }

@@ -57,7 +57,13 @@ fun sentinelCondition(rule: OrbisSentinelRule, facts: OrbisSentinelObservation, 
             facts.lastConversationActivityMs == null -> OrbisSentinelCondition.UNKNOWN
             else -> elapsed(maxOf(facts.lastConversationActivityMs, rule.policy.lastEvaluatedAtMs ?: baseline), checkNotNull(rule.thresholdMs))
         }
-        OrbisSentinelType.SCREEN_OBSERVATION -> intervalCondition()
+        OrbisSentinelType.SCREEN_OBSERVATION -> if (rule.isFlexibleScreenObservation()) {
+            evaluateFlexibleScreenObservation(rule, facts, baseline)
+        } else if (sentinelInsideLocalWindow(now, rule.quietStartLocal, rule.quietEndLocal, rule.timezone)) {
+            OrbisSentinelCondition.WAITING
+        } else {
+            intervalCondition()
+        }
         OrbisSentinelType.NIGHT_USAGE -> when {
             !sentinelInsideLocalWindow(now, rule.windowStartLocal, rule.windowEndLocal, rule.timezone) -> OrbisSentinelCondition.RESET
             facts.nonChatUsageMs == null -> OrbisSentinelCondition.UNKNOWN

@@ -13,6 +13,22 @@ fun canonicalCompanionToolName(name: String): String = when (name) {
 
 /** Single schema source for the legacy MCP and native host. No runtime access. */
 object CompanionToolCatalog {
+    /** Native write tools gated strictly behind Orbis native HostToolApproval, never exposed over legacy MCP. */
+    val NATIVE_ONLY_WRITE_TOOLS: Set<String> = setOf("set_anniversary")
+
+    fun isLegacyMcpToolAllowed(name: String): Boolean =
+        canonicalCompanionToolName(name) !in NATIVE_ONLY_WRITE_TOOLS
+
+    fun legacyMcpJson(): JSONArray {
+        val all = json()
+        return JSONArray().apply {
+            for (i in 0 until all.length()) {
+                val item = all.getJSONObject(i)
+                if (isLegacyMcpToolAllowed(item.getString("name"))) put(item)
+            }
+        }
+    }
+
     fun json(): JSONArray = JSONArray().apply {
         put(JSONObject().apply {
             put("name", "get_battery")
@@ -28,6 +44,44 @@ object CompanionToolCatalog {
                     put("type", "string"); put("enum", JSONArray(listOf("list", "help")))
                     put("description", "默认list查询；help读取使用说明")
                 }))
+            })
+        })
+        put(JSONObject().apply {
+            put("name", "set_anniversary")
+            put("description", "新增或修改本机纪念日与设置（同名同日期保存会更新该条，省略字段保持原值；不支持删除，删除请由人类在界面操作）。支持正计时 countup / 倒计时 countdown、每年重复 repeat_yearly、提前提醒天数 reminder_days（如 [7,1,0]，传 [] 清除）及置顶 pinned（最多 3 个）。服务关闭也可用；需经工具审批。")
+            put("inputSchema", JSONObject().apply {
+                put("type", "object")
+                put("properties", JSONObject().apply {
+                    put("name", JSONObject().apply {
+                        put("type", "string"); put("maxLength", 200)
+                        put("description", "纪念日名称（1-200 字符；同名同日期会更新已有条目）")
+                    })
+                    put("date", JSONObject().apply {
+                        put("type", "string"); put("maxLength", 32)
+                        put("description", "公历日期 YYYY-MM-DD（如 2026-07-10）")
+                    })
+                    put("type", JSONObject().apply {
+                        put("type", "string"); put("enum", JSONArray(listOf("countup", "countdown")))
+                        put("description", "计日模式：countup 正计时 / countdown 倒计时（新增默认 countdown，修改省略保持原值）")
+                    })
+                    put("repeat_yearly", JSONObject().apply {
+                        put("type", "boolean")
+                        put("description", "是否每年重复（仅 countdown 生效；新增默认 false，修改省略保持原值）")
+                    })
+                    put("reminder_days", JSONObject().apply {
+                        put("type", "array")
+                        put("maxItems", ANNIVERSARY_REMINDER_MAX_COUNT)
+                        put("items", JSONObject().apply {
+                            put("type", "integer"); put("minimum", 0); put("maximum", 365)
+                        })
+                        put("description", "提前提醒天数列表（0-365 整数，最多 12 个；0 表示当天，如 [7,1,0]；传 [] 关闭提醒，省略保持原值）")
+                    })
+                    put("pinned", JSONObject().apply {
+                        put("type", "boolean")
+                        put("description", "是否置顶展示（最多 3 个；修改省略保持原值）")
+                    })
+                })
+                put("required", JSONArray(listOf("name", "date")))
             })
         })
         put(JSONObject().apply {
@@ -121,8 +175,27 @@ object CompanionToolCatalog {
         })
         put(JSONObject().apply {
             put("name", "lock_screen")
-            put("description", "强制锁屏")
-            put("inputSchema", JSONObject().apply { put("type", "object"); put("properties", JSONObject()) })
+            put("description", "锁定屏幕。若人类在「设备控制」预设了宽限倒计时或本次传入 grace_seconds，则先发送可随时取消的晚安倒计时通知（人类可一键取消或立即锁屏）；AI 无法缩短人类预设的宽限秒数。")
+            put("inputSchema", JSONObject().apply {
+                put("type", "object")
+                put("properties", JSONObject().apply {
+                    put("grace_seconds", JSONObject().apply {
+                        put("type", "integer")
+                        put("minimum", 0)
+                        put("maximum", LOCK_SCREEN_MAX_GRACE_SECONDS)
+                        put("description", "可选：请求宽限倒计时秒数（0–300）。实际宽限秒数取人类预设与本参数的较大值。")
+                    })
+                    put("message", JSONObject().apply {
+                        put("type", "string")
+                        put("maxLength", 80)
+                        put("description", "可选：晚安或温柔提醒文案（最多 80 字），仅在宽限倒计时通知中展示。")
+                    })
+                    put("return_home", JSONObject().apply {
+                        put("type", "boolean")
+                        put("description", "可选：宽限倒计时开始前是否温柔返回桌面（仅在人类开启对应开关且无障碍已授权时生效）。")
+                    })
+                })
+            })
         })
         put(JSONObject().apply {
             put("name", "play_music")

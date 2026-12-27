@@ -199,6 +199,55 @@ class CompanionAlarmControllerTest {
         assertNotNull(fired)
         assertEquals("fired", fired!!.status)
         assertEquals("receiver_received", fired.detail)
+        assertNull("Already-fired overdue alarm must not fire twice", controller.receive(overdue.id))
+    }
+
+    @Test fun cancellingMissedUnconfirmedWithinGraceWindowRejectsLateBroadcast() {
+        val store = CompanionAlarmStore(temporary.root)
+        val overdue = record(hour = 9, minute = 45, triggerAt = now - 1)
+        store.put(overdue)
+        val gateway = FakeGateway(cancelResult = true)
+        val controller = controller(store, gateway)
+
+        controller.restore()
+        assertEquals("missed_unconfirmed", store.records().single().status)
+
+        val cancelReceipt = controller.cancel(9, 45)
+        assertTrue(cancelReceipt.getBoolean("ok"))
+        assertEquals("cancelled", store.records().single().status)
+        assertEquals(listOf(9 to 45), gateway.cancelled)
+
+        assertNull("Cancelled missed_unconfirmed alarm must reject in-flight broadcast", controller.receive(overdue.id))
+        assertEquals("cancelled", store.records().single().status)
+    }
+
+    @Test fun grosslyLateBroadcastBeyondGraceWindowIsRejectedAndRecordedMissed() {
+        val store = CompanionAlarmStore(temporary.root)
+        val sevenMinLate = record(triggerAt = now - 7 * 60_000L)
+        store.put(sevenMinLate)
+        val gateway = FakeGateway()
+        val controller = controller(store, gateway)
+
+        val received = controller.receive(sevenMinLate.id)
+
+        assertNull(received)
+        val stored = store.records().single()
+        assertEquals("missed_unconfirmed", stored.status)
+        assertEquals("late_broadcast_ignored", stored.detail)
+    }
+
+    @Test fun grosslyOverdueRestoreCancelsStalePendingIntentSoItCannotAmbushLater() {
+        val store = CompanionAlarmStore(temporary.root)
+        val stale = record(hour = 8, minute = 15, triggerAt = now - 7 * 60_000L)
+        store.put(stale)
+        val gateway = FakeGateway(cancelResult = true)
+        val controller = controller(store, gateway)
+
+        controller.restore()
+
+        assertTrue(gateway.scheduled.isEmpty())
+        assertEquals(listOf(8 to 15), gateway.cancelled)
+        assertEquals("missed_unconfirmed", store.records().single().status)
     }
 
     @Test fun persistedRingingWithoutLivePlaybackIsUnconfirmedOnReadAndStoppedOnRestore() {
@@ -301,7 +350,6 @@ class CompanionAlarmControllerTest {
             writes += 1
             if (writes == 2) throw IOException("synthetic receipt failure")
             Files.move(staged, destination, StandardCopyOption.REPLACE_EXISTING)
-            Unit
         }
         val gateway = FakeGateway()
 
@@ -313,6 +361,105 @@ class CompanionAlarmControllerTest {
         assertEquals(1, gateway.scheduled.size)
         assertEquals("scheduling", CompanionAlarmStore(temporary.root).records().single().status)
         assertEquals(listOf(CompanionAlarmStore.FILE_NAME), temporary.root.listFiles()!!.map { it.name })
+    }
+
+    @Test fun clearHistoryRemovesTerminalAlarmsWhilePreservingActiveAndGraceWindowRecords() {
+        val store = CompanionAlarmStore(temporary.root)
+        val activeFuture = record(hour = 14, minute = 0, triggerAt = now + 3_600_000L, status = "scheduled")
+        val oldSupersededForActiveSlot = record(hour = 14, minute = 0, triggerAt = now - 7_200_000L, status = "superseded")
+        val oldScheduledBehindCancelled = record(hour = 15, minute = 0, triggerAt = now + 1_800_000L, status = "scheduled")
+        val cancelledHead = record(hour = 15, minute = 0, triggerAt = now + 1_800_000L, status = "cancelled")
+        val stoppedOneShot = record(hour = 8, minute = 30, triggerAt = now - 10_800_000L, status = "stopped")
+        val missedWithinGrace = record(hour = 11, minute = 59, triggerAt = now - 60_000L, status = "missed_unconfirmed")
+        val missedPastGrace = record(hour = 9, minute = 0, triggerAt = now - 600_000L, status = "missed_unconfirmed")
+        listOf(
+            oldSupersededForActiveSlot,
+            activeFuture,
+            oldScheduledBehindCancelled,
+            cancelledHead,
+            stoppedOneShot,
+            missedWithinGrace,
+            missedPastGrace,
+        ).forEach(store::put)
+
+        val gateway = FakeGateway(tokenIds = mutableSetOf(activeFuture.id))
+        val controller = controller(store, gateway)
+
+        val receipt = controller.clearHistory()
+        assertTrue(receipt.getBoolean("ok"))
+        assertEquals(5, receipt.getInt("removed_count"))
+
+        val remaining = store.records()
+        assertEquals(setOf(activeFuture.id, missedWithinGrace.id), remaining.map { it.id }.toSet())
+        // Critically, oldScheduledBehindCancelled was removed along with cancelledHead and cannot resurrect!
+        val activeQuery = controller.query(includeHistory = false)
+        assertEquals(1, activeQuery.getInt("active_count"))
+        assertEquals(activeFuture.id, activeQuery.getJSONArray("alarms").getJSONObject(0).getString("alarm_id"))
+    }
+
+    @Test fun clearHistoryOnMissingLedgerDoesNotCreateStorageFile() {
+        val missing = temporary.root.resolve("absent-clear")
+        val receipt = controller(CompanionAlarmStore(missing), FakeGateway()).clearHistory()
+        assertTrue(receipt.getBoolean("ok"))
+        assertEquals(0, receipt.getInt("removed_count"))
+        assertFalse(missing.exists())
+    }
+
+    @Test fun cancelByIdRefusesToCancelNewerReplacementAndClearHistoryIncludesOverduePastGrace() {
+        val store = CompanionAlarmStore(temporary.root)
+        val gateway = FakeGateway()
+        val ctrl = controller(store, gateway)
+
+        val first = ctrl.set(7, 30, "旧闹钟 A")
+        val firstId = first.getJSONObject("alarm").getString("alarm_id")
+        val second = ctrl.set(7, 30, "新闹钟 B")
+        val secondId = second.getJSONObject("alarm").getString("alarm_id")
+
+        // Stale UI clicking cancel on old alarm A MUST NOT cancel replacement B
+        val staleCancel = ctrl.cancelById(firstId)
+        assertFalse(staleCancel.getBoolean("ok"))
+        assertEquals("alarm_replaced", staleCancel.getJSONObject("error").getString("code"))
+        assertEquals("scheduled", store.records().first { it.id == secondId }.status)
+
+        // Overdue scheduled alarm strictly past grace window (> 3 min) is clearable and its token is cancelled
+        val overduePastGrace = record(hour = 10, minute = 0, triggerAt = now - 200_000L, status = "scheduled")
+        val overdueWithinGrace = record(hour = 11, minute = 0, triggerAt = now - 60_000L, status = "scheduled")
+        store.put(overduePastGrace)
+        store.put(overdueWithinGrace)
+
+        val q = ctrl.query(includeHistory = true)
+        // Clearable = firstId (superseded) + overduePastGrace (scheduled > 180s overdue)
+        assertEquals(2, q.getInt("clearable_history_count"))
+
+        val cleared = ctrl.clearHistory()
+        assertEquals(2, cleared.getInt("removed_count"))
+        val remainingIds = store.records().map { it.id }.toSet()
+        assertTrue(secondId in remainingIds)
+        assertTrue(overdueWithinGrace.id in remainingIds)
+        assertFalse(overduePastGrace.id in remainingIds)
+        assertTrue((10 to 0) in gateway.cancelled)
+    }
+
+    @Test fun clearHistoryWithExpectedIdsIntersectsSnapshotAndPreservesNewlyExpiredAlarms() {
+        val store = CompanionAlarmStore(temporary.root)
+        val oldStopped = record(hour = 8, minute = 0, triggerAt = now - 7_200_000L, status = "stopped")
+        val newlyExpired = record(hour = 9, minute = 0, triggerAt = now - 10 * 60_000L, status = "missed_unconfirmed")
+        val activeFuture = record(hour = 16, minute = 0, triggerAt = now + 3_600_000L, status = "scheduled")
+        store.put(oldStopped)
+        store.put(activeFuture)
+
+        val snapBefore = controller(store, FakeGateway()).query()
+        val idsArr = snapBefore.getJSONArray("clearable_history_ids")
+        val confirmedIds = (0 until idsArr.length()).map { idsArr.getString(it) }.toSet()
+        assertEquals(setOf(oldStopped.id), confirmedIds)
+
+        // While user is reading confirmation dialog, another alarm expires; submitting confirmedIds must NOT drop it.
+        store.put(newlyExpired)
+        val res = controller(store, FakeGateway()).clearHistory(expectedIds = confirmedIds)
+        assertTrue(res.getBoolean("ok"))
+        assertEquals(1, res.getInt("removed_count"))
+        val remainingIds = store.records().map { it.id }.toSet()
+        assertEquals(setOf(newlyExpired.id, activeFuture.id), remainingIds)
     }
 
     private fun controller(store: CompanionAlarmStore, gateway: FakeGateway) = CompanionAlarmController(

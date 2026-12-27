@@ -603,4 +603,130 @@ class StSelfModelDirectAuthTest {
         assertEquals("false", receipt["reused_active_lease"]!!.jsonPrimitive.content)
         assertEquals("art_fresh_ref", receipt["write_context_ref"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `st gateway session and mixed execution_binding_required never trigger direct password hint`() {
+        val mixedGatewayAndDirectJson = buildJsonObject {
+            put("decision", "reject")
+            put("reason_code", "execution_binding_required")
+            put("state_changed", false)
+            put(
+                "next_action",
+                "Through ST gateway provide execution_ref; direct model calls must first call authorize_self_model and then stbrain_open_direct.",
+            )
+        }
+        val pureDirectJson = buildJsonObject {
+            put("decision", "reject")
+            put("reason_code", "execution_binding_required")
+            put("state_changed", false)
+            put("next_action", "Direct model calls must first call authorize_self_model and then stbrain_open_direct.")
+        }
+
+        // Same-origin ST gateway detection
+        val stServer = McpServerConfig.StreamableHTTPServer(
+            commonOptions = McpCommonOptions(enable = true, name = "st"),
+            url = "https://st.example.com:8443/mcp?tool_profile=daily",
+        )
+        assertTrue(StSelfModelDirectProtocol.isSameOriginStGateway("https://st.example.com:8443/v1", stServer))
+        assertFalse(StSelfModelDirectProtocol.isSameOriginStGateway("https://api.openai.com/v1", stServer))
+        assertFalse(StSelfModelDirectProtocol.isSameOriginStGateway("https://st.example.com:9443/v1", stServer))
+
+        // 1. Mixed gateway/direct next_action (text or structuredContent) MUST NOT emit direct auth hint,
+        //    and MUST emit protective gateway warning referencing 409 st_wake_replaced_by_direct.
+        for (tool in listOf("submit_self_model_candidate", "activate_self_model_candidate")) {
+            assertNull(
+                StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                    toolName = tool,
+                    args = buildJsonObject {},
+                    resultText = mixedGatewayAndDirectJson.toString(),
+                    structuredContent = null,
+                    isStGatewaySession = false,
+                ),
+            )
+            assertNull(
+                StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                    toolName = tool,
+                    args = buildJsonObject {},
+                    resultText = "",
+                    structuredContent = mixedGatewayAndDirectJson,
+                    isStGatewaySession = false,
+                ),
+            )
+            val conflictFromText = StSelfModelDirectProtocol.detectGatewayExecutionBindingConflictHint(
+                toolName = tool,
+                args = buildJsonObject {},
+                resultText = mixedGatewayAndDirectJson.toString(),
+                structuredContent = null,
+                isStGatewaySession = false,
+            )
+            assertNotNull(conflictFromText)
+            assertTrue(conflictFromText!!.contains("409 st_wake_replaced_by_direct"))
+
+            val conflictFromStructured = StSelfModelDirectProtocol.detectGatewayExecutionBindingConflictHint(
+                toolName = tool,
+                args = buildJsonObject {},
+                resultText = "",
+                structuredContent = mixedGatewayAndDirectJson,
+                isStGatewaySession = false,
+            )
+            assertNotNull(conflictFromStructured)
+        }
+
+        // 2. Even if ST omits gateway wording in next_action, when isStGatewaySession=true
+        //    direct auth hint is suppressed and gateway conflict hint is returned instead.
+        assertNull(
+            StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                toolName = "submit_self_model_candidate",
+                args = buildJsonObject {},
+                resultText = pureDirectJson.toString(),
+                structuredContent = pureDirectJson,
+                isStGatewaySession = true,
+            ),
+        )
+        assertNotNull(
+            StSelfModelDirectProtocol.detectGatewayExecutionBindingConflictHint(
+                toolName = "submit_self_model_candidate",
+                args = buildJsonObject {},
+                resultText = pureDirectJson.toString(),
+                structuredContent = pureDirectJson,
+                isStGatewaySession = true,
+            ),
+        )
+
+        // 3. When caller passes execution_ref (direct or wrapped in stbrain_manage), never guide to direct auth.
+        assertNull(
+            StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                toolName = "stbrain_manage",
+                args = buildJsonObject {
+                    put("action", "submit_self_model_candidate")
+                    put("arguments", buildJsonObject { put("execution_ref", "exec_123") })
+                },
+                resultText = pureDirectJson.toString(),
+                isStGatewaySession = false,
+            ),
+        )
+        assertNotNull(
+            StSelfModelDirectProtocol.detectGatewayExecutionBindingConflictHint(
+                toolName = "stbrain_manage",
+                args = buildJsonObject {
+                    put("action", "submit_self_model_candidate")
+                    put("arguments", buildJsonObject { put("execution_ref", "exec_123") })
+                },
+                resultText = pureDirectJson.toString(),
+                isStGatewaySession = false,
+            ),
+        )
+
+        // 4. If structuredContent has mixed gateway wording while text only has direct wording,
+        //    mixed structuredContent wins fail-closed and blocks direct auth hint.
+        assertNull(
+            StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                toolName = "submit_self_model_candidate",
+                args = buildJsonObject {},
+                resultText = pureDirectJson.toString(),
+                structuredContent = mixedGatewayAndDirectJson,
+                isStGatewaySession = false,
+            ),
+        )
+    }
 }

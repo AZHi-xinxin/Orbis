@@ -68,6 +68,32 @@ class BodyDriveHost private constructor(private val context: Context) {
         return OrbisBody.open(context, rule.assistantId).viewSnapshot().takeIf { it.running }
     }
     fun hasActiveRules(): Boolean = store.snapshot().rules.any { it.enabled && body(it) != null }
+
+    /** Aggregate count only — never exposes private drive prompts, dimensions, or thresholds to human UI. */
+    fun countEnabledDrivesOutsideConversation(owner: String, conversationId: String): Int =
+        store.listOwned(owner).count { it.enabled && it.conversationId != conversationId }
+
+    /** Opaque rule IDs for exact human-confirmed migration (never exposes prompts/dimensions/thresholds). */
+    fun listEnabledDriveIdsOutsideConversation(owner: String, conversationId: String): Set<String> =
+        store.listOwned(owner).filter { it.enabled && it.conversationId != conversationId }.map { it.id }.toSet()
+
+    /** Human-confirmed migration of enabled drives from stale windows into [targetConversationId]. */
+    fun migrateDrivesToConversation(
+        owner: String,
+        targetConversationId: String,
+        ruleIds: Set<String>? = null,
+    ): Int {
+        val moved = store.rebindConversation(
+            owner = owner,
+            targetConversationId = targetConversationId,
+            enabledOnly = true,
+            ruleIds = ruleIds,
+        )
+        if (moved > 0) {
+            permits.entries.removeAll { it.value.first.assistantId == owner }
+        }
+        return moved
+    }
     private fun valid(p: Permit): Boolean {
         val master = OrbisSentinels.open(context).rules.refresh()
         return master.enabled && master.masterGeneration == p.generation && p.rules.all { claim ->
@@ -109,15 +135,37 @@ class BodyDriveHost private constructor(private val context: Context) {
                 try {
                     var adapter = OrbisSentinelRule(id = rule.id, assistantId = rule.assistantId,
                         conversationId = rule.conversationId, type = OrbisSentinelType.INTERVAL, prompt = rule.prompt)
-                    val conversation = chat.bodyDriveDecisionConversation(Uuid.parse(rule.conversationId),
-                        Uuid.parse(rule.assistantId)) ?: return@launch
-                    if (!chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) return@launch
-                    val fingerprint = runner.fingerprint(adapter, conversation) ?: return@launch
-                    // Re-read after suspension; never reserve an edited rule or an obsolete body version.
+                    val convUuid = Uuid.parse(rule.conversationId)
+                    val asstUuid = Uuid.parse(rule.assistantId)
+                    // Sample reasoning commit sequence BEFORE reading conversation so any reasoning
+                    // commit racing with the initial snapshot read is deterministically observed.
+                    var reasoningCommitBefore = chat.reasoningOptimizationCommitSequence(convUuid)
+                    var conversation: me.rerere.rikkahub.data.model.Conversation? = null
+                    var preAttempt = 0
+                    while (preAttempt < 3) {
+                        preAttempt++
+                        reasoningCommitBefore = chat.reasoningOptimizationCommitSequence(convUuid)
+                        val candidate = chat.bodyDriveDecisionConversation(convUuid, asstUuid) ?: return@launch
+                        if (chat.mayRunBodyDriveDecision(candidate.id, candidate.assistantId, candidate)) {
+                            conversation = candidate
+                            break
+                        }
+                        if (chat.isReasoningOptimizationRunning(convUuid) ||
+                            chat.reasoningOptimizationCommitSequence(convUuid) == reasoningCommitBefore
+                        ) return@launch
+                    }
+                    val initialConversation = conversation ?: return@launch
+                    val fingerprint = runner.fingerprint(adapter, initialConversation) ?: return@launch
+                    val invariantFingerprint = runner.reasoningInvariantFingerprint(adapter, initialConversation) ?: return@launch
+                    val originalInvariantDigest = me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(initialConversation)
+                    // Re-read after suspension; never reserve an edited rule, obsolete body version, or stale snapshot.
                     if (body(rule)?.versions?.lastOrNull()?.version != version.version) return@launch
+                    if (!chat.mayRunBodyDriveDecision(initialConversation.id, initialConversation.assistantId, initialConversation)) return@launch
+                    val conversationSnapshot = initialConversation
                     val live = body(rule) ?: return@launch
                     val currentValues = BodyRules.values(live.snapshot, rule.conversationId, version.definition)
                     val liveDevice = OrbisBodyDeviceObserver.get(context).snapshot()
+                    val preReserveSnapshots = due.associateBy { it.id }
                     claims = store.reserveBatch(due, currentValues, System.currentTimeMillis(), liveDevice)
                     if (claims.isEmpty()) return@launch
                     val prompt = if (claims.size == 1) claims.single().prompt else
@@ -129,11 +177,11 @@ class BodyDriveHost private constructor(private val context: Context) {
                     permits[eventId] = p
                     val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
                     val decisionStore = me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
-                    val lastHumanMs = conversation.currentMessages.lastOrNull {
+                    val lastHumanMs = conversationSnapshot.currentMessages.lastOrNull {
                         it.role == me.rerere.ai.core.MessageRole.USER && it.orbisEvent == null && it.orbisPat == null &&
                             (it.orbisVoiceCallKind == null || it.orbisVoiceCallKind == "turn")
                     }?.createdAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds()
-                        ?: conversation.createAt.toEpochMilli()
+                        ?: conversationSnapshot.createAt.toEpochMilli()
                     val nowDecision = System.currentTimeMillis()
                     val latestSnap = liveDevice.snapshotAt(nowDecision)
                     val stats = decisionStore.statsSince(rule.assistantId, rule.conversationId, lastHumanMs)
@@ -152,16 +200,98 @@ class BodyDriveHost private constructor(private val context: Context) {
                         allowedChoices = setOf(HiddenWakeupChoice.CONTINUE, HiddenWakeupChoice.PAT, HiddenWakeupChoice.NO_ACTION),
                         sourceKind = "body_drive",
                     )
-                    val choice = withTimeout(90_000) {
-                        runner.decideChoice(adapter, conversation, judgmentFacts) {
-                            check(valid(p) && chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) { "body_drive_changed" }
+                    fun verifyStillCurrent(allowCompletedReasoning: Boolean = true) {
+                        check(valid(p)) { "body_drive_changed" }
+                        if (chat.mayRunBodyDriveDecision(conversationSnapshot.id, conversationSnapshot.assistantId, conversationSnapshot)) return
+                        val optRunning = chat.isReasoningOptimizationRunning(conversationSnapshot.id)
+                        val optOccurred = optRunning ||
+                            chat.reasoningOptimizationCommitSequence(conversationSnapshot.id) != reasoningCommitBefore
+                        if (!optOccurred) error("body_drive_changed")
+                        val verifiedLive = chat.mayRunBodyDriveDecisionIgnoringReasoningDiff(
+                            conversationSnapshot.id, conversationSnapshot.assistantId, originalInvariantDigest
+                        )
+                        if (verifiedLive == null &&
+                            !chat.mayRunBodyDriveDecision(conversationSnapshot.id, conversationSnapshot.assistantId, conversationSnapshot, ignoreReasoningOptimization = true)
+                        ) {
+                            error("body_drive_changed")
+                        }
+                        if (optRunning) throw BodyDriveDeferredForReasoningException()
+                        if (!allowCompletedReasoning) error("body_drive_changed")
+                    }
+                    val choice = try {
+                        withTimeout(90_000) {
+                            runner.decideChoice(adapter, conversationSnapshot, judgmentFacts) {
+                                verifyStillCurrent()
+                            }
+                        }
+                    } catch (_: BodyDriveDeferredForReasoningException) {
+                        val hasReceipt = chat.orbisEvents.inbox.receipt("body_drive.${p.first.id}", eventId) != null
+                        if (!hasReceipt && store.deferBatchForReasoning(claims, preReserveSnapshots)) return@launch
+                        store.finishBatch(claims, "changed")
+                        return@launch
+                    }
+                    var reasoningCommitForExecution = chat.reasoningOptimizationCommitSequence(conversationSnapshot.id)
+                    var current = chat.bodyDriveDecisionConversation(conversationSnapshot.id, conversationSnapshot.assistantId)
+                    var optRunningAfter = chat.isReasoningOptimizationRunning(conversationSnapshot.id)
+                    var optOccurredAfter = optRunningAfter ||
+                        chat.reasoningOptimizationCommitSequence(conversationSnapshot.id) != reasoningCommitBefore
+                    var nonReasoningPermitted = current != null &&
+                        chat.mayRunBodyDriveDecision(conversationSnapshot.id, conversationSnapshot.assistantId, current, ignoreReasoningOptimization = true)
+                    // Close the snapshot-read -> admission gap (including consecutive reasoning commits)
+                    // when ONLY historical reasoning optimization raced between reading `current` and admission.
+                    var postRetryCount = 0
+                    while (current != null && !nonReasoningPermitted &&
+                        (chat.isReasoningOptimizationRunning(conversationSnapshot.id) ||
+                            chat.reasoningOptimizationCommitSequence(conversationSnapshot.id) != reasoningCommitForExecution) &&
+                        postRetryCount < 3
+                    ) {
+                        postRetryCount++
+                        reasoningCommitForExecution = chat.reasoningOptimizationCommitSequence(conversationSnapshot.id)
+                        current = chat.bodyDriveDecisionConversation(conversationSnapshot.id, conversationSnapshot.assistantId)
+                        optRunningAfter = chat.isReasoningOptimizationRunning(conversationSnapshot.id)
+                        optOccurredAfter = optRunningAfter ||
+                            chat.reasoningOptimizationCommitSequence(conversationSnapshot.id) != reasoningCommitBefore
+                        nonReasoningPermitted = current != null &&
+                            chat.mayRunBodyDriveDecision(conversationSnapshot.id, conversationSnapshot.assistantId, current, ignoreReasoningOptimization = true)
+                    }
+                    val reasoningStillRacingAfter = optRunningAfter ||
+                        chat.reasoningOptimizationCommitSequence(conversationSnapshot.id) != reasoningCommitForExecution
+                    if (!nonReasoningPermitted && reasoningStillRacingAfter) {
+                        reasoningCommitForExecution = chat.reasoningOptimizationCommitSequence(conversationSnapshot.id)
+                        val atomicLive = chat.mayRunBodyDriveDecisionIgnoringReasoningDiff(
+                            conversationSnapshot.id, conversationSnapshot.assistantId, originalInvariantDigest
+                        )
+                        if (atomicLive != null) {
+                            current = atomicLive
+                            nonReasoningPermitted = true
+                            optOccurredAfter = true
+                            optRunningAfter = chat.isReasoningOptimizationRunning(conversationSnapshot.id)
                         }
                     }
-                    val current = chat.bodyDriveDecisionConversation(conversation.id, conversation.assistantId)
-                    val sameContext = current != null && runner.fingerprint(adapter, current) == fingerprint
-                    if (!valid(p) || !sameContext || !chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) {
-                        store.finishBatch(claims, "changed"); return@launch
+                    val exactMatch = current != null && runner.fingerprint(adapter, current) == fingerprint
+                    val onlyReasoningEdited = current != null && runner.reasoningInvariantFingerprint(adapter, current) == invariantFingerprint
+                    val seqStillAdvancingAfter = chat.reasoningOptimizationCommitSequence(conversationSnapshot.id) != reasoningCommitForExecution
+                    val transition = evaluateBodyDriveReasoningTransition(
+                        ruleValid = valid(p),
+                        nonReasoningPermitted = nonReasoningPermitted,
+                        snapshotChanged = !exactMatch,
+                        onlyReasoningEdited = onlyReasoningEdited,
+                        reasoningOptimizationRunning = optRunningAfter || (seqStillAdvancingAfter && nonReasoningPermitted && !exactMatch),
+                        reasoningOptimizationOccurred = optOccurredAfter,
+                        choice = choice,
+                    )
+                    when (transition) {
+                        BodyDriveReasoningAction.ABORT_CHANGED -> {
+                            store.finishBatch(claims, "changed"); return@launch
+                        }
+                        BodyDriveReasoningAction.DEFER_BEFORE_COMMIT -> {
+                            val hasReceipt = chat.orbisEvents.inbox.receipt("body_drive.${p.first.id}", eventId) != null
+                            if (!hasReceipt && store.deferBatchForReasoning(claims, preReserveSnapshots)) return@launch
+                            store.finishBatch(claims, "changed"); return@launch
+                        }
+                        BodyDriveReasoningAction.PROCEED -> Unit
                     }
+                    val executionConv = current ?: conversationSnapshot
                     when (choice) {
                         HiddenWakeupChoice.NO_ACTION -> {
                             history.record(decisionMemory(claims, "NO_ACTION"))
@@ -174,27 +304,66 @@ class BodyDriveHost private constructor(private val context: Context) {
                             return@launch
                         }
                         HiddenWakeupChoice.PAT -> {
-                            val patReceipt = withTimeout(90_000) {
-                                runner.executeLightweightPat(
-                                    rule = adapter,
-                                    conversation = conversation,
-                                    facts = judgmentFacts,
-                                    appendSilentPat = { pat ->
-                                        chat.appendSilentPatMessage(conversation.id, conversation.assistantId, pat)
-                                    },
-                                    stillCurrent = {
-                                        check(valid(p) && chat.mayRunBodyDriveDecision(conversation.id, conversation.assistantId, conversation)) { "body_drive_changed" }
-                                    },
-                                )
+                            var patCommitted = false
+                            val patOutcome = try {
+                                withTimeout(90_000) {
+                                    val patTimeoutJob = coroutineContext[Job]
+                                    runner.executeLightweightPatStrict(
+                                        rule = adapter,
+                                        conversation = executionConv,
+                                        facts = judgmentFacts,
+                                        commitSilentPat = { pat ->
+                                            val refusal = chat.appendBodyDriveSilentPat(
+                                                expected = executionConv,
+                                                assistantId = conversationSnapshot.assistantId,
+                                                pat = pat,
+                                                verifyCallerActive = {
+                                                    if (patTimeoutJob?.isActive != true) "body_drive_timeout_or_cancelled"
+                                                    else if (!valid(p)) "body_drive_changed"
+                                                    else null
+                                                },
+                                                reasoningCommitBaseline = reasoningCommitForExecution,
+                                            )
+                                            if (refusal == null) patCommitted = true
+                                            refusal
+                                        },
+                                        stillCurrent = {
+                                            verifyStillCurrent()
+                                        },
+                                    )
+                                }
+                            } catch (_: BodyDriveDeferredForReasoningException) {
+                                if (!patCommitted && chat.orbisEvents.inbox.receipt("body_drive.${p.first.id}", eventId) == null &&
+                                    store.deferBatchForReasoning(claims, preReserveSnapshots)
+                                ) return@launch
+                                store.finishBatch(claims, "changed")
+                                return@launch
                             }
-                            history.record(decisionMemory(claims, "PAT"))
-                            decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
-                                eventId = eventId, assistantId = rule.assistantId, conversationId = rule.conversationId,
-                                sourceKind = "body_drive", ruleId = p.first.id, atMs = p.first.lastFiredAt ?: nowDecision,
-                                decision = "PAT", patTarget = patReceipt?.pat?.target, patNote = patReceipt?.pat?.note,
-                                excerpt = p.prompt.take(64),
-                            ))
-                            if (!store.finishBatch(claims, "pat")) store.finishBatch(claims, "changed")
+                            when (patOutcome) {
+                                is me.rerere.rikkahub.data.orbis.sentinel.LightweightPatOutcome.Committed -> {
+                                    history.record(decisionMemory(claims, "PAT"))
+                                    decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                                        eventId = eventId, assistantId = rule.assistantId, conversationId = rule.conversationId,
+                                        sourceKind = "body_drive", ruleId = p.first.id, atMs = p.first.lastFiredAt ?: nowDecision,
+                                        decision = "PAT", patTarget = patOutcome.receipt.pat.target, patNote = patOutcome.receipt.pat.note,
+                                        excerpt = p.prompt.take(64),
+                                    ))
+                                    if (!store.finishBatch(claims, "pat")) store.finishBatch(claims, "changed")
+                                }
+                                is me.rerere.rikkahub.data.orbis.sentinel.LightweightPatOutcome.Refused -> {
+                                    if (patOutcome.reasonCode in setOf(
+                                            "decision_reasoning_optimization_busy",
+                                            "decision_reasoning_optimization_reconcile_retry",
+                                        ) &&
+                                        !patCommitted && chat.orbisEvents.inbox.receipt("body_drive.${p.first.id}", eventId) == null &&
+                                        store.deferBatchForReasoning(claims, preReserveSnapshots)
+                                    ) return@launch
+                                    store.finishBatch(claims, "changed")
+                                }
+                                me.rerere.rikkahub.data.orbis.sentinel.LightweightPatOutcome.Empty -> {
+                                    if (!store.finishBatch(claims, "unknown")) store.finishBatch(claims, "changed")
+                                }
+                            }
                             return@launch
                         }
                         HiddenWakeupChoice.CONTINUE -> {
@@ -236,7 +405,7 @@ class BodyDriveHost private constructor(private val context: Context) {
             return buildJsonObject {
                 put("ok", true); put("total", page.total); put("offset", page.offset)
                 put("decisions", Json.encodeToJsonElement(page.records))
-                put("policy", address.template("仅供本窗口AI读取的私人经历，含真实选择和原始提醒，不编造原因；CONTINUE不是已完成行动。修改/删除驱动保留经历。最近8条简短记录进入后续上下文，完整历史可分页或按id/短编号查询。人类聊天、通知不显示。"))
+                put("policy", "本助手在本窗口的原始提醒和实际选择。CONTINUE表示选择继续行动。可分页或按id、短编号查询。")
             }
         }
         when (action) {
@@ -263,5 +432,45 @@ class BodyDriveHost private constructor(private val context: Context) {
         fun get(context: Context): BodyDriveHost = instance ?: synchronized(this) {
             instance ?: BodyDriveHost(context.applicationContext).also { instance = it }
         }
+    }
+}
+
+internal class BodyDriveDeferredForReasoningException : Exception("body_drive_deferred_for_reasoning")
+
+internal enum class BodyDriveReasoningAction {
+    PROCEED,
+    DEFER_BEFORE_COMMIT,
+    ABORT_CHANGED,
+}
+
+/**
+ * Pure transition policy for a reserved body-drive batch overlapping historical reasoning
+ * optimization. Real rule/context/busy changes ALWAYS abort (`ABORT_CHANGED`); when ONLY
+ * historical reasoning optimization overlaps:
+ * - `CONTINUE`: proceeds into `OrbisEventInbox` (held by `queueOrbisEvent` until optimization ends,
+ *   delivered once without re-judging).
+ * - `NO_ACTION`: proceeds to mark `quiet` (no conversation write).
+ * - `PAT` while optimization is still active (or `choice == null` while active): defers cleanly
+ *   via `BodyDriveStore.deferBatchForReasoning` before any commit so `after_reset` stays armed.
+ * - `PAT` after optimization already finished (`!reasoningOptimizationRunning && reasoningOptimizationOccurred`):
+ *   proceeds against the fresh conversation snapshot.
+ */
+internal fun evaluateBodyDriveReasoningTransition(
+    ruleValid: Boolean,
+    nonReasoningPermitted: Boolean,
+    snapshotChanged: Boolean,
+    onlyReasoningEdited: Boolean,
+    reasoningOptimizationRunning: Boolean,
+    reasoningOptimizationOccurred: Boolean,
+    choice: HiddenWakeupChoice?,
+): BodyDriveReasoningAction {
+    if (!ruleValid || !nonReasoningPermitted) return BodyDriveReasoningAction.ABORT_CHANGED
+    if (snapshotChanged && !(reasoningOptimizationOccurred && onlyReasoningEdited)) {
+        return BodyDriveReasoningAction.ABORT_CHANGED
+    }
+    if (!reasoningOptimizationRunning) return BodyDriveReasoningAction.PROCEED
+    return when (choice) {
+        HiddenWakeupChoice.CONTINUE, HiddenWakeupChoice.NO_ACTION -> BodyDriveReasoningAction.PROCEED
+        HiddenWakeupChoice.PAT, null -> BodyDriveReasoningAction.DEFER_BEFORE_COMMIT
     }
 }

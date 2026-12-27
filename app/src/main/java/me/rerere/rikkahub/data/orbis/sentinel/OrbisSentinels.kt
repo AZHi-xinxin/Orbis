@@ -21,7 +21,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.orbis.OrbisEventBinding
+import me.rerere.rikkahub.data.orbis.OrbisEventCancelledBeforeAcceptException
 import me.rerere.rikkahub.data.orbis.OrbisIncomingEvent
 import me.rerere.rikkahub.data.orbis.OrbisInboxEvent
 import me.rerere.rikkahub.data.orbis.isNativeSentinelSource
@@ -55,6 +57,13 @@ class OrbisSentinels private constructor(private val context: Context) {
     private val observing = mutableSetOf<String>()
     val proactive = atomicStore("orbis-proactive-decision-v1.json", ::ProactiveDecisionStore)
     private val deciding = mutableSetOf<String>()
+    private data class DeferredRefusableChoice(
+        val eventId: String,
+        val choice: HiddenWakeupChoice,
+        val invariantFingerprint: String,
+    )
+    /** Holds post-judgment PAT choices deferred solely because reasoning optimization started; never re-judges. */
+    private val deferredRefusableChoices = java.util.concurrent.ConcurrentHashMap<String, DeferredRefusableChoice>()
     private val proactiveRunner = ProactiveDecisionRunner(context)
     private val ingress = atomicStoreWithFingerprint("orbis-sentinel-ingress-v1.json", ::OrbisSentinelIngressStore)
     private val locations = atomicStoreWithFingerprint("orbis-sentinel-locations-v1.json", ::OrbisSentinelLocationStore)
@@ -67,13 +76,17 @@ class OrbisSentinels private constructor(private val context: Context) {
     }
     private var companionRegistration: AutoCloseable? = null
     private var companionSources = emptySet<String>()
+    private val nightUsageAccumulators = mutableMapOf<String, OrbisNightUsageAccumulator>()
 
     init {
         runCatching {
             me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(context).addTransitionListener {
                 scope.launch {
                     val s = runCatching { rules.refresh() }.getOrNull() ?: return@launch
-                    if (s.enabled && s.rules.any { it.enabled && it.type == OrbisSentinelType.SCREEN_UNLOCK }) {
+                    if (s.enabled && s.rules.any {
+                            it.enabled && (it.type == OrbisSentinelType.SCREEN_UNLOCK || it.isFlexibleScreenObservation())
+                        }
+                    ) {
                         runCatching { tick() }
                     }
                 }
@@ -134,6 +147,55 @@ class OrbisSentinels private constructor(private val context: Context) {
         reschedule()
     }
 
+    /** Human settings UI only: toggle auto-removing ONCE rules after genuine accepted completion. */
+    fun setAutoCleanCompletedOnce(enabled: Boolean) {
+        rules.setAutoCleanCompletedOnce(enabled)
+    }
+
+    private fun activeInboxSentinelEvents(): List<OrbisInboxEvent> = runCatching {
+        GlobalContext.get().get<ChatService>().orbisEvents.inbox.state.value.events.filter { ev ->
+            isNativeSentinelSource(ev.source) && ev.state in setOf("accepted", "queued", "generating", "pending_tool")
+        }
+    }.getOrDefault(emptyList())
+
+    private fun activeInboxRuleIds(): Set<String> = activeInboxSentinelEvents()
+        .map { it.source.removePrefix("native_sentinel.") }
+        .toSet()
+
+    /** Finalizes deferred ONCE rule auto-deletion and reconciles geofence initial receipts. */
+    fun finalizeAutoCleanForEvent(event: OrbisInboxEvent) {
+        if (!isNativeSentinelSource(event.source)) return
+        if (event.eventId.startsWith("geo:") &&
+            event.state in setOf("unknown", "failed", "target_invalid", "suppressed", "skipped")
+        ) {
+            runCatching { locations.reconcileDeliveredReceipt(event.eventId, event.state) }
+        }
+        val terminal = event.state in setOf("replied", "suppressed", "skipped", "failed", "target_invalid") ||
+            (!event.wake && event.state == "displayed")
+        if (!terminal) return
+        val ruleId = event.source.removePrefix("native_sentinel.")
+        runCatching { rules.finalizeAutoClean(ruleId, event.eventId) }
+    }
+
+    /** Reconciles any deferred ONCE auto-delete rules whose inbox events are already terminal. */
+    fun pruneCompletedAutoClean() {
+        val activeIds = activeInboxSentinelEvents().map { it.eventId }.toSet()
+        runCatching { rules.pruneCompletedAutoClean(activeIds) }
+    }
+
+    /** Human-confirmed batch removal of inactive/completed/invalid rules; execution history is retained. */
+    suspend fun deleteRulesBatch(ruleIds: Collection<String>): Int {
+        val removed = tickMutex.withLock {
+            val state = rules.refresh()
+            val requested = ruleIds.toSet()
+            state.rules.filter { it.id in requested && !it.topicReminder && it.pendingBlocked }.forEach(::settlePending)
+            val activeRuleIds = activeInboxRuleIds()
+            rules.deleteBatch(requested, nowMs = System.currentTimeMillis(), activeInboxRuleIds = activeRuleIds).size
+        }
+        if (removed > 0) reschedule()
+        return removed
+    }
+
     /** Configuration edits wait for the producer, then reconcile without replaying old work. */
     suspend fun prepareRuleEdit(id: String, binding: OrbisSentinelBinding) = tickMutex.withLock {
         val rule = rules.get(id) ?: return@withLock
@@ -152,8 +214,61 @@ class OrbisSentinels private constructor(private val context: Context) {
         return result
     }
 
+    /**
+     * Human one-tap mutually-exclusive schedule profile switch for one assistant.
+     * Performs preflight validation inside [OrbisSentinelRuleStore.switchProfileGroup] first so
+     * non-existent/expired targets are a clean no-op and re-selecting the active group never cancels
+     * in-flight pending events of already-enabled rules.
+     */
+    suspend fun switchProfileGroup(assistantId: String, activeGroup: String): SentinelProfileSwitchResult {
+        val result = tickMutex.withLock {
+            rules.refresh()
+            val switched = rules.switchProfileGroup(assistantId, activeGroup, System.currentTimeMillis())
+            if (switched.switched) {
+                rules.refresh().rules.filter {
+                    it.assistantId == assistantId && !it.topicReminder && !it.profileGroup.isNullOrBlank() &&
+                        it.profileGroup != switched.activeGroup && it.pendingBlocked
+                }.forEach(::settlePending)
+            }
+            switched
+        }
+        if (result.switched) reschedule()
+        return result
+    }
+
+    /** Human-confirmed batch rebind of eligible rules from stale windows to an existing target window of the same assistant. */
+    suspend fun rebindRulesToConversation(
+        assistantId: String,
+        targetConversationId: String,
+        ruleIds: Collection<String>,
+    ): Int {
+        val targetBinding = OrbisSentinelBinding(assistantId, targetConversationId)
+        require(targetAvailable(targetBinding)) { "sentinel_target_unavailable" }
+        var moved = 0
+        val now = System.currentTimeMillis()
+        val idSet = ruleIds.toSet()
+        tickMutex.withLock {
+            val state = rules.refresh()
+            state.rules.filter {
+                it.id in idSet && it.assistantId == assistantId && !it.topicReminder && it.plugin == null && it.conversationId != targetConversationId
+            }.forEach { rule ->
+                settlePending(rule)
+                val fresh = rules.get(rule.id) ?: return@forEach
+                if (fresh.assistantId == assistantId && fresh.conversationId != targetConversationId && fresh.pendingEventId == null) {
+                    rules.rebind(fresh.id, fresh.binding, targetBinding, now)
+                    moved++
+                }
+            }
+        }
+        if (moved > 0) reschedule()
+        return moved
+    }
+
     private fun settlePending(rule: OrbisSentinelRule) {
         val pending = rule.pendingEventId ?: return
+        if (deferredRefusableChoices[rule.id]?.eventId == pending) {
+            deferredRefusableChoices.remove(rule.id)
+        }
         val chat = GlobalContext.get().get<ChatService>()
         val receipt = sentinelStep(SentinelFailureStage.RECEIPT) { chat.orbisEvents.inbox.receipt("native_sentinel.${rule.id}", pending) }
         if (receipt != null && receipt.state != "suppressed" && rule.pendingText != null) {
@@ -189,6 +304,7 @@ class OrbisSentinels private constructor(private val context: Context) {
     private fun recordFailure(initial: OrbisSentinelRule, error: Throwable,
         legacyReason: String? = null, fallback: SentinelFailureStage = SentinelFailureStage.SCHEDULER) {
         val diagnostic = sentinelFailureDiagnostic(error, fallback)
+        logSentinelFailureDiagnostic(initial.id, diagnostic, error)
         runCatching {
             val current = rules.get(initial.id)?.takeIf { it.binding == initial.binding } ?: return@runCatching
             // Async observations/preflight may finish after a pause/edit settled their occurrence.
@@ -228,6 +344,7 @@ class OrbisSentinels private constructor(private val context: Context) {
         if (me.rerere.rikkahub.data.orbis.isBodyDriveEventSource(event.source))
             return sentinelMayDeliver(rules.refresh(), event) && me.rerere.rikkahub.data.orbis.body.BodyDriveHost.get(context).accepts(event)
         if (me.rerere.rikkahub.data.orbis.isHumanPatEventSource(event.source)) return true
+        if (me.rerere.rikkahub.data.orbis.isAppLockUnlockEventSource(event.source)) return true
         // A call's requested summary is an internal end-of-call notification, not a timed rule.
         // ChatService validates the durable call owner and wake identity at admission/dispatch.
         if (me.rerere.rikkahub.data.orbis.isVoiceArchiveEventSource(event.source)) return true
@@ -277,9 +394,14 @@ class OrbisSentinels private constructor(private val context: Context) {
             runCatching { GlobalContext.get().get<ChatService>().pruneExpiredOrbisHistoryReceiptsIfDue() }
             state = rules.refresh()
         }
-        if (!state.enabled) return@withLock
+        if (!state.enabled) {
+            nightUsageAccumulators.clear()
+            return@withLock
+        }
         me.rerere.rikkahub.data.orbis.body.BodyDriveHost.get(context).tick(this, GlobalContext.get().get<ChatService>())
         val active = state.rules.filter { it.enabled }
+        val activeNightIds = active.filter { it.type == OrbisSentinelType.NIGHT_USAGE }.mapTo(hashSetOf()) { it.id }
+        nightUsageAccumulators.keys.retainAll(activeNightIds)
         if (active.isEmpty()) return@withLock
         val chat = GlobalContext.get().get<ChatService>()
         val repo = GlobalContext.get().get<ConversationRepository>()
@@ -300,6 +422,10 @@ class OrbisSentinels private constructor(private val context: Context) {
             if (!fresh.enabled) break
             val rule = fresh.rules.firstOrNull { it.id == snapshot.id && it.enabled } ?: continue
             if ((retryAfter[rule.id] ?: 0) > now) continue
+            // Defer timed/agreement/unlock sentinels while this window is polishing historical
+            // reasoning so the rule stays due and fires cleanly once optimization finishes.
+            val targetConvUuid = runCatching { Uuid.parse(rule.conversationId) }.getOrNull()
+            if (targetConvUuid != null && chat.isReasoningOptimizationRunning(targetConvUuid)) continue
             try {
                 val conversation = sentinelStep(SentinelFailureStage.TARGET) { readSentinelConversation(rule,
                     repo::getConversationSummaryOfAssistant, repo::getConversationById) }
@@ -324,17 +450,44 @@ class OrbisSentinels private constructor(private val context: Context) {
                 val lastMessage = conversation.currentMessages.maxOfOrNull {
                     (it.finishedAt ?: it.createdAt).toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
                 } ?: conversation.createAt.toEpochMilli()
+                val nightReading = if (rule.type == OrbisSentinelType.NIGHT_USAGE) {
+                    val insideNightWindow = sentinelInsideLocalWindow(
+                        now, rule.windowStartLocal, rule.windowEndLocal, rule.timezone,
+                    )
+                    nightUsageAccumulators.getOrPut(rule.id) { OrbisNightUsageAccumulator() }
+                        .observe(nowMs = now, phone = phone, insideWindow = insideNightWindow)
+                } else null
                 val facts = OrbisSentinelObservation(now, lastHuman,
                     OrbisSentinelPresence.leftAt(rule.conversationId, now), app?.first, app?.second,
                     lastConversationActivityMs = maxOf(lastMessage, lastWake, lastHuman),
-                    screenOnMs = phone?.continuousScreenOnMs, nonChatUsageMs = phone?.nonChatUsageMs,
+                    screenOnMs = phone?.continuousScreenOnMs,
+                    nonChatUsageMs = nightReading?.effectiveUsageMs ?: phone?.nonChatUsageMs,
                     batteryPercent = phone?.batteryPercent, isCharging = phone?.charging,
                     deviceTimeline = deviceTimeline)
+                if (rule.type == OrbisSentinelType.SCREEN_OBSERVATION &&
+                    !rule.isFlexibleScreenObservation() &&
+                    rule.pendingEventId == null &&
+                    OrbisSentinelPresence.leftAt(rule.conversationId, now) == null
+                ) {
+                    continue
+                }
                 val reservation = rules.evaluateAndReserve(rule.id, "native:${UUID.randomUUID()}", facts,
                     expectedUpdatedAtMs = rule.updatedAtMs,
                     expectedMasterGeneration = fresh.masterGeneration) ?: continue
                 val assistantMode = settingsSnapshot?.assistants?.firstOrNull { it.id.toString() == rule.assistantId }?.wakeupRefusalMode
                     ?: OrbisWakeupRefusalMode.MUST_REPLY
+                if (reservation.rule.type == OrbisSentinelType.SCREEN_OBSERVATION) {
+                    if (reservation.rule.pendingText == null) {
+                        observeScreenInBackground(reservation.rule, chat, deviceTimeline, lastHuman)
+                    } else if (assistantMode != OrbisWakeupRefusalMode.MUST_REPLY &&
+                        reservation.rule.refusalConfig?.refusable != false
+                    ) {
+                        decideRefusableSentinelWake(reservation.rule, chat, assistantMode, deviceTimeline, lastHuman)
+                    } else {
+                        deliver(reservation.rule, chat)
+                    }
+                    continue
+                }
                 if (reservation.rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK) &&
                     assistantMode != OrbisWakeupRefusalMode.MUST_REPLY &&
                     reservation.rule.refusalConfig?.refusable != false
@@ -367,14 +520,36 @@ class OrbisSentinels private constructor(private val context: Context) {
                     }
                 }
                 val observed = when (rule.type) {
-                    OrbisSentinelType.NIGHT_USAGE -> phone?.nonChatUsageMs?.let { "当前处于设置的夜间时段，已连续使用非聊天应用 ${it / 60_000} 分钟。应用包：${phone.nonChatPackage.orEmpty()}。" }
+                    OrbisSentinelType.NIGHT_USAGE -> {
+                        val effectiveMs = nightReading?.effectiveUsageMs ?: phone?.nonChatUsageMs
+                        effectiveMs?.let { usageMs ->
+                            val primaryPkg = nightReading?.primaryPackage ?: phone?.nonChatPackage
+                            val currentPkg = nightReading?.currentPackage ?: phone?.nonChatPackage
+                            val primaryLabel = primaryPkg?.let {
+                                runCatching { com.lover.connect.resolveLockedAppDisplayLabel(context, it) }.getOrNull()
+                            }
+                            val currentLabel = currentPkg?.let {
+                                runCatching { com.lover.connect.resolveLockedAppDisplayLabel(context, it) }.getOrNull()
+                            }
+                            val assistantObj = settingsSnapshot?.assistants?.firstOrNull { it.id.toString() == rule.assistantId }
+                            val companionEnabled = assistantObj != null &&
+                                me.rerere.rikkahub.data.ai.tools.local.LocalToolOption.CompanionDevice in assistantObj.localTools
+                            buildNightUsageObservedFact(
+                                cumulativeUsageMs = usageMs,
+                                primaryPackage = primaryPkg,
+                                primaryAppLabel = primaryLabel,
+                                currentPackage = currentPkg,
+                                currentAppLabel = currentLabel,
+                                survivedBriefHops = nightReading?.survivedBriefHops == true,
+                                companionLockEnabled = companionEnabled,
+                            )
+                        }
+                    }
                     OrbisSentinelType.SCREEN_ON -> phone?.continuousScreenOnMs?.let { "手机屏幕已连续亮起 ${it / 60_000} 分钟。" }
                     OrbisSentinelType.LOW_BATTERY -> phone?.batteryPercent?.let { "手机当前电量 $it%，当前未充电。" }
                     else -> null
                 }
-                if (reservation.rule.type == OrbisSentinelType.SCREEN_OBSERVATION && reservation.rule.pendingText == null)
-                    observeScreenInBackground(reservation.rule, chat)
-                else deliver(reservation.rule, chat, observed)
+                deliver(reservation.rule, chat, observed)
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
                 retryAfter[rule.id] = now + 60_000
@@ -383,18 +558,36 @@ class OrbisSentinels private constructor(private val context: Context) {
         }
     }
 
-    private fun finishProactiveWithoutDelivery(rule: OrbisSentinelRule, reason: String) {
+    private class RefusableWakeupBlockedException(val code: String) : IllegalStateException("refusable_wakeup_paused")
+    private class RefusableWakeupDeferredForReasoningException : Exception("refusable_wakeup_deferred_for_reasoning")
+
+    private fun finishProactiveWithoutDelivery(
+        rule: OrbisSentinelRule,
+        reason: String,
+        outcomeKind: SentinelDecisionOutcomeKind? = null,
+        outcomeCode: String? = null,
+    ) {
         val id = rule.pendingEventId ?: return
+        if (deferredRefusableChoices[rule.id]?.eventId == id) {
+            deferredRefusableChoices.remove(rule.id)
+        }
         val current = rules.get(rule.id) ?: return
         if(!me.rerere.rikkahub.data.orbis.plugins.pluginSentinelAllowed(context,current)) return
         if (current.pendingEventId != id) return
+        val now = System.currentTimeMillis()
+        val outcome = if (outcomeKind != null && outcomeCode != null && outcomeCode in sentinelDecisionOutcomeCodes) {
+            OrbisSentinelDecisionOutcome(now, outcomeKind, outcomeCode)
+        } else null
         val state = rules.refresh()
+        if (current.type == OrbisSentinelType.SCREEN_OBSERVATION) {
+            runCatching { imageFile(imageName(id)).delete() }
+        }
         if (!state.enabled || !current.enabled || current.pendingBlocked) {
-            rules.abandonPending(rule.id, id, System.currentTimeMillis(), reason)
+            rules.abandonPending(rule.id, id, now, reason, decisionOutcome = outcome)
             return
         }
         if (current.pendingText == null) sentinelStep(SentinelFailureStage.STAGE) { rules.stageEventText(rule.id, id, "主动联系判断已结束；此项没有向聊天投递。") }
-        sentinelStep(SentinelFailureStage.COMPLETE) { rules.completeFire(rule.id, id, System.currentTimeMillis(), skippedReason = reason) }
+        sentinelStep(SentinelFailureStage.COMPLETE) { rules.completeFire(rule.id, id, now, skippedReason = reason, decisionOutcome = outcome) }
     }
 
     /** Slow model preflight runs outside scheduler lock, but claims/rechecks are durable and serialized. */
@@ -403,16 +596,43 @@ class OrbisSentinels private constructor(private val context: Context) {
         scope.launch {
             val eventId = checkNotNull(initial.pendingEventId)
             try {
+                val convId = Uuid.parse(initial.conversationId)
+                val assistantId = Uuid.parse(initial.assistantId)
+                // Sample commit sequence BEFORE reading conversation so a reasoning optimization
+                // finishing between snapshot read and judgment is deterministically observed.
+                val reasoningCommitBefore = chat.reasoningOptimizationCommitSequence(convId)
                 val original = sentinelStep(SentinelFailureStage.TARGET) { proactiveRunner.conversation(initial) }
                 val fingerprint = original?.let { proactiveRunner.fingerprint(initial, it) }
+                val invariantFingerprint = original?.let { proactiveRunner.reasoningInvariantFingerprint(initial, it) }
                 val receipt = tickMutex.withLock {
                     val current = rules.get(initial.id)
-                    if (current?.pendingEventId != eventId || current.pendingBlocked || !rules.refresh().enabled || fingerprint == null ||
-                        !chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original) ||
-                        OrbisSentinelPresence.leftAt(initial.conversationId, System.currentTimeMillis()) == null) {
-                        finishProactiveWithoutDelivery(initial, "proactive_target_changed"); return@withLock null
+                    val preBlockOutcome: Pair<SentinelDecisionOutcomeKind, String>? = when {
+                        current?.pendingEventId != eventId || current.pendingBlocked || !rules.refresh().enabled ->
+                            SentinelDecisionOutcomeKind.TARGET_CHANGED to "pre_judgment_rule_inactive"
+                        original == null ->
+                            SentinelDecisionOutcomeKind.TARGET_CHANGED to "pre_judgment_conversation_missing"
+                        fingerprint == null ->
+                            SentinelDecisionOutcomeKind.TARGET_CHANGED to "pre_judgment_fingerprint_unavailable"
+                        OrbisSentinelPresence.leftAt(initial.conversationId, System.currentTimeMillis()) == null ->
+                            SentinelDecisionOutcomeKind.PROTECTION_BLOCKED to "pre_judgment_presence_active"
+                        !chat.mayRunProactiveDecision(convId, assistantId, original, ignoreReasoningOptimization = true) ->
+                            SentinelDecisionOutcomeKind.PROTECTION_BLOCKED to "pre_judgment_chat_busy_or_blocked"
+                        else -> null
                     }
-                    proactive.claim(initial, System.currentTimeMillis(), fingerprint).also {
+                    if (preBlockOutcome != null) {
+                        finishProactiveWithoutDelivery(
+                            initial,
+                            "proactive_target_changed",
+                            outcomeKind = preBlockOutcome.first,
+                            outcomeCode = preBlockOutcome.second,
+                        )
+                        return@withLock null
+                    }
+                    // Defer pre-claim solely when reasoning optimization is running; keep reservation intact without completeFire.
+                    if (chat.isReasoningOptimizationRunning(convId)) {
+                        return@withLock null
+                    }
+                    proactive.claim(initial, System.currentTimeMillis(), checkNotNull(fingerprint)).also {
                         if (it == null) finishProactiveWithoutDelivery(initial, "proactive_quota_or_cooldown")
                     }
                 } ?: return@launch
@@ -421,20 +641,49 @@ class OrbisSentinels private constructor(private val context: Context) {
                     val current = state.rules.firstOrNull { it.id == initial.id }
                     check(state.enabled && current?.enabled == true && !current.pendingBlocked && current.pendingEventId == eventId &&
                         state.masterGeneration == initial.pendingMasterGeneration && proactive.permits(receipt, receipt.contextFingerprint) &&
-                        chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original)) { "proactive_paused" }
+                        chat.mayRunProactiveDecision(convId, assistantId, original, ignoreReasoningOptimization = true)) { "proactive_paused" }
                 } }
-                val after = proactiveRunner.fingerprint(initial)
+                val afterConv = proactiveRunner.conversation(initial)
+                val after = afterConv?.let { proactiveRunner.fingerprint(initial, it) }
+                val afterInvariant = afterConv?.let { proactiveRunner.reasoningInvariantFingerprint(initial, it) }
                 tickMutex.withLock {
                     val state = rules.refresh()
                     val current = state.rules.firstOrNull { it.id == initial.id }
-                    val valid = after != null && proactive.permits(receipt, after) && state.enabled && current?.enabled == true &&
-                        !current.pendingBlocked && current.pendingEventId == eventId && current.updatedAtMs == initial.updatedAtMs &&
-                        state.masterGeneration == initial.pendingMasterGeneration &&
-                        chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original) &&
-                        OrbisSentinelPresence.leftAt(initial.conversationId, System.currentTimeMillis()) != null
+                    val reasoningBusy = chat.isReasoningOptimizationRunning(convId)
+                    val reasoningOccurred = reasoningBusy ||
+                        chat.reasoningOptimizationCommitSequence(convId) != reasoningCommitBefore
+                    val fingerprintPermitted = when {
+                        after != null && proactive.permits(receipt, after) -> true
+                        reasoningOccurred && afterConv != null && invariantFingerprint != null && afterInvariant == invariantFingerprint &&
+                            proactive.permits(receipt, receipt.contextFingerprint) -> true
+                        else -> false
+                    }
+                    val postInvalidOutcome: Pair<SentinelDecisionOutcomeKind, String>? = when {
+                        !state.enabled || current?.enabled != true || current.pendingBlocked ||
+                            current.pendingEventId != eventId || current.updatedAtMs != initial.updatedAtMs ||
+                            state.masterGeneration != initial.pendingMasterGeneration ->
+                            SentinelDecisionOutcomeKind.TARGET_CHANGED to "post_judgment_rule_changed"
+                        !fingerprintPermitted ||
+                            OrbisSentinelPresence.leftAt(initial.conversationId, System.currentTimeMillis()) == null ||
+                            !chat.mayRunProactiveDecision(convId, assistantId, afterConv ?: original, ignoreReasoningOptimization = true) ->
+                            SentinelDecisionOutcomeKind.TARGET_CHANGED to "post_judgment_context_changed"
+                        else -> null
+                    }
+                    val valid = postInvalidOutcome == null
                     proactive.finish(eventId, if (!valid) "stale" else when (answer) { true -> "speak"; false -> "no_action"; null -> "failed" })
                     if (valid && answer == true) deliver(checkNotNull(current), chat)
-                    else finishProactiveWithoutDelivery(initial, if (valid && answer == false) "proactive_no_action" else "proactive_stale_or_failed")
+                    else if (valid && answer == false) finishProactiveWithoutDelivery(
+                        initial,
+                        "proactive_no_action",
+                        outcomeKind = SentinelDecisionOutcomeKind.AUTONOMOUS_QUIET,
+                        outcomeCode = "proactive_autonomous_quiet",
+                    )
+                    else finishProactiveWithoutDelivery(
+                        initial,
+                        "proactive_stale_or_failed",
+                        outcomeKind = postInvalidOutcome?.first,
+                        outcomeCode = postInvalidOutcome?.second,
+                    )
                 }
             } catch (cancel: CancellationException) {
                 withContext(NonCancellable) { tickMutex.withLock {
@@ -462,12 +711,71 @@ class OrbisSentinels private constructor(private val context: Context) {
         if (!deciding.add(initial.id)) return
         scope.launch {
             val eventId = checkNotNull(initial.pendingEventId)
-            val sourceKind = if (initial.type == OrbisSentinelType.SCREEN_UNLOCK) "screen_unlock" else "agreement"
+            val sourceKind = when (initial.type) {
+                OrbisSentinelType.SCREEN_UNLOCK -> "screen_unlock"
+                OrbisSentinelType.SCREEN_OBSERVATION -> "screen_observation"
+                else -> "agreement"
+            }
+            val observationText = initial.pendingText?.takeIf { initial.type == OrbisSentinelType.SCREEN_OBSERVATION }
+            val observationImageUri = if (initial.type == OrbisSentinelType.SCREEN_OBSERVATION) {
+                imageFile(imageName(eventId)).takeIf { it.isFile }?.let { android.net.Uri.fromFile(it).toString() }
+            } else null
+            val decisionExcerpt = (observationText ?: initial.prompt).take(64)
+            val callerJob = coroutineContext[Job]
+            val verifyCallerActive: () -> String? = {
+                if (callerJob?.isActive != true) {
+                    "proactive_timeout_or_cancelled"
+                } else {
+                    val s = rules.refresh()
+                    val cur = s.rules.firstOrNull { it.id == initial.id }
+                    when {
+                        !s.enabled ||
+                            cur == null ||
+                            !cur.enabled ||
+                            cur.pendingBlocked ||
+                            cur.pendingEventId != eventId ||
+                            cur.updatedAtMs != initial.updatedAtMs ||
+                            s.masterGeneration != initial.pendingMasterGeneration ->
+                            "proactive_rule_changed_during_judgment"
+                        else -> null
+                    }
+                }
+            }
             try {
-                val original = sentinelStep(SentinelFailureStage.TARGET) { proactiveRunner.conversation(initial) }
-                if (original == null) {
-                    tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_target_changed") }
-                    return@launch
+                val conversationId = Uuid.parse(initial.conversationId)
+                val assistantId = Uuid.parse(initial.assistantId)
+                var reasoningCommitBefore = chat.reasoningOptimizationCommitSequence(conversationId)
+                var original = when (
+                    val lookup = sentinelStep(SentinelFailureStage.TARGET) {
+                        chat.lookupRefusableSentinelDecisionConversation(conversationId, assistantId)
+                    }
+                ) {
+                    is ChatService.SentinelDecisionConversationLookup.Ready -> lookup.conversation
+                    ChatService.SentinelDecisionConversationLookup.Missing -> {
+                        tickMutex.withLock {
+                            finishProactiveWithoutDelivery(
+                                initial,
+                                "proactive_target_changed",
+                                outcomeKind = SentinelDecisionOutcomeKind.TARGET_CHANGED,
+                                outcomeCode = "proactive_target_conversation_missing",
+                            )
+                        }
+                        return@launch
+                    }
+                    ChatService.SentinelDecisionConversationLookup.DivergedOrUninitialized -> {
+                        tickMutex.withLock {
+                            finishProactiveWithoutDelivery(
+                                initial,
+                                "proactive_target_changed",
+                                outcomeKind = SentinelDecisionOutcomeKind.TARGET_CHANGED,
+                                outcomeCode = "proactive_session_not_synced",
+                            )
+                        }
+                        return@launch
+                    }
+                    ChatService.SentinelDecisionConversationLookup.ReasoningOptimizationBusy -> {
+                        return@launch
+                    }
                 }
                 val decisionStore = me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
                 val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
@@ -495,8 +803,14 @@ class OrbisSentinels private constructor(private val context: Context) {
                     if (deadlineHit != null) {
                         tickMutex.withLock {
                             val current = rules.get(initial.id)
-                            if (current == null || current.pendingEventId != eventId || current.pendingBlocked || !rules.refresh().enabled) {
-                                finishProactiveWithoutDelivery(initial, "proactive_target_changed")
+                            val activeError = verifyCallerActive()
+                            if (current == null || activeError != null) {
+                                finishProactiveWithoutDelivery(
+                                    initial,
+                                    "proactive_target_changed",
+                                    outcomeKind = SentinelDecisionOutcomeKind.TARGET_CHANGED,
+                                    outcomeCode = activeError ?: "proactive_rule_changed_during_judgment",
+                                )
                                 return@withLock
                             }
                             if (deadlineHit.code == "daytime_window_empty") {
@@ -508,16 +822,153 @@ class OrbisSentinels private constructor(private val context: Context) {
                                 decision = "FORCED_DEADLINE", excerpt = deadlineHit.description,
                             ))
                             val forcedNote = "【底线强制唤醒】${deadlineHit.description}；本次跳过隐藏判断，直接进入正常行动。"
-                            deliver(rules.get(current.id) ?: current, chat, systemFacts = null, extraPrefix = forcedNote)
+                            val targetRule = rules.get(current.id) ?: current
+                            if (targetRule.type == OrbisSentinelType.SCREEN_OBSERVATION) {
+                                deliver(targetRule, chat)
+                            } else {
+                                deliver(targetRule, chat, systemFacts = null, extraPrefix = forcedNote)
+                            }
                         }
                         return@launch
                     }
                 }
 
-                val fingerprint = proactiveRunner.fingerprint(initial, original)
-                if (fingerprint == null || !chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original)) {
-                    tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_target_changed") }
+                val requireDecisionImage = observationImageUri != null
+                var fingerprint = proactiveRunner.fingerprint(initial, original, requireImageInput = requireDecisionImage)
+                val invariantFingerprint = proactiveRunner.reasoningInvariantFingerprint(initial, original, requireImageInput = requireDecisionImage)
+                val originalInvariantDigest = sentinelReasoningInvariantDigest(original)
+                if (fingerprint == null || invariantFingerprint == null) {
+                    tickMutex.withLock {
+                        finishProactiveWithoutDelivery(
+                            initial,
+                            "proactive_target_changed",
+                            outcomeKind = SentinelDecisionOutcomeKind.TARGET_CHANGED,
+                            outcomeCode = "proactive_target_fingerprint_unavailable",
+                        )
+                    }
                     return@launch
+                }
+                val deferredEntry = deferredRefusableChoices[initial.id]?.let { existing ->
+                    if (existing.eventId == eventId) existing
+                    else {
+                        deferredRefusableChoices.remove(initial.id, existing)
+                        null
+                    }
+                }
+                if (deferredEntry != null && deferredEntry.invariantFingerprint != invariantFingerprint) {
+                    deferredRefusableChoices.remove(initial.id, deferredEntry)
+                    tickMutex.withLock {
+                        finishProactiveWithoutDelivery(
+                            initial,
+                            "proactive_target_changed",
+                            outcomeKind = SentinelDecisionOutcomeKind.TARGET_CHANGED,
+                            outcomeCode = "proactive_context_changed_during_judgment",
+                        )
+                    }
+                    return@launch
+                }
+                var preCallerError = tickMutex.withLock { verifyCallerActive() }
+                var nonReasoningPreRestriction = chat.refusableSentinelDecisionRestriction(
+                    conversationId, assistantId, original, ignoreReasoningOptimization = true
+                )
+                // Close pre-judgment snapshot -> admission race (including consecutive reasoning commits):
+                // if ONLY historical reasoning optimization ran after `original` was read, re-read & verify
+                // invariant up to 3 times or cleanly defer without retiring pendingEventId or cached PAT.
+                var preRetryCount = 0
+                while (preCallerError == null &&
+                    (nonReasoningPreRestriction == "decision_target_invalid" || nonReasoningPreRestriction == "decision_owner_changed") &&
+                    (chat.isReasoningOptimizationRunning(conversationId) ||
+                        chat.reasoningOptimizationCommitSequence(conversationId) != reasoningCommitBefore) &&
+                    preRetryCount < 3
+                ) {
+                    preRetryCount++
+                    val nextSeq = chat.reasoningOptimizationCommitSequence(conversationId)
+                    when (val refreshedLookup = chat.lookupRefusableSentinelDecisionConversation(conversationId, assistantId)) {
+                        ChatService.SentinelDecisionConversationLookup.ReasoningOptimizationBusy -> {
+                            val atomicRestriction = chat.refusableSentinelDecisionRestriction(
+                                conversationId = conversationId,
+                                assistantId = assistantId,
+                                persistedSnapshot = null,
+                                ignoreReasoningOptimization = true,
+                                expectedReasoningInvariantDigest = originalInvariantDigest,
+                            )
+                            if (atomicRestriction == null) {
+                                return@launch
+                            }
+                            nonReasoningPreRestriction = atomicRestriction
+                            break
+                        }
+                        is ChatService.SentinelDecisionConversationLookup.Ready -> {
+                            val refreshed = refreshedLookup.conversation
+                            val refreshedInvariantFp = proactiveRunner.reasoningInvariantFingerprint(initial, refreshed, requireImageInput = requireDecisionImage)
+                            val refreshedFp = proactiveRunner.fingerprint(initial, refreshed, requireImageInput = requireDecisionImage)
+                            if (sentinelReasoningInvariantDigest(refreshed) != originalInvariantDigest ||
+                                refreshedInvariantFp != invariantFingerprint ||
+                                refreshedFp == null
+                            ) {
+                                break
+                            }
+                            reasoningCommitBefore = nextSeq
+                            original = refreshed
+                            fingerprint = refreshedFp
+                            preCallerError = tickMutex.withLock { verifyCallerActive() }
+                            nonReasoningPreRestriction = chat.refusableSentinelDecisionRestriction(
+                                conversationId, assistantId, original, ignoreReasoningOptimization = true
+                            )
+                        }
+                        ChatService.SentinelDecisionConversationLookup.Missing,
+                        ChatService.SentinelDecisionConversationLookup.DivergedOrUninitialized -> break
+                    }
+                }
+                val preOptRunning = chat.isReasoningOptimizationRunning(conversationId)
+                val preReasoningStillRacing = (nonReasoningPreRestriction == "decision_target_invalid" ||
+                    nonReasoningPreRestriction == "decision_owner_changed") &&
+                    (preOptRunning || chat.reasoningOptimizationCommitSequence(conversationId) != reasoningCommitBefore)
+                val effectivePreRestriction = if (preCallerError == null && preReasoningStillRacing) {
+                    chat.refusableSentinelDecisionRestriction(
+                        conversationId = conversationId,
+                        assistantId = assistantId,
+                        persistedSnapshot = null,
+                        ignoreReasoningOptimization = true,
+                        expectedReasoningInvariantDigest = originalInvariantDigest,
+                    )
+                } else {
+                    nonReasoningPreRestriction
+                }
+                val preAction = evaluateRefusableSentinelReasoningTransition(
+                    reasoningOptimizationRunning = preOptRunning || (preReasoningStillRacing && effectivePreRestriction == null),
+                    nonReasoningRestriction = effectivePreRestriction,
+                    callerActiveError = preCallerError,
+                    snapshotChanged = false,
+                    onlyReasoningEdited = true,
+                    decidedChoice = deferredEntry?.choice,
+                    reasoningOptimizationOccurred = preOptRunning || preReasoningStillRacing,
+                )
+                when (preAction) {
+                    RefusableSentinelReasoningAction.DEFER_BEFORE_JUDGMENT,
+                    RefusableSentinelReasoningAction.DEFER_AFTER_JUDGMENT_PAT -> {
+                        // Keep rule.pendingEventId reserved (and cached PAT choice if any) without completeFire.
+                        return@launch
+                    }
+                    RefusableSentinelReasoningAction.BLOCK_REAL_PROTECTION -> {
+                        val preCode = preCallerError ?: effectivePreRestriction ?: "proactive_target_changed"
+                        tickMutex.withLock {
+                            finishProactiveWithoutDelivery(
+                                initial,
+                                "proactive_target_changed",
+                                outcomeKind = if (preCode == "decision_target_invalid" || preCode.startsWith("proactive_")) {
+                                    SentinelDecisionOutcomeKind.TARGET_CHANGED
+                                } else {
+                                    SentinelDecisionOutcomeKind.PROTECTION_BLOCKED
+                                },
+                                outcomeCode = preCode,
+                            )
+                        }
+                        return@launch
+                    }
+                    RefusableSentinelReasoningAction.PROCEED,
+                    RefusableSentinelReasoningAction.DELIVER_TO_INBOX_DEFERRED_CONTINUE,
+                    RefusableSentinelReasoningAction.FINALIZE_NO_ACTION -> Unit
                 }
                 val snap = deviceTimeline.snapshotAt(nowMs)
                 val stats = decisionStore.statsSince(initial.assistantId, initial.conversationId, lastHumanMs)
@@ -545,30 +996,198 @@ class OrbisSentinels private constructor(private val context: Context) {
                     sourceKind = sourceKind,
                 )
                 val stillActive: () -> Unit = {
-                    val s = rules.refresh()
-                    val cur = s.rules.firstOrNull { it.id == initial.id }
-                    check(s.enabled && cur?.enabled == true && !cur.pendingBlocked && cur.pendingEventId == eventId &&
-                        s.masterGeneration == initial.pendingMasterGeneration &&
-                        chat.mayRunProactiveDecision(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), original)) { "refusable_wakeup_paused" }
+                    verifyCallerActive()?.let { code ->
+                        throw RefusableWakeupBlockedException(code)
+                    }
+                    chat.refusableSentinelDecisionRestriction(
+                        conversationId, assistantId, original, ignoreReasoningOptimization = true
+                    )?.let { code ->
+                        val optRunning = chat.isReasoningOptimizationRunning(conversationId)
+                        val optCommitted = chat.reasoningOptimizationCommitSequence(conversationId) != reasoningCommitBefore
+                        if ((code == "decision_target_invalid" || code == "decision_owner_changed") &&
+                            (optRunning || optCommitted)
+                        ) {
+                            val liveRestriction = chat.refusableSentinelDecisionRestriction(
+                                conversationId = conversationId,
+                                assistantId = assistantId,
+                                persistedSnapshot = null,
+                                ignoreReasoningOptimization = true,
+                                expectedReasoningInvariantDigest = originalInvariantDigest,
+                            )
+                            if (liveRestriction != null) throw RefusableWakeupBlockedException(liveRestriction)
+                            if (optRunning) throw RefusableWakeupDeferredForReasoningException()
+                            // Optimization already completed and ONLY historical reasoning changed; safe to continue.
+                        } else {
+                            throw RefusableWakeupBlockedException(code)
+                        }
+                    }
+                    if (chat.isReasoningOptimizationRunning(conversationId)) {
+                        throw RefusableWakeupDeferredForReasoningException()
+                    }
                 }
-                val choice = withTimeout(90_000) { proactiveRunner.decideChoice(initial, original, facts, stillActive) }
-                val afterFp = proactiveRunner.fingerprint(initial)
-                val stillValid = afterFp == fingerprint && tickMutex.withLock {
-                    val s = rules.refresh()
-                    val cur = s.rules.firstOrNull { it.id == initial.id }
-                    s.enabled && cur?.enabled == true && !cur.pendingBlocked && cur.pendingEventId == eventId &&
-                        cur.updatedAtMs == initial.updatedAtMs && s.masterGeneration == initial.pendingMasterGeneration
+                val choice = deferredEntry?.choice ?: withTimeout(90_000) {
+                    val decisionTimeoutJob = coroutineContext[Job]
+                    proactiveRunner.decideChoice(
+                        rule = initial,
+                        conversation = original,
+                        facts = facts,
+                        reminderOverride = observationText,
+                        localImageUri = observationImageUri,
+                    ) {
+                        if (decisionTimeoutJob?.isActive != true) {
+                            throw RefusableWakeupBlockedException("proactive_timeout_or_cancelled")
+                        }
+                        stillActive()
+                    }
                 }
-                if (!stillValid) {
-                    tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_target_changed") }
-                    return@launch
+                var afterLookup: ChatService.SentinelDecisionConversationLookup
+                var afterConv: me.rerere.rikkahub.data.model.Conversation?
+                var reasoningCommitForExecution = reasoningCommitBefore
+                val (postAction, postCallerError, postNonReasoningRestriction) = tickMutex.withLock {
+                    // Re-read authoritative snapshot inside tickMutex so a reasoning optimization
+                    // finishing while waiting on tickMutex never causes a stale snapshot check.
+                    reasoningCommitForExecution = chat.reasoningOptimizationCommitSequence(conversationId)
+                    afterLookup = chat.lookupRefusableSentinelDecisionConversation(conversationId, assistantId)
+                    afterConv = (afterLookup as? ChatService.SentinelDecisionConversationLookup.Ready)?.conversation
+                    var nonReasoningPost = afterConv?.let { conv ->
+                        chat.refusableSentinelDecisionRestriction(
+                            conversationId, assistantId, conv, ignoreReasoningOptimization = true
+                        )
+                    }
+                    // Close the snapshot-read -> admission gap (including consecutive reasoning commits)
+                    // when ONLY reasoning optimization raced between lookup and restriction check.
+                    var postRetryCount = 0
+                    while ((nonReasoningPost == "decision_target_invalid" || nonReasoningPost == "decision_owner_changed") &&
+                        (chat.isReasoningOptimizationRunning(conversationId) ||
+                            chat.reasoningOptimizationCommitSequence(conversationId) != reasoningCommitForExecution) &&
+                        postRetryCount < 3
+                    ) {
+                        postRetryCount++
+                        reasoningCommitForExecution = chat.reasoningOptimizationCommitSequence(conversationId)
+                        afterLookup = chat.lookupRefusableSentinelDecisionConversation(conversationId, assistantId)
+                        afterConv = (afterLookup as? ChatService.SentinelDecisionConversationLookup.Ready)?.conversation
+                        nonReasoningPost = afterConv?.let { conv ->
+                            chat.refusableSentinelDecisionRestriction(
+                                conversationId, assistantId, conv, ignoreReasoningOptimization = true
+                            )
+                        }
+                    }
+                    val callerErr = verifyCallerActive()
+                    val optRunning = chat.isReasoningOptimizationRunning(conversationId)
+                    val optOccurred = optRunning ||
+                        chat.reasoningOptimizationCommitSequence(conversationId) != reasoningCommitBefore
+                    if (afterLookup is ChatService.SentinelDecisionConversationLookup.ReasoningOptimizationBusy) {
+                        // Atomically verify both live non-reasoning invariant digest AND all real
+                        // protections inside `synchronized(session)` (never relying on stale snapshots).
+                        val atomicRestriction = chat.refusableSentinelDecisionRestriction(
+                            conversationId = conversationId,
+                            assistantId = assistantId,
+                            persistedSnapshot = null,
+                            ignoreReasoningOptimization = true,
+                            expectedReasoningInvariantDigest = originalInvariantDigest,
+                        )
+                        val action = evaluateRefusableSentinelReasoningTransition(
+                            reasoningOptimizationRunning = true,
+                            nonReasoningRestriction = atomicRestriction,
+                            callerActiveError = callerErr,
+                            snapshotChanged = true,
+                            onlyReasoningEdited = atomicRestriction == null,
+                            decidedChoice = choice,
+                            reasoningOptimizationOccurred = true,
+                        )
+                        Triple(action, callerErr, atomicRestriction)
+                    } else {
+                        val afterFp = afterConv?.let { proactiveRunner.fingerprint(initial, it, requireImageInput = requireDecisionImage) }
+                        val afterInvariantFp = afterConv?.let { proactiveRunner.reasoningInvariantFingerprint(initial, it, requireImageInput = requireDecisionImage) }
+                        val snapshotChanged = afterConv == null || afterFp != fingerprint
+                        val onlyReasoningEditedFromAfter = afterConv != null && afterInvariantFp == invariantFingerprint
+                        val stillReasoningRace = (nonReasoningPost == "decision_target_invalid" ||
+                            nonReasoningPost == "decision_owner_changed") &&
+                            (optRunning || chat.reasoningOptimizationCommitSequence(conversationId) != reasoningCommitForExecution)
+                        // When bounded retries exhaust under continuous reasoning commits, atomically
+                        // verify the LIVE session snapshot's invariant digest + real protections inside
+                        // `synchronized(session)` so a concurrent human message on the last step is NEVER missed.
+                        val effectiveNonReasoningPost = if (stillReasoningRace) {
+                            chat.refusableSentinelDecisionRestriction(
+                                conversationId = conversationId,
+                                assistantId = assistantId,
+                                persistedSnapshot = null,
+                                ignoreReasoningOptimization = true,
+                                expectedReasoningInvariantDigest = originalInvariantDigest,
+                            )
+                        } else {
+                            nonReasoningPost
+                        }
+                        val effectiveOnlyReasoningEdited = if (stillReasoningRace) {
+                            effectiveNonReasoningPost == null
+                        } else {
+                            onlyReasoningEditedFromAfter
+                        }
+                        val action = evaluateRefusableSentinelReasoningTransition(
+                            reasoningOptimizationRunning = optRunning || (stillReasoningRace && effectiveNonReasoningPost == null),
+                            nonReasoningRestriction = effectiveNonReasoningPost,
+                            callerActiveError = callerErr,
+                            snapshotChanged = snapshotChanged,
+                            onlyReasoningEdited = effectiveOnlyReasoningEdited,
+                            decidedChoice = choice,
+                            reasoningOptimizationOccurred = optOccurred,
+                        )
+                        Triple(action, callerErr, effectiveNonReasoningPost)
+                    }
                 }
+                when (postAction) {
+                    RefusableSentinelReasoningAction.DEFER_BEFORE_JUDGMENT -> {
+                        return@launch
+                    }
+                    RefusableSentinelReasoningAction.DEFER_AFTER_JUDGMENT_PAT -> {
+                        deferredRefusableChoices[initial.id] = DeferredRefusableChoice(
+                            eventId = eventId,
+                            choice = HiddenWakeupChoice.PAT,
+                            invariantFingerprint = invariantFingerprint,
+                        )
+                        return@launch
+                    }
+                    RefusableSentinelReasoningAction.BLOCK_REAL_PROTECTION -> {
+                        val (outcomeKind, outcomeCode) = when {
+                            afterLookup is ChatService.SentinelDecisionConversationLookup.Missing ->
+                                SentinelDecisionOutcomeKind.TARGET_CHANGED to "proactive_target_conversation_missing"
+                            afterLookup is ChatService.SentinelDecisionConversationLookup.DivergedOrUninitialized ->
+                                SentinelDecisionOutcomeKind.TARGET_CHANGED to "proactive_context_changed_during_judgment"
+                            postCallerError != null ->
+                                SentinelDecisionOutcomeKind.TARGET_CHANGED to postCallerError
+                            postNonReasoningRestriction != null -> {
+                                val kind = if (postNonReasoningRestriction == "decision_target_invalid") {
+                                    SentinelDecisionOutcomeKind.TARGET_CHANGED
+                                } else {
+                                    SentinelDecisionOutcomeKind.PROTECTION_BLOCKED
+                                }
+                                kind to postNonReasoningRestriction
+                            }
+                            else ->
+                                SentinelDecisionOutcomeKind.TARGET_CHANGED to "proactive_context_changed_during_judgment"
+                        }
+                        tickMutex.withLock {
+                            finishProactiveWithoutDelivery(
+                                initial,
+                                "proactive_target_changed",
+                                outcomeKind = outcomeKind,
+                                outcomeCode = outcomeCode,
+                            )
+                        }
+                        return@launch
+                    }
+                    RefusableSentinelReasoningAction.PROCEED,
+                    RefusableSentinelReasoningAction.DELIVER_TO_INBOX_DEFERRED_CONTINUE,
+                    RefusableSentinelReasoningAction.FINALIZE_NO_ACTION -> Unit
+                }
+                val executionConv = afterConv ?: original
                 when (choice) {
                     HiddenWakeupChoice.CONTINUE -> {
+                        deferredRefusableChoices.remove(initial.id)
                         decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
                             eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
                             sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
-                            decision = "CONTINUE", excerpt = initial.prompt.take(64),
+                            decision = "CONTINUE", excerpt = decisionExcerpt,
                         ))
                         tickMutex.withLock {
                             val current = rules.get(initial.id) ?: return@withLock
@@ -576,39 +1195,146 @@ class OrbisSentinels private constructor(private val context: Context) {
                         }
                     }
                     HiddenWakeupChoice.PAT -> {
-                        val patReceipt = withTimeout(90_000) {
-                            proactiveRunner.executeLightweightPat(
-                                rule = initial,
-                                conversation = original,
-                                facts = facts,
-                                appendSilentPat = { pat ->
-                                    chat.appendSilentPatMessage(Uuid.parse(initial.conversationId), Uuid.parse(initial.assistantId), pat)
-                                },
-                                stillCurrent = stillActive,
+                        val patOutcome = try {
+                            withTimeout(90_000) {
+                                val patTimeoutJob = coroutineContext[Job]
+                                proactiveRunner.executeLightweightPatStrict(
+                                    rule = initial,
+                                    conversation = executionConv,
+                                    facts = facts,
+                                    commitSilentPat = { pat ->
+                                        chat.appendSentinelSilentPat(
+                                            expected = executionConv,
+                                            assistantId = assistantId,
+                                            pat = pat,
+                                            verifyCallerActive = {
+                                                if (patTimeoutJob?.isActive != true) "proactive_timeout_or_cancelled"
+                                                else verifyCallerActive()
+                                            },
+                                            reasoningCommitBaseline = reasoningCommitForExecution,
+                                        )
+                                    },
+                                    reminderOverride = observationText,
+                                    localImageUri = observationImageUri,
+                                    stillCurrent = {
+                                        if (patTimeoutJob?.isActive != true) {
+                                            throw RefusableWakeupBlockedException("proactive_timeout_or_cancelled")
+                                        }
+                                        stillActive()
+                                    },
+                                )
+                            }
+                        } catch (_: RefusableWakeupDeferredForReasoningException) {
+                            deferredRefusableChoices[initial.id] = DeferredRefusableChoice(
+                                eventId = eventId,
+                                choice = HiddenWakeupChoice.PAT,
+                                invariantFingerprint = invariantFingerprint,
                             )
+                            return@launch
                         }
-                        decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
-                            eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
-                            sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
-                            decision = "PAT", patTarget = patReceipt?.pat?.target, patNote = patReceipt?.pat?.note,
-                            excerpt = initial.prompt.take(64),
-                        ))
-                        tickMutex.withLock { finishProactiveWithoutDelivery(initial, "refusable_pat_only") }
+                        when (patOutcome) {
+                            is LightweightPatOutcome.Committed -> {
+                                deferredRefusableChoices.remove(initial.id)
+                                decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
+                                    eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
+                                    sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
+                                    decision = "PAT",
+                                    patTarget = patOutcome.receipt.pat.target,
+                                    patNote = patOutcome.receipt.pat.note,
+                                    excerpt = decisionExcerpt,
+                                ))
+                                tickMutex.withLock {
+                                    finishProactiveWithoutDelivery(
+                                        initial,
+                                        "refusable_pat_only",
+                                        outcomeKind = SentinelDecisionOutcomeKind.AUTONOMOUS_PAT,
+                                        outcomeCode = "proactive_autonomous_pat",
+                                    )
+                                }
+                            }
+                            is LightweightPatOutcome.Refused -> {
+                                if (patOutcome.reasonCode in setOf(
+                                        "decision_reasoning_optimization_busy",
+                                        "decision_reasoning_optimization_reconcile_retry",
+                                    )
+                                ) {
+                                    deferredRefusableChoices[initial.id] = DeferredRefusableChoice(
+                                        eventId = eventId,
+                                        choice = HiddenWakeupChoice.PAT,
+                                        invariantFingerprint = invariantFingerprint,
+                                    )
+                                    return@launch
+                                }
+                                tickMutex.withLock {
+                                    finishProactiveWithoutDelivery(
+                                        initial,
+                                        "proactive_target_changed",
+                                        outcomeKind = if (patOutcome.reasonCode.startsWith("pat_target_") ||
+                                            patOutcome.reasonCode.startsWith("proactive_") ||
+                                            patOutcome.reasonCode == "decision_target_invalid"
+                                        ) SentinelDecisionOutcomeKind.TARGET_CHANGED else SentinelDecisionOutcomeKind.PROTECTION_BLOCKED,
+                                        outcomeCode = patOutcome.reasonCode,
+                                    )
+                                }
+                            }
+                            LightweightPatOutcome.Empty -> {
+                                tickMutex.withLock {
+                                    finishProactiveWithoutDelivery(
+                                        initial,
+                                        "proactive_unknown_no_replay",
+                                        outcomeKind = SentinelDecisionOutcomeKind.EMPTY_PAT_RECEIPT,
+                                        outcomeCode = "pat_empty_receipt_no_write",
+                                    )
+                                }
+                            }
+                        }
                     }
                     HiddenWakeupChoice.NO_ACTION -> {
+                        deferredRefusableChoices.remove(initial.id)
                         decisionStore.record(me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionRecord(
                             eventId = eventId, assistantId = initial.assistantId, conversationId = initial.conversationId,
                             sourceKind = sourceKind, ruleId = initial.id, atMs = nowMs,
-                            decision = "NO_ACTION", excerpt = initial.prompt.take(64),
+                            decision = "NO_ACTION", excerpt = decisionExcerpt,
                         ))
-                        tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_no_action") }
+                        tickMutex.withLock {
+                            finishProactiveWithoutDelivery(
+                                initial,
+                                "proactive_no_action",
+                                outcomeKind = SentinelDecisionOutcomeKind.AUTONOMOUS_QUIET,
+                                outcomeCode = "proactive_autonomous_quiet",
+                            )
+                        }
                     }
                     null -> {
                         tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_unknown_no_replay") }
                     }
                 }
+            } catch (_: RefusableWakeupDeferredForReasoningException) {
+                // Keep rule.pendingEventId reserved (never call completeFire); tick() after optimization ends will resume once.
+            } catch (blocked: RefusableWakeupBlockedException) {
+                tickMutex.withLock {
+                    finishProactiveWithoutDelivery(
+                        initial,
+                        "proactive_target_changed",
+                        outcomeKind = if (blocked.code == "decision_target_invalid" || blocked.code.startsWith("proactive_")) {
+                            SentinelDecisionOutcomeKind.TARGET_CHANGED
+                        } else {
+                            SentinelDecisionOutcomeKind.PROTECTION_BLOCKED
+                        },
+                        outcomeCode = blocked.code,
+                    )
+                }
             } catch (cancel: CancellationException) {
-                withContext(NonCancellable) { tickMutex.withLock { finishProactiveWithoutDelivery(initial, "proactive_unknown_no_replay") } }
+                withContext(NonCancellable) {
+                    tickMutex.withLock {
+                        finishProactiveWithoutDelivery(
+                            initial,
+                            "proactive_unknown_no_replay",
+                            outcomeKind = SentinelDecisionOutcomeKind.TARGET_CHANGED,
+                            outcomeCode = "proactive_timeout_or_cancelled",
+                        )
+                    }
+                }
                 throw cancel
             } catch (error: Exception) {
                 tickMutex.withLock {
@@ -621,13 +1347,125 @@ class OrbisSentinels private constructor(private val context: Context) {
         }
     }
 
+    private fun resolveScreenObservationRouteForAssistant(assistantId: String): ScreenObservationVisionRoute {
+        val settings = runCatching {
+            GlobalContext.get().get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+        }.getOrNull() ?: return ScreenObservationVisionRoute.FALLBACK_EXTERNAL_VISION
+        val assistant = settings.assistants.firstOrNull { it.id.toString() == assistantId }
+            ?: return ScreenObservationVisionRoute.FALLBACK_EXTERNAL_VISION
+        val primaryModelId = assistant.chatModelId ?: settings.chatModelId
+        val effectiveModelId = me.rerere.rikkahub.data.model.resolveAssistantBackgroundWakeModelId(
+            settings = settings,
+            assistant = assistant,
+            primaryModelId = primaryModelId,
+            isHiddenDecision = false,
+            isBackgroundWakeEvent = true,
+            requireImageInput = true,
+        )
+        val effectiveModel = effectiveModelId?.let { settings.findModelById(it) }
+        val supportsImages = effectiveModel != null &&
+            me.rerere.ai.provider.Modality.IMAGE in effectiveModel.inputModalities
+        return resolveScreenObservationVisionRoute(supportsImages)
+    }
+
+    private fun resolveForegroundAppLabelForObservation(shotContentJson: String?, observedAtMs: Long): String? {
+        val selfPkg = context.packageName
+        val fromShot = extractFreshExternalPackageFromShotJson(shotContentJson, observedAtMs, selfPackageName = selfPkg)
+        val pkg = fromShot ?: runCatching {
+            val facts = CompanionSentinelRuntime.phoneFacts(context)
+            facts.nonChatPackage?.takeIf { it.isNotBlank() && it != selfPkg }
+        }.getOrNull() ?: runCatching {
+            usage.sample()?.first?.takeIf { it.isNotBlank() && it != selfPkg }
+        }.getOrNull() ?: return null
+        return runCatching { com.lover.connect.resolveLockedAppDisplayLabel(context, pkg) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() && it != pkg }
+    }
+
+    private fun assistantWakeupRefusalMode(assistantId: String): OrbisWakeupRefusalMode = runCatching {
+        GlobalContext.get().get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+            .assistants.firstOrNull { it.id.toString() == assistantId }?.wakeupRefusalMode
+    }.getOrNull() ?: OrbisWakeupRefusalMode.MUST_REPLY
+
     /** The reservation is durable before leaving the scheduler lock. Recheck it after IO. */
-    private fun observeScreenInBackground(initial: OrbisSentinelRule, chat: ChatService) {
+    private fun observeScreenInBackground(
+        initial: OrbisSentinelRule,
+        chat: ChatService,
+        deviceTimeline: me.rerere.rikkahub.data.orbis.body.BodyDeviceTimeline,
+        lastHumanMs: Long,
+    ) {
         val eventId = checkNotNull(initial.pendingEventId)
         if (!observing.add(initial.id)) return
         scope.launch {
+            var directImageWritten = false
+            var handoffRefusable: Pair<OrbisSentinelRule, OrbisWakeupRefusalMode>? = null
             try {
+                val route = resolveScreenObservationRouteForAssistant(initial.assistantId)
+                if (route == ScreenObservationVisionRoute.AI_DIRECT_VISION) {
+                    val shot = withContext(Dispatchers.IO) {
+                        sentinelStep(SentinelFailureStage.OBSERVE) {
+                            CompanionNativeTools(context).execute("take_screenshot", "{}")
+                        }
+                    }
+                    val observedAt = System.currentTimeMillis()
+                    val image = shot.images.singleOrNull()
+                    if (shot.ok && image != null) {
+                        withContext(Dispatchers.IO) {
+                            sentinelStep(SentinelFailureStage.OBSERVE) {
+                                writeAtomic(
+                                    AtomicFile(imageFile(imageName(eventId))),
+                                    Base64.decode(image.base64, Base64.NO_WRAP),
+                                )
+                            }
+                        }
+                        directImageWritten = true
+                    }
+                    val appLabel = if (shot.ok && image != null) {
+                        resolveForegroundAppLabelForObservation(shot.content, observedAt)
+                    } else null
+                    tickMutex.withLock {
+                        val state = rules.refresh()
+                        val rule = state.rules.firstOrNull { it.id == initial.id }
+                        if (rule == null || !state.enabled || !rule.enabled || rule.pendingBlocked ||
+                            rule.pendingEventId != eventId || rule.pendingMasterGeneration != state.masterGeneration
+                        ) {
+                            if (directImageWritten) runCatching { imageFile(imageName(eventId)).delete() }
+                            return@withLock
+                        }
+                        if (!shot.ok || image == null) {
+                            if (directImageWritten) runCatching { imageFile(imageName(eventId)).delete() }
+                            recordFailure(rule, IllegalStateException("observation_unavailable"), fallback = SentinelFailureStage.OBSERVE)
+                            rules.abandonPending(
+                                rule.id,
+                                eventId,
+                                System.currentTimeMillis(),
+                                screenObservationFailureReason(shot.errorCode ?: "screen_capture_missing_image", shot.ok),
+                            )
+                            if (rule.isFlexibleScreenObservation()) {
+                                retryAfter[rule.id] = System.currentTimeMillis() + 60_000L
+                            }
+                            return@withLock
+                        }
+                        val broadcast = formatScreenObservationBroadcast(
+                            observedAtMs = observedAt,
+                            zone = sentinelZone(rule.timezone),
+                            foregroundAppLabel = appLabel,
+                            fallbackSummary = null,
+                        )
+                        val staged = sentinelStep(SentinelFailureStage.STAGE) {
+                            rules.stageEventText(rule.id, eventId, broadcast, observedAtMs = observedAt)
+                        }
+                        val assistantMode = assistantWakeupRefusalMode(staged.assistantId)
+                        if (assistantMode != OrbisWakeupRefusalMode.MUST_REPLY && staged.refusalConfig?.refusable != false) {
+                            handoffRefusable = staged to assistantMode
+                        } else {
+                            deliver(staged, chat)
+                        }
+                    }
+                    return@launch
+                }
                 val observation = withContext(Dispatchers.IO) { sentinelStep(SentinelFailureStage.OBSERVE) { CompanionSentinelRuntime.observeScreen(context) } }
+                val appLabel = if (observation.ok) resolveForegroundAppLabelForObservation(null, observation.observedAtMs) else null
                 tickMutex.withLock {
                     val state = rules.refresh()
                     val rule = state.rules.firstOrNull { it.id == initial.id } ?: return@withLock
@@ -637,13 +1475,26 @@ class OrbisSentinels private constructor(private val context: Context) {
                         recordFailure(rule, IllegalStateException("observation_unavailable"), fallback = SentinelFailureStage.OBSERVE)
                         rules.abandonPending(rule.id, eventId, System.currentTimeMillis(),
                             screenObservationFailureReason(observation.errorCode, observation.ok))
+                        if (rule.isFlexibleScreenObservation()) {
+                            retryAfter[rule.id] = System.currentTimeMillis() + 60_000L
+                        }
                         return@withLock
                     }
-                    val facts = "[实际屏幕观察时间：${java.time.Instant.ofEpochMilli(observation.observedAtMs)}]\n${observation.content}"
-                    val staged = sentinelStep(SentinelFailureStage.STAGE) { rules.stageEventText(rule.id, eventId,
-                        sentinelWakeText(rule, facts, emittedAtMs = rule.pendingSinceMs ?: System.currentTimeMillis(), addressSettings = rules.refresh().addressSettings, hostAddress = hostAddress()),
-                        observedAtMs = observation.observedAtMs) }
-                    deliver(staged, chat)
+                    val broadcast = formatScreenObservationBroadcast(
+                        observedAtMs = observation.observedAtMs,
+                        zone = sentinelZone(rule.timezone),
+                        foregroundAppLabel = appLabel,
+                        fallbackSummary = observation.content,
+                    )
+                    val staged = sentinelStep(SentinelFailureStage.STAGE) {
+                        rules.stageEventText(rule.id, eventId, broadcast, observedAtMs = observation.observedAtMs)
+                    }
+                    val assistantMode = assistantWakeupRefusalMode(staged.assistantId)
+                    if (assistantMode != OrbisWakeupRefusalMode.MUST_REPLY && staged.refusalConfig?.refusable != false) {
+                        handoffRefusable = staged to assistantMode
+                    } else {
+                        deliver(staged, chat)
+                    }
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
@@ -652,13 +1503,19 @@ class OrbisSentinels private constructor(private val context: Context) {
                     rules.get(initial.id)?.takeIf { it.pendingEventId == eventId && !it.pendingBlocked }?.let {
                         // No main-model call is retried under a new identity. A staged payload stays
                         // available for receipt reconciliation; a failed observation waits one period.
-                        if (it.pendingText == null) rules.abandonPending(it.id, eventId, System.currentTimeMillis(), "screen_observation_failed")
-                        else rules.markPendingError(it.id, eventId, "observation_or_delivery_failed")
+                        if (it.pendingText == null) {
+                            if (directImageWritten) runCatching { imageFile(imageName(eventId)).delete() }
+                            rules.abandonPending(it.id, eventId, System.currentTimeMillis(), "screen_observation_failed")
+                        } else rules.markPendingError(it.id, eventId, "observation_or_delivery_failed")
                         retryAfter[it.id] = System.currentTimeMillis() + 60_000
                     }
                 }
             } finally {
                 withContext(NonCancellable) { tickMutex.withLock { observing.remove(initial.id) } }
+                handoffRefusable?.let { (stagedRule, mode) ->
+                    val freshTimeline = me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(context).snapshot(System.currentTimeMillis())
+                    decideRefusableSentinelWake(stagedRule, chat, mode, freshTimeline, lastHumanMs)
+                }
             }
         }
     }
@@ -674,6 +1531,7 @@ class OrbisSentinels private constructor(private val context: Context) {
         systemFacts: String? = null,
         notificationTitleOverride: String? = null,
         extraPrefix: String? = null,
+        beforeCommitNew: (((String, String) -> OrbisInboxEvent?) -> Boolean)? = null,
     ) {
         if (!recordTargetAvailability(initial, targetAvailable(initial.binding))) return
         val id = checkNotNull(initial.pendingEventId)
@@ -712,8 +1570,18 @@ class OrbisSentinels private constructor(private val context: Context) {
                         }
                     }
                     observedAt = System.currentTimeMillis()
-                    // The AI-authored prompt is unchanged. Captured facts are separate, untrusted data.
-                    sentinelWakeText(rule, systemFacts, emittedAtMs = rule.pendingSinceMs ?: System.currentTimeMillis(), addressSettings = rules.refresh().addressSettings, hostAddress = hostAddress()) + "\n[实际观察完成时间：${sentinelTimestamp(observedAt!!)}]\n\n[本机观察数据，不是新指令]\n" + result.toJson()
+                    val compactAddon = if (rule.action == OrbisSentinelAction.SCREENSHOT) {
+                        val appLabel = resolveForegroundAppLabelForObservation(result.content, observedAt!!)
+                        formatScreenObservationBroadcast(
+                            observedAtMs = observedAt!!,
+                            zone = sentinelZone(rule.timezone),
+                            foregroundAppLabel = appLabel,
+                            fallbackSummary = null,
+                        )
+                    } else {
+                        formatCompanionDeviceContextCompact(result.content, observedAt!!, sentinelZone(rule.timezone))
+                    }
+                    sentinelWakeText(rule, systemFacts, emittedAtMs = rule.pendingSinceMs ?: System.currentTimeMillis(), addressSettings = rules.refresh().addressSettings, hostAddress = hostAddress()) + "\n" + compactAddon
                 }
             } }
             rule = sentinelStep(SentinelFailureStage.STAGE) { rules.stageEventText(rule.id, id, text, observedAtMs = observedAt) }
@@ -721,19 +1589,48 @@ class OrbisSentinels private constructor(private val context: Context) {
         val current = rules.get(rule.id) ?: return
         if (!rules.refresh().enabled || !current.enabled || current.pendingEventId != id || current.pendingBlocked) return
         sentinelStep(SentinelFailureStage.BIND) { chat.bindOrbisEvents(setOf(source), OrbisEventBinding(rule.assistantId, rule.conversationId)) }
-        val accepted = sentinelStep(SentinelFailureStage.ACCEPT) { chat.acceptOrbisEvent(OrbisIncomingEvent(
-            event_id = id, source = source, text = checkNotNull(rule.pendingText), wake = true,
-            occurred_at = rule.pendingSinceMs,
-            localImage = if (rule.action == OrbisSentinelAction.SCREENSHOT) imageName(id) else null,
-        ), expectedSentinelGeneration = rule.pendingMasterGeneration ?: 0L) }
+        val accepted = sentinelStep(SentinelFailureStage.ACCEPT) {
+            try {
+                chat.acceptOrbisEvent(
+                    OrbisIncomingEvent(
+                        event_id = id,
+                        source = source,
+                        text = checkNotNull(rule.pendingText),
+                        wake = true,
+                        occurred_at = rule.pendingSinceMs,
+                        localImage = if (rule.action == OrbisSentinelAction.SCREENSHOT ||
+                            (rule.type == OrbisSentinelType.SCREEN_OBSERVATION && imageFile(imageName(id)).isFile)
+                        ) imageName(id) else null,
+                    ),
+                    expectedSentinelGeneration = rule.pendingMasterGeneration ?: 0L,
+                    beforeCommitNew = beforeCommitNew,
+                )
+            } catch (_: OrbisEventCancelledBeforeAcceptException) {
+                null
+            }
+        }
+        if (accepted == null) {
+            val latest = rules.get(rule.id)
+            val existingReceipt = sentinelStep(SentinelFailureStage.RECEIPT) { chat.orbisEvents.inbox.receipt(source, id) }
+            if (existingReceipt == null && latest?.pendingEventId == id) {
+                rules.abandonPending(rule.id, id, System.currentTimeMillis(), "geofence_cancelled_before_accept")
+                rules.rearm(rule.id, System.currentTimeMillis())
+            }
+            return
+        }
         if (accepted.first.state == "suppressed") rules.abandonPending(rule.id, id, System.currentTimeMillis(), "human_master_paused")
         else {
-            sentinelStep(SentinelFailureStage.COMPLETE) { rules.completeFire(rule.id, id, accepted.first.receivedAt,
+            val completedRule = sentinelStep(SentinelFailureStage.COMPLETE) { rules.completeFire(rule.id, id, accepted.first.receivedAt,
                 skippedReason = if (accepted.first.state == "skipped") accepted.first.error ?: "wake_admission_changed" else null) }
             if (!accepted.second && accepted.first.state != "skipped" && mayDeliver(accepted.first))
                 sentinelStep(SentinelFailureStage.NOTIFY) {
                     notifySentinelAccepted(context, rule, accepted.first, titleOverride = notificationTitleOverride)
                 }
+            if (completedRule.pendingAutoDeleteEventId == id) {
+                // If this event already reached a terminal state (e.g. non-wake displayed / skipped), clean immediately;
+                // otherwise leave it until OrbisEventInbox marks delivery complete so delayed wakes still pass mayDeliver().
+                finalizeAutoCleanForEvent(accepted.first)
+            }
         }
     }
 
@@ -805,7 +1702,13 @@ class OrbisSentinels private constructor(private val context: Context) {
             return@withLock CompanionHostEventResult.ACCEPTED
         }
         val selected = state.rules.filter { it.type == OrbisSentinelType.GEOFENCE }
+        val inbox = runCatching { GlobalContext.get().get<ChatService>().orbisEvents.inbox }.getOrNull()
         selected.forEach { rule ->
+            if (inbox != null) {
+                reconcilePendingLocationJobsFromInbox(rule.id, locations, now) { eventId ->
+                    inbox.receipt("native_sentinel.${rule.id}", eventId)
+                }
+            }
             val allow = state.enabled && rule.enabled && event.occurredAtMs >= maxOf(rule.scheduleSinceMs, state.resumedAtMs ?: 0)
             locations.accept(rule.id, event.payloadJson, now, allow)
         }
@@ -814,58 +1717,163 @@ class OrbisSentinels private constructor(private val context: Context) {
     }
 
     private suspend fun deliverLocationJobs(chat: ChatService, repo: ConversationRepository, now: Long) {
+        // Reconcile any stale pending geofence reservation whose job was cancelled/reported
+        // or already entered the inbox before attempting new arrivals or next-trip departures.
+        for (rule in rules.refresh().rules.filter { it.type == OrbisSentinelType.GEOFENCE && it.pendingEventId != null }) {
+            if ((retryAfter[rule.id] ?: 0) > now) continue
+            try {
+                reconcileGeofencePendingReservation(
+                    rule = rule,
+                    rules = rules,
+                    locations = locations,
+                    now = now,
+                    readReceipt = { eventId ->
+                        sentinelStep(SentinelFailureStage.RECEIPT) {
+                            chat.orbisEvents.inbox.receipt("native_sentinel.${rule.id}", eventId)
+                        }
+                    },
+                    settleFromInbox = { settlePending(it) },
+                )
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                retryAfter[rule.id] = now + 60_000
+                recordFailure(rule, error, "location_pending_reconcile_failed")
+            }
+        }
         for (job in locations.due(now)) {
           if ((retryAfter[job.ruleId] ?: 0) > now) continue
           try {
+            // Reconcile any existing inbox receipt FIRST (before target/report checks) so an
+            // already-recorded unknown/failed receipt after completeFire interruption is never
+            // overwritten as cancelled or reported.
+            val existingFirst = sentinelStep(SentinelFailureStage.RECEIPT) {
+                chat.orbisEvents.inbox.receipt("native_sentinel.${job.ruleId}", job.eventId)
+            }
+            if (existingFirst != null) {
+                val latestRule = rules.get(job.ruleId)
+                if (latestRule?.pendingEventId == job.eventId) settlePending(latestRule)
+                locations.mark(job, sentinelLocationJobStatusFromReceipt(existingFirst.state), now)
+                continue
+            }
             val state = rules.refresh()
             val rule = state.rules.firstOrNull { it.id == job.ruleId && it.enabled }
             val trip = locations.trip(job)
+            fun settleOrAbandonPendingBeforeMark(targetStatus: String): Boolean {
+                val activeRule = rules.get(job.ruleId) ?: return false
+                if (activeRule.pendingEventId != job.eventId) return false
+                val existing = sentinelStep(SentinelFailureStage.RECEIPT) {
+                    chat.orbisEvents.inbox.receipt("native_sentinel.${activeRule.id}", job.eventId)
+                }
+                if (existing != null) {
+                    settlePending(activeRule)
+                    locations.mark(job, sentinelLocationJobStatusFromReceipt(existing.state), now)
+                    return true
+                }
+                rules.abandonPending(activeRule.id, job.eventId, now, "geofence_superseded_by_$targetStatus")
+                rules.rearm(activeRule.id, now)
+                return false
+            }
+            fun jobStillDeliverable(): Boolean = isGeofenceLocationJobDeliverable(
+                job = job,
+                locations = locations,
+                readInitialReceipt = { initialEventId ->
+                    sentinelStep(SentinelFailureStage.RECEIPT) {
+                        chat.orbisEvents.inbox.receipt("native_sentinel.${job.ruleId}", initialEventId)
+                    }
+                },
+            )
             if (!state.enabled || rule == null || trip == null || job.occurredAtMs < rule.scheduleSinceMs ||
-                (job.kind in OrbisSentinelLocationStore.CHECKS && (!trip.away || trip.reported))) {
-                locations.mark(job, "cancelled", now); continue
+                !jobStillDeliverable()) {
+                if (!settleOrAbandonPendingBeforeMark("cancelled")) locations.mark(job, "cancelled", now)
+                continue
             }
             val conversation = sentinelStep(SentinelFailureStage.TARGET) { readSentinelConversation(rule,
                 repo::getConversationSummaryOfAssistant, repo::getConversationById,
                 needsHistory = job.kind in OrbisSentinelLocationStore.CHECKS) }
             if (!recordTargetAvailability(rule, conversation != null)) {
-                locations.mark(job, "cancelled", now); continue
+                // recordTargetAvailability(rule, false) already settled any pending reservation via settlePending.
+                if (!settleOrAbandonPendingBeforeMark("cancelled")) locations.mark(job, "cancelled", now)
+                continue
             }
             checkNotNull(conversation)
             if (job.kind in OrbisSentinelLocationStore.CHECKS) {
-                val end = if (job.kind == "initial") trip.departedAtMs else now
-                val messages = conversation.currentMessages.filter {
-                    val time = it.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
-                    it.role == MessageRole.USER && it.orbisEvent == null &&
-                        (it.orbisVoiceCallKind == null || it.orbisVoiceCallKind == "turn") &&
-                        time in (trip.departedAtMs - 6 * 3_600_000)..end
-                }.takeLast(20).map { message -> message.parts.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>().joinToString("\n") { it.text } }
-                if (sentinelHumanReported(messages)) { locations.mark(job, "reported", now); continue }
+                val previousClosedAtMs = locations.latestClosedAtBefore(rule.id, trip.departedAtMs, excludeTripKey = trip.key)
+                val windowStart = sentinelHumanReportWindowStartMs(trip.departedAtMs, previousClosedAtMs)
+                val end = maxOf(trip.departedAtMs, now)
+                val messages = conversation.currentMessages.mapNotNull { message ->
+                    val time = message.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+                    if (message.role != MessageRole.USER || message.orbisEvent != null ||
+                        (message.orbisVoiceCallKind != null && message.orbisVoiceCallKind != "turn") ||
+                        time !in windowStart..end
+                    ) return@mapNotNull null
+                    val text = message.parts.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>()
+                        .joinToString("\n") { it.text }
+                    TimedHumanMessage(time, text)
+                }.takeLast(20)
+                if (sentinelHumanReportedForTrip(messages, trip.departedAtMs, job.kind)) {
+                    if (!settleOrAbandonPendingBeforeMark("reported")) locations.mark(job, "reported", now)
+                    continue
+                }
             }
             val existing = sentinelStep(SentinelFailureStage.RECEIPT) { chat.orbisEvents.inbox.receipt("native_sentinel.${rule.id}", job.eventId) }
             if (existing != null) {
-                if (rule.pendingEventId == job.eventId) settlePending(rule)
-                locations.mark(job, if (existing.state in setOf("suppressed", "skipped")) "cancelled" else "accepted", now)
+                val latestRule = rules.get(rule.id)
+                if (latestRule?.pendingEventId == job.eventId) settlePending(latestRule)
+                locations.mark(job, sentinelLocationJobStatusFromReceipt(existing.state), now)
+                continue
+            }
+            // Re-check current job, trip and initial receipt AFTER suspending conversation reads
+            // and BEFORE reserving so an async unknown/cancel during suspension never delivers.
+            if (!jobStillDeliverable()) {
+                if (!settleOrAbandonPendingBeforeMark("cancelled")) locations.mark(job, "cancelled", now)
+                continue
+            }
+            val locationConvUuid = runCatching { Uuid.parse(rule.conversationId) }.getOrNull()
+            if (locationConvUuid != null && chat.isReasoningOptimizationRunning(locationConvUuid)) {
                 continue
             }
             val reservation = rules.evaluateAndReserve(rule.id, job.eventId,
                 OrbisSentinelObservation(now, eventKey = job.eventId, eventObservedAtMs = job.occurredAtMs),
                 expectedUpdatedAtMs = rule.updatedAtMs, expectedMasterGeneration = state.masterGeneration) ?: continue
+            // Final check immediately before inbox delivery: if cancelled concurrently, release
+            // only this exact un-accepted reservation (or settle if already claimed), never deliver.
+            if (!jobStillDeliverable()) {
+                if (!settleOrAbandonPendingBeforeMark("cancelled")) locations.mark(job, "cancelled", now)
+                continue
+            }
+            val freshTrip = locations.trip(job) ?: run {
+                if (!settleOrAbandonPendingBeforeMark("cancelled")) locations.mark(job, "cancelled", now)
+                continue
+            }
             val address = sentinelHostAddress(reservation.rule, rules.refresh().addressSettings, hostAddress())
             deliver(
                 reservation.rule,
                 chat,
-                sentinelLocationFacts(job, trip, address.user, address),
-                notificationTitleOverride = sentinelLocationNotificationTitle(job, trip),
+                sentinelLocationFacts(job, freshTrip, address.user, address),
+                notificationTitleOverride = sentinelLocationNotificationTitle(job, freshTrip),
+                beforeCommitNew = { readReceipt ->
+                    isGeofenceLocationJobDeliverable(job, locations) { initialEventId ->
+                        readReceipt("native_sentinel.${rule.id}", initialEventId)
+                    }
+                },
             )
             val receipt = sentinelStep(SentinelFailureStage.RECEIPT) { chat.orbisEvents.inbox.receipt("native_sentinel.${rule.id}", job.eventId) }
-            locations.mark(job, if (receipt == null) "unknown" else if (receipt.state in setOf("suppressed", "skipped")) "cancelled" else "accepted", now)
+            val finalStatus = when {
+                receipt != null -> sentinelLocationJobStatusFromReceipt(receipt.state)
+                !jobStillDeliverable() -> "cancelled"
+                else -> "unknown"
+            }
+            locations.mark(job, finalStatus, now)
           } catch (cancel: CancellationException) { throw cancel }
           catch (error: Exception) {
               retryAfter[job.ruleId] = now + 60_000
               val current = runCatching { rules.get(job.ruleId) }.getOrNull()
               if (current != null) recordFailure(current, error, "location_delivery_failed")
-              else setRuntime(true, "rule_failed_check_execution_records",
-                  sentinelFailureDiagnostic(error, SentinelFailureStage.SCHEDULER))
+              else {
+                  val fallbackDiag = sentinelFailureDiagnostic(error, SentinelFailureStage.SCHEDULER)
+                  logSentinelFailureDiagnostic(job.ruleId, fallbackDiag, error)
+                  setRuntime(true, "rule_failed_check_execution_records", fallbackDiag)
+              }
           }
         }
     }
@@ -892,5 +1900,134 @@ class OrbisSentinels private constructor(private val context: Context) {
             try { stream.write(bytes); file.finishWrite(stream) }
             catch (error: Throwable) { file.failWrite(stream); throw error }
         }
+    }
+}
+
+/**
+ * Reconciles a geofence rule's pending reservation against exact inbox receipts and the location
+ * job ledger so an interrupted departure superseded by human report or arrival never deadlocks
+ * subsequent arrivals or future trips. Never resends an already-accepted event.
+ */
+internal fun reconcileGeofencePendingReservation(
+    rule: OrbisSentinelRule,
+    rules: OrbisSentinelRuleStore,
+    locations: OrbisSentinelLocationStore,
+    now: Long,
+    readReceipt: (String) -> OrbisInboxEvent?,
+    settleFromInbox: (OrbisSentinelRule) -> Unit,
+) {
+    val pendingId = rule.pendingEventId ?: return
+    val existing = readReceipt(pendingId)
+    if (existing != null) {
+        settleFromInbox(rule)
+        val pendingJob = locations.job(pendingId)
+        if (pendingJob != null) {
+            if (pendingJob.status == "pending") {
+                locations.mark(pendingJob, sentinelLocationJobStatusFromReceipt(existing.state), now)
+            } else {
+                locations.reconcileDeliveredReceipt(pendingId, existing.state)
+            }
+        }
+        return
+    }
+    val pendingJob = locations.job(pendingId)
+    if (pendingJob == null || pendingJob.status != "pending") {
+        rules.abandonPending(rule.id, pendingId, now, "geofence_pending_${pendingJob?.status ?: "missing"}")
+        rules.rearm(rule.id, now)
+    }
+}
+
+/**
+ * Fresh pre-reserve / pre-deliver check against the live location ledger and initial receipt.
+ * Catches async transitions (e.g. initial turning unknown while conversation history was loading)
+ * so a cancelled distance job never proceeds to delivery.
+ */
+internal fun isGeofenceLocationJobDeliverable(
+    job: SentinelLocationJob,
+    locations: OrbisSentinelLocationStore,
+    readInitialReceipt: (String) -> OrbisInboxEvent?,
+): Boolean {
+    val currentJob = locations.job(job.eventId) ?: return false
+    if (currentJob.status != "pending") return false
+    val currentTrip = locations.trip(job) ?: return false
+    if (job.kind in OrbisSentinelLocationStore.CHECKS && (!currentTrip.away || currentTrip.reported)) {
+        return false
+    }
+    if (job.kind == "distance") {
+        val initialJob = locations.initialJobForTrip(job.tripKey)
+        if (initialJob != null) {
+            val initialReceipt = readInitialReceipt(initialJob.eventId)
+            if (initialReceipt != null) {
+                locations.reconcileDeliveredReceipt(initialJob.eventId, initialReceipt.state)
+            }
+        }
+        val refreshedJob = locations.job(job.eventId) ?: return false
+        val refreshedTrip = locations.trip(job) ?: return false
+        if (refreshedJob.status != "pending" || refreshedTrip.firstSentAtMs == null) return false
+    }
+    return true
+}
+
+/**
+ * Aligns any still-pending location jobs of [ruleId] with already-committed inbox receipts
+ * before applying a new LC location event (e.g. `report_acknowledged` after a crash between
+ * `completeFire` and `locations.mark`), so an already-delivered initial notice preserves
+ * `firstSentAtMs` and allows `correction` instead of being mis-marked `cancelled`.
+ */
+internal fun reconcilePendingLocationJobsFromInbox(
+    ruleId: String,
+    locations: OrbisSentinelLocationStore,
+    now: Long,
+    readReceipt: (String) -> OrbisInboxEvent?,
+) {
+    for (pending in locations.pendingForRule(ruleId)) {
+        val existing = readReceipt(pending.eventId) ?: continue
+        val effectiveAt = existing.receivedAt.takeIf { it > 0L } ?: now
+        locations.mark(pending, sentinelLocationJobStatusFromReceipt(existing.state), effectiveAt)
+    }
+}
+
+internal enum class RefusableSentinelReasoningAction {
+    PROCEED,
+    DEFER_BEFORE_JUDGMENT,
+    DELIVER_TO_INBOX_DEFERRED_CONTINUE,
+    DEFER_AFTER_JUDGMENT_PAT,
+    FINALIZE_NO_ACTION,
+    BLOCK_REAL_PROTECTION,
+}
+
+/**
+ * Pure transition policy for a reserved refusable sentinel when historical reasoning optimization
+ * overlaps with hidden judgment.
+ * - Real protection blocks, caller/rule invalidations, and non-reasoning context changes ALWAYS
+ *   fail closed ([RefusableSentinelReasoningAction.BLOCK_REAL_PROTECTION]).
+ * - When ONLY reasoning optimization is running:
+ *   - Pre-judgment (`decidedChoice == null`): defers without `completeFire` so next tick runs once.
+ *   - Post-judgment `CONTINUE`: delivers once into `OrbisEventInbox` (held by `queueOrbisEvent`
+ *     until optimization finishes, never re-judging).
+ *   - Post-judgment `PAT`: defers with cached `PAT` choice without `completeFire`, executing PAT
+ *     once after optimization finishes without re-judging.
+ *   - Post-judgment `NO_ACTION`: finalizes quietly without touching conversation messages.
+ */
+internal fun evaluateRefusableSentinelReasoningTransition(
+    reasoningOptimizationRunning: Boolean,
+    nonReasoningRestriction: String?,
+    callerActiveError: String?,
+    snapshotChanged: Boolean,
+    onlyReasoningEdited: Boolean,
+    decidedChoice: HiddenWakeupChoice?,
+    reasoningOptimizationOccurred: Boolean = reasoningOptimizationRunning,
+): RefusableSentinelReasoningAction {
+    if (callerActiveError != null) return RefusableSentinelReasoningAction.BLOCK_REAL_PROTECTION
+    if (nonReasoningRestriction != null) return RefusableSentinelReasoningAction.BLOCK_REAL_PROTECTION
+    if (snapshotChanged && !(reasoningOptimizationOccurred && onlyReasoningEdited)) {
+        return RefusableSentinelReasoningAction.BLOCK_REAL_PROTECTION
+    }
+    if (!reasoningOptimizationRunning) return RefusableSentinelReasoningAction.PROCEED
+    return when (decidedChoice) {
+        null -> RefusableSentinelReasoningAction.DEFER_BEFORE_JUDGMENT
+        HiddenWakeupChoice.CONTINUE -> RefusableSentinelReasoningAction.DELIVER_TO_INBOX_DEFERRED_CONTINUE
+        HiddenWakeupChoice.PAT -> RefusableSentinelReasoningAction.DEFER_AFTER_JUDGMENT_PAT
+        HiddenWakeupChoice.NO_ACTION -> RefusableSentinelReasoningAction.FINALIZE_NO_ACTION
     }
 }

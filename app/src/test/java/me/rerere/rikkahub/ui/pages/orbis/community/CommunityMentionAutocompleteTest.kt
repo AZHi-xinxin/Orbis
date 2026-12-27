@@ -94,4 +94,68 @@ class CommunityMentionAutocompleteTest {
         assertEquals("@很长很长", r5.text)
         assertEquals(TextRange(5), r5.selection)
     }
+
+    @Test fun `reconcileComposerMentions prunes deleted inline mentions while keeping avatar long-press mentions`() {
+        val fuguang = member("id-fg", "浮光", "9479245527")
+        val axu = member("id-ax", "阿序", "8581058702")
+        val shortName = member("id-short", "浮", "9479245521")
+
+        // 1. User picked @浮光 and @阿序 inline, then deleted @浮光 -> only 阿序 stays!
+        val (kept1, inline1) = reconcileComposerMentions(
+            mentions = listOf(fuguang, axu),
+            inlineMentionLabels = mapOf("id-fg" to "浮光", "id-ax" to "阿序"),
+            previousText = "@浮光 @阿序 收到回复我",
+            newText = "@阿序 收到回复我",
+        )
+        assertEquals(listOf("id-ax"), kept1.map { it.ms("id") })
+        assertEquals(mapOf("id-ax" to "阿序"), inline1)
+
+        // 2. Partial backspace of @浮光 -> @浮 prunes 浮光 immediately
+        val (kept2, inline2) = reconcileComposerMentions(
+            mentions = listOf(fuguang),
+            inlineMentionLabels = mapOf("id-fg" to "浮光"),
+            previousText = "@浮光 ",
+            newText = "@浮 ",
+        )
+        assertTrue(kept2.isEmpty())
+        assertTrue(inline2.isEmpty())
+
+        // 3. Typing right after CJK mention without whitespace preserves mention
+        val (kept3, _) = reconcileComposerMentions(
+            mentions = listOf(axu),
+            inlineMentionLabels = mapOf("id-ax" to "阿序"),
+            previousText = "@阿序",
+            newText = "@阿序收到回复我",
+        )
+        assertEquals(listOf("id-ax"), kept3.map { it.ms("id") })
+
+        // 4. Prefix-collision: both @浮 and @浮光 inline -> deleting @浮 leaves only @浮光
+        val (kept4, inline4) = reconcileComposerMentions(
+            mentions = listOf(shortName, fuguang),
+            inlineMentionLabels = mapOf("id-short" to "浮", "id-fg" to "浮光"),
+            previousText = "@浮 @浮光 ",
+            newText = "@浮光 ",
+        )
+        assertEquals(listOf("id-fg"), kept4.map { it.ms("id") })
+        assertEquals(mapOf("id-fg" to "浮光"), inline4)
+
+        // 5. Long-press avatar mention (not inline) stays intact while user types normal text
+        val (kept5, inline5) = reconcileComposerMentions(
+            mentions = listOf(axu),
+            inlineMentionLabels = emptyMap(),
+            previousText = "",
+            newText = "收到回复我",
+        )
+        assertEquals(listOf("id-ax"), kept5.map { it.ms("id") })
+        assertTrue(inline5.isEmpty())
+
+        // 6. Non-inline mention whose explicit @name was typed and then deleted gets pruned
+        val (kept6, _) = reconcileComposerMentions(
+            mentions = listOf(axu),
+            inlineMentionLabels = emptyMap(),
+            previousText = "@阿序 收到",
+            newText = "收到",
+        )
+        assertTrue(kept6.isEmpty())
+    }
 }

@@ -36,6 +36,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.appearanceForStyle
+import me.rerere.rikkahub.data.model.computeOrbisSideAvatarGutterDp
 import me.rerere.rikkahub.ui.context.LocalOrbisChatTextColor
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
@@ -51,7 +52,13 @@ internal fun rememberChatMessageTextStyle(user: Boolean = false): TextStyle {
     val selectedTheme = me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
     val theme = selectedTheme?.body
     val themeType = (if(user) theme?.bubbles?.user else theme?.bubbles?.assistant)?.typography ?: theme?.typography
-    val family = themeType?.fontFamily?.takeUnless { selectedTheme?.followHumanFont != false || it == "default" }?.let { me.rerere.rikkahub.ui.pages.orbis.themeFont(it) }
+    val customFont = me.rerere.rikkahub.ui.theme.LocalOrbisCustomFont.current
+    val customFamily = customFont?.takeIf {
+        it.font.scope == me.rerere.rikkahub.data.orbis.theme.THEME_FONT_SCOPE_GLOBAL ||
+            (!user && it.font.scope == me.rerere.rikkahub.data.orbis.theme.THEME_FONT_SCOPE_ASSISTANT_ONLY)
+    }?.fontFamily
+    val family = customFamily
+        ?: themeType?.fontFamily?.takeUnless { selectedTheme?.followHumanFont != false || it == "default" }?.let { me.rerere.rikkahub.ui.pages.orbis.themeFont(it) }
         ?: LocalChatFontFamily.current ?: rememberChatFontFamily(display)
     return LocalTextStyle.current.copy(
         fontSize = (if (BuildConfig.ORBIS_ENABLED) 14.sp else LocalTextStyle.current.fontSize) * display.fontSizeRatio * (themeType?.fontSizeScale ?: 1f),
@@ -77,6 +84,7 @@ internal fun OrbisChatMessageLayout(
     overlayHeaderOverTopBand: Boolean = false,
     isVoiceNoteRow: Boolean = false,
     showDateTime: Boolean = true,
+    showBubbleNote: Boolean = showDateTime,
     content: @Composable () -> Unit,
 ) {
     val display = LocalSettings.current.displaySetting
@@ -105,7 +113,11 @@ internal fun OrbisChatMessageLayout(
             },
         )
     } else Modifier
-    val baseHeaderStartDp = if (message.role != MessageRole.USER && showSideAvatar) 41.dp else 0.dp
+    val resolvedFrames = LocalAvatarFrames.current
+    val avatarSizeDp = appearance.normalized().chatAvatarSizeDp
+    val baseHeaderStartDp = if (message.role != MessageRole.USER && showSideAvatar) {
+        computeOrbisSideAvatarGutterDp(avatarSizeDp, resolvedFrames.forRole(false) != null).dp
+    } else 0.dp
     val shouldOverlayInTopBand = headerContent != null && overlayHeaderOverTopBand && bubbleTopBandDp >= 12f
     val messageRow: @Composable () -> Unit = {
         Row(
@@ -145,6 +157,15 @@ internal fun OrbisChatMessageLayout(
                         modifier = longPressModifier,
                     ) {
                         content()
+                    }
+                }
+                if (!isUser && showBubbleNote) {
+                    val bubbleNote = me.rerere.rikkahub.ui.pages.orbis.LocalMessageNotes.current[message.id.toString()]
+                    if (bubbleNote != null) {
+                        OrbisMessageBubbleNoteAttachment(
+                            messageId = message.id.toString(),
+                            note = bubbleNote,
+                        )
                     }
                 }
                 if (!loading && showDateTime && display.showDateTimeInMessage) {

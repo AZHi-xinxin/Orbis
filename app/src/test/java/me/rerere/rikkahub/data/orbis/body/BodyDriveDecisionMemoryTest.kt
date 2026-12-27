@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.orbis.body
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.model.Assistant
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
@@ -37,5 +40,58 @@ class BodyDriveDecisionMemoryTest {
         assertTrue(projected.toString().contains("CURRENT_BODY"))
         enabled = false
         assertEquals(source, turn.project(projected))
+    }
+
+    @Test fun legacyEnabledProfilesKeepHistoryAndAnExplicitOptOutSurvivesReload() {
+        val old = Json.decodeFromString<Assistant>("""{"orbisBodyEnabled":true}""")
+        assertTrue(old.orbisBodyDriveHistoryAutoInject)
+        val disabled = old.copy(orbisBodyDriveHistoryAutoInject = false)
+        val restored = Json.decodeFromString<Assistant>(Json.encodeToString(Assistant.serializer(), disabled))
+        assertFalse(restored.orbisBodyDriveHistoryAutoInject)
+        assertTrue(restored.orbisBodyEnabled)
+    }
+
+    @Test fun disabledStaleAndWrongOwnerRequestsSkipHistoryReadsAndKeepBodyReport() = runBlocking {
+        val owner = Assistant(orbisBodyEnabled = true)
+        val off = owner.copy(orbisBodyDriveHistoryAutoInject = false)
+        val base = BodyStatusTurn("NUMBER 70\nCONDITION") { true }
+        for ((snapshot, live) in listOf(
+            off to owner, owner to off, owner to null,
+            owner to Assistant(orbisBodyEnabled = true), owner to owner.copy(orbisBodyEnabled = false),
+            owner.copy(orbisBodyEnabled = false) to owner,
+        )) {
+            val result = base.withBodyDriveHistory(snapshot, { live }) { error("unexpected history read") }
+            assertSame(base, result)
+            assertEquals("NUMBER 70\nCONDITION", result!!.report)
+        }
+    }
+
+    @Test fun onlyDriveSectionIsRevokedAndItStaysOutOfToolRetries() = runBlocking {
+        val owner = Assistant(orbisBodyEnabled = true)
+        var live = owner
+        val body = BodyStatusTurn("CONDITION") { true }
+        val turn = body.withBodyDriveHistory(owner, { live }) { "DRIVE" }!!
+            .withPrivateReport("OTHER_WAKE") { true }
+        val source = listOf(UIMessage.user("hello"))
+        val first = turn.project(source)
+        assertEquals("CONDITION\n\nDRIVE\n\nOTHER_WAKE", turn.report)
+        live = owner.copy(orbisBodyDriveHistoryAutoInject = false)
+        val next = turn.project(first)
+        assertEquals(projectBodyStatus(source, "CONDITION\n\nOTHER_WAKE"), next)
+        live = owner
+        assertEquals(next, turn.project(first))
+        assertEquals("CONDITION\n\nDRIVE", body.withBodyDriveHistory(owner, { live }) { "DRIVE" }!!.report)
+    }
+
+    @Test fun hiddenDecisionCanUseHistoryAloneAndRechecksConsentAfterLoading() = runBlocking {
+        val owner = Assistant(orbisBodyEnabled = true)
+        var live = owner
+        val empty: BodyStatusTurn? = null
+        assertEquals("DRIVE", empty.withBodyDriveHistory(owner, { live }) { "DRIVE" }!!.report)
+        assertNull(empty.withBodyDriveHistory(owner, { live }) {
+            live = owner.copy(orbisBodyDriveHistoryAutoInject = false)
+            "DRIVE"
+        })
+        assertNull(empty.withBodyDriveHistory(live, { live }) { error("unexpected history read") })
     }
 }

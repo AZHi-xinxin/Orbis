@@ -41,6 +41,7 @@ class OrbisBodyDeviceObserver private constructor(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<(String?) -> Unit>()
+    private val userPresentListeners = CopyOnWriteArrayList<() -> Unit>()
 
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -82,6 +83,12 @@ class OrbisBodyDeviceObserver private constructor(context: Context) {
                 }
             }
             refresh(OrbisSentinelPresence.currentVisibleConversationId())
+            if (action == Intent.ACTION_USER_PRESENT) {
+                scope.launch {
+                    runCatching { me.rerere.rikkahub.ui.widget.OrbisCharacterWidget.onDeviceUnlocked(appContext) }
+                    userPresentListeners.forEach { listener -> runCatching { listener() } }
+                }
+            }
         }
     }
 
@@ -120,6 +127,10 @@ class OrbisBodyDeviceObserver private constructor(context: Context) {
 
     fun addTransitionListener(listener: (String?) -> Unit) {
         listeners.addIfAbsent(listener)
+    }
+
+    fun addUserPresentListener(listener: () -> Unit) {
+        userPresentListeners.addIfAbsent(listener)
     }
 
     fun snapshot(now: Long = System.currentTimeMillis()): BodyDeviceTimeline {

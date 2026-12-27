@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -26,6 +27,20 @@ import me.rerere.rikkahub.ui.context.orbisChatTextStyle
 import me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 
+/**
+ * Resolves the ink color for the human's own thought card inside the user's bubble.
+ * Intentionally follows the user bubble's foreground [bodyInk] rather than the AI reasoning
+ * override (`appearance.reasoningTextColor`), preventing white-on-white headers when the user
+ * sets a light AI reasoning color for a dark AI bubble/wallpaper while keeping a light user bubble.
+ */
+internal fun resolveHumanThoughtInk(
+    bodyInk: Color,
+    alpha: Float,
+): Color {
+    val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0.62f, 1f) else 0.78f
+    return bodyInk.copy(alpha = (bodyInk.alpha * safeAlpha).coerceIn(0f, 1f))
+}
+
 /** Presentation state only. Collapsing never changes model-visible human content. */
 @Composable
 internal fun HumanThoughtCard(content: String, messageKey: String) {
@@ -39,9 +54,8 @@ internal fun HumanThoughtCard(content: String, messageKey: String) {
     val typography = remember(bodySp, display.reasoningFontSizeRatio) {
         computeReasoningTypography(bodySp, display.reasoningFontSizeRatio)
     }
-    val baseInk = LocalOrbisChatTextColor.current ?: OrbisTheme.colors.mutedInk
-    val ink = resolveReasoningInk(
-        customReasoningColor = appearance.reasoningTextColor,
+    val baseInk = LocalOrbisChatTextColor.current ?: LocalContentColor.current
+    val ink = resolveHumanThoughtInk(
         bodyInk = baseInk,
         alpha = appearance.reasoningTextAlpha,
     )
@@ -75,10 +89,15 @@ internal fun HumanThoughtCard(content: String, messageKey: String) {
             Icon(if (expanded) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
                 null, Modifier.size(16.dp), tint = ink)
         }
-        if (expanded) SelectionContainer {
-            MarkdownBlock(content = content.ifBlank { "（为空）" },
-                style = bodyStyle,
-                modifier = Modifier.fillMaxWidth().testTag("human-thought-content"))
+        if (expanded) CompositionLocalProvider(
+            LocalContentColor provides ink,
+            LocalOrbisChatTextColor provides ink,
+        ) {
+            SelectionContainer {
+                MarkdownBlock(content = content.ifBlank { "（为空）" },
+                    style = bodyStyle,
+                    modifier = Modifier.fillMaxWidth().testTag("human-thought-content"))
+            }
         }
     }
 }

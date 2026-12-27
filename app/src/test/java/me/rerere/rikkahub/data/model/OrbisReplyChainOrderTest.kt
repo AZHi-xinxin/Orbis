@@ -25,6 +25,7 @@ class OrbisReplyChainOrderTest {
     private fun flatten(blocks: List<MessagePartBlock>): List<UIMessagePart> = blocks.flatMap { block ->
         when (block) {
             is MessagePartBlock.ContentBlock -> listOf(block.part)
+            is MessagePartBlock.ImageGroupBlock -> block.items.map { it.image }
             is MessagePartBlock.ThinkingBlock -> block.steps.map { step ->
                 when (step) {
                     is ThinkingStep.ReasoningStep -> step.reasoning
@@ -71,6 +72,7 @@ class OrbisReplyChainOrderTest {
                         is ThinkingStep.ServerToolStep -> "server:${step.tool.toolCallId}"
                     }
                 }
+                is MessagePartBlock.ImageGroupBlock -> block.items.map { "image:${it.image.url}" }
                 is MessagePartBlock.ContentBlock -> {
                     val text = (block.part as UIMessagePart.Text).text
                     splitOrbisReply(text, options).filter {

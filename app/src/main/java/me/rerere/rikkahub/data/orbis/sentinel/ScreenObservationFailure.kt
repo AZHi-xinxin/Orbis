@@ -18,6 +18,15 @@ private val knownObservationFailures = setOf(
     "observation_context_read_failed", "diary_write_failed",
 )
 
+internal enum class ScreenObservationVisionRoute {
+    AI_DIRECT_VISION,
+    FALLBACK_EXTERNAL_VISION,
+}
+
+internal fun resolveScreenObservationVisionRoute(assistantSupportsImages: Boolean): ScreenObservationVisionRoute =
+    if (assistantSupportsImages) ScreenObservationVisionRoute.AI_DIRECT_VISION
+    else ScreenObservationVisionRoute.FALLBACK_EXTERNAL_VISION
+
 internal fun screenObservationFailureReason(errorCode: String?, reportedOk: Boolean = false): String = when {
     errorCode in knownObservationFailures -> "screen_observation_$errorCode"
     reportedOk -> "screen_observation_empty_content"

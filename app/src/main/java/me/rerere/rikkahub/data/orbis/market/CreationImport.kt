@@ -14,6 +14,7 @@ internal data class CreationImportResult(
     val status: String, val installations: List<CreationInstallation>, val themeId: String? = null,
     val pluginId: String? = null, val assetNames: List<String> = emptyList(), val stickers: List<ThemeSticker> = emptyList(),
     val avatarFrame: ThemeAvatarFrame? = null,
+    val fontAsset: String? = null,
     val applied: Boolean = false, val enabled: Boolean = false,
 )
 /** Native local import only. No activation, grant, public upload, body rule or theme-selection call. */
@@ -128,6 +129,12 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
                         else library.writeFile(name, raw)
                     }
                 }
+                "font" -> library.themes.withLock {
+                    val ext = if (unit.path == "font.ttf") "ttf" else "otf"
+                    val name = library.themes.importFont(raw, ext)
+                    require(name == "${unit.sha256}.$ext") { "creation_item_hash_mismatch" }
+                    name
+                }
                 else -> error("creation_item_kind_invalid")
             }
             require(fingerprint(unit.kind, localId) == targetHash) { "creation_import_verification_failed" }
@@ -135,10 +142,18 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
                 attribution = unit.attribution ?: archive.manifest.attribution, provenance = unit.provenance ?: archive.manifest.provenance)
             val record = CreationInstallation(target?.id ?: previous?.takeIf { exact(it, source, prepared.sha256, unit.id) }?.id ?: UUID.randomUUID().toString(),
                 unit.kind, localId, targetHash, prepared.sha256, unit.id, metadata, source,
-                assetCredits = if (unit.kind in setOf("theme", "avatar_frame")) archive.manifest.items.filter { it.kind == "image" }.associate { image ->
-                    image.path.removePrefix("assets/") to archive.manifest.metadata().copy(license = image.license ?: archive.manifest.license,
-                        attribution = image.attribution ?: archive.manifest.attribution, provenance = image.provenance ?: archive.manifest.provenance)
-                } else emptyMap())
+                assetCredits = when (unit.kind) {
+                    "theme", "avatar_frame" -> archive.manifest.items.filter { it.kind == "image" }.associate { image ->
+                        image.path.removePrefix("assets/") to archive.manifest.metadata().copy(license = image.license ?: archive.manifest.license,
+                            attribution = image.attribution ?: archive.manifest.attribution, provenance = image.provenance ?: archive.manifest.provenance)
+                    }
+                    "font" -> buildMap {
+                        previous?.assetCredits?.let(::putAll)
+                        previous?.let { prev -> put(prev.localId, prev.metadata) }
+                        put(localId, metadata)
+                    }
+                    else -> emptyMap()
+                })
             val state = library.state()
             library.save(state.copy(installations = state.installations.filterNot { it.id == record.id } + record, pending = state.pending.filterNot { it.key == key }))
             imported += record; wrote = true
@@ -149,7 +164,8 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
             pluginId = imported.firstOrNull { it.kind == "plugin" }?.localId,
             assetNames = (imported.filter { it.kind == "image" }.map { it.localId } + imported.filter { it.kind == "avatar_frame" }.flatMap { it.assetCredits.keys }).distinct(),
             stickers = imported.filter { it.kind == "vector" }.map { creationJson.decodeFromString<ThemeSticker>(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) },
-            avatarFrame = imported.firstOrNull { it.kind == "avatar_frame" }?.let { parseAvatarFrame(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) })
+            avatarFrame = imported.firstOrNull { it.kind == "avatar_frame" }?.let { parseAvatarFrame(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) },
+            fontAsset = imported.firstOrNull { it.kind == "font" }?.localId)
     }
     /** A persisted intent can only resume an unambiguous matching write; never repeat an unknown one. */
     private fun recover(intent: CreationImportIntent, resuming: Boolean): String? {
@@ -164,10 +180,11 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         if (exact.size == 1 && created.size == 1) return exact.single()
         require(created.isEmpty()) { "creation_import_recovery_required" }; return null
     }
-    private fun units(prepared: CreationPreparedPackage) = prepared.items.filter { prepared.kind !in setOf("theme", "plugin", "avatar_frame") || it.kind == prepared.kind }
+    private fun units(prepared: CreationPreparedPackage) = prepared.items.filter { prepared.kind !in setOf("theme", "plugin", "avatar_frame", "font") || it.kind == prepared.kind }
     private fun previous(records: List<CreationInstallation>, source: CreationSourceRef?, packageHash: String, itemId: String): CreationInstallation? =
         if (source == null) records.lastOrNull { it.source == null && it.packageSha256 == packageHash && it.itemId == itemId }
-        else records.filter { it.source?.creationId == source.creationId && it.source.itemId == source.itemId }.maxByOrNull { it.source!!.version }
+        else records.firstOrNull { exact(it, source, packageHash, itemId) }
+            ?: records.filter { it.source?.creationId == source.creationId && it.source.itemId == source.itemId }.maxByOrNull { it.source!!.version }
     private fun exact(record: CreationInstallation, source: CreationSourceRef?, packageHash: String, itemId: String) =
         if (source == null) record.source == null && record.packageSha256 == packageHash && record.itemId == itemId
         else record.source?.creationId == source.creationId && record.source.version == source.version && record.source.itemId == source.itemId
@@ -189,6 +206,7 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         "image" -> library.themes.asset(id).takeIf { it.isFile }?.readBounded(CREATION_IMAGE_BYTES)?.let(::creationSha)
         "vector" -> library.file(id).takeIf { it.isFile }?.readBounded(32 * 1024)?.let(::creationSha)
         "avatar_frame" -> library.file(id).takeIf { it.isFile }?.readBounded(32 * 1024)?.let(::creationSha)
+        "font" -> library.themes.fontAsset(id).takeIf { it.isFile }?.readBounded(CREATION_FONT_BYTES)?.let(::creationSha)
         else -> null
     }
 }

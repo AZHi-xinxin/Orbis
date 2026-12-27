@@ -39,7 +39,10 @@ internal fun createOrbisPatTool(
     onPatExecuted: ((ExecutedPatReceipt) -> Unit)? = null,
     now: () -> Long = System::currentTimeMillis,
     address: HostUserAddress = HostUserAddress(),
+    commitSilentPat: (suspend (OrbisPatMetadata) -> String?)? = null,
+    onPatRefused: ((String) -> Unit)? = null,
 ): Tool {
+    val patOnlyCommitted = java.util.concurrent.atomic.AtomicBoolean(false)
     val description = if (patOnlyMode) {
         "静默拍一拍工具（当前为 PAT 轻量阶段，仅允许调用 action=\"pat\"）。拍一拍完全静默、不推送、不计未读，对方回到对话框时才会看到；拍一拍由宿主独立渲染，切勿在回复正文中手写 [拍一拍 · HH:mm] 字样。\n${OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE}"
     } else {
@@ -118,7 +121,13 @@ internal fun createOrbisPatTool(
                 throw ToolRejectedBeforeExecutionException("当前为 PAT 轻量阶段，仅允许调用 action=\"pat\"。")
             }
             when (action) {
-                "pat" -> {
+                "pat" -> if (patOnlyMode && patOnlyCommitted.get()) {
+                    listOf(UIMessagePart.Text(buildJsonObject {
+                        put("ok", false)
+                        put("skipped", true)
+                        put("reason", "pat_only_stage_already_committed")
+                    }.toString()))
+                } else {
                     val targetArg = (obj["target"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
                         ?: throw ToolRejectedBeforeExecutionException("action=pat 需要指定 target（human 或 self）。")
                     val resolvedTarget = when (targetArg) {
@@ -147,20 +156,40 @@ internal fun createOrbisPatTool(
                         createdAtMs = now(),
                         silent = true,
                     )
-                    store.recordPat(assistantId, conversationId, pat)
-                    appendSilentPat(pat)
-                    val displayText = formatPatDisplayText(pat, assistantName)
-                    onPatExecuted?.invoke(ExecutedPatReceipt(pat, displayText))
-                    listOf(UIMessagePart.Text(buildJsonObject {
-                        put("ok", true)
-                        put("pat_id", pat.patId)
-                        put("display_text", displayText)
-                        put("target", targetArg)
-                        put("effect_id", pat.effectId?.let(::JsonPrimitive) ?: JsonNull)
-                        put("effect_label", pat.effectLabel?.let(::JsonPrimitive) ?: JsonNull)
-                        put("silent", true)
-                        put("note", address.template("已静默写入对话框，未发送推送通知，对方回到此窗口时才会看到。"))
-                    }.toString()))
+                    val refusal = if (commitSilentPat != null) {
+                        commitSilentPat(pat).also { code ->
+                            if (code == null) {
+                                if (patOnlyMode) patOnlyCommitted.set(true)
+                                runCatching { store.recordPat(assistantId, conversationId, pat) }
+                            } else {
+                                onPatRefused?.invoke(code)
+                            }
+                        }
+                    } else {
+                        store.recordPat(assistantId, conversationId, pat)
+                        appendSilentPat(pat)
+                        if (patOnlyMode) patOnlyCommitted.set(true)
+                        null
+                    }
+                    if (refusal != null) {
+                        listOf(UIMessagePart.Text(buildJsonObject {
+                            put("ok", false)
+                            put("error", refusal)
+                        }.toString()))
+                    } else {
+                        val displayText = formatPatDisplayText(pat, assistantName)
+                        onPatExecuted?.invoke(ExecutedPatReceipt(pat, displayText))
+                        listOf(UIMessagePart.Text(buildJsonObject {
+                            put("ok", true)
+                            put("pat_id", pat.patId)
+                            put("display_text", displayText)
+                            put("target", targetArg)
+                            put("effect_id", pat.effectId?.let(::JsonPrimitive) ?: JsonNull)
+                            put("effect_label", pat.effectLabel?.let(::JsonPrimitive) ?: JsonNull)
+                            put("silent", true)
+                            put("note", address.template("已静默写入对话框，未发送推送通知，对方回到此窗口时才会看到。"))
+                        }.toString()))
+                    }
                 }
                 "suffix_get" -> {
                     val cfg = store.config(assistantId)

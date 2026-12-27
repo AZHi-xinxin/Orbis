@@ -349,6 +349,7 @@ class BackupManager(
             filesDir = context.filesDir,
             noBackupFilesDir = context.noBackupFilesDir,
             validateBeforeJournal = { payload ->
+                me.rerere.rikkahub.data.orbis.theme.ThemeBackup.validateStaged(payload)
                 validateCharacters(payload, File(payload.parentFile, "settings.json"), json)
                 if (ConversationRecoveryBackup.hasStaged(payload)) {
                     val staged = File(payload, "database/${SQLiteConfiguration.DATABASE_NAME}")

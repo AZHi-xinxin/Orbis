@@ -6,7 +6,62 @@ import android.content.Context
 import android.content.Intent
 import java.time.LocalTime
 
+data class AppLockEmergencyUnlockRecord(
+    val triggerPackageName: String?,
+    val unlockedPackages: List<String>,
+    val assistantId: String,
+    val conversationId: String,
+    val lockerName: String?,
+    val unlockSource: String,
+    val unlockedAtMs: Long,
+)
+
+internal data class LockedAppOriginSnapshot(
+    val packageName: String,
+    val unlockAtMs: Long,
+    val assistantId: String?,
+    val conversationId: String?,
+    val lockerName: String?,
+)
+
+internal fun groupEmergencyUnlockRecords(
+    snapshots: List<LockedAppOriginSnapshot>,
+    triggerPackageName: String?,
+    unlockSource: String,
+    nowMs: Long,
+): List<AppLockEmergencyUnlockRecord> {
+    val active = snapshots.filter { snap ->
+        snap.packageName.isNotBlank() &&
+            (snap.unlockAtMs <= 0L || nowMs < snap.unlockAtMs) &&
+            !snap.assistantId.isNullOrBlank() &&
+            !snap.conversationId.isNullOrBlank()
+    }
+    if (active.isEmpty()) return emptyList()
+    val grouped = linkedMapOf<Pair<String, String>, MutableList<LockedAppOriginSnapshot>>()
+    active.forEach { snap ->
+        val key = snap.assistantId!!.trim() to snap.conversationId!!.trim()
+        grouped.getOrPut(key) { mutableListOf() }.add(snap)
+    }
+    val cleanTrigger = triggerPackageName?.trim()?.takeIf { it.isNotEmpty() }
+    return grouped.entries.map { (key, list) ->
+        val pkgs = list.map { it.packageName }.distinct().sorted()
+        val matchingTrigger = cleanTrigger?.takeIf { it in pkgs }
+        AppLockEmergencyUnlockRecord(
+            triggerPackageName = matchingTrigger,
+            unlockedPackages = pkgs,
+            assistantId = key.first,
+            conversationId = key.second,
+            lockerName = list.firstNotNullOfOrNull { it.lockerName?.trim()?.takeIf(String::isNotEmpty) },
+            unlockSource = unlockSource,
+            unlockedAtMs = nowMs,
+        )
+    }
+}
+
 object AppLockManager {
+    @Volatile
+    var onEmergencyUnlock: ((Context, List<AppLockEmergencyUnlockRecord>) -> Unit)? = null
+
     private const val PREFS = "lc_config"
     private const val KEY_LOCKED_APPS = "locked_apps"
     private const val KEY_FOCUS_ENABLED = "focus_rikka_enabled"
@@ -37,6 +92,10 @@ object AppLockManager {
     private fun untilKey(pkg: String) = "lock_until_$pkg"
     private fun messageKey(pkg: String) = "lock_message_$pkg"
     private fun overlayKey(pkg: String) = "lock_overlay_$pkg"
+    private fun lockerNameKey(pkg: String) = "lock_locker_name_$pkg"
+    private fun lockerAvatarKey(pkg: String) = "lock_locker_avatar_$pkg"
+    private fun lockerAssistantIdKey(pkg: String) = "lock_locker_assistant_$pkg"
+    private fun lockerConversationIdKey(pkg: String) = "lock_locker_conversation_$pkg"
 
     fun getLockedApps(context: Context): Set<String> =
         prefs(context).getStringSet(KEY_LOCKED_APPS, emptySet())?.toSet() ?: emptySet()
@@ -80,7 +139,9 @@ object AppLockManager {
         val pkg = packageName.trim()
         val updated = getLockedApps(context).toMutableSet().apply { remove(pkg) }
         prefs(context).edit().putStringSet(KEY_LOCKED_APPS, updated)
-            .remove(untilKey(pkg)).remove(messageKey(pkg)).remove(overlayKey(pkg)).apply()
+            .remove(untilKey(pkg)).remove(messageKey(pkg)).remove(overlayKey(pkg))
+            .remove(lockerNameKey(pkg)).remove(lockerAvatarKey(pkg))
+            .remove(lockerAssistantIdKey(pkg)).remove(lockerConversationIdKey(pkg)).apply()
         cancelUnlock(context, pkg)
         return updated
     }
@@ -99,16 +160,76 @@ object AppLockManager {
         prefs(context).getLong(untilKey(packageName), 0L)
 
     fun getMessage(context: Context, packageName: String): String =
-        prefs(context).getString(messageKey(packageName), null) ?: "This app is locked"
+        prefs(context).getString(messageKey(packageName), null) ?: "先休息一会儿，稍后再看吧"
+
+    fun setLockerIdentity(
+        context: Context,
+        packageName: String,
+        lockerName: String?,
+        lockerAvatarPath: String?,
+        assistantId: String? = null,
+        conversationId: String? = null,
+    ) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        val editor = prefs(context).edit()
+        val cleanName = lockerName?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+        val cleanAvatar = lockerAvatarPath?.trim()?.take(512)?.takeIf { it.isNotEmpty() }
+        val cleanAssistant = assistantId?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+        val cleanConversation = conversationId?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+        if (cleanName != null) editor.putString(lockerNameKey(pkg), cleanName) else editor.remove(lockerNameKey(pkg))
+        if (cleanAvatar != null) editor.putString(lockerAvatarKey(pkg), cleanAvatar) else editor.remove(lockerAvatarKey(pkg))
+        if (cleanAssistant != null) editor.putString(lockerAssistantIdKey(pkg), cleanAssistant) else editor.remove(lockerAssistantIdKey(pkg))
+        if (cleanConversation != null) editor.putString(lockerConversationIdKey(pkg), cleanConversation) else editor.remove(lockerConversationIdKey(pkg))
+        editor.apply()
+    }
+
+    fun getLockerName(context: Context, packageName: String): String? =
+        prefs(context).getString(lockerNameKey(packageName), null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun getLockerAvatarPath(context: Context, packageName: String): String? =
+        prefs(context).getString(lockerAvatarKey(packageName), null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun getLockerAssistantId(context: Context, packageName: String): String? =
+        prefs(context).getString(lockerAssistantIdKey(packageName), null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun getLockerConversationId(context: Context, packageName: String): String? =
+        prefs(context).getString(lockerConversationIdKey(packageName), null)?.trim()?.takeIf { it.isNotEmpty() }
 
     fun shouldShowOverlay(context: Context, packageName: String): Boolean =
         prefs(context).getBoolean(overlayKey(packageName), false)
+
+    fun emergencyClearAll(
+        context: Context,
+        triggerPackageName: String? = null,
+        unlockSource: String = "overlay_double_tap",
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<AppLockEmergencyUnlockRecord> {
+        val sp = prefs(context)
+        val snapshots = getLockedApps(context).map { pkg ->
+            LockedAppOriginSnapshot(
+                packageName = pkg,
+                unlockAtMs = sp.getLong(untilKey(pkg), 0L),
+                assistantId = sp.getString(lockerAssistantIdKey(pkg), null),
+                conversationId = sp.getString(lockerConversationIdKey(pkg), null),
+                lockerName = sp.getString(lockerNameKey(pkg), null),
+            )
+        }
+        val records = groupEmergencyUnlockRecords(snapshots, triggerPackageName, unlockSource, nowMs)
+        clearAll(context)
+        if (records.isNotEmpty()) {
+            runCatching { onEmergencyUnlock?.invoke(context.applicationContext, records) }
+        }
+        return records
+    }
 
     fun clearAll(context: Context) {
         val packages = getLockedApps(context)
         val editor = prefs(context).edit().remove(KEY_LOCKED_APPS)
         packages.forEach {
             editor.remove(untilKey(it)).remove(messageKey(it)).remove(overlayKey(it))
+                .remove(lockerNameKey(it)).remove(lockerAvatarKey(it))
+                .remove(lockerAssistantIdKey(it)).remove(lockerConversationIdKey(it))
             cancelUnlock(context, it)
         }
         editor.apply()

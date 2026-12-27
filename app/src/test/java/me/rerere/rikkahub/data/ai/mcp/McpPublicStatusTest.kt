@@ -43,4 +43,32 @@ class McpPublicStatusTest {
         assertEquals("disconnected", (null as McpStatus?).publicConnectionStatus().status)
         assertEquals("连接已关闭", McpStatus.Error("HTTP 403 PRIVATE").publicConnectionStatus(false).message)
     }
+
+    @Test fun classifyMcpStatusDistinguishesEofAuth404405RefusedWithoutLeakingSecrets() {
+        val eof = classifyMcpStatus(McpStatus.Error("Error while sending message: unexpected end of stream on http://127.0.0.1:18794/mcp?token=SECRET"), true)
+        assertEquals("mcp_eof_stream_closed", eof.code)
+        assertFalse(eof.hint.contains("SECRET"))
+
+        val auth = classifyMcpStatus(McpStatus.Error("MCP 手动认证未通过 SECRET"), true)
+        assertEquals("mcp_auth_401", auth.code); assertEquals(401, auth.httpStatus)
+        assertFalse(auth.hint.contains("SECRET"))
+
+        val notFound = classifyMcpStatus(McpStatus.Error("mcp_post_http_error_404 PRIVATE"), true)
+        assertEquals("mcp_http_404", notFound.code); assertEquals(404, notFound.httpStatus)
+
+        val methodNotAllowed = classifyMcpStatus(McpStatus.Error("HTTP 405 Method Not Allowed PRIVATE"), true)
+        assertEquals("mcp_http_405", methodNotAllowed.code); assertEquals(405, methodNotAllowed.httpStatus)
+
+        val refused = classifyMcpStatus(McpStatus.Error("java.net.ConnectException: Failed to connect to /127.0.0.1:18794"), true)
+        assertEquals("mcp_connection_refused", refused.code)
+
+        val dropped = classifyMcpStatus(McpStatus.Error("事件流反复断开，已停止自动重连"), true)
+        assertEquals("mcp_sse_stream_dropped", dropped.code)
+
+        val badHeader = classifyMcpStatus(McpStatus.Error("IllegalArgumentException: Unexpected char 0x0a in header value SECRET"), true)
+        assertEquals("mcp_invalid_header_or_url", badHeader.code)
+        assertFalse(badHeader.hint.contains("SECRET"))
+
+        assertEquals("mcp_disabled", classifyMcpStatus(McpStatus.Error("HTTP 401"), false).code)
+    }
 }

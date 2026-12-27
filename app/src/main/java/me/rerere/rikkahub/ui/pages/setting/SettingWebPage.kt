@@ -213,8 +213,8 @@ fun SettingWebPage() {
             contentPadding = innerPadding + PaddingValues(8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item { StackchanConnectionCard(serverState) }
-            item { DeviceEventConnectionCard(serverState) }
+            item { StackchanConnectionCard(serverState) { webServerManager.refreshAddress().join() } }
+            item { DeviceEventConnectionCard(serverState) { webServerManager.refreshAddress().join() } }
             item {
                 CardGroup(
                     modifier = Modifier
@@ -342,11 +342,11 @@ fun SettingWebPage() {
                     if (serverState.isRunning) {
                         val port = serverState.port
                         if (!serverState.localhostOnly) {
-                            val lanUrl = "http://${serverState.address ?: "localhost"}:$port"
+                            val lanUrl = serverState.address?.let { "http://$it:$port" }
                             item(
-                                onClick = { copyUrl(lanUrl) },
+                                onClick = lanUrl?.let { url -> { copyUrl(url) } },
                                 headlineContent = { Text(stringResource(R.string.setting_page_web_server_lan_address)) },
-                                supportingContent = { Text(lanUrl) },
+                                supportingContent = { Text(lanUrl ?: "连接 Wi-Fi 后，点上方的刷新设备列表。") },
                             )
 
                             if (serverState.hostname != null) {

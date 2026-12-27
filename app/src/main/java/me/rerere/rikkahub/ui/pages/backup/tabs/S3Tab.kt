@@ -4,6 +4,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Upload02
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
@@ -70,6 +72,9 @@ import me.rerere.rikkahub.utils.toLocalDateTime
 import java.time.Instant
 import me.rerere.rikkahub.data.sync.ContinuousBackup
 import me.rerere.rikkahub.data.sync.completedAt
+import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonBorder
+import me.rerere.rikkahub.ui.pages.orbis.orbisTonalButtonColors
 
 @Composable
 fun S3Tab(
@@ -244,84 +249,93 @@ fun S3Tab(
             }
         }
 
-        HorizontalDivider()
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+        Surface(
+            color = OrbisTheme.colors.panel,
+            contentColor = OrbisTheme.colors.ink,
+            border = BorderStroke(1.dp, OrbisTheme.colors.border),
         ) {
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        try {
-                            vm.testS3()
-                            toaster.show(
-                                context.getString(R.string.backup_page_connection_success),
-                                type = ToastType.Success
-                            )
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                            toaster.show(
-                                context.getString(
-                                    R.string.backup_page_connection_failed,
-                                    e.message ?: ""
-                                ),
-                                type = ToastType.Error
-                            )
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            ) {
+                OutlinedButton(
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = true),
+                    onClick = {
+                        scope.launch {
+                            try {
+                                vm.testS3()
+                                toaster.show(
+                                    context.getString(R.string.backup_page_connection_success),
+                                    type = ToastType.Success
+                                )
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                                toaster.show(
+                                    context.getString(
+                                        R.string.backup_page_connection_failed,
+                                        e.message ?: ""
+                                    ),
+                                    type = ToastType.Error
+                                )
+                            }
                         }
                     }
+                ) {
+                    Text(stringResource(R.string.backup_page_test_connection))
                 }
-            ) {
-                Text(stringResource(R.string.backup_page_test_connection))
-            }
-            OutlinedButton(
-                onClick = {
-                    vm.loadS3BackupFileItems()
-                    showBackupFiles = true
+                OutlinedButton(
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = true),
+                    onClick = {
+                        vm.loadS3BackupFileItems()
+                        showBackupFiles = true
+                    }
+                ) {
+                    Text(stringResource(R.string.backup_page_restore))
                 }
-            ) {
-                Text(stringResource(R.string.backup_page_restore))
-            }
 
-            Button(
-                onClick = {
-                    scope.launch {
-                        isBackingUp = true
-                        runCatching {
-                            vm.backupToS3()
-                            vm.loadS3BackupFileItems()
-                            toaster.show(
-                                context.getString(R.string.backup_page_backup_success),
-                                type = ToastType.Success
-                            )
-                        }.onFailure {
-                            it.printStackTrace()
-                            toaster.show(
-                                it.message ?: context.getString(R.string.backup_page_unknown_error),
-                                type = ToastType.Error
-                            )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            isBackingUp = true
+                            runCatching {
+                                vm.backupToS3()
+                                vm.loadS3BackupFileItems()
+                                toaster.show(
+                                    context.getString(R.string.backup_page_backup_success),
+                                    type = ToastType.Success
+                                )
+                            }.onFailure {
+                                it.printStackTrace()
+                                toaster.show(
+                                    it.message ?: context.getString(R.string.backup_page_unknown_error),
+                                    type = ToastType.Error
+                                )
+                            }
+                            isBackingUp = false
                         }
-                        isBackingUp = false
-                    }
-                },
-                enabled = !isBackingUp
-            ) {
-                if (isBackingUp) {
-                    CircularWavyProgressIndicator(
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Icon(HugeIcons.Upload02, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
+                    },
+                    enabled = !isBackingUp
+                ) {
                     if (isBackingUp) {
-                        stringResource(R.string.backup_page_backing_up)
+                        CircularWavyProgressIndicator(
+                            modifier = Modifier.size(18.dp)
+                        )
                     } else {
-                        stringResource(R.string.backup_page_backup_now)
+                        Icon(HugeIcons.Upload02, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
-                )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isBackingUp) {
+                            stringResource(R.string.backup_page_backing_up)
+                        } else {
+                            stringResource(R.string.backup_page_backup_now)
+                        }
+                    )
+                }
             }
         }
     }

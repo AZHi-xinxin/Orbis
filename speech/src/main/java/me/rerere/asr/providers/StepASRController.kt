@@ -29,6 +29,7 @@ import me.rerere.asr.ASRProviderSetting
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
+import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -77,6 +78,7 @@ class StepASRController(
 
     private var recorderJob: Job? = null
     private var audioRecord: AudioRecord? = null
+    @Volatile private var detachRoutingObserver: (() -> Unit)? = null
     private var onTranscriptChange: ((String) -> Unit)? = null
 
     // 同一时刻只允许一个 flush 协程在跑, 避免乱序拼结果
@@ -177,6 +179,9 @@ class StepASRController(
 
             try {
                 recorder.startRecording()
+                detachRoutingObserver = recorder.attachRoutedInputObserver { inputDevice ->
+                    _state.update { if (audioRecord === recorder) it.copy(routedInputDevice = inputDevice) else it }
+                }
                 val buffer = ByteArray(bufferSize)
                 val segmentMs = provider.segmentDurationSec.coerceAtLeast(0) * 1000L
                 while (isActive) {
@@ -447,9 +452,12 @@ class StepASRController(
 
     private fun releaseRecorder() {
         recorderJob = null
+        detachRoutingObserver?.invoke()
+        detachRoutingObserver = null
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
+        _state.update { it.copy(routedInputDevice = null) }
     }
 
     companion object {

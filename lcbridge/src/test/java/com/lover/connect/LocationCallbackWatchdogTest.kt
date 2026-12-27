@@ -46,4 +46,46 @@ class LocationCallbackWatchdogTest {
 
         assertFalse(watchdog.shouldReregister(nowElapsedMs = 900L))
     }
+
+    @Test
+    fun `consecutive timeout recoveries back off up to cap ignore rejected post-recovery bursts and reset on accepted sample`() {
+        val watchdog = LocationCallbackWatchdog(staleAfterMs = 120_000L, maxRecoveryStaleAfterMs = 600_000L)
+        // Initial / automaticRestore startup is NOT a timeout recovery -> first stale window stays 120s
+        watchdog.onRegistrationAttempt(nowElapsedMs = 0L, timeoutRecovery = false)
+        assertEquals(0, watchdog.recoveryStreak)
+        assertEquals(120_000L, watchdog.currentStaleAfterMs())
+        assertFalse(watchdog.shouldReregister(nowElapsedMs = 119_999L))
+        assertTrue(watchdog.shouldReregister(nowElapsedMs = 120_000L))
+
+        // 1st timeout recovery -> 240s backoff
+        watchdog.onRegistrationAttempt(nowElapsedMs = 120_000L, timeoutRecovery = true)
+        assertEquals(1, watchdog.recoveryStreak)
+        assertEquals(240_000L, watchdog.currentStaleAfterMs())
+        // An immediate rejected 2ms burst callback must NOT clear backoff back to 120s
+        watchdog.onRawCallback(nowElapsedMs = 120_002L)
+        assertEquals(1, watchdog.recoveryStreak)
+        assertEquals(240_000L, watchdog.currentStaleAfterMs())
+        assertFalse(watchdog.shouldReregister(nowElapsedMs = 360_001L))
+        assertTrue(watchdog.shouldReregister(nowElapsedMs = 360_002L))
+
+        // 2nd timeout recovery -> 480s backoff
+        watchdog.onRegistrationAttempt(nowElapsedMs = 360_002L, timeoutRecovery = true)
+        assertEquals(2, watchdog.recoveryStreak)
+        assertEquals(480_000L, watchdog.currentStaleAfterMs())
+
+        // 3rd timeout recovery -> capped at 600s
+        watchdog.onRegistrationAttempt(nowElapsedMs = 840_002L, timeoutRecovery = true)
+        assertEquals(3, watchdog.recoveryStreak)
+        assertEquals(600_000L, watchdog.currentStaleAfterMs())
+        assertFalse(watchdog.shouldReregister(nowElapsedMs = 1_440_001L))
+        assertTrue(watchdog.shouldReregister(nowElapsedMs = 1_440_002L))
+
+        // Real accepted sample resets streak back to 120s
+        watchdog.onRawCallback(nowElapsedMs = 1_450_000L)
+        watchdog.onAcceptedSample()
+        assertEquals(0, watchdog.recoveryStreak)
+        assertEquals(120_000L, watchdog.currentStaleAfterMs())
+        assertFalse(watchdog.shouldReregister(nowElapsedMs = 1_569_999L))
+        assertTrue(watchdog.shouldReregister(nowElapsedMs = 1_570_000L))
+    }
 }

@@ -94,6 +94,10 @@ object ChatGptPlanProtocol {
         "siwc_stream_interrupted" -> "ChatGPT 响应中断，已保留收到的内容；没有自动重发或切换到付费 API。"
         "siwc_limit", "subscription_sharing_usage_limit_exceeded" -> "ChatGPT 套餐用量已达限制。请到 ChatGPT 设置 → Usage 管理用量；未改用付费 API。"
         "siwc_capability", "subscription_sharing_unsupported_capability" -> "当前 ChatGPT 套餐接口不支持这项输入、工具或请求设置。"
+        "siwc_registration_active" -> "该本机登记当前已重新授权或仍有待验证凭证，未移除本机登记。"
+        "siwc_registration_in_use" -> "该本机登记仍有关联的模型连接或助手在使用，请先切换助手，再到「系统设置 → 模型与连接 → 自定义连接与模型」处理旧连接。"
+        "siwc_registration_missing" -> "未找到对应的本机登记，列表已刷新。"
+        "siwc_settings_not_ready" -> "设置尚未加载完成，暂不能移除本机登记，请稍后再试。"
         else -> ChatGptPlanFailure.from(error).message.orEmpty()
     }
 }

@@ -42,6 +42,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.model.Assistant
@@ -126,7 +127,7 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                             val seconds = ((now - it).coerceAtLeast(0) / 1000)
                             "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
                         } ?: "正在接通…", color = cream.copy(alpha = .7f), fontSize = 16.sp)
-                        Text(if (voice.replyBlocked) "回复已暂停，通话仍保留" else call.audioInterruption ?: if (voice.reconnecting) "正在恢复识别连接" else when (voice.phase) {
+                        Text(if (voice.replyBlocked) "回复已暂停，通话仍保留" else formatCallAudioInterruptionForUi(call.audioInterruption) ?: if (voice.reconnecting) "正在恢复识别连接" else when (voice.phase) {
                             VoicePhase.Connecting -> "正在连接"
                             VoicePhase.Listening -> if (!voice.microphoneEnabled) "麦克风已关闭"
                                 else if (voice.pendingReplies > 0) "正在回应，也在等你说完" else "正在聆听"
@@ -135,6 +136,14 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                             VoicePhase.Error -> voice.error ?: "通话暂时中断"
                             VoicePhase.Off -> "正在准备"
                         }, color = cream, fontSize = 15.sp)
+                        OrbisCallAudioDeviceBar(
+                            callId = callId,
+                            call = call,
+                            voice = voice,
+                            runtime = runtime,
+                            foreground = cream,
+                            containerColor = cream.copy(alpha = .08f),
+                        )
                         OrbisCallQueueRecoveryControls(voice, cream,
                             onRecover = { runtime.resumeReplies(callId) }, onReview = {
                                 runtime.setReviewingReplies(callId, true)
@@ -144,8 +153,11 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                             })
                         if (call.canResumeAudio) FilledTonalButton(onClick = { runtime.resumeAudio(callId) },
                             modifier = Modifier.testTag("orbis-call-resume-audio")) { Text("恢复通话音频") }
-                        voice.recoveryNotice?.let { Text(it, color = cream.copy(alpha = .7f), fontSize = 12.sp,
-                            modifier = Modifier.testTag("orbis-call-recovery-notice")) }
+                        OrbisVoiceRecoveryNoticeText(
+                            rawNotice = voice.recoveryNotice,
+                            color = cream.copy(alpha = .7f),
+                            modifier = Modifier.testTag("orbis-call-recovery-notice"),
+                        )
                         if (voice.transcript.isNotBlank()) Text(voice.transcript,
                             modifier = Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
                             color = cream.copy(alpha = .6f), fontSize = 13.sp)
@@ -176,8 +188,50 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                             else -> "当前轮流说话；耳机或可用回声处理支持播放时插话"
                         }, color = cream.copy(alpha = .65f), fontSize = 12.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        OrbisStopPlaybackControl(voice.playbackToken, cream) {
-                            runtime.voiceSession.requestStopPlayback(it)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OrbisStopPlaybackControl(voice.playbackToken, cream) {
+                                runtime.voiceSession.requestStopPlayback(it)
+                            }
+                            if (callAssistant != null) {
+                                val settings = me.rerere.rikkahub.ui.context.LocalSettings.current
+                                val liveAssistant = settings.assistants.firstOrNull { it.id == callAssistant.id } ?: callAssistant
+                                val disableThinking = liveAssistant.disableThinkingInVoiceCall
+                                val toggleScope = rememberCoroutineScope()
+                                val settingsStore = remember {
+                                    org.koin.core.context.GlobalContext.getOrNull()
+                                        ?.getOrNull<me.rerere.rikkahub.data.datastore.SettingsStore>()
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val nextValue = !disableThinking
+                                        toggleScope.launch {
+                                            settingsStore?.update { latest ->
+                                                latest.copy(
+                                                    assistants = latest.assistants.map { item ->
+                                                        if (item.id == liveAssistant.id) {
+                                                            item.copy(disableThinkingInVoiceCall = nextValue)
+                                                        } else item
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    },
+                                    enabled = settingsStore != null,
+                                    modifier = Modifier.testTag("orbis-call-disable-thinking").semantics {
+                                        contentDescription = "语音通话时关闭思考"
+                                        stateDescription = if (disableThinking) "已开启免思考" else "未开启免思考"
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (disableThinking) cream.copy(alpha = .16f) else Color.Transparent,
+                                        contentColor = cream,
+                                    ),
+                                ) {
+                                    Text(if (disableThinking) "免思考：开" else "免思考：关")
+                                }
+                            }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.Top) {

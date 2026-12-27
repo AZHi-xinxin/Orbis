@@ -41,25 +41,92 @@ class BodyCapacityBoundaryTest {
         assertEquals(before, BodyRepository(memory) { clock }.snapshot())
     }
 
-    @Test fun fullReceiptLedgerRejectsNewEventButStillRecognizesDurableRetry() {
-        val original = BodyRepository(store(active())) { clock }
-        original.event("chat", "rest", 0, true, "already-committed")
-        val state = original.snapshot()
+    private fun fullLedger(state: BodyState): BodyState {
+        // Place the newest receipt first: JSON object order is not a revision order.
         val receipts = state.receipts.toMutableMap()
-        repeat(16000 - receipts.size) { index ->
-            receipts[index.toString(16).padStart(64, '0')] = "${"a".repeat(64)}:1"
+        for (seq in 16000 downTo 1) {
+            if (receipts.size == 16000) break
+            receipts[seq.toString(16).padStart(64, '0')] = "${"a".repeat(64)}:$seq"
         }
         assertEquals(16000, receipts.size)
-        val before = state.copy(receipts = receipts)
+        return state.copy(receipts = receipts)
+    }
+
+    @Test fun fullReceiptLedgerResumesAutoAndAcceptsNewMessagesAcrossReopen() {
+        val auto = definition.copy(triggerMode = "auto", rules = definition.rules.map { it.copy(keywords = listOf("休息")) })
+        val paused = BodyState(revision = 19902, clock = clock,
+            versions = (1..26).map { BodyVersion(it, clock.wallMs, auto) },
+            auto = BodyAutoState(pausedByCooling = true, cooldownUntil = clock.wallMs - 1))
+        val memory = store(fullLedger(paused))
+        val repo = BodyRepository(memory) { clock }
+        assertEquals(0, memory.writes)
+        repo.setRunningFromTool("chat", true, 19902, "resume")
+        val resumed = repo.snapshot()
+        assertTrue(resumed.running)
+        assertFalse(resumed.auto.pausedByCooling)
+        assertEquals(paused.versions, resumed.versions)
+        assertEquals(12_001, resumed.receipts.size)
+        assertFalse(resumed.receipts.containsKey("1".padStart(64, '0')))
+        assertEquals(19903L, repo.receiptSeq("resume"))
+        val reopened = BodyRepository(memory) { clock }
+        reopened.setRunningFromTool("chat", true, 19902, "resume")
+        assertEquals(1, memory.writes)
+        reopened.human("chat", "message1", "休息", false)
+        val after = reopened.snapshot()
+        assertEquals(51.0, after.snapshot.persistent.getValue("bond"), 0.0)
+        assertEquals(1, after.logs.count { it.event == "rest" })
+        val retry = BodyRepository(memory) { clock }
+        retry.human("fork", "message1", "休息", false)
+        assertEquals(after, retry.snapshot())
+        assertEquals(2, memory.writes)
+    }
+
+    @Test fun fullReceiptLedgerPreservesRecentRetriesAndRejectsConflictsBeforeAndAfterRollover() {
+        val original = BodyRepository(store(active().copy(revision = 19901))) { clock }
+        original.event("chat", "rest", 0, true, "already-committed")
+        val before = fullLedger(original.snapshot())
         val memory = store(before); val text = memory.text
         val repo = BodyRepository(memory) { clock }
-        val error = assertThrows(IllegalArgumentException::class.java) {
-            repo.event("chat", "rest", 0, true, "new-event")
-        }
-        assertEquals("body_receipt_limit", error.message)
-        unchanged(memory, repo, before, text)
         repo.event("chat", "rest", 0, true, "already-committed")
         unchanged(memory, repo, before, text)
+        repo.event("chat", "rest", 0, true, "new-event")
+        val reopened = BodyRepository(memory) { clock }
+        reopened.event("chat", "rest", 0, true, "already-committed")
+        reopened.event("chat", "rest", 0, true, "new-event")
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            reopened.event("chat", "rest", 1, true, "already-committed")
+        }
+        assertEquals("body_replay_conflict", error.message)
+        assertEquals(1, memory.writes)
+        assertEquals(19902L, reopened.receiptSeq("already-committed"))
+        assertEquals(19903L, reopened.receiptSeq("new-event"))
+        assertEquals(before.logs, reopened.snapshot().logs.dropLast(1))
+        assertEquals(52.0, reopened.snapshot().snapshot.persistent.getValue("bond"), 0.0)
+    }
+
+    @Test fun fullReceiptLedgerCompactsOnlyWithASuccessfulWrite() {
+        val before = fullLedger(active().copy(revision = 19902))
+        val memory = store(before)
+        val storage = object : ActivityStorage {
+            override fun read() = memory.read()
+            override fun write(text: String) = throw java.io.IOException("storage unavailable")
+        }
+        val repo = BodyRepository(storage) { clock }
+        assertThrows(java.io.IOException::class.java) {
+            repo.setRunningFromTool("chat", false, before.revision, "pause")
+        }
+        assertEquals(before, repo.snapshot())
+        val reopened = BodyRepository(memory) { clock }
+        assertEquals(before, reopened.snapshot())
+        reopened.setRunningFromTool("chat", false, before.revision, "pause")
+        assertFalse(reopened.snapshot().running)
+        val paused = fullLedger(reopened.snapshot())
+        val draftMemory = store(paused)
+        BodyRepository(draftMemory) { clock }.define(definition, paused.revision, "new-draft")
+        val saved = BodyRepository(draftMemory) { clock }.snapshot()
+        assertEquals(definition, saved.draft)
+        assertEquals(paused.versions, saved.versions)
+        assertEquals(paused.revision + 1, saved.revision)
     }
 
     @Test fun fullSessionMapEvictsOldestWindowWithoutCorruptingSharedStateAndRawApplyStillGuardsCap() {

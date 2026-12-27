@@ -20,6 +20,8 @@ data class ASRState(
     val errorKind: ASRFailureKind? = null,
     /** False after a captured frame was not sent; provider offsets no longer index the local PCM. */
     val pcmTimelineAligned: Boolean = true,
+    /** Actual microphone reported by AudioRecord.routedDevice while actively recording; null if inactive or unreported. */
+    val routedInputDevice: ASRInputDeviceInfo? = null,
 ) {
     val isRecording: Boolean
         get() = status == ASRStatus.Connecting || status == ASRStatus.Listening || status == ASRStatus.Stopping

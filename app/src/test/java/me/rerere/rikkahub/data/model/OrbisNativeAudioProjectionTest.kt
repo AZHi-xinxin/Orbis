@@ -18,6 +18,7 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
+import me.rerere.ai.ui.OrbisEventMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.KeyRoulette
@@ -240,6 +241,25 @@ class OrbisNativeAudioProjectionTest {
         assertEquals(setOf(2), findCurrentNativeAudioUserTurnIndices(adjacentUsers))
         assertTrue(adjacentProjected.all { msg -> msg.parts.none { it is UIMessagePart.Audio } })
         assertTrue(adjacentProjected[1].toText().contains("[语音条转写] 上一条相邻语音"))
+
+        // Intervening sentinel/event wake after a human voice turn -> must NOT resend stale raw audio.
+        val afterSentinel = listOf(
+            UIMessage.system("system"),
+            UIMessage(role = MessageRole.USER, parts = listOf(voiceNote(wav1, "上一轮语音"))),
+            UIMessage.assistant("已回复语音"),
+            UIMessage.user("定时哨兵提醒").copy(
+                orbisEvent = OrbisEventMetadata("rec-s1", "native_sentinel.rule-1", "ev-s1", 1_797_670_600_000L),
+            ),
+        )
+        val afterSentinelProjected = projectOrbisNativeAudioForRequest(
+            messages = afterSentinel,
+            nativeAudioEnabled = true,
+            degradeOrdinaryAudioWhenDisabled = true,
+            prepareWireAudio = { error("must not prepare stale voice audio on intervening sentinel wake") },
+        ).map { it.withVoiceNoteTranscripts() }
+        assertEquals(emptySet<Int>(), findCurrentNativeAudioUserTurnIndices(afterSentinel))
+        assertTrue(afterSentinelProjected.all { msg -> msg.parts.none { it is UIMessagePart.Audio } })
+        assertTrue(afterSentinelProjected[1].toText().contains("[语音条转写] 上一轮语音"))
 
         // Single latest USER message with two audio items -> sends ONLY the first audio, keeps second as text.
         val multiInOne = listOf(

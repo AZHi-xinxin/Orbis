@@ -170,4 +170,175 @@ class OrbisSentinelDiagnosticsTest {
         assertTrue(runCatching { disk.open().create(rule().copy(id = "forged", lastDiagnostic = good)) }.isFailure)
         assertEquals(before, disk.text)
     }
+
+    @Test fun `network IOException subtypes are separated from local_io_failed and keep Dev419 rollback compatibility`() {
+        val timeout = sentinelFailureDiagnostic(
+            java.net.SocketTimeoutException("https://PRIVATE_HOST/v1/chat Bearer sk-secret"),
+            SentinelFailureStage.PROACTIVE,
+            1000L,
+        )
+        assertEquals(SentinelFailureStage.PROACTIVE, timeout.stage)
+        assertEquals("unexpected_exception", timeout.code)
+        assertEquals("network_timeout", timeout.detailCode)
+        assertFalse(Json.encodeToString(timeout).contains("PRIVATE_HOST"))
+        assertFalse(Json.encodeToString(timeout).contains("sk-secret"))
+
+        val wrappedTimeout = sentinelFailureDiagnostic(
+            IOException("wrapper PRIVATE", java.net.SocketTimeoutException("read timed out")),
+            SentinelFailureStage.PROACTIVE,
+            1001L,
+        )
+        assertEquals("unexpected_exception", wrappedTimeout.code)
+        assertEquals("network_timeout", wrappedTimeout.detailCode)
+
+        val dns = sentinelFailureDiagnostic(
+            java.net.UnknownHostException("private.example.com"),
+            SentinelFailureStage.PROACTIVE,
+            1002L,
+        )
+        assertEquals("unexpected_exception", dns.code)
+        assertEquals("network_dns_failed", dns.detailCode)
+
+        val tls = sentinelFailureDiagnostic(
+            javax.net.ssl.SSLHandshakeException("cert mismatch PRIVATE"),
+            SentinelFailureStage.PROACTIVE,
+            1003L,
+        )
+        assertEquals("unexpected_exception", tls.code)
+        assertEquals("network_tls_failed", tls.detailCode)
+
+        val connect = sentinelFailureDiagnostic(
+            java.net.ConnectException("Connection refused 10.0.0.1"),
+            SentinelFailureStage.PROACTIVE,
+            1004L,
+        )
+        assertEquals("unexpected_exception", connect.code)
+        assertEquals("network_connection_failed", connect.detailCode)
+
+        val protocol = sentinelFailureDiagnostic(
+            java.net.ProtocolException("unexpected end of stream"),
+            SentinelFailureStage.PROACTIVE,
+            1005L,
+        )
+        assertEquals("unexpected_exception", protocol.code)
+        assertEquals("network_protocol_failed", protocol.detailCode)
+
+        val httpError = sentinelFailureDiagnostic(
+            me.rerere.ai.util.HttpException(message = "Bad Gateway PRIVATE_BODY", httpStatus = 502),
+            SentinelFailureStage.PROACTIVE,
+            1006L,
+        )
+        assertEquals("unexpected_exception", httpError.code)
+        assertEquals("http_error", httpError.detailCode)
+
+        // Synthetic OkHttp-originated plain EOFException / IOException classifies as network, not local file IO.
+        val okhttpEof = java.io.EOFException("PRIVATE_STREAM_EOF").apply {
+            stackTrace = arrayOf(
+                StackTraceElement("okhttp3.internal.http1.Http1ExchangeCodec", "readResponseHeaders", "Http1ExchangeCodec.kt", 190),
+                StackTraceElement("me.rerere.ai.provider.providers.OpenAIAPI", "generateText", "OpenAIAPI.kt", 42),
+            )
+        }
+        val eofDiag = sentinelFailureDiagnostic(okhttpEof, SentinelFailureStage.PROACTIVE, 1007L)
+        assertEquals("unexpected_exception", eofDiag.code)
+        assertEquals("network_stream_eof", eofDiag.detailCode)
+
+        val okhttpGenericIo = IOException("PRIVATE_OKHTTP_IO").apply {
+            stackTrace = arrayOf(
+                StackTraceElement("okhttp3.internal.connection.RealCall", "execute", "RealCall.kt", 154),
+            )
+        }
+        val netIoDiag = sentinelFailureDiagnostic(okhttpGenericIo, SentinelFailureStage.PROACTIVE, 1008L)
+        assertEquals("unexpected_exception", netIoDiag.code)
+        assertEquals("network_io_failed", netIoDiag.detailCode)
+
+        // True local file IO stays local_io_failed with null detailCode (byte-identical Dev419 JSON).
+        val localFileNotFound = sentinelFailureDiagnostic(
+            java.io.FileNotFoundException("/data/user/0/private/rules.json"),
+            SentinelFailureStage.PROACTIVE,
+            1009L,
+        )
+        assertEquals("local_io_failed", localFileNotFound.code)
+        assertNull(localFileNotFound.detailCode)
+        assertFalse(Json.encodeToString(localFileNotFound).contains("detailCode"))
+
+        // Forged detailCode is rejected by validate().
+        val badDetail = OrbisSentinelDiagnostic(1010L, SentinelFailureStage.PROACTIVE, "unexpected_exception", detailCode = "PRIVATE_CODE")
+        assertTrue(runCatching { badDetail.validate() }.isFailure)
+
+        // Sanitized log line contains stage/location/code/detail/exception class chain and zero raw secrets.
+        val logLine = formatSentinelFailureLogLine("65d070ae", wrappedTimeout, IOException("Bearer sk-SECRET https://evil.test", java.net.SocketTimeoutException("PRIVATE_MSG")))
+        assertTrue(logLine.contains("rule=65d070ae"))
+        assertTrue(logLine.contains("stage=proactive"))
+        assertTrue(logLine.contains("code=unexpected_exception"))
+        assertTrue(logLine.contains("detail=network_timeout"))
+        assertTrue(logLine.contains("ex=IOException->SocketTimeoutException"))
+        assertFalse(logLine.contains("SECRET"))
+        assertFalse(logLine.contains("PRIVATE"))
+        assertFalse(logLine.contains("https://"))
+
+        // ChatGptPlanFailure preserves detailCode for NETWORK and HTTP 502.
+        val planNet = sentinelFailureDiagnostic(
+            me.rerere.ai.provider.chatgpt.ChatGptPlanFailure.from(java.net.SocketTimeoutException("timeout")),
+            SentinelFailureStage.PROACTIVE,
+            1011L,
+        )
+        assertEquals("unexpected_exception", planNet.code)
+        assertEquals("network_io_failed", planNet.detailCode)
+
+        val plan502 = sentinelFailureDiagnostic(
+            me.rerere.ai.provider.chatgpt.ChatGptPlanFailure.from(
+                me.rerere.ai.util.HttpException(message = "server", httpStatus = 502),
+                status = 502,
+            ),
+            SentinelFailureStage.PROACTIVE,
+            1012L,
+        )
+        assertEquals("unexpected_exception", plan502.code)
+        assertEquals("http_error", plan502.detailCode)
+
+        // Status-less local ChatGptPlanFailure(SIGN_IN) is NOT mislabeled as a remote http_error.
+        val planLocalSignIn = sentinelFailureDiagnostic(
+            me.rerere.ai.provider.chatgpt.ChatGptPlanFailure.from(IllegalStateException("siwc_not_signed_in")),
+            SentinelFailureStage.PROACTIVE,
+            1017L,
+        )
+        assertEquals("unexpected_exception", planLocalSignIn.code)
+        assertNull(planLocalSignIn.detailCode)
+
+        // Spoofed message matching internal code NEVER overrides trusted SocketTimeoutException or HttpException.
+        val spoofedTimeout = sentinelFailureDiagnostic(
+            java.net.SocketTimeoutException("database_failed"),
+            SentinelFailureStage.PROACTIVE,
+            1013L,
+        )
+        assertEquals("unexpected_exception", spoofedTimeout.code)
+        assertEquals("network_timeout", spoofedTimeout.detailCode)
+
+        val spoofedHttp = sentinelFailureDiagnostic(
+            me.rerere.ai.util.HttpException(message = "local_io_failed", httpStatus = 200),
+            SentinelFailureStage.PROACTIVE,
+            1014L,
+        )
+        assertEquals("unexpected_exception", spoofedHttp.code)
+        assertEquals("http_error", spoofedHttp.detailCode)
+
+        // Plain non-network InterruptedIOException stays local_io_failed, while OkHttp InterruptedIOException becomes network_timeout.
+        val localInterrupted = sentinelFailureDiagnostic(
+            java.io.InterruptedIOException("file"),
+            SentinelFailureStage.COMPLETE,
+            1015L,
+        )
+        assertEquals("local_io_failed", localInterrupted.code)
+        assertNull(localInterrupted.detailCode)
+
+        val okhttpInterrupted = java.io.InterruptedIOException("timeout").apply {
+            stackTrace = arrayOf(
+                StackTraceElement("okio.AsyncTimeout", "newTimeoutException", "AsyncTimeout.kt", 120),
+                StackTraceElement("okhttp3.internal.connection.RealCall", "execute", "RealCall.kt", 154),
+            )
+        }
+        val netInterrupted = sentinelFailureDiagnostic(okhttpInterrupted, SentinelFailureStage.PROACTIVE, 1016L)
+        assertEquals("unexpected_exception", netInterrupted.code)
+        assertEquals("network_timeout", netInterrupted.detailCode)
+    }
 }

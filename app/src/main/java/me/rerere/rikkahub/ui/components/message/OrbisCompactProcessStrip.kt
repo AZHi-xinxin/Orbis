@@ -2,9 +2,11 @@ package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -45,6 +49,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
@@ -78,6 +83,84 @@ internal data class OrbisLeadingProcessSplit(
     val leadingSteps: List<ThinkingStep>,
     val bodyParts: List<UIMessagePart>,
 )
+
+private const val ORPHAN_THOUGHT_OPEN = "<thought>"
+private const val ORPHAN_THOUGHT_CLOSE = "</thought>"
+
+/**
+ * Presentation-only sanitizer for already-persisted assistant turns where an upstream gateway
+ * emitted `<thought>` inside `Reasoning` and left orphan closing `</thought>` (or
+ * `</thought></thought>`) inside the immediately following `Text` part. Never mutates persisted
+ * messages; keeps unrelated `Text` parts completely untouched.
+ */
+internal fun UIMessage.orphanThoughtTagSafePresentation(): UIMessage {
+    var hasTaggedReasoning = false
+    for (p in parts) {
+        if (p is UIMessagePart.Reasoning && p.reasoning.trimStart().startsWith(ORPHAN_THOUGHT_OPEN)) {
+            hasTaggedReasoning = true
+            break
+        }
+    }
+    if (!hasTaggedReasoning) return this
+    var expectClosingTag = false
+    var changed = false
+    val cleaned = buildList(parts.size) {
+        for (part in parts) {
+            when (part) {
+                is UIMessagePart.Reasoning -> {
+                    val trimmed = part.reasoning.trimStart()
+                    if (trimmed.startsWith(ORPHAN_THOUGHT_OPEN)) {
+                        var stripped = trimmed
+                        while (stripped.startsWith(ORPHAN_THOUGHT_OPEN)) {
+                            stripped = stripped.removePrefix(ORPHAN_THOUGHT_OPEN).trimStart()
+                        }
+                        while (stripped.trimEnd().endsWith(ORPHAN_THOUGHT_CLOSE)) {
+                            stripped = stripped.trimEnd().removeSuffix(ORPHAN_THOUGHT_CLOSE)
+                        }
+                        expectClosingTag = true
+                        changed = true
+                        add(part.copy(reasoning = stripped))
+                    } else {
+                        add(part)
+                    }
+                }
+                is UIMessagePart.Text -> {
+                    if (expectClosingTag) {
+                        var rest = part.text
+                        var strippedAny = false
+                        while (true) {
+                            val t = rest.trimStart()
+                            if (t.startsWith(ORPHAN_THOUGHT_CLOSE)) {
+                                rest = t.removePrefix(ORPHAN_THOUGHT_CLOSE)
+                                strippedAny = true
+                            } else {
+                                break
+                            }
+                        }
+                        if (strippedAny) {
+                            changed = true
+                            if (rest.isBlank()) {
+                                // Drop orphan closing-tag-only part so it never renders an empty bubble
+                                // or fractures a continuous thinking/tool strip.
+                                continue
+                            } else {
+                                expectClosingTag = false
+                                add(part.copy(text = rest))
+                            }
+                        } else {
+                            if (part.text.isNotBlank()) expectClosingTag = false
+                            add(part)
+                        }
+                    } else {
+                        add(part)
+                    }
+                }
+                else -> add(part)
+            }
+        }
+    }
+    return if (changed) copy(parts = cleaned) else this
+}
 
 internal data class OrbisCompactProcessSummary(
     val primaryText: String,
@@ -539,6 +622,7 @@ private fun AdaptiveProcessContainer(
  * Quiet Orbis-styled translucent pill that collapses thinking and completed tool calls into
  * a single compact bar (plus an optional second line `n个失败` only when failures occurred).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun OrbisCompactProcessStrip(
     summary: OrbisCompactProcessSummary,
@@ -548,6 +632,7 @@ internal fun OrbisCompactProcessStrip(
     frostedOverWallpaper: Boolean = false,
     icon: ImageVector = HugeIcons.Sparkles,
     prefix: String = "",
+    onLongClick: (() -> Unit)? = null,
 ) {
     val display = LocalSettings.current.displaySetting
     val bodyFontSizeSp = LocalTextStyle.current.fontSize.takeIf { it.isSp }?.value
@@ -559,13 +644,26 @@ internal fun OrbisCompactProcessStrip(
     val cornerDp = if (failureLine != null && !expanded) minOf(spec.pillCornerDp, 12) else spec.pillCornerDp
     val shape = RoundedCornerShape(cornerDp.dp)
     val labelSize = typography.metaSp.coerceAtLeast(10.5f)
+    val haptics = LocalHapticFeedback.current
 
     AdaptiveProcessContainer(
         spec = spec,
         shape = shape,
         modifier = modifier
             .clip(shape)
-            .clickable(onClick = onToggle)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onToggle,
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClick()
+                        },
+                    )
+                } else {
+                    Modifier.clickable(onClick = onToggle)
+                }
+            )
             .semantics {
                 stateDescription = if (expanded) "已展开过程" else "已收起过程"
             }
@@ -651,6 +749,7 @@ internal fun OrbisLeadingProcessHeader(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String, remember: Boolean) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onDeleteToolRecord: ((String) -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     if (steps.isEmpty()) return
     val isSingleReasoning = steps.size == 1 && steps[0] is ThinkingStep.ReasoningStep
@@ -666,6 +765,7 @@ internal fun OrbisLeadingProcessHeader(
             onToggle = { onExpandedChange(true) },
             frostedOverWallpaper = true,
             icon = if (isSingleReasoning) HugeIcons.Idea01 else HugeIcons.Sparkles,
+            onLongClick = onLongClick,
         )
         return@ProvideTextStyle
     }
@@ -696,6 +796,7 @@ internal fun OrbisLeadingProcessHeader(
                         frostedOverWallpaper = false,
                         icon = HugeIcons.Sparkles,
                         prefix = "收起 · ",
+                        onLongClick = onLongClick,
                     )
                 }
                 ChainOfThought(
@@ -707,6 +808,7 @@ internal fun OrbisLeadingProcessHeader(
                     showTimelineLine = false,
                     stepDividerColor = cardSpec.contentInk.copy(alpha = 0.12f),
                     cardColors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    onStepLongClick = onLongClick,
                 ) { indexedStep ->
                     val step = indexedStep.value
                     when (step) {

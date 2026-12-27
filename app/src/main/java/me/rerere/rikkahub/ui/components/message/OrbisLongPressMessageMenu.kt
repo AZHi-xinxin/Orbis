@@ -158,6 +158,8 @@ internal fun OrbisLongPressMessageMenu(
             safeMessage.parts.any { it is UIMessagePart.Audio } -> "语音消息"
             safeMessage.parts.any { it is UIMessagePart.Video } -> "视频消息"
             safeMessage.parts.any { it is UIMessagePart.Document } -> "文件消息"
+            safeMessage.parts.any { it is UIMessagePart.Tool || it is UIMessagePart.ServerTool } -> "工具调用消息"
+            safeMessage.parts.any { it is UIMessagePart.Reasoning } -> "思考过程消息"
             else -> "消息操作"
         }
     }
@@ -190,9 +192,11 @@ internal fun OrbisLongPressMessageMenu(
                 onDismiss(); onQuote()
             })
         }
-        add(LongPressGridAction("select_copy", stringResource(R.string.select_and_copy), HugeIcons.TextSelection) {
-            onDismiss(); onSelectAndCopy()
-        })
+        if (hasTextContent) {
+            add(LongPressGridAction("select_copy", stringResource(R.string.select_and_copy), HugeIcons.TextSelection) {
+                onDismiss(); onSelectAndCopy()
+            })
+        }
         add(LongPressGridAction("fork", stringResource(R.string.create_fork), HugeIcons.GitFork) {
             onDismiss(); onFork()
         })
@@ -386,15 +390,17 @@ internal fun OrbisLongPressMessageMenu(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PrimaryMenuButton(
-                            label = stringResource(R.string.copy),
-                            icon = HugeIcons.Copy01,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                context.copyMessageToClipboard(safeMessage)
-                                onDismiss()
-                            },
-                        )
+                        if (hasTextContent) {
+                            PrimaryMenuButton(
+                                label = stringResource(R.string.copy),
+                                icon = HugeIcons.Copy01,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    context.copyMessageToClipboard(safeMessage)
+                                    onDismiss()
+                                },
+                            )
+                        }
                         if (isUser && !privateOperation) {
                             PrimaryMenuButton(
                                 label = stringResource(R.string.edit),
@@ -427,28 +433,30 @@ internal fun OrbisLongPressMessageMenu(
                             },
                         )
                         if (!isUser) {
-                            PrimaryMenuButton(
-                                label = if (isSpeaking) "停止" else "朗读",
-                                icon = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
-                                enabled = isTtsAvailable,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (!isSpeaking) {
-                                        var textToSpeak = safeMessage.toText()
-                                        if (settings.displaySetting.ttsOnlyReadQuoted) {
-                                            textToSpeak = textToSpeak.extractQuotedContentAsText() ?: textToSpeak
+                            if (hasTextContent || isSpeaking) {
+                                PrimaryMenuButton(
+                                    label = if (isSpeaking) "停止" else "朗读",
+                                    icon = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
+                                    enabled = isTtsAvailable,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        if (!isSpeaking) {
+                                            var textToSpeak = safeMessage.toText()
+                                            if (settings.displaySetting.ttsOnlyReadQuoted) {
+                                                textToSpeak = textToSpeak.extractQuotedContentAsText() ?: textToSpeak
+                                            }
+                                            if (settings.displaySetting.ttsOnlyReadOutsideBrackets) {
+                                                textToSpeak = textToSpeak.removeBracketedContent() ?: textToSpeak
+                                            }
+                                            tts.speak(textToSpeak)
+                                        } else {
+                                            tts.stop()
                                         }
-                                        if (settings.displaySetting.ttsOnlyReadOutsideBrackets) {
-                                            textToSpeak = textToSpeak.removeBracketedContent() ?: textToSpeak
-                                        }
-                                        tts.speak(textToSpeak)
-                                    } else {
-                                        tts.stop()
-                                    }
-                                    onDismiss()
-                                },
-                            )
-                            if (onRequestTranslate != null && !privateOperation) {
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                            if (hasTextContent && onRequestTranslate != null && !privateOperation) {
                                 PrimaryMenuButton(
                                     label = "翻译",
                                     icon = HugeIcons.Translate,

@@ -308,6 +308,133 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             }
                         },
                     )
+                    if (BuildConfig.ORBIS_ENABLED) item(
+                        headlineContent = { Text("语音条转文字字号、颜色与轻底卡") },
+                        supportingContent = {
+                            val currentAppearance = displaySetting.appearanceForStyle(deepSeek).normalized()
+                            val colors = OrbisTheme.colors
+                            val spec = me.rerere.rikkahub.ui.components.message.resolveVoiceTranscriptPresentation(
+                                appearance = currentAppearance,
+                                voiceBubble = null,
+                                proseBubble = null,
+                                panelColor = colors.panel,
+                                pageColor = colors.page,
+                                fallbackInk = colors.ink,
+                                overWallpaper = false,
+                            )
+                            var voiceColorEditorOpen by rememberSaveable { mutableStateOf(false) }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "转文字字号",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Slider(
+                                        value = currentAppearance.voiceTranscriptFontSizeRatio,
+                                        onValueChange = { ratio ->
+                                            val clamped = me.rerere.rikkahub.data.model.normalizeVoiceTranscriptFontSizeRatio(ratio)
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(voiceTranscriptFontSizeRatio = clamped)
+                                            }
+                                            vm.setVoiceTranscriptFontSizeRatio(clamped, deepSeek) {
+                                                toaster.show("语音转文字字号保存失败，请重新设置。", type = ToastType.Error)
+                                            }
+                                        },
+                                        valueRange = me.rerere.rikkahub.data.model.MIN_VOICE_TRANSCRIPT_FONT_SIZE_RATIO..me.rerere.rikkahub.data.model.MAX_VOICE_TRANSCRIPT_FONT_SIZE_RATIO,
+                                        steps = 13,
+                                        modifier = Modifier.weight(1f).testTag("voice-transcript-font-size-slider"),
+                                    )
+                                    Text(text = "${(currentAppearance.voiceTranscriptFontSizeRatio * 100).roundToInt()}%")
+                                }
+                                Text(
+                                    text = "单独调节语音条转文字大小（70%–140%），长语音不占屏且不影响普通聊天正文。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "轻底卡不透明度",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Slider(
+                                        value = currentAppearance.voiceTranscriptCardOpacity,
+                                        onValueChange = { opacity ->
+                                            val clamped = opacity.coerceIn(0f, 1f)
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(voiceTranscriptCardOpacity = clamped)
+                                            }
+                                            vm.setVoiceTranscriptCardOpacity(clamped, deepSeek) {
+                                                toaster.show("语音转文字底卡保存失败，请重新设置。", type = ToastType.Error)
+                                            }
+                                        },
+                                        valueRange = 0f..1f,
+                                        steps = 19,
+                                        modifier = Modifier.weight(1f).testTag("voice-transcript-card-opacity-slider"),
+                                    )
+                                    Text(text = "${(currentAppearance.voiceTranscriptCardOpacity * 100).roundToInt()}%")
+                                }
+                                Text(
+                                    text = "0% 为裸字显示；调高后给语音转文字加一层柔和轻底卡并自动校验对比度，防止撞壁纸看不清。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(onClick = { voiceColorEditorOpen = !voiceColorEditorOpen }) {
+                                        Text(
+                                            if (voiceColorEditorOpen) "收起转文字独立颜色"
+                                            else if (currentAppearance.voiceTranscriptTextColor == null) "单独设置转文字颜色"
+                                            else "调整转文字独立颜色",
+                                        )
+                                    }
+                                    if (currentAppearance.voiceTranscriptTextColor != null ||
+                                        currentAppearance.voiceTranscriptCardOpacity > 0.01f ||
+                                        kotlin.math.abs(currentAppearance.voiceTranscriptFontSizeRatio - me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO) > 0.01f
+                                    ) {
+                                        TextButton(onClick = {
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(
+                                                    voiceTranscriptTextColor = null,
+                                                    voiceTranscriptCardOpacity = 0f,
+                                                    voiceTranscriptFontSizeRatio = me.rerere.rikkahub.data.model.DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO,
+                                                )
+                                            }
+                                            vm.resetVoiceTranscriptStyle(deepSeek) {
+                                                toaster.show("语音转文字样式重置失败，请重试。", type = ToastType.Error)
+                                            }
+                                        }) { Text("恢复默认") }
+                                    }
+                                }
+                                if (voiceColorEditorOpen) {
+                                    OrbisChatTextColorEditor(
+                                        color = currentAppearance.voiceTranscriptTextColor,
+                                        defaultColor = spec.textColor,
+                                        onColorChange = { color ->
+                                            displaySetting = displaySetting.withAppearanceForStyle(deepSeek) {
+                                                it.copy(voiceTranscriptTextColor = color)
+                                            }
+                                            vm.setVoiceTranscriptTextColor(color, deepSeek) {
+                                                toaster.show("语音转文字颜色保存失败，请重新设置。", type = ToastType.Error)
+                                            }
+                                        },
+                                        defaultLabel = "自动对比度",
+                                        resetLabel = "恢复自动",
+                                        tagPrefix = "voice-transcript-color",
+                                        lightnessDescription = "语音转文字颜色亮度",
+                                    )
+                                }
+                            }
+                        },
+                    )
                     if (!BuildConfig.ORBIS_ENABLED) item(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_bubble_opacity_title)) },
                         supportingContent = {

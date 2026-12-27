@@ -6,6 +6,32 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
+internal const val DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO = 1.0f
+internal const val MIN_VOICE_TRANSCRIPT_FONT_SIZE_RATIO = 0.70f
+internal const val MAX_VOICE_TRANSCRIPT_FONT_SIZE_RATIO = 1.40f
+
+internal const val DEFAULT_CHAT_AVATAR_SIZE_DP = 27
+internal const val MIN_CHAT_AVATAR_SIZE_DP = 24
+internal const val MAX_CHAT_AVATAR_SIZE_DP = 48
+
+internal fun normalizeVoiceTranscriptFontSizeRatio(ratio: Float): Float =
+    if (ratio.isFinite()) ratio.coerceIn(MIN_VOICE_TRANSCRIPT_FONT_SIZE_RATIO, MAX_VOICE_TRANSCRIPT_FONT_SIZE_RATIO)
+    else DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO
+
+internal fun normalizeChatAvatarSizeDp(sizeDp: Int): Int =
+    sizeDp.coerceIn(MIN_CHAT_AVATAR_SIZE_DP, MAX_CHAT_AVATAR_SIZE_DP)
+
+/** Outer touch/layout box for a chat side avatar; preserves >=32dp pat target and extra room for frames. */
+internal fun computeOrbisSideAvatarOuterSizeDp(avatarSizeDp: Int, hasFrame: Boolean): Int {
+    val clean = normalizeChatAvatarSizeDp(avatarSizeDp)
+    val padding = if (hasFrame) 7 else 5
+    return maxOf(32, clean + padding)
+}
+
+/** Horizontal gutter reserved beside a side-avatar message row (outer box + 9dp row gap). */
+internal fun computeOrbisSideAvatarGutterDp(avatarSizeDp: Int, hasFrame: Boolean): Int =
+    computeOrbisSideAvatarOuterSizeDp(avatarSizeDp, hasFrame) + 9
+
 /** Local presentation preferences; never a model prompt or an assistant identity. */
 @Serializable
 data class OrbisAppearance(
@@ -38,6 +64,14 @@ data class OrbisAppearance(
     val processCardStyle: OrbisProcessCardStyle = OrbisProcessCardStyle.MATCH_BUBBLE,
     /** Optional manual backdrop opacity (0.0..1.0) for thinking/tool strip & card; null = smart adaptive. */
     val processCardOpacity: Float? = null,
+    /** Optional opaque ARGB for voice-note transcript text; null uses contrast-adaptive theme color. */
+    val voiceTranscriptTextColor: Int? = null,
+    /** Optional light backing card opacity (0.0..1.0) behind voice-note transcript; 0f = bare text. */
+    val voiceTranscriptCardOpacity: Float = 0f,
+    /** Independent font-size scale ratio (0.70..1.40) for voice-note transcripts; 1.0 = match body. */
+    val voiceTranscriptFontSizeRatio: Float = DEFAULT_VOICE_TRANSCRIPT_FONT_SIZE_RATIO,
+    /** Chat side avatar inner diameter/width in dp (24..48); defaults to 27dp. */
+    val chatAvatarSizeDp: Int = DEFAULT_CHAT_AVATAR_SIZE_DP,
 ) {
     fun bubbleOpacityForRole(user: Boolean): Float {
         val legacy = bubbleOpacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .92f
@@ -56,6 +90,10 @@ data class OrbisAppearance(
         reasoningTextAlpha = if (reasoningTextAlpha.isFinite()) reasoningTextAlpha.coerceIn(0.35f, 1f) else 0.72f,
         eventOpacity = if (eventOpacity.isFinite()) eventOpacity.coerceIn(0f, 1f) else .22f,
         processCardOpacity = processCardOpacity?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+        voiceTranscriptTextColor = voiceTranscriptTextColor?.or(0xFF000000.toInt()),
+        voiceTranscriptCardOpacity = if (voiceTranscriptCardOpacity.isFinite()) voiceTranscriptCardOpacity.coerceIn(0f, 1f) else 0f,
+        voiceTranscriptFontSizeRatio = normalizeVoiceTranscriptFontSizeRatio(voiceTranscriptFontSizeRatio),
+        chatAvatarSizeDp = normalizeChatAvatarSizeDp(chatAvatarSizeDp),
     )
 }
 

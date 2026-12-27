@@ -2,17 +2,25 @@ package me.rerere.rikkahub.data.orbis.video
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.test.runTest
+import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.providers.openai.OpenAIProvider
 import me.rerere.ai.util.HttpException
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.ChatAudioRoute
+import me.rerere.rikkahub.data.model.ChatVideoAttachmentMeta
+import me.rerere.rikkahub.data.model.ChatVideoDeliveryMode
 import me.rerere.rikkahub.data.model.OrbisChatVideoTurn
 import me.rerere.rikkahub.data.model.PreparedChatVideoTurnResult
 import me.rerere.rikkahub.data.model.chatAudioRoute
+import me.rerere.rikkahub.data.model.resolveChatVideoDeliveryPlan
 import me.rerere.rikkahub.data.orbis.diagnostics.diagnosticCode
 import me.rerere.rikkahub.data.orbis.diagnostics.diagnosticCodes
 import me.rerere.rikkahub.data.orbis.diagnostics.diagnosticFailure
+import me.rerere.rikkahub.data.orbis.selectGomokuModel
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -185,5 +193,113 @@ class StAudioRouteAndDiagnosticsTest {
             assertEquals("http_response", event.phase)
             assertEquals(code, diagnosticCode("HTTP $status: $code"))
         }
+    }
+
+    @Test
+    fun `gemini-4-argon-vertex-eu ST models contract enables native audio, google_inline_video with sound, and auxiliary alias`() = runTest {
+        val modelId = "gemini-4-argon-vertex-eu"
+        val auxId = "$modelId--auxiliary-no-memory"
+        val body = """
+            {
+              "object": "list",
+              "data": [
+                {
+                  "id": "$modelId",
+                  "st_audio": { "enabled": true },
+                  "st_video": {
+                    "contract": "st-video/1",
+                    "mode": "google_inline_video",
+                    "mime_types": ["video/mp4"],
+                    "max_bytes": 14680064,
+                    "max_duration_ms": 60000,
+                    "max_pixels": 2073600,
+                    "max_per_turn": 1,
+                    "audio": true
+                  }
+                },
+                {
+                  "id": "$auxId",
+                  "st_audio": { "enabled": false }
+                }
+              ]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/v1/models") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        http.start()
+        server = http
+
+        val baseProvider = ProviderSetting.OpenAI(
+            name = "ST",
+            enabled = true,
+            baseUrl = "http://127.0.0.1:${http.address.port}/v1",
+            apiKey = "st-test-key",
+        )
+        val client = OkHttpClient()
+
+        // 1. Model directory discovery auto-populates supportsAudioInput from st_audio.enabled
+        val discovered = OpenAIProvider(client).listModels(baseProvider)
+        val mainDiscovered = discovered.single { it.modelId == modelId }
+        val auxDiscovered = discovered.single { it.modelId == auxId }
+        assertTrue(mainDiscovered.supportsAudioInput)
+        assertEquals(false, auxDiscovered.supportsAudioInput)
+
+        val argonModel = mainDiscovered.copy(
+            inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+            abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
+        )
+        val provider = baseProvider.copy(models = listOf(argonModel, auxDiscovered))
+
+        // 2. Native voice / audio route via ST st_audio.enabled == true
+        val stAudioEnabled = OrbisStVideoCapabilityClient.resolveAudioEnabled(client, provider, argonModel)
+        assertEquals(true, stAudioEnabled)
+        val assistant = Assistant(
+            name = "Test",
+            orbisNativeAudioInputEnabled = true,
+            orbisAudioAnalysisEnabled = true,
+        )
+        assertEquals(ChatAudioRoute.NATIVE, assistant.chatAudioRoute(argonModel, provider, stAudioEnabled))
+
+        // 3. Video WITH sound routes to ST_GOOGLE_INLINE_VIDEO (never falls into non-native audio-analysis double-billing)
+        val stVideoCap = OrbisStVideoCapabilityClient.resolveCapability(client, provider, argonModel)
+        assertNotNull(stVideoCap)
+        assertEquals("google_inline_video", stVideoCap!!.mode)
+        assertTrue(stVideoCap.audio)
+
+        val meta = ChatVideoAttachmentMeta(
+            videoRef = "vid_argon_eu",
+            durationMs = 15_000L,
+            startMs = 0L,
+            endMs = 15_000L,
+            hasAudio = true,
+            fileSizeBytes = 4L * 1024L * 1024L,
+            mimeType = "video/mp4",
+            preferNativeWhenSupported = true,
+            width = 1280,
+            height = 720,
+            confirmedStVideoMode = "google_inline_video",
+            confirmedStVideoModelId = modelId,
+        )
+        val plan = resolveChatVideoDeliveryPlan(
+            model = argonModel,
+            provider = provider,
+            settings = Settings(providers = listOf(provider)),
+            assistant = assistant,
+            meta = meta,
+            stVideoCapability = stVideoCap,
+            requirePreviewConfirmationForSt = true,
+        )
+        assertEquals(ChatVideoDeliveryMode.ST_GOOGLE_INLINE_VIDEO, plan.mode)
+        assertTrue("Expected audio badge, got: ${plan.badgeText}", plan.badgeText.contains("含音轨"))
+        assertNull(plan.oversizeNativeWarning)
+
+        // 4. Auxiliary no-memory alias selection stays matched to the same ST provider
+        val selectedAux = selectGomokuModel(argonModel, listOf(provider))
+        assertEquals(auxId, selectedAux.modelId)
     }
 }

@@ -48,8 +48,24 @@ class CompanionAnniversariesTest {
         val item = AnniversaryItem("在一起", "2020-02-29", "countup", repeatYearly = true)
         assertEquals(1L, anniversaryTiming(item, day("2020-02-29")).days)
         assertEquals(367L, anniversaryTiming(item, day("2021-03-01")).days)
-        assertEquals("2020-02-29 · 第 367 天", anniversaryDisplay(item, day("2021-03-01")))
+        assertEquals("2020-02-29 · 第 367 天 · 距 2 周年还有 364 天", anniversaryDisplay(item, day("2021-03-01")))
         assertEquals("2020-02-29 · 还有 1 天开始", anniversaryDisplay(item, day("2020-02-28")))
+    }
+
+    @Test fun countupDisplayShowsNextAnnualMilestoneAndAnniversaryDayClearly() {
+        val moved = AnniversaryItem("搬家到Orbis", "2026-11-10", "countup")
+        assertEquals("2026-11-10 · 第 46 天 · 距 1 周年还有 320 天", anniversaryDisplay(moved, day("2026-12-25")))
+        assertEquals("2026-11-10 · 第 366 天 · 今天满 1 周年", anniversaryDisplay(moved, day("2027-11-10")))
+        assertEquals("2026-11-10 · 第 367 天 · 距 2 周年还有 365 天", anniversaryDisplay(moved, day("2027-11-11")))
+
+        // Leap day countup maps to Feb 28 in non-leap year and Feb 29 in leap year.
+        val leap = AnniversaryItem("闰年纪念", "2020-02-29", "countup")
+        assertEquals("2020-02-29 · 第 366 天 · 今天满 1 周年", anniversaryDisplay(leap, day("2021-02-28")))
+        assertEquals("2020-02-29 · 第 1462 天 · 今天满 4 周年", anniversaryDisplay(leap, day("2024-02-29")))
+
+        // Extreme year 9999 does not crash.
+        val farFuture = AnniversaryItem("极远", "9999-01-01", "countup")
+        assertEquals("9999-01-01 · 第 1 天", anniversaryDisplay(farFuture, day("9999-01-01")))
     }
 
     @Test fun missingYearlyFieldLeavesOldCountdownAsFullDateAndDoesNotWrite() {
@@ -164,5 +180,161 @@ class CompanionAnniversariesTest {
         assertFalse(result.ok); assertEquals("unknown", result.outcome)
         assertEquals("anniversary_save_unknown", result.error)
         assertEquals(1, f.writes)
+    }
+
+    @Test fun advanceCountdownRemindersMatchCountdownAndCountupMilestonesWithoutMutatingLegacyRows() {
+        val f = Fixture()
+        assertTrue(f.store.set("生日", "2000-12-30", "countdown", repeatYearly = true, reminderDays = listOf(7, 1, 0, 30, 7)).ok)
+        assertTrue(f.store.set("在一起", "2024-12-30", "countup", reminderDays = listOf(7, 0)).ok)
+        assertTrue(f.store.set("不提醒项", "2026-12-30", "countdown").ok)
+
+        val saved = f.store.snapshot().items
+        assertEquals(listOf(30, 7, 1, 0), saved[0].reminderDays)
+        assertEquals(listOf(7, 0), saved[1].reminderDays)
+        assertEquals(emptyList<Int>(), saved[2].reminderDays)
+
+        // 7 days before 2026-12-30 -> both countdown and countup 2-year milestone hit
+        val due7 = dueAnniversaryReminders(saved, day("2026-12-23"))
+        assertEquals(2, due7.size)
+        assertEquals("在一起", due7[0].name)
+        assertEquals(7, due7[0].daysRemaining)
+        assertEquals(2, due7[0].yearsMilestone)
+        assertEquals("生日", due7[1].name)
+        assertEquals(7, due7[1].daysRemaining)
+        assertNull(due7[1].yearsMilestone)
+
+        // Non-matching day -> zero reminders
+        assertTrue(dueAnniversaryReminders(saved, day("2026-12-25")).isEmpty())
+
+        // Invalid reminder days rejected cleanly
+        assertFalse(f.store.set("坏天数", "2026-12-30", reminderDays = listOf(-1)).ok)
+        assertFalse(f.store.set("超限天数", "2026-12-30", reminderDays = listOf(400)).ok)
+        assertFalse(f.store.set("太多节点", "2026-12-30", reminderDays = (0..12).toList()).ok)
+
+        // Edit can clear reminder days
+        val first = f.store.snapshot().items[0]
+        assertTrue(f.store.edit(0, first, reminderDays = emptyList()).ok)
+        assertEquals(emptyList<Int>(), f.store.snapshot().items[0].reminderDays)
+    }
+
+    @Test fun setJsonCreatesUpdatesPinsRespectsLimitAndPreservesOmittedFields() {
+        val f = Fixture()
+        val today = day("2026-12-25")
+        val createArgs = org.json.JSONObject()
+            .put("name", "相遇纪念日")
+            .put("date", "2024-7-10")
+            .put("type", "countup")
+            .put("repeat_yearly", true)
+            .put("reminder_days", JSONArray(listOf(7, 1, 0)))
+            .put("pinned", true)
+        val created = org.json.JSONObject(f.store.setJson(createArgs, today))
+        assertTrue(created.getBoolean("ok"))
+        assertEquals("completed", created.getString("outcome"))
+        assertTrue(created.getBoolean("changed"))
+        assertEquals("2024-07-10", created.getJSONObject("item").getString("date"))
+        assertTrue(created.getJSONObject("item").getBoolean("pinned"))
+        assertTrue(f.store.query(today).contains("已置顶"))
+        assertTrue(f.store.query(today).contains("提前 7 天"))
+
+        // Updating only reminder_days preserves type, repeat_yearly, and pinned.
+        val updateArgs = org.json.JSONObject()
+            .put("name", "相遇纪念日")
+            .put("date", "2024-07-10")
+            .put("reminder_days", JSONArray(listOf(15, 0)))
+        val updated = org.json.JSONObject(f.store.setJson(updateArgs, today))
+        assertTrue(updated.getBoolean("ok"))
+        val item = f.store.snapshot().items.single()
+        assertEquals("countup", item.type)
+        assertTrue(item.repeatYearly)
+        assertTrue(item.pinned)
+        assertEquals(listOf(15, 0), item.reminderDays)
+
+        // Pin cap of 3 is enforced on set() / setJson().
+        assertTrue(f.store.set("二", "2026-01-02", pinned = true).ok)
+        assertTrue(f.store.set("三", "2026-01-03", pinned = true).ok)
+        val fourthPinned = org.json.JSONObject(f.store.setJson(
+            org.json.JSONObject().put("name", "四").put("date", "2026-01-04").put("pinned", true),
+            today,
+        ))
+        assertFalse(fourthPinned.getBoolean("ok"))
+        assertEquals("anniversary_pins_full", fourthPinned.getJSONObject("error").getString("code"))
+        assertEquals("not_started", fourthPinned.getString("outcome"))
+    }
+
+    @Test fun unconfirmedCommitRemainsUnknownOnSameArgsRetryAndRecoversOnlyAfterConfirmedWrite() {
+        val f = Fixture()
+        f.commit = false
+        val today = day("2026-12-25")
+        val args = org.json.JSONObject().put("name", "重要日子").put("date", "2026-12-25")
+
+        val first = org.json.JSONObject(f.store.setJson(args, today))
+        assertFalse(first.getBoolean("ok"))
+        assertEquals("unknown", first.getString("outcome"))
+        assertEquals("anniversary_save_unknown", first.getJSONObject("error").getString("code"))
+        assertEquals(1, f.writes)
+        assertTrue(f.store.snapshot().unconfirmed)
+        assertTrue(f.store.query(today).contains("尚未确认落盘"))
+
+        // Immediate same-arg retry while commit still fails MUST NOT falsely report completed/changed=false!
+        val second = org.json.JSONObject(f.store.setJson(args, today))
+        assertFalse(second.getBoolean("ok"))
+        assertEquals("unknown", second.getString("outcome"))
+        assertEquals("anniversary_save_unknown", second.getJSONObject("error").getString("code"))
+        assertEquals(2, f.writes)
+
+        // Once underlying write succeeds, same-arg retry confirms durability and clears unconfirmed warning.
+        f.commit = true
+        val third = org.json.JSONObject(f.store.setJson(args, today))
+        assertTrue(third.getBoolean("ok"))
+        assertEquals("completed", third.getString("outcome"))
+        assertEquals(3, f.writes)
+        assertFalse(f.store.snapshot().unconfirmed)
+        assertFalse(f.store.query(today).contains("尚未确认落盘"))
+
+        // Reload on a fresh store instance sees the confirmed persisted record cleanly.
+        val reloaded = CompanionAnniversaries({ f.raw }) { true }
+        assertEquals(1, reloaded.snapshot().items.size)
+        assertFalse(reloaded.snapshot().unconfirmed)
+    }
+
+    @Test fun newlineNamesAreRejectedOnWriteAndLegacyNewlinesRenderSingleLineInQuery() {
+        val f = Fixture()
+        val today = day("2026-12-25")
+        val bad = org.json.JSONObject(f.store.setJson(
+            org.json.JSONObject().put("name", "A\n- B").put("date", "2026-12-25"),
+            today,
+        ))
+        assertFalse(bad.getBoolean("ok"))
+        assertEquals("anniversary_arguments_invalid", bad.getJSONObject("error").getString("code"))
+        assertEquals(0, f.writes)
+
+        // Legacy persisted entry with embedded newline stays readable and collapses to one line in query() and due reminders.
+        val legacy = Fixture("""[{"name":"A\n- B","date":"2026-12-25","type":"countdown","reminder_days":[0]}]""")
+        val lines = legacy.store.query(today).lines()
+        assertEquals(2, lines.size) // header + single item line
+        assertTrue(lines[1].startsWith("A - B："))
+        val due = dueAnniversaryReminders(legacy.store.snapshot().items, today)
+        assertEquals(1, due.size)
+        assertEquals("A - B", due.single().name)
+    }
+
+    @Test fun throwingReadIsCaughtInSnapshotAndSetJsonWithoutOverwritingData() {
+        var writes = 0
+        val throwingStore = CompanionAnniversaries(
+            read = { throw ClassCastException("wrong pref type") },
+            write = { writes++; true },
+        )
+        val snap = throwingStore.snapshot()
+        assertEquals("anniversary_data_invalid", snap.error)
+        assertTrue(snap.items.isEmpty())
+
+        val setResp = org.json.JSONObject(throwingStore.setJson(
+            org.json.JSONObject().put("name", "纪念日").put("date", "2026-12-25"),
+            day("2026-12-25"),
+        ))
+        assertFalse(setResp.getBoolean("ok"))
+        assertEquals("not_started", setResp.getString("outcome"))
+        assertEquals("anniversary_data_invalid", setResp.getJSONObject("error").getString("code"))
+        assertEquals(0, writes)
     }
 }

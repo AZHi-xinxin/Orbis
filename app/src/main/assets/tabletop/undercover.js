@@ -32,7 +32,9 @@ async function lobby(){++visit;room='';status=null;events=[];roomStamp='';action
  const rooms=el('section');rooms.id='rooms';rooms.append(el('p','正在寻找词桌…','muted'));
  const intro=el('div','','intro-steps');for(const [mark,label] of [['✧','领取秘密词'],['“','轮流描述'],['◇','投票找卧底']])intro.append(append(el('div'),el('span',mark),el('small',label)));
  root.append(hero,intro,create,controls,append(el('div','','row spread section-title'),append(el('div'),el('div','02 / 今晚坐哪一桌','eyebrow'),el('h3','正在等你的词桌')),button('刷新',refresh,'small')),rooms,el('p','胜利阵营全员 +5 · 同步本游戏榜与星夜总榜','lobby-foot muted'));
- if(native)await refresh();else rooms.replaceChildren(el('p','请在 Orbis 的星夜桌游中打开。','empty muted'));
+async function tryAutoEnterInvite(){if(!native||room)return;try{const r=await callNative('consume_auto_enter');if(r?.room){await enter(r.room,r.observing===true,false,true);if(r.message)notice(r.message);}else if(r?.message)notice(r.message);}catch(e){notice(e.message||'自动入席未完成，可手动开桌');}}
+window.tabletopTriggerAutoEnter=()=>guard(tryAutoEnterInvite);
+ if(native){await tryAutoEnterInvite();if(!room)await refresh();}else rooms.replaceChildren(el('p','请在 Orbis 的星夜桌游中打开。','empty muted'));
 }
 async function resume(){const r=await callNative('restore_connection');if(!r.room)throw Error('还没有原席位，请在大厅选择一桌。');await enter(r.room,false,false,true);}
 async function enter(rid,observe=false,aiOnly=false,restored=false){const token=++visit;

@@ -7,6 +7,7 @@ import kotlinx.coroutines.*
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.isOrbisVoiceNote
 import me.rerere.rikkahub.data.model.voiceNoteTranscript
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRecord
@@ -123,13 +124,36 @@ class BodyStatusRuntime(
     }
 }
 
-class BodyStatusTurn internal constructor(val report: String, private val enabled: () -> Boolean) {
-    private var revoked = false
-    internal fun withPrivateReport(extra: String) = BodyStatusTurn(report + "\n\n" + extra, enabled)
-    internal fun project(messages: List<UIMessage>): List<UIMessage> {
-        if (!enabled()) revoked = true
-        return projectBodyStatus(messages, report.takeUnless { revoked })
+/** Each section has its own permission. Revoked text stays out for the rest of this turn. */
+class BodyStatusTurn private constructor(private val sections: List<Section>) {
+    internal constructor(report: String, enabled: () -> Boolean) : this(listOf(Section(report, enabled)))
+
+    private class Section(val text: String, val enabled: () -> Boolean) {
+        private var revoked = false
+        fun current(): String? {
+            if (!revoked && !enabled()) revoked = true
+            return text.takeUnless { revoked }
+        }
     }
+
+    val report: String get() = sections.mapNotNull { it.current() }.joinToString("\n\n")
+    internal fun withPrivateReport(extra: String, enabled: () -> Boolean = sections.first().enabled) =
+        BodyStatusTurn(sections + Section(extra, enabled))
+    internal fun project(messages: List<UIMessage>): List<UIMessage> = projectBodyStatus(messages, report)
+}
+
+/** Shared by ordinary chats and hidden decisions, including those without a body status receipt. */
+internal suspend fun BodyStatusTurn?.withBodyDriveHistory(
+    assistant: Assistant,
+    currentOwner: () -> Assistant?,
+    load: suspend () -> String?,
+): BodyStatusTurn? {
+    fun Assistant.allowsHistory() = orbisBodyEnabled && orbisBodyDriveHistoryAutoInject
+    fun allowed() = currentOwner()?.let { it.id == assistant.id && it.allowsHistory() } == true
+    if (!assistant.allowsHistory() || !allowed()) return this
+    val history = load() ?: return this
+    if (!allowed()) return this
+    return this?.withPrivateReport(history, ::allowed) ?: BodyStatusTurn(history, ::allowed)
 }
 
 private fun UIMessage.isBodyHuman(): Boolean = role == MessageRole.USER && !isSynthetic &&

@@ -305,7 +305,8 @@ class OrbisHelpToolTest {
         assertTrue(overview.getValue("host_ui").jsonPrimitive.content.contains("本地动态星图演示"))
         assertTrue(overview.getValue("not_integrated").jsonArray.any { it.jsonPrimitive.content.contains("多人语音通话") })
         assertTrue(limits.getValue("multi_ai_group").jsonPrimitive.content.contains("图片/表情包/文件"))
-        assertTrue(limits.getValue("native_st_star_map_scope").jsonPrimitive.content.contains("无正文或摘要"))
+        assertTrue(limits.getValue("native_st_star_map_scope").jsonPrimitive.content.contains("默认无正文或摘要"))
+        assertTrue(limits.getValue("native_st_star_map_scope").jsonPrimitive.content.contains("按助手引用分享"))
         assertFalse(manual.getValue("registration_checked").jsonPrimitive.boolean)
         assertFalse(manual.getValue("remote_health_checked").jsonPrimitive.boolean)
     }
@@ -606,5 +607,18 @@ class OrbisHelpToolTest {
 
         val unregErr = run(help, buildJsonObject { put("topic", "tool"); put("tool_name", "orbis_schedule_list") })
         assertEquals("orbis_help_unknown_tool", unregErr.getValue("error").jsonPrimitive.content)
+    }
+
+    @Test fun `troubleshooting chapter is query-only and covers MCP self-repair and ST pitfalls`() {
+        val help = createOrbisHelpTool(listOf("orbis_configure", "orbis_self_check"), build)
+        assertTrue(help.systemPrompt(Model(), emptyList()).isBlank())
+        val guide = run(help, buildJsonObject { put("topic", "guide"); put("chapter", "troubleshooting") })
+        assertTrue(guide.getValue("ok").jsonPrimitive.boolean)
+        val text = guide.toString()
+        listOf("repair_mcp", "mcp_auth_401", "mcp_eof_stream_closed", "18794", "18796", "changed_in_settings").forEach {
+            assertTrue("missing $it", text.contains(it))
+        }
+        val configureDoc = run(help, buildJsonObject { put("topic", "tool"); put("tool_name", "orbis_configure") })
+        assertTrue(configureDoc.getValue("description").jsonPrimitive.content.contains("repair_mcp"))
     }
 }

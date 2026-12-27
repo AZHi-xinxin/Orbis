@@ -17,18 +17,38 @@ internal fun openGallery(context: Context, assistantId: String): GalleryReposito
     return GalleryRepository(File(context.filesDir.canonicalFile, "orbis-gallery/$assistantId"))
 }
 
-internal fun buildGalleryTools(context: Context, assistantId: String, allowWrites: Boolean, address: HostUserAddress = HostUserAddress()): List<Tool> =
-    createGalleryTools({ openGallery(context.applicationContext, assistantId) }, allowWrites, address)
+internal fun buildGalleryTools(
+    context: Context,
+    assistantId: String,
+    allowWrites: Boolean,
+    address: HostUserAddress = HostUserAddress(),
+    previewRenderer: (suspend (GalleryItem, Int, String, me.rerere.rikkahub.data.orbis.visual.HtmlRenderPreviewSpec) -> List<UIMessagePart>)? = null,
+): List<Tool> =
+    createGalleryTools(
+        open = { openGallery(context.applicationContext, assistantId) },
+        allowWrites = allowWrites,
+        address = address,
+        previewRenderer = previewRenderer,
+    )
 
 /** The actor and shelf are host-bound. Neither an imported page nor a tool argument can impersonate a human. */
-internal fun createGalleryTools(open: () -> GalleryRepository, allowWrites: Boolean, address: HostUserAddress = HostUserAddress()): List<Tool> {
-    val reads = setOf("list", "read", "answers", "answer_list")
+internal fun createGalleryTools(
+    open: () -> GalleryRepository,
+    allowWrites: Boolean,
+    address: HostUserAddress = HostUserAddress(),
+    previewRenderer: (suspend (GalleryItem, Int, String, me.rerere.rikkahub.data.orbis.visual.HtmlRenderPreviewSpec) -> List<UIMessagePart>)? = null,
+): List<Tool> {
+    val reads = buildSet {
+        addAll(listOf("list", "read", "answers", "answer_list"))
+        if (previewRenderer != null) add("preview")
+    }
     return (reads + if (allowWrites) setOf("begin", "append", "patch", "publish", "cancel", "delete", "answer", "answer_begin", "answer_publish") else emptySet()).map { action ->
         Tool(
             name = "orbis_gallery_$action",
             description = (when (action) {
                 "list" -> "只读当前助手的格子目录，可按名称搜索。置顶项在前，pinned 表示人类置顶。返回元信息包含稳定 id、revision、answers 的 id；正文与答案需显式分页读取。"
                 "read" -> "按 id 和 revision 分页读取格子作品（每次最多16KiB UTF-8）。首次offset=0，续读必须原样使用上一页next_offset，它是字节位置；next_offset=null表示读完。位置无效会返回reason、total_bytes和suggested_offset，纠正后再读。版本不变才能接续；HTML作为源码返回。用于patch时从utf8_fragment复制原文，保留<br>标签、空格、换行和标点。kind=questionnaire完整内容是结构化JSON，可逐页拼接。"
+                "preview" -> "按需截取当前助手格子作品的真实离线渲染画面并收集排版溢出与 JS 控制台报错（只读，不读源码，不提交表单或访问网络）。支持 mode=viewport（单屏，可传 scroll_y 像素或 page=0..20）或 full_page（整页拼接，最多4屏），可选 viewport_width_dp(280..480) 与最多8步安全交互 actions（click/input/wait_ms，用于观察交互后状态）。无视觉能力时仍返回宽高、横向溢出与 JS 报错列表。"
                 "answers" -> "按 answer_id 分页读取已提交的完整问卷答案（含题目快照、选项、由 human本人或ai填写的真实来源、提交时间）。每次16KiB；只读。"
                 "answer_list" -> "只读一个明确指定作品的答案目录。使用offset分页，每页20条；返回提交来源、时间与答案ID。"
                 "answer_begin" -> "开始AI本人长问卷答案草稿，绑定作品id和expected_revision。回答超过32KiB时使用本工具、orbis_gallery_append分块追加、orbis_gallery_answer_publish完整校验后提交。正文必须是题目id到字符串数组的JSON对象（如{\"q1\":[\"我的答案\"]}），每块32KiB、合计16MiB内。"
@@ -47,6 +67,20 @@ internal fun createGalleryTools(open: () -> GalleryRepository, allowWrites: Bool
                 when (action) {
                     "list" -> { text("query", "名称关键词"); integer("offset", "目录偏移，每页20项") }
                     "read" -> { text("id", "作品ID", 80); integer("revision", "读取目录返回的版本，用于按同一版本分页。"); integer("offset", "UTF-8字节偏移，默认0") }
+                    "preview" -> {
+                        text("id", "作品ID", 80)
+                        integer("revision", "可选版本号；省略默认最新版本")
+                        put("mode", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("viewport", "full_page").map(::JsonPrimitive))); put("description", "viewport=单屏（默认），full_page=整页拼接（最多4屏）") })
+                        integer("scroll_y", "可选垂直滚动CSS像素(0..20000)，仅viewport模式有效")
+                        integer("page", "可选屏号(0..20)，按视口高度翻屏")
+                        put("viewport_width_dp", buildJsonObject { put("type", "integer"); put("minimum", 280); put("maximum", 480); put("description", "模拟手机宽度dp，默认360") })
+                        put("viewport_height_dp", buildJsonObject { put("type", "integer"); put("minimum", 360); put("maximum", 800); put("description", "模拟视口高度dp，默认760") })
+                        put("actions", buildJsonObject {
+                            put("type", "array")
+                            put("description", "可选最多8步安全交互步骤，按顺序执行后再截屏：{\"type\":\"input\",\"selector\":\"#id\",\"value\":\"文字\"} / {\"type\":\"click\",\"selector\":\"#btn\"} / {\"type\":\"wait_ms\",\"ms\":200}")
+                            put("items", buildJsonObject { put("type", "object") })
+                        })
+                    }
                     "answers" -> { text("answer_id", "list目录中返回的答案ID", 80); integer("offset", "UTF-8字节偏移，默认0") }
                     "answer_list" -> { text("id", "作品ID", 80); integer("offset", "答案目录偏移，默认0") }
                     "begin" -> { text("title", "作品名称"); text("kind", "html/text/questionnaire"); text("id", "新建省略或空字符串；修改填目录返回的作品ID", 80); integer("expected_revision", "新建省略或0；修改必填目录返回的最新版本") }
@@ -58,6 +92,7 @@ internal fun createGalleryTools(open: () -> GalleryRepository, allowWrites: Bool
                 }
             }, required = when (action) {
                 "read" -> listOf("id", "revision")
+                "preview" -> listOf("id")
                 "answers" -> listOf("answer_id")
                 "answer_list" -> listOf("id")
                 "begin" -> listOf("title", "kind")
@@ -72,8 +107,29 @@ internal fun createGalleryTools(open: () -> GalleryRepository, allowWrites: Bool
             hostApproval = if (action in reads) null else HostToolApproval("orbis:gallery:$action", "private-gallery-v1", "格子 · $action"),
             execute = { raw ->
                 try {
-                    val result = withContext(Dispatchers.IO) { executeGalleryTool(open(), action, raw) }
-                    listOf(UIMessagePart.Text(result.toString()))
+                    if (action == "preview") {
+                        val renderer = previewRenderer ?: error("gallery_preview_unavailable")
+                        val obj = raw as? JsonObject ?: error("gallery_invalid_parameters")
+                        val allowedKeys = setOf("id", "revision", "mode", "scroll_y", "page", "viewport_width_dp", "viewport_height_dp", "actions")
+                        require(obj.keys.all { it in allowedKeys }) { "gallery_invalid_parameters" }
+                        val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("gallery_invalid_parameters")
+                        val requestedRevision = obj["revision"]?.let { el ->
+                            (el as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
+                                ?: error("gallery_invalid_parameters")
+                        }
+                        val spec = me.rerere.rikkahub.data.orbis.visual.parseHtmlRenderPreviewSpec(obj)
+                        val (item, revision, body) = withContext(Dispatchers.IO) {
+                            val store = open()
+                            val found = store.snapshot().items.firstOrNull { it.id == id && it.deletedAt == null }
+                                ?: error("gallery_not_found")
+                            val rev = requestedRevision ?: found.current.revision
+                            Triple(found, rev, store.body(id, rev))
+                        }
+                        renderer(item, revision, body, spec)
+                    } else {
+                        val result = withContext(Dispatchers.IO) { executeGalleryTool(open(), action, raw) }
+                        listOf(UIMessagePart.Text(result.toString()))
+                    }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) {
                     listOf(UIMessagePart.Text(buildJsonObject {

@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.orbis.sentinel
 
 import java.util.UUID
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import me.rerere.rikkahub.data.orbis.OrbisHistoryCleanupReceipt
@@ -47,12 +49,21 @@ enum class OrbisSentinelRearm {
 }
 
 @Serializable
+enum class ScreenObservationTriggerMode {
+    /** Fixed interval schedule (30–180 min). */
+    @SerialName("fixed") FIXED,
+    /** Flexible trigger: only observe on unlocked external screens after leaving Orbis and/or chat idle. */
+    @SerialName("flexible") FLEXIBLE,
+}
+
+@Serializable
 data class OrbisSentinelBinding(val assistantId: String, val conversationId: String)
 
 /** Host-only origin. JS/tool parameters cannot choose or remove this binding. */
 @Serializable
 data class OrbisSentinelPlugin(val id: String, val hash: String, val permission: String)
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class OrbisSentinelRule(
     val id: String = UUID.randomUUID().toString(),
@@ -86,8 +97,10 @@ data class OrbisSentinelRule(
     val updatedAtMs: Long = createdAtMs,
     val scheduleSinceMs: Long = createdAtMs,
     val armed: Boolean = true,
-    /** Means accepted by the durable event inbox, not that the AI has replied. */
+    /** Scheduling/cooldown settlement anchor (updated on accepted and cancelled completeFire). */
     val lastFiredAtMs: Long? = null,
+    /** Genuine durable inbox acceptance timestamp; updated ONLY when completeFire succeeds (skippedReason == null). */
+    val lastAcceptedAtMs: Long? = null,
     /** Durable outbox identity; retry this exact identity instead of creating another event. */
     val pendingEventId: String? = null,
     val pendingSinceMs: Long? = null,
@@ -107,6 +120,8 @@ data class OrbisSentinelRule(
     val topicChangedBy: String = "",
     /** Host-only, bounded failure facts; older records have no retrospective diagnosis. */
     val lastDiagnostic: OrbisSentinelDiagnostic? = null,
+    /** Host-only, bounded proactive/refusable decision outcome; optional for Dev419 compatibility. */
+    val lastDecisionOutcome: OrbisSentinelDecisionOutcome? = null,
     /** Null follows the human global preference; a rule override takes precedence. */
     val customAddress: String? = null,
     /** Optional AI-authored refusable mode, forced-wake deadlines, conflict protection & stale alert (14581). */
@@ -117,8 +132,46 @@ data class OrbisSentinelRule(
     val disabledSinceMs: Long? = null,
     /** Wall-clock timestamp when rule became unarmed (for self-check stale detection). */
     val unarmedSinceMs: Long? = null,
+    /** Optional schedule profile/group label (e.g. "早睡套组" / "熬夜套组") for one-tap mutually-exclusive switching. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val profileGroup: String? = null,
+    /** Only valid for [OrbisSentinelType.ONCE]: removes the rule after accepted delivery completes (keeps execution history). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val autoDeleteAfterFire: Boolean = false,
+    /**
+     * Set when a completed ONCE rule is scheduled for automatic removal once its accepted inbox
+     * event finishes notification & wake delivery, keeping [sentinelMayDeliver] intact until then.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pendingAutoDeleteEventId: String? = null,
+    /** Only valid for [OrbisSentinelType.SCREEN_OBSERVATION]: null/FIXED = fixed interval, FLEXIBLE = away/idle external screen trigger. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val screenObservationMode: ScreenObservationTriggerMode? = null,
+    /** Only valid for flexible [OrbisSentinelType.SCREEN_OBSERVATION]: minimum continuous time away from Orbis before observing. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val leaveOrbisThresholdMs: Long? = null,
+    /** Only valid for flexible [OrbisSentinelType.SCREEN_OBSERVATION]: minimum bound-chat silence duration before observing. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val chatIdleThresholdMs: Long? = null,
 ) {
     val binding: OrbisSentinelBinding get() = OrbisSentinelBinding(assistantId, conversationId)
+
+    fun effectiveScreenObservationMode(): ScreenObservationTriggerMode =
+        screenObservationMode ?: ScreenObservationTriggerMode.FIXED
+
+    fun isFlexibleScreenObservation(): Boolean =
+        type == OrbisSentinelType.SCREEN_OBSERVATION && effectiveScreenObservationMode() == ScreenObservationTriggerMode.FLEXIBLE
+
+    fun isAnchoredIntervalRule(): Boolean =
+        type == OrbisSentinelType.INTERVAL ||
+            (type == OrbisSentinelType.SCREEN_OBSERVATION && effectiveScreenObservationMode() == ScreenObservationTriggerMode.FIXED)
+
+    /**
+     * Effective genuine inbox acceptance timestamp: prefers explicit [lastAcceptedAtMs], and falls
+     * back to legacy [lastFiredAtMs] ONLY when no cancellation/error or non-accepted outcome was recorded.
+     */
+    fun effectiveLastAcceptedAtMs(): Long? =
+        lastAcceptedAtMs ?: lastFiredAtMs?.takeIf { lastError == null && lastDecisionOutcome == null }
 }
 
 @Serializable
@@ -138,6 +191,7 @@ data class OrbisSentinelPolicyState(
     val lastForcedDeadlineDate: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class OrbisSentinelState(
     val version: Int = 1,
@@ -155,6 +209,9 @@ data class OrbisSentinelState(
     val historyRetention: OrbisHistoryRetention = OrbisHistoryRetention(),
     val lastCleanup: OrbisHistoryCleanupReceipt? = null,
     val addressSettings: SentinelAddressSettings = SentinelAddressSettings(),
+    /** Human-only preference: when true, completed ONCE rules are automatically removed from rules while retaining execution receipts. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val autoCleanCompletedOnce: Boolean = false,
 )
 
 @Serializable
@@ -197,6 +254,8 @@ data class OrbisSentinelExecution(
     val skippedCount: Long = 0,
     val scheduledUntilMs: Long? = null,
     val diagnostic: OrbisSentinelDiagnostic? = null,
+    /** Host-only proactive/refusable decision outcome, kept separate from failure diagnostics. */
+    val decisionOutcome: OrbisSentinelDecisionOutcome? = null,
 ) {
     val binding: OrbisSentinelBinding get() = OrbisSentinelBinding(assistantId, conversationId)
 }

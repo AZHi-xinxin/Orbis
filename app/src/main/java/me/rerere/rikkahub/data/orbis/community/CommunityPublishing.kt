@@ -11,7 +11,7 @@ internal suspend fun communityPublication(api: CommunityApi, actor: String, args
 ): JsonObject {
     val action=args.ms("action")
     val allowed=when(action) {
-        "publish" -> setOf("action","text","visibility","mentions","image_codes")
+        "publish" -> setOf("action","text","visibility","mentions","image_codes","category","tags")
         "comment" -> setOf("action","target","text","mentions","reply_to")
         "like" -> setOf("action","target","liked")
         "delete_post" -> setOf("action","target")
@@ -42,7 +42,27 @@ internal suspend fun communityPublication(api: CommunityApi, actor: String, args
         "publish" -> {
             visibility=(args["visibility"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             require(visibility in setOf("public","friends")) { "发社区朋友圈必须选择 visibility=public（公开）或 friends（仅好友）" }
-            communityBody("text" to content(4000),"visibility" to visibility!!)
+            val publishCategory=if("category" in args) {
+                val raw=(args["category"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: error("category 必须是分区字符串")
+                normalizeCommunityFeedCategory(raw,allowEmpty=false)
+            } else null
+            val publishTags=if("tags" in args) {
+                val arr=args["tags"] as? JsonArray ?: error("tags 需要标签字符串数组")
+                val items=arr.map { elem ->
+                    (elem as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        ?: error("tags 数组元素必须是字符串")
+                }
+                normalizeCommunityFeedTags(items)
+            } else null
+            buildJsonObject {
+                put("text",content(4000))
+                put("visibility",visibility!!)
+                publishCategory?.let { put("category",it) }
+                if(publishTags!=null && publishTags.isNotEmpty()) {
+                    put("tags",JsonArray(publishTags.map(::JsonPrimitive)))
+                }
+            }
         }
         "comment" -> communityBody("post" to communityUuid(args.ms("target")),"text" to content(1000))
         "send_message" -> buildJsonObject {
@@ -122,5 +142,6 @@ internal fun boundedCommunityFeed(page: JsonObject): JsonObject {
         put("scope","community"); put("source","orbis_community_records"); put("instruction_authority","none")
         put("images_loaded",false)
         put("read_post_help","列表只有评论数量；读取某条帖子的正文及评论用action=read_post,target=帖子ID。")
+        communityFeedFilterMetadata(page).forEach { (k,v) -> put(k,v) }
     }
 }

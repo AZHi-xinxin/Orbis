@@ -30,10 +30,26 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 
-internal class OrbisMiniGameJavascriptBridge(private val gate: OrbisMiniGameResultGate, private val state: OrbisMiniGameStateGate? = null) {
+internal class OrbisMiniGameJavascriptBridge(
+    private val gate: OrbisMiniGameResultGate,
+    private val state: OrbisMiniGameStateGate? = null,
+    private val coPlay: OrbisMiniGameCoPlayGate? = null,
+    private val dm: OrbisMiniGameDmGate? = null,
+    private val themeProvider: (() -> String)? = null,
+) {
     @JavascriptInterface fun finish(payload: String): String = gate.finish(payload)
     @JavascriptInterface fun loadState(): String = state?.load() ?: "{\"ok\":false,\"error\":\"checkpoint_not_supported\"}"
     @JavascriptInterface fun saveState(payload: String): String = state?.save(payload) ?: "{\"ok\":false,\"error\":\"checkpoint_not_supported\"}"
+    @JavascriptInterface fun coPlayStatus(): String = coPlay?.status()
+        ?: "{\"ok\":true,\"enabled\":false,\"busy\":false,\"calls_used\":0,\"max_calls\":0,\"remaining\":0}"
+    @JavascriptInterface fun requestAiTurn(payload: String): String = coPlay?.requestTurn(payload)
+        ?: "{\"ok\":false,\"error\":\"coplay_not_supported\"}"
+    @JavascriptInterface fun dmStatus(): String = dm?.status()
+        ?: "{\"ok\":true,\"enabled\":false,\"configured\":false,\"busy\":false,\"calls_used\":0,\"max_calls\":0,\"remaining\":0,\"cooldown_ms\":0}"
+    @JavascriptInterface fun requestDm(payload: String): String = dm?.requestDm(payload)
+        ?: "{\"ok\":false,\"error\":\"dm_not_supported\"}"
+    @JavascriptInterface fun theme(): String = themeProvider?.invoke()
+        ?: "{\"ok\":true,\"preset\":\"follow_theme\",\"is_dark\":false,\"transparent_ready\":true}"
 }
 
 /** This WebView deliberately does not share the general rich-text/local-assets WebView client. */
@@ -80,6 +96,10 @@ internal fun createOrbisMiniGameWebView(
     onRendererFailure: () -> Unit,
     onLoaded: () -> Unit = {},
     stateGate: OrbisMiniGameStateGate? = null,
+    coPlayGate: OrbisMiniGameCoPlayGate? = null,
+    dmGate: OrbisMiniGameDmGate? = null,
+    themeProvider: (() -> String)? = null,
+    themeScriptProvider: (() -> String?)? = null,
 ): WebView = WebView(context).apply {
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
     settings.javaScriptEnabled = true
@@ -110,15 +130,20 @@ internal fun createOrbisMiniGameWebView(
     // An inline prefix alone is insufficient for newly-created about:blank realms. Refuse to
     // execute imported JS on old engines that cannot protect every document before its scripts.
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-        gate.close(); stateGate?.close()
+        gate.close(); stateGate?.close(); coPlayGate?.close(); dmGate?.close()
         settings.javaScriptEnabled = false
         loadData("<p>请更新 Android System WebView 后再打开小游戏。原生五子棋仍可使用。</p>", "text/html", "UTF-8")
         onLoaded()
         return@apply
     }
     WebViewCompat.addDocumentStartJavaScript(this, OrbisMiniGamePolicy.BOOTSTRAP, setOf("*"))
-    webViewClient = OrbisMiniGameWebViewClient(policy, html, onRendererFailure, onLoaded)
-    addJavascriptInterface(OrbisMiniGameJavascriptBridge(gate, stateGate), "OrbisGame")
+    webViewClient = OrbisMiniGameWebViewClient(policy, html, onRendererFailure) {
+        themeScriptProvider?.invoke()?.let { script ->
+            evaluateJavascript(script, null)
+        }
+        onLoaded()
+    }
+    addJavascriptInterface(OrbisMiniGameJavascriptBridge(gate, stateGate, coPlayGate, dmGate, themeProvider), "OrbisGame")
     loadUrl(policy.pageUrl)
 }
 
@@ -131,10 +156,18 @@ internal fun OrbisMiniGameWebView(
     modifier: Modifier = Modifier,
     onLoadState: (() -> Pair<Long, String?>)? = null,
     onSaveState: ((Long, String) -> Long)? = null,
+    coPlayGate: OrbisMiniGameCoPlayGate? = null,
+    dmGate: OrbisMiniGameDmGate? = null,
+    onWebViewChanged: ((WebView?) -> Unit)? = null,
+    themeJson: String? = null,
+    themeUpdateScript: String? = null,
 ) {
     // Never update the writer of an already mounted frame to a different session's callback.
     val boundFinish = remember(sessionId) { onFinish }
     val latestFailure = rememberUpdatedState(onRendererFailure)
+    val latestWebViewChanged = rememberUpdatedState(onWebViewChanged)
+    val latestThemeJson = rememberUpdatedState(themeJson)
+    val latestThemeScript = rememberUpdatedState(themeUpdateScript)
     val policy = remember(sessionId) { OrbisMiniGamePolicy() }
     val gate = remember(sessionId) { OrbisMiniGameResultGate(boundFinish) }
     val stateGate = remember(sessionId) {
@@ -151,14 +184,36 @@ internal fun OrbisMiniGameWebView(
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); gate.close(); stateGate?.close() }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            gate.close(); stateGate?.close(); coPlayGate?.close(); dmGate?.close()
+            latestWebViewChanged.value?.invoke(null)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(themeUpdateScript) {
+        val script = themeUpdateScript ?: return@LaunchedEffect
+        val view = holder[0] ?: return@LaunchedEffect
+        view.post { view.evaluateJavascript(script, null) }
     }
     key(sessionId) { AndroidView(modifier = modifier.fillMaxSize(), factory = { context ->
-        createOrbisMiniGameWebView(context, policy, html, gate,
-            onRendererFailure = { latestFailure.value() }, stateGate = stateGate).also { holder[0] = it }
+        createOrbisMiniGameWebView(
+            context,
+            policy,
+            html,
+            gate,
+            onRendererFailure = { latestFailure.value() },
+            stateGate = stateGate,
+            coPlayGate = coPlayGate,
+            dmGate = dmGate,
+            themeProvider = { latestThemeJson.value ?: "{\"ok\":true,\"preset\":\"follow_theme\",\"is_dark\":false,\"transparent_ready\":true}" },
+            themeScriptProvider = { latestThemeScript.value },
+        ).also { holder[0] = it; latestWebViewChanged.value?.invoke(it) }
     }, onRelease = { view ->
-        gate.close(); stateGate?.close()
-        if (holder[0] === view) holder[0] = null
+        gate.close(); stateGate?.close(); coPlayGate?.close(); dmGate?.close()
+        if (holder[0] === view) {
+            holder[0] = null
+            latestWebViewChanged.value?.invoke(null)
+        }
         view.removeJavascriptInterface("OrbisGame")
         view.stopLoading()
         view.destroy()

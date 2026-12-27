@@ -167,6 +167,8 @@ class AndroidStickerRepository internal constructor(context: Context) {
         aiNote: String? = null,
         sendNoteWithImage: Boolean? = null,
     ) = io { core.updateTags(id, tags, aiNote, sendNoteWithImage) }
+    suspend fun moveToFront(id: String): Boolean = io { core.moveToFront(id) }
+    suspend fun moveBy(id: String, delta: Int): Boolean = io { core.moveBy(id, delta) }
     suspend fun removeFromLibrary(id: String) = io { core.removeFromLibrary(id) }
     suspend fun reloadFromStorage() = io { core.reloadFromStorage() }
     suspend fun readSnapshot(): OrbisStickerState = io { core.readSnapshot() }

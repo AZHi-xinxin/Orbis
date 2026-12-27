@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -130,11 +131,12 @@ internal fun orbisActionDetailText(state: OrbisActionState): String? = when (sta
 fun orbisTonalButtonColors(): ButtonColors {
     val colors = OrbisTheme.colors
     val dark = LocalDarkMode.current
+    val opaquePanel = colors.panel.copy(alpha = 1f)
     return ButtonDefaults.outlinedButtonColors(
-        containerColor = colors.accent.copy(alpha = if (dark) 0.22f else 0.13f),
+        containerColor = colors.accent.copy(alpha = if (dark) 0.24f else 0.14f).compositeOver(opaquePanel),
         contentColor = if (dark) colors.ink else colors.accent,
-        disabledContainerColor = colors.border.copy(alpha = if (dark) 0.18f else 0.30f),
-        disabledContentColor = colors.mutedInk.copy(alpha = 0.48f),
+        disabledContainerColor = colors.border.copy(alpha = if (dark) 0.22f else 0.30f).compositeOver(opaquePanel),
+        disabledContentColor = colors.mutedInk.copy(alpha = 0.56f),
     )
 }
 

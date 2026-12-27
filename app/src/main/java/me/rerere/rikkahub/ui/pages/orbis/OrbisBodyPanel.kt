@@ -136,7 +136,23 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     if (assistant == null) { LaunchedEffect(owner) { onClose() }; return }
+    var savingHistory by remember(owner) { mutableStateOf(false) }
     OrbisBodySettings(owner, conversation, assistant.orbisBodyEnabled,
+        autoHistory = assistant.orbisBodyDriveHistoryAutoInject,
+        savingHistory = savingHistory,
+        onAutoHistoryChange = { value ->
+            if (!savingHistory) scope.launch {
+                savingHistory = true
+                val saved = try {
+                    store.update { current -> current.copy(assistants = current.assistants.map {
+                        if (it.id == assistant.id) it.copy(orbisBodyDriveHistoryAutoInject = value) else it
+                    }) }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { false }
+                finally { savingHistory = false }
+                if (!saved) android.widget.Toast.makeText(context, "保存失败，请重试。", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        },
         onToggle = { value -> scope.launch {
             val paused = withContext(Dispatchers.IO) { runCatching { OrbisBody.open(context, owner).setRunning(false) }.isSuccess }
             if (paused || !value) store.update { current -> current.copy(assistants = current.assistants.map {
@@ -146,6 +162,7 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
 }
 
 @Composable fun OrbisBodySettings(owner: String, conversation: String?, enabled: Boolean,
+    autoHistory: Boolean, savingHistory: Boolean, onAutoHistoryChange: (Boolean) -> Unit,
     onToggle: (Boolean) -> Unit, onClose: () -> Unit) {
     val p = bodyPalette()
     val display = rememberBodyDisplay(owner)
@@ -165,6 +182,17 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
                             Text("只改变本机显示，记录始终继续", color = p.muted, fontSize = 10.sp)
                         }
                         Switch(checked = display.visible, onCheckedChange = display.change, enabled = display.ready)
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("自动带入私人驱动经历", color = p.ink, fontSize = 13.sp)
+                            Text("本助手在各窗口分别带入最近 8 条经历摘要。关闭后仍保留身体数值、条件句和历史查询。",
+                                color = p.muted, fontSize = 11.sp, lineHeight = 16.sp)
+                        }
+                        Switch(checked = autoHistory, onCheckedChange = onAutoHistoryChange, enabled = !savingHistory)
+                    }
+                    if (conversation != null) {
+                        BodyStaleDriveMigrationBanner(owner = owner, conversation = conversation)
                     }
                     BodyPanelContents(owner, conversation, controls = true, privateVisible = display.visible)
                 } else Text("开启身体表达后，AI 可以定义自己的指标和事件，你可以在这里查看状态与记录。")
@@ -189,6 +217,155 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
             }
         }
         OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = owner)
+    }
+}
+
+/**
+ * Privacy-preserving aggregate notice: reads only the integer count of enabled drives
+ * bound to other windows (never displays AI-private drive prompts, dimensions, or thresholds).
+ */
+@Composable
+private fun BodyStaleDriveMigrationBanner(owner: String, conversation: String) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var staleIds by remember(owner, conversation) { mutableStateOf<Set<String>>(emptySet()) }
+    var targetTitle by remember(owner, conversation) { mutableStateOf<String?>(null) }
+    var targetExists by remember(owner, conversation) { mutableStateOf(false) }
+    var pendingIds by remember(owner, conversation) { mutableStateOf<Set<String>>(emptySet()) }
+    var migrating by remember(owner, conversation) { mutableStateOf(false) }
+    var showConfirm by remember(owner, conversation) { mutableStateOf(false) }
+    var notice by remember(owner, conversation) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(owner, conversation) {
+        val (ids, title, exists) = withContext(Dispatchers.IO) {
+            val foundIds = runCatching {
+                BodyDriveHost.get(context).listEnabledDriveIdsOutsideConversation(owner, conversation)
+            }.getOrDefault(emptySet())
+            val conv = runCatching {
+                val repo = org.koin.core.context.GlobalContext.getOrNull()
+                    ?.get<me.rerere.rikkahub.data.repository.ConversationRepository>()
+                repo?.getConversationById(kotlin.uuid.Uuid.parse(conversation))
+            }.getOrNull()
+            Triple(
+                foundIds,
+                conv?.title?.ifBlank { "未命名会话" },
+                conv != null && conv.assistantId.toString() == owner,
+            )
+        }
+        staleIds = ids
+        targetTitle = title
+        targetExists = exists
+    }
+
+    val staleCount = staleIds.size
+    if (staleCount <= 0 && notice == null) return
+
+    if (showConfirm) {
+        val displayTarget = targetTitle ?: "当前窗口"
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text("迁回「$displayTarget」") },
+            text = {
+                Text(
+                    "将把当前助手在其他旧窗口的 ${pendingIds.size} 条启用中身体驱动迁回窗口「$displayTarget」，保留原有设置、冷却与复位状态，不展示或改动驱动内容。",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !migrating && targetExists && pendingIds.isNotEmpty(),
+                    onClick = {
+                        val snapshotIds = pendingIds
+                        showConfirm = false
+                        migrating = true
+                        notice = null
+                        scope.launch {
+                            try {
+                                val moved = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                    val repo = org.koin.core.context.GlobalContext.getOrNull()
+                                        ?.get<me.rerere.rikkahub.data.repository.ConversationRepository>()
+                                    val verified = repo?.getConversationById(kotlin.uuid.Uuid.parse(conversation))
+                                    if (verified == null || verified.assistantId.toString() != owner) {
+                                        -1
+                                    } else {
+                                        val count = BodyDriveHost.get(context).migrateDrivesToConversation(
+                                            owner = owner,
+                                            targetConversationId = conversation,
+                                            ruleIds = snapshotIds,
+                                        )
+                                        if (count > 0) {
+                                            runCatching { me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context).reschedule() }
+                                        }
+                                        count
+                                    }
+                                }
+                                staleIds = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        BodyDriveHost.get(context).listEnabledDriveIdsOutsideConversation(owner, conversation)
+                                    }.getOrDefault(emptySet())
+                                }
+                                notice = when {
+                                    moved < 0 -> "当前目标窗口尚未保存或已变化，未迁移任何身体驱动。"
+                                    moved > 0 -> "已将 $moved 条旧窗口身体驱动迁回「$displayTarget」。"
+                                    else -> "待迁移的身体驱动已变化或无需迁移，原状态保持不变。"
+                                }
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) {
+                                notice = "迁移未确认完成，原驱动保持不变。"
+                            } finally {
+                                migrating = false
+                            }
+                        }
+                    },
+                ) { Text("确认迁移") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFFFFF4DC),
+        border = BorderStroke(1.dp, Color(0xFFD99B26)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (staleCount > 0) {
+                Text(
+                    "⚠ 检测到其他旧窗口还有 $staleCount 条启用中的身体驱动",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF6B4200),
+                )
+                Text(
+                    "换到新窗口后，旧窗口的身体驱动不会触发到当前窗口。可一键迁回本窗口（不读取或改动驱动细则）。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = Color(0xFF5C3A00),
+                )
+                OutlinedButton(
+                    enabled = !migrating && targetExists,
+                    onClick = {
+                        pendingIds = staleIds
+                        showConfirm = true
+                    },
+                ) {
+                    Text(
+                        when {
+                            migrating -> "正在迁移…"
+                            !targetExists -> "请先发送一条消息保存当前窗口"
+                            else -> "一键迁回「${targetTitle ?: "当前窗口"}」"
+                        },
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            notice?.let { msg ->
+                Text(msg, fontSize = 11.sp, color = Color(0xFF5C3A00))
+            }
+        }
     }
 }
 

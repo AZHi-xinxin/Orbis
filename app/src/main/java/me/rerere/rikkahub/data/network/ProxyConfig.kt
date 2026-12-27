@@ -72,11 +72,46 @@ class SettingsSocks5Authenticator(
     }
 }
 
+internal fun isLoopbackProxyBypassHost(host: String?): Boolean {
+    val normalized = host?.trim()?.removeSurrounding("[", "]")?.trimEnd('.')?.lowercase().orEmpty()
+    if (normalized.isEmpty()) return false
+    if (normalized == "localhost" || normalized == "::1" || normalized == "0:0:0:0:0:0:0:1") return true
+    if (normalized.startsWith("127.")) {
+        val parts = normalized.split('.')
+        return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
+    }
+    return false
+}
+
+/**
+ * 始终对本机回环地址（127.0.0.1 / localhost / ::1）强制直连，避免被 VPN 或系统 HTTP 代理劫持断流；
+ * 非回环地址仍交给系统默认 ProxySelector。
+ */
+class LoopbackBypassProxySelector(
+    private val delegate: ProxySelector? = ProxySelector.getDefault(),
+) : ProxySelector() {
+    override fun select(uri: URI): List<Proxy> {
+        if (isLoopbackProxyBypassHost(uri.host)) return listOf(Proxy.NO_PROXY)
+        return runCatching { delegate?.select(uri) }
+            .getOrNull()
+            .orEmpty()
+            .ifEmpty { listOf(Proxy.NO_PROXY) }
+    }
+
+    override fun connectFailed(uri: URI, socketAddress: SocketAddress, exception: IOException) {
+        if (!isLoopbackProxyBypassHost(uri.host)) {
+            delegate?.connectFailed(uri, socketAddress, exception)
+        }
+    }
+}
+
 class SettingsProxySelector(
     private val settingsStore: SettingsStore,
     private val systemProxySelector: ProxySelector? = ProxySelector.getDefault(),
 ) : ProxySelector() {
     override fun select(uri: URI): List<Proxy> {
+        // 本机回环服务（如本地部署的 ST 记忆网关 / MCP）必须直连，不经外部或系统代理。
+        if (isLoopbackProxyBypassHost(uri.host)) return listOf(Proxy.NO_PROXY)
         settingsStore.settingsFlow.value.networkSetting.proxyUrl.toProxyOrNull()?.let { proxy ->
             return listOf(proxy)
         }
@@ -87,6 +122,7 @@ class SettingsProxySelector(
     }
 
     override fun connectFailed(uri: URI, socketAddress: SocketAddress, exception: IOException) {
+        if (isLoopbackProxyBypassHost(uri.host)) return
         if (settingsStore.settingsFlow.value.networkSetting.proxyUrl.toProxyOrNull() == null) {
             systemProxySelector?.connectFailed(uri, socketAddress, exception)
         }

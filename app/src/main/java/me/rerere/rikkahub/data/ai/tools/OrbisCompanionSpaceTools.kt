@@ -15,9 +15,16 @@ import me.rerere.rikkahub.data.orbis.OrbisStickers
 import me.rerere.rikkahub.data.orbis.spaces.*
 import java.util.Base64
 
-internal fun createOrbisCompanionSpaceTools(context: Context, assistantId: String, chatImages: PhotoWallChatImages? = null, address: HostUserAddress = HostUserAddress()): List<Tool> =
+internal fun createOrbisCompanionSpaceTools(
+    context: Context,
+    assistantId: String,
+    chatImages: PhotoWallChatImages? = null,
+    chatVideos: PhotoWallChatVideos? = null,
+    address: HostUserAddress = HostUserAddress(),
+): List<Tool> =
     createOrbisCompanionSpaceTools(
         chatImages = chatImages,
+        chatVideos = chatVideos,
         address = address,
         loadStickerImage = { stickerId ->
             val repo = OrbisStickers.open(context.applicationContext)
@@ -30,13 +37,14 @@ internal fun createOrbisCompanionSpaceTools(context: Context, assistantId: Strin
 /** Trusted assistant identity and actor stay outside the model arguments. All read content is data. */
 internal fun createOrbisCompanionSpaceTools(
     chatImages: PhotoWallChatImages? = null,
+    chatVideos: PhotoWallChatVideos? = null,
     address: HostUserAddress = HostUserAddress(),
     loadStickerImage: (suspend (String) -> ByteArray?)? = null,
     open: () -> OrbisCompanionSpacesStore,
 ): List<Tool> = listOf(
-    spaceTool("secret_base", "秘密基地：list 置顶在前，列出番外标题/版本，pinned 表示人类置顶；read 按 id 分页读取人类原指令与正文（offset 字符偏移，每页12000）；改单字/单句用 patch，传 id、expected_revision、old_text、new_text，只替换正文中唯一完全匹配的一处，直接保存；区分标点/空格/换行，重复时原文和新文都带上定位用的前后文；new_text可为空表示删除该片段，两个片段合计最多32KiB。匹配或版本冲突时先重读。write 用于整篇写入番外正文 text，须 id+expected_revision；delete 删除番外须 id+expected_revision。人类原指令只读，人类可见番外正文。", listOf("list", "read", "write", "patch", "delete"), open, address = address),
+    spaceTool("secret_base", "秘密基地：list 置顶在前，列出番外标题/版本/total_length（read 全文总字符数，便于直接算尾段 offset）与 body_length，pinned 表示人类置顶；read 按 id 分页读取人类原指令与正文（offset 字符偏移，每页12000，同时返回 total_length/body_length）；续写优先用 append，传 id、expected_revision、text 直接往正文末尾原样追加（如需分段请自带换行）；改单字/单句用 patch，传 id、expected_revision、old_text、new_text，只替换正文中唯一完全匹配的一处，直接保存；区分标点/空格/换行，重复时原文和新文都带上定位用的前后文；new_text可为空表示删除该片段，两个片段合计最多32KiB。匹配或版本冲突时先重读。write 用于整篇写入番外正文 text，须 id+expected_revision；delete 删除番外须 id+expected_revision。人类原指令只读，人类可见番外正文。", listOf("list", "read", "write", "patch", "append", "delete"), open, address = address),
     spaceTool("shared_space", "共同空间：仅当前助手与所属人类可见的本地私人朋友圈，用户说社区/公开朋友圈时应使用orbis_community。list 分页读动态概要/点赞数/评论数；read 指定 id 分页读完整动态及评论（offset默认0，接next_offset），附图用 photo_wall read 的 image_id；publish 发布 AI 自己的 text，可附 image_ids（当前照片墙/动态里已有图片ID，最多9张）；like 用 id+liked 点赞/取消；comment 用 id+text 评论，reply_to 可回复该动态中某条评论；delete 只能删除AI自己动态。", listOf("list", "read", "publish", "like", "comment", "delete"), open, address = address),
-    spaceTool("photo_wall", "照片墙（支持多相册分类与小图库）：album_list 列出全部分类相册及默认主相册张数；album_create(name,description?,wall_style?,tone?) 新建相册（如头像图库、抽象素材、甜蜜日常）；album_update(album_id,name?,description?,cover_media_id?,wall_style?,pinned?) 编辑相册；album_delete(album_id) 删除相册并将照片安全移回主相册；move_to_album(id,album_id?) 移动照片归类。chat_images 分页列出当前对话图片码；read_chat 看原图；save_chat(image_code,text?,album_id?) 收藏聊天图；save_sticker(sticker_id,text?,album_id?) 从本机表情包库转存进相册。list(offset?,album_id?) 分页列出照片（album_id 可传相册ID或\"default\"仅看未分类）；read 用 id 或 image_id 读取真实图片给模型看；note 改背面备注；move 调顺序；delete 删除照片。", listOf("list", "read", "chat_images", "read_chat", "save_chat", "save_sticker", "album_list", "album_create", "album_update", "album_delete", "move_to_album", "note", "move", "delete"), open, chatImages, loadStickerImage, address),
+    spaceTool("photo_wall", "照片墙（支持多相册分类、照片与短视频收藏）：album_list 列出全部分类相册及默认主相册张数；album_create(name,description?,wall_style?,tone?) 新建相册；album_update(album_id,name?,description?,cover_media_id?,wall_style?,pinned?) 编辑相册；album_delete(album_id) 删除相册并将内容安全移回主相册；move_to_album(id,album_id?) 移动照片/短视频归类。chat_images 分页列出当前对话图片码；read_chat 看原图；save_chat(image_code,text?,album_id?) 收藏聊天图；chat_videos 分页列出当前对话短视频码并查询是否已授权 AI 存入；save_video(video_code,text?,album_id?) 收藏短视频（≤90秒/32MB，须人类先在照片墙开启「允许 AI 存入短视频」且经审批）；save_sticker(sticker_id,text?,album_id?) 从本机表情包库转存进相册。list(offset?,album_id?) 分页列出照片与短视频（含 media_type、duration_ms）；read 用 id 或 image_id 读取真实图片（短视频返回封面帧）；note 改背面备注；move 调顺序；delete 删除。", listOf("list", "read", "chat_images", "read_chat", "save_chat", "chat_videos", "save_video", "save_sticker", "album_list", "album_create", "album_update", "album_delete", "move_to_album", "note", "move", "delete"), open, chatImages, chatVideos, loadStickerImage, address),
 )
 
 private fun spaceTool(
@@ -45,6 +53,7 @@ private fun spaceTool(
     actions: List<String>,
     open: () -> OrbisCompanionSpacesStore,
     chatImages: PhotoWallChatImages? = null,
+    chatVideos: PhotoWallChatVideos? = null,
     loadStickerImage: (suspend (String) -> ByteArray?)? = null,
     address: HostUserAddress = HostUserAddress(),
 ) = Tool(
@@ -54,6 +63,7 @@ private fun spaceTool(
         listOf("id", "image_id", "reply_to").forEach { put(it, buildJsonObject { put("type", "string") }) }
         if (module == "photo_wall") {
             put("image_code", buildJsonObject { put("type", "string"); put("description", "chat_images 返回的图片码") })
+            put("video_code", buildJsonObject { put("type", "string"); put("description", "chat_videos 返回的短视频码") })
             put("sticker_id", buildJsonObject { put("type", "string"); put("description", "orbis_stickers 返回的本机表情包编号") })
             put("album_id", buildJsonObject { put("type", "string"); put("description", "相册 ID（list 时传 default 仅看默认未分类，move_to_album 留空移回默认）") })
             put("name", buildJsonObject { put("type", "string"); put("maxLength", 60); put("description", "相册名称") })
@@ -69,7 +79,7 @@ private fun spaceTool(
         put("liked", buildJsonObject { put("type", "boolean") })
         put("image_ids", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }); put("maxItems", 9) })
     }, required = listOf("action")) },
-    needsApproval = { raw -> ((raw as? JsonObject)?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content !in setOf("list", "read", "chat_images", "read_chat", "album_list") },
+    needsApproval = { raw -> ((raw as? JsonObject)?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content !in setOf("list", "read", "chat_images", "read_chat", "chat_videos", "album_list") },
     hostApproval = HostToolApproval("orbis:spaces:$module", "companion-spaces-v1", "共同空间 · $module"),
     execute = { raw ->
         try { withContext(Dispatchers.IO) {
@@ -77,6 +87,8 @@ private fun spaceTool(
             val action = (args?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content
             if (module == "photo_wall" && action in setOf("chat_images", "read_chat", "save_chat")) {
                 (chatImages ?: error("space_chat_unavailable")).execute(open(), requireNotNull(args))
+            } else if (module == "photo_wall" && action in setOf("chat_videos", "save_video")) {
+                (chatVideos ?: error("space_chat_unavailable")).execute(open(), requireNotNull(args))
             } else if (module == "photo_wall" && action == "save_sticker") {
                 executeSaveStickerPhoto(open(), requireNotNull(args), loadStickerImage)
             } else executeCompanionSpaceTool(open(), module, raw, address)
@@ -117,7 +129,7 @@ private suspend fun executeSaveStickerPhoto(
 
 internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module: String, raw: JsonElement, address: HostUserAddress = HostUserAddress()): List<UIMessagePart> {
     val args = omitReadPlaceholders(raw as? JsonObject ?: error("space_arguments_invalid"), setOf("list", "album_list"),
-        mapOf("id" to JsonPrimitive(""), "image_id" to JsonPrimitive(""), "image_code" to JsonPrimitive(""), "sticker_id" to JsonPrimitive(""),
+        mapOf("id" to JsonPrimitive(""), "image_id" to JsonPrimitive(""), "image_code" to JsonPrimitive(""), "video_code" to JsonPrimitive(""), "sticker_id" to JsonPrimitive(""),
             "album_id" to JsonPrimitive(""), "name" to JsonPrimitive(""), "description" to JsonPrimitive(""), "cover_media_id" to JsonPrimitive(""),
             "wall_style" to JsonPrimitive(""), "tone" to JsonPrimitive(""), "pinned" to JsonPrimitive(false),
             "reply_to" to JsonPrimitive(""), "text" to JsonPrimitive(""), "old_text" to JsonPrimitive(""), "new_text" to JsonPrimitive(""),
@@ -140,7 +152,7 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
         "photo_wall" to "album_delete" -> setOf("action", "album_id")
         "photo_wall" to "move_to_album" -> setOf("action", "id", "album_id")
         "secret_base" to "read" -> setOf("action", "id", "offset")
-        "secret_base" to "write", "photo_wall" to "note" -> setOf("action", "id", "text", "expected_revision")
+        "secret_base" to "write", "secret_base" to "append", "photo_wall" to "note" -> setOf("action", "id", "text", "expected_revision")
         "secret_base" to "patch" -> setOf("action", "id", "expected_revision", "old_text", "new_text")
         "secret_base" to "delete" -> setOf("action", "id", "expected_revision")
         "shared_space" to "read" -> setOf("action", "id", "offset")
@@ -161,21 +173,43 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
         when (module to action) {
             "secret_base" to "list" -> {
                 val entries = store.snapshot().stories.sortedWith(spaceStoryOrder); val offset = number("offset", 0)
-                put("total", entries.size); put("items", buildJsonArray { entries.drop(offset).take(20).forEach { add(buildJsonObject { put("id", it.id); put("title", it.title); put("revision", it.revision); put("pinned", it.pinned); put("has_body", it.body.isNotEmpty()) }) } })
+                put("total", entries.size); put("items", buildJsonArray { entries.drop(offset).take(20).forEach { add(buildJsonObject {
+                    put("id", it.id); put("title", it.title); put("revision", it.revision); put("pinned", it.pinned); put("has_body", it.body.isNotEmpty())
+                    put("total_length", secretBaseReadableContent(it, address).length)
+                    put("body_length", it.body.length)
+                }) } })
                 put("next_offset", (offset + 20).takeIf { it < entries.size }?.let(::JsonPrimitive) ?: JsonNull)
             }
             "secret_base" to "read" -> {
                 val entry = story(text("id")); val offset = number("offset", 0)
                 put("pinned", entry.pinned)
-                val content = address.template("原番外指令（人类填写，只读）：\n") + entry.prompt + "\n\n番外正文：\n" + entry.body
+                val content = secretBaseReadableContent(entry, address)
                 require(offset <= content.length) { "space_position_invalid" }
-                val end = spacePageEnd(content, offset)
-                put("id", entry.id); put("title", entry.title); put("revision", entry.revision); put("content", content.substring(offset, end)); put("next_offset", end.takeIf { it < content.length }?.let(::JsonPrimitive) ?: JsonNull)
+                val start = if (offset in 1 until content.length && Character.isHighSurrogate(content[offset - 1]) && Character.isLowSurrogate(content[offset])) offset - 1 else offset
+                val end = spacePageEnd(content, start)
+                put("id", entry.id); put("title", entry.title); put("revision", entry.revision)
+                put("total_length", content.length); put("body_length", entry.body.length)
+                put("content", content.substring(start, end)); put("next_offset", end.takeIf { it < content.length }?.let(::JsonPrimitive) ?: JsonNull)
             }
-            "secret_base" to "write" -> put("story", json.encodeToJsonElement(store.writeStoryBody(text("id"), text("text"), number("expected_revision"))).jsonObject.let { JsonObject(it.filterKeys { key -> key !in setOf("body", "prompt") }) })
+            "secret_base" to "write" -> {
+                val entry = store.writeStoryBody(text("id"), text("text"), number("expected_revision"))
+                put("story", json.encodeToJsonElement(entry).jsonObject.let { JsonObject(it.filterKeys { key -> key !in setOf("body", "prompt") }) })
+                put("body_length", entry.body.length)
+                put("total_length", secretBaseReadableContent(entry, address).length)
+            }
             "secret_base" to "patch" -> {
                 val entry = store.patchStoryBody(text("id"), number("expected_revision"), text("old_text"), text("new_text"))
                 put("story", json.encodeToJsonElement(entry).jsonObject.let { JsonObject(it.filterKeys { key -> key !in setOf("body", "prompt") }) }); put("replacements", 1)
+                put("body_length", entry.body.length)
+                put("total_length", secretBaseReadableContent(entry, address).length)
+            }
+            "secret_base" to "append" -> {
+                val appendText = text("text")
+                val entry = store.appendStoryBody(text("id"), number("expected_revision"), appendText)
+                put("story", json.encodeToJsonElement(entry).jsonObject.let { JsonObject(it.filterKeys { key -> key !in setOf("body", "prompt") }) })
+                put("appended_length", appendText.length)
+                put("body_length", entry.body.length)
+                put("total_length", secretBaseReadableContent(entry, address).length)
             }
             "secret_base" to "delete" -> { store.deleteStory(text("id"), number("expected_revision")); put("deleted", true) }
             "shared_space" to "list" -> {
@@ -271,21 +305,34 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
                 val offset = number("offset", 0)
                 put("total", entries.size)
                 put("album_count", snap.albums.size)
+                put("video_count", entries.count { it.isVideo })
+                put("allow_ai_video_save", snap.allowAiVideoSave)
                 put("photos", buildJsonArray { entries.drop(offset).take(30).forEachIndexed { i, p -> add(buildJsonObject {
                     put("id", p.id); put("image_id", p.mediaId); put("note", p.note.take(400)); put("note_truncated", p.note.length > 400)
                     put("revision", p.revision); put("position", offset + i)
                     put("album_id", p.albumId?.let(::JsonPrimitive) ?: JsonNull)
+                    put("media_type", if (p.isVideo) "video" else "photo")
+                    p.videoDurationMs?.let { put("duration_ms", it) }
                 }) } })
                 put("next_offset", (offset + 30).takeIf { it < entries.size }?.let(::JsonPrimitive) ?: JsonNull)
             }
             "photo_wall" to "read" -> {
                 require(("id" in args) xor ("image_id" in args)) { "space_arguments_invalid" }
                 val state = store.snapshot()
-                val mediaId = if ("id" in args) state.photos.firstOrNull { it.id == text("id") }?.mediaId ?: error("space_not_found") else text("image_id")
+                val targetPhoto = if ("id" in args) state.photos.firstOrNull { it.id == text("id") } ?: error("space_not_found")
+                else state.photos.firstOrNull { it.mediaId == text("image_id") }
+                val mediaId = targetPhoto?.mediaId ?: text("image_id")
                 require(state.photos.any { it.mediaId == mediaId } || state.posts.any { mediaId in it.imageIds }) { "space_not_found" }
                 val (mime, bytes) = store.imageBytes(mediaId)
                 image = UIMessagePart.Image(url = "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}")
-                put("image_id", mediaId); put("note", state.photos.firstOrNull { it.mediaId == mediaId }?.note.orEmpty())
+                put("image_id", mediaId); put("note", targetPhoto?.note.orEmpty())
+                if (targetPhoto?.isVideo == true) {
+                    put("media_type", "video")
+                    targetPhoto.videoDurationMs?.let { put("duration_ms", it) }
+                    put("message", "这是照片墙收藏的短视频，已返回封面帧画面供参考。")
+                } else {
+                    put("media_type", "photo")
+                }
             }
             "photo_wall" to "note" -> put("photo", json.encodeToJsonElement(store.setPhotoNote(text("id"), text("text"), number("expected_revision"))))
             "photo_wall" to "move" -> { store.movePhoto(text("id"), number("position")); put("saved", true) }
@@ -294,6 +341,9 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
     }
     return listOfNotNull(UIMessagePart.Text(result.toString()), image)
 }
+
+private fun secretBaseReadableContent(entry: SpaceStory, address: HostUserAddress): String =
+    address.template("原番外指令（人类填写，只读）：\n") + entry.prompt + "\n\n番外正文：\n" + entry.body
 
 private fun spacePageEnd(content: String, offset: Int): Int {
     var end = minOf(content.length.toLong(), offset.toLong() + 12_000).toInt()

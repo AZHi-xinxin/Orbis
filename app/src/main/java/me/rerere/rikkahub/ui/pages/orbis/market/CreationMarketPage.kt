@@ -30,7 +30,7 @@ import me.rerere.rikkahub.data.orbis.theme.openThemes
 import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
 
 internal fun creationKindLabel(kind: String) = when (kind) {
-    "sticker" -> "贴纸"; "avatar_frame" -> "头像框"; "asset_pack" -> "素材包"; "theme" -> "整套主题"; "plugin" -> "插件"; else -> "贴纸美化"
+    "sticker" -> "贴纸"; "avatar_frame" -> "头像框"; "asset_pack" -> "素材包"; "theme" -> "整套主题"; "font" -> "字体"; "plugin" -> "插件"; else -> "贴纸美化"
 }
 internal fun creationStatusLabel(status: String) = when (status) {
     "pending" -> "待审核"; "approved" -> "已通过审核"; "published" -> "已发布"; "rejected" -> "未通过"; "withdrawn" -> "已撤回"; "removed" -> "已下架"; else -> status
@@ -62,16 +62,22 @@ internal fun creationStatusLabel(status: String) = when (status) {
             val response = api.browse(selectedKind, mode, query, page, revision)
             revision = response.ms("catalog_revision"); data = response
         } catch (cancel: CancellationException) { throw cancel }
-        catch (failure: Exception) { error = failure.message ?: "目录暂时未加载，请重试。" }
+        catch (failure: Exception) {
+            error = if (selectedKind == "font" && failure is MarketProblem && failure.status == 400) {
+                "字体市场服务端正在准备中，上线后即可直接浏览与下载；当前已支持让 AI 从工作区导入或使用小笔范本生成字体。"
+            } else {
+                failure.message ?: "目录暂时未加载，请重试。"
+            }
+        }
         finally { busy = false }
     }
     Column(Modifier.fillMaxWidth().testTag("creation-catalog"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(if (kind == "plugin") "插件市场" else if (kind.isEmpty()) "美化与插件" else "贴纸与美化", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+        Text(when (kind) { "plugin" -> "插件市场"; "font" -> "字体市场"; "" -> "美化与插件"; else -> "贴纸与美化" }, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
         if (preview) TextButton(showAll) { Text("查看全部贴纸美化 ›") }
         else {
             OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth(), label = { Text("搜索作品") }, singleLine = true,
                 trailingIcon = { TextButton(onClick = { query = search; page = 0; revision = null; reload++ }) { Text("搜索") } })
-            if (kind != "plugin") Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (kind != "plugin" && kind != "font") Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("design" to "全部美化", "sticker" to "贴纸", "avatar_frame" to "头像框", "asset_pack" to "素材包", "theme" to "主题").forEach { (id, label) ->
                     FilterChip(selectedKind == id, { selectedKind = id; page = 0; revision = null }, label = { Text(label) })
                 }
@@ -86,7 +92,8 @@ internal fun creationStatusLabel(status: String) = when (status) {
             Text(error, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { page = 0; revision = null; reload++ }) { Text("重新读取目录") }
         }
-        val entries = data?.ma("items").orEmpty()
+        val rawEntries = data?.ma("items").orEmpty()
+        val entries = if (selectedKind == "font") rawEntries.filter { it.ms("kind") == "font" } else rawEntries
         (data?.get("overview") as? JsonObject)?.let { CreationOverview(api, it, "第 ${page + 1} 页编号概览") }
         if (!busy && error.isEmpty() && entries.isEmpty()) Text("这里还没有符合条件的作品。")
         entries.take(if (preview) 3 else 24).forEach { entry ->
@@ -107,7 +114,7 @@ internal fun creationStatusLabel(status: String) = when (status) {
     selected?.let { (id, version) -> CreationMarketPage(owner, api, id, version,
         close = { selected = null; reload++ }, authorLine = authorLine, publish = publish) }
     if (downloads) CreationDownloadsPage(owner, close = { downloads = false })
-    if (submissions) CreationSubmissionsPage(api, close = { submissions = false })
+    if (submissions) CreationSubmissionsPage(api, initialKind = if (kind == "font") "font" else "", close = { submissions = false })
 }
 
 @Composable internal fun CreationOverview(api: CreationMarketApi, descriptor: JsonObject, description: String) {
@@ -163,10 +170,23 @@ internal fun creationStatusLabel(status: String) = when (status) {
         finally { busy = false }
     } }
     LaunchedEffect(api, id, version) { run {
-        detail = api.detail(id, version)
-        detail?.ms("kind")?.takeIf { it in setOf("theme", "plugin", "avatar_frame") }?.let { selected = setOf(it) }
+        overview = null
+        val loaded = api.detail(id, version)
+        detail = loaded
+        val kind = loaded.ms("kind")
+        if (kind in setOf("theme", "plugin", "avatar_frame", "font")) selected = setOf(kind)
+        val hasDirectFontPreview = kind == "font" && loaded["preview"] is JsonObject
+        if (!hasDirectFontPreview) {
+            overview = runCatching { api.overview(id, version, page) }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                error = failure.message ?: "概览暂时不可用"
+            }.getOrNull()
+        }
     } }
     LaunchedEffect(api, id, version, page) {
+        val loaded = detail ?: return@LaunchedEffect
+        if (page == 0) return@LaunchedEffect
+        if (loaded.ms("kind") == "font" && loaded["preview"] is JsonObject) return@LaunchedEffect
         try { overview = api.overview(id, version, page) } catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { error = failure.message ?: "概览暂时不可用" }
     }
@@ -196,17 +216,29 @@ internal fun creationStatusLabel(status: String) = when (status) {
                     FilterChip(version == v, { if (!busy) { version = v; selected = emptySet(); page = 0 } }, label = { Text("v$v") })
                 }
             }
-            (overview?.get("overview") as? JsonObject)?.let { CreationOverview(api, it, "作品编号缩略概览") }
             val type = entry.ms("kind")
-            val rows = if (type in setOf("theme", "plugin", "avatar_frame")) entry.ma("items").filter { it.ms("id") == type } else overview?.ma("items") ?: entry.ma("items").take(24)
+            val directFontPreview = if (type == "font") entry["preview"] as? JsonObject else null
+            if (directFontPreview != null) {
+                CreationOverview(api, directFontPreview, "字体样张原图封面")
+            } else {
+                (overview?.get("overview") as? JsonObject)?.let { CreationOverview(api, it, "作品编号缩略概览") }
+            }
+            val rows = if (type in setOf("theme", "plugin", "avatar_frame", "font")) entry.ma("items").filter { it.ms("id") == type } else overview?.ma("items") ?: entry.ma("items").take(24)
             rows.forEach { item ->
                 Row(Modifier.fillMaxWidth()) {
                     Checkbox(item.ms("id") in selected, modifier = Modifier.testTag("creation-select-${item.ms("id")}"), enabled = !busy, onCheckedChange = { on -> selected = if (on) selected + item.ms("id") else selected - item.ms("id") })
-                    Column(Modifier.weight(1f).padding(top = 10.dp)) { Text("${item.ms("id")} · ${item.ms("name")}"); Text("${item.mi("bytes")} 字节 · ${item.ms("license").ifBlank { entry.ms("license") }}", fontSize = 12.sp) }
+                    val fontMeta = (item["fontInfo"] as? JsonObject)?.let { info ->
+                        val glyphs = info["glyphCount"]?.jsonPrimitive?.intOrNull
+                        val unicode = info["unicodeCount"]?.jsonPrimitive?.intOrNull
+                        if (glyphs != null && unicode != null) " · ${glyphs} 字形 / ${unicode} Unicode" else ""
+                    }.orEmpty()
+                    val formatTag = if (type == "font") " · ${item.ms("path").substringAfterLast('.', "").uppercase()}" else ""
+                    Column(Modifier.weight(1f).padding(top = 10.dp)) { Text("${item.ms("id")} · ${item.ms("name")}"); Text("${item.mi("bytes")} 字节$formatTag$fontMeta · ${item.ms("license").ifBlank { entry.ms("license") }}", fontSize = 12.sp) }
                 }
             }
             if (type == "theme") Text("主题下载包含定义和它实际使用的图片；导入为本机副本，当前外观和人类偏好保留。")
             if (type == "avatar_frame") Text("头像框下载包含定义与它使用的透明图素（如有）；保存后可在「外观 DIY → 头像框装扮」或「我下载的」中佩戴，当前 AI 也可查看使用。")
+            if (type == "font") Text("下载后会保存到当前 AI 的本机字体库，不会自动切换当前字体；想换字时告诉你的 AI 即可（支持只换 AI 回复字体或全局更换，缺字自动回退系统字体）。")
             if (type == "plugin") Text("下载到这台手机后，核对功能、权限与代码即可安装到 Orbis 插件库，再选择授权和启用。")
             if (type in setOf("sticker", "asset_pack")) Text("所选素材会保存到这台手机上当前 AI 的素材库，AI 可查看并用于设计。")
             Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -218,13 +250,13 @@ internal fun creationStatusLabel(status: String) = when (status) {
                 val source = CreationSourceRef(id, version, selected.singleOrNull() ?: "*", entry.ms("package_sha256"), entry.ms("display_number").ifBlank { null }, entry.ms("author_ref").ifBlank { null })
                 val library = CreationLocalLibrary(context, owner)
                 val local = withContext(Dispatchers.IO) { library.prepareDownloaded(
-                    manifest ?: error("作品清单缺失"), files, if (type in setOf("theme", "avatar_frame")) null else selected, source) }
+                    manifest ?: error("作品清单缺失"), files, if (type in setOf("theme", "avatar_frame", "font")) null else selected, source) }
                 if (type in setOf("sticker", "asset_pack")) {
                     check(MarketClient(context).communityOwner() == api.account) { "市场账号已改变，请从我下载的继续保存" }
                     withContext(Dispatchers.IO) { val importer = CreationImporter(library); importer.importNew(importer.inspect(local)) }
                     notice = "已保存 ${local.items.size} 项到本机素材库，当前 AI 可以查看和使用。"
                 } else prepared = local
-            } }) { Text(when (type) { "plugin" -> "下载并安装到 Orbis"; "theme" -> "下载主题 · 查看导入确认"; "avatar_frame" -> "下载头像框 · 预览并保存"; else -> "下载选中的 ${selected.size} 项到本机" }) }
+            } }) { Text(when (type) { "plugin" -> "下载并安装到 Orbis"; "theme" -> "下载主题 · 查看导入确认"; "avatar_frame" -> "下载头像框 · 预览并保存"; "font" -> "下载字体 · 查看并保存"; else -> "下载选中的 ${selected.size} 项到本机" }) }
             TextButton(enabled = !busy, onClick = { run { api.favorite(id, version, !entry.mb("favorite")); detail = api.detail(id, version) } }) { Text(if (entry.mb("favorite")) "取消收藏" else "收藏作品") }
             TextButton(onClick = { report = true }) { Text("举报这个版本") }
             if (entry.mb("mine")) {
@@ -278,6 +310,7 @@ internal fun creationStatusLabel(status: String) = when (status) {
                 Text(when (prepared.kind) {
                     "plugin" -> "已安装到这台手机的 Orbis 插件库，可继续选择授权和启用。"
                     "avatar_frame" -> "已保存到本机头像框库，当前 AI 也可查看使用；可直接佩戴，或稍后在外观 DIY 切换。"
+                    "font" -> "已保存到当前 AI 的本机字体库（当前字体未自动切换）。想换上这款字体时，在聊天里告诉你的 AI 即可。"
                     else -> "已保存到本机库，AI 可以用于后续设计；当前主题保持。"
                 }, Modifier.testTag("creation-import-complete"))
                 if (prepared.kind == "avatar_frame") {

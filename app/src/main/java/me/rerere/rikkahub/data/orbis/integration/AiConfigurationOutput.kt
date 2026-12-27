@@ -3,10 +3,17 @@ package me.rerere.rikkahub.data.orbis.integration
 import kotlinx.serialization.json.*
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.data.datastore.Settings
+import kotlin.uuid.Uuid
 
 /** Read-only, whitelisted views. No full provider serialization or execution callbacks. */
-internal fun configurationInspection(settings: Settings, owner: String, args: JsonObject): JsonObject {
+internal fun configurationInspection(
+    settings: Settings,
+    owner: String,
+    args: JsonObject,
+    mcpStatuses: Map<Uuid, McpStatus> = emptyMap(),
+): JsonObject {
     fun text(key: String, fallback: String = "") = args[key]?.let {
         (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: error("invalid_field")
     } ?: fallback
@@ -28,7 +35,7 @@ internal fun configurationInspection(settings: Settings, owner: String, args: Js
             put("providers", settings.providers.size); put("models", settings.providers.sumOf { it.models.size })
             put("tts", settings.ttsProviders.size); put("mcp", settings.mcpServers.count { it.id in assistant.mcpServers })
         })
-        put("catalog_query", "inspect(section=providers/models/tts/mcp,query?,offset?,limit?); models可加provider_id")
+        put("catalog_query", "inspect(section=providers/models/tts/mcp/window_overview,query?,offset?,limit?); models可加provider_id; window_overview跨窗口汇总本助手哨兵/身体驱动/待归档")
     }
     val rows: List<JsonObject> = when (section) {
         "providers" -> settings.providers.map { p -> buildJsonObject {
@@ -43,13 +50,13 @@ internal fun configurationInspection(settings: Settings, owner: String, args: Js
                 put("enabled", p.enabled && (m.providerOverwrite?.enabled != false))
                 put("supports_tools", ModelAbility.TOOL in m.abilities)
                 put("supports_images", me.rerere.ai.provider.Modality.IMAGE in m.inputModalities)
+                put("supports_audio", m.supportsAudioInput)
             } }
         }
         "tts" -> settings.ttsProviders.map(AiConfigurationRules::ttsSummary)
-        else -> settings.mcpServers.filter { it.id in assistant.mcpServers }.map { s -> buildJsonObject {
-            put("id", s.id.toString()); put("name", s.commonOptions.displayTitle.take(160))
-            put("enabled", s.commonOptions.enable); put("tool_count", s.commonOptions.tools.count { it.enable })
-        } }
+        else -> settings.mcpServers.filter { it.id in assistant.mcpServers }.map { s ->
+            AiConfigurationRules.mcpInspectSummary(s, mcpStatuses[s.id])
+        }
     }
     val filtered = rows.filter { row -> query.isBlank() || listOf("id", "name", "model", "provider_id", "provider_name")
         .any { row[it]?.jsonPrimitive?.content?.contains(query, ignoreCase = true) == true } }
@@ -99,6 +106,19 @@ internal fun configurationMutationReceipt(settings: Settings, owner: String, act
             "memory" -> {
                 put("scope", "assistant"); put("mode", assistant.orbisMemoryMode.name.lowercase())
                 put("auto_inject", assistant.orbisMemoryAutoInject); put("semantic_recall", assistant.orbisSemanticRecall)
+            }
+            "repair_mcp" -> {
+                val server = settings.mcpServers.single { it.id.toString() == text("id") }
+                val summary = AiConfigurationRules.mcpInspectSummary(server)
+                put("scope", "assistant")
+                put("mcp", summary)
+                val needsKeyHint = summary["has_auth_header"]?.jsonPrimitive?.booleanOrNull == false ||
+                    summary["auth_has_bearer_prefix"]?.jsonPrimitive?.booleanOrNull == false
+                put("next_step", when {
+                    !server.commonOptions.enable -> "非秘密配置已更新；请引导人类在「设置 → MCP」开启开关后再 check(kind=mcp, id=${server.id})。"
+                    needsKeyHint -> "非秘密配置已更新，但未检测到有效的 Bearer 认证头；请引导人类在原生连接页或「设置 → MCP」核对/填写密钥（勿发到聊天），完成后再 check(kind=mcp, id=${server.id})。"
+                    else -> "非秘密配置已更新且已触发重连，请调用 check(kind=mcp, id=${server.id}) 验证连通性。"
+                })
             }
         }
     }

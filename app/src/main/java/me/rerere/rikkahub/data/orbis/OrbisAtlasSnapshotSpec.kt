@@ -1,12 +1,18 @@
 package me.rerere.rikkahub.data.orbis
 
+import java.security.MessageDigest
 import java.time.Instant
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.isOrbisInternalInput
 import me.rerere.rikkahub.data.orbis.OrbisMemoryAtlas as Atlas
+import me.rerere.rikkahub.data.orbis.integration.ATLAS_HEX64_REGEX
 
 internal const val ORBIS_ATLAS_SNAPSHOT_TOOL = "orbis_atlas_snapshot"
 
@@ -75,6 +81,7 @@ internal data class AtlasSnapshotRequest(
     val yaw: Double? = null,
     val pitch: Double? = null,
     val zoom: Double? = null,
+    val memoryRef: String? = null,
 )
 
 internal data class ResolvedSpectrumStar(
@@ -96,12 +103,12 @@ internal class AtlasCapturedJpeg(
 internal class AtlasSnapshotException(val code: String, message: String = atlasSnapshotErrorHint(code)) : Exception(message)
 
 internal fun atlasSnapshotErrorHint(code: String): String = when (code) {
-    "atlas_invalid_arguments" -> "参数格式有误，请核对 action/source/view/style/aspect/star_index/star_type 取值。"
+    "atlas_invalid_arguments" -> "请核对参数。单星可按 memory_ref、star_index 或 star_type 选择。"
     "atlas_model_no_vision" -> "当前模型不支持直接看图，已返回星图结构统计；如需查看实际星图画面请切换到支持图片的视觉模型。"
     "atlas_st_not_configured" -> "尚未配置或启用 ST 星图连接（或授权已暂停），可改用 source=\"local\" 查看本机记忆星盘，或引导人类在「记忆星盘 → 连接设置」配置 ST 星图。"
     "atlas_st_unauthorized" -> "ST 星图授权无效或已撤销，请人类在「记忆星盘 → 连接设置」检查授权。"
     "atlas_st_unavailable" -> "暂时无法连接 ST 星图服务，请稍后重试或改用 source=\"local\" 查看本机星盘。"
-    "atlas_star_not_found" -> "当前星图中找不到指定序号或类别的星点，请核对 star_index（1..星点数）或 star_type。"
+    "atlas_star_not_found" -> "请在当前授权星图中核对记忆引用、星点序号或类别。"
     "atlas_capture_blank" -> "星海 WebGL 画面未能正常渲染出有效帧，请稍后重试。"
     "atlas_capture_timeout" -> "星海 WebGL 渲染超时，请稍后重试。"
     "atlas_capture_failed" -> "截取星图画面失败，请稍后重试。"
@@ -109,8 +116,126 @@ internal fun atlasSnapshotErrorHint(code: String): String = when (code) {
 }
 
 private val ALLOWED_ATLAS_SNAPSHOT_KEYS = setOf(
-    "action", "source", "view", "style", "aspect", "star_index", "star_type", "yaw", "pitch", "zoom",
+    "action", "source", "view", "style", "aspect", "star_index", "star_type", "memory_ref", "yaw", "pitch", "zoom",
 )
+
+private val ATLAS_MEMORY_REF = Regex("atlas-[0-9a-f]{24}")
+private val ATLAS_MEMORY_REF_FINDER = Regex("(?i)(?<![0-9a-zA-Z_-])atlas-[0-9a-f]{24}(?![0-9a-zA-Z_-])")
+
+/**
+ * Locked current-turn human `atlas-<24hex>` reference scope, bound to the exact input message IDs
+ * captured when tool definitions are created for a generation or approval-resume run.
+ */
+internal data class HumanAtlasRefScope(
+    val messageRefs: Map<kotlin.uuid.Uuid, Set<String>>,
+) {
+    val refs: Set<String> get() = messageRefs.values.flatten().toSet()
+    fun isEmpty(): Boolean = messageRefs.isEmpty()
+}
+
+/**
+ * Extracts explicit `atlas-<24hex>` references from a single live human message.
+ * Rejects non-user, automatic/sentinel event, recalled, synthetic, and internal-input messages.
+ */
+internal fun extractHumanMessageAtlasRefs(msg: UIMessage): Set<String> {
+    if (msg.role != MessageRole.USER ||
+        msg.orbisEvent != null ||
+        msg.orbisRecalled ||
+        msg.isSynthetic ||
+        msg.isOrbisInternalInput()
+    ) return emptySet()
+    val found = LinkedHashSet<String>()
+    msg.parts.forEach { part ->
+        if (part is UIMessagePart.Text &&
+            !part.isOrbisMiniGameChatTurnMessagePart() &&
+            !part.isOrbisMiniGameBanterContext()
+        ) {
+            ATLAS_MEMORY_REF_FINDER.findAll(part.text).forEach { match ->
+                found.add(match.value.lowercase())
+            }
+        }
+    }
+    return found
+}
+
+/**
+ * Captures explicit `atlas-<24hex>` references from the CURRENT turn's human input messages,
+ * keyed by each source message's UUID.
+ *
+ * Stops immediately upon encountering any assistant message, sentinel/automatic event, recalled
+ * message, synthetic message, or internal host input so recalling or triggering an automatic wake
+ * can never reach backward to inherit an older human turn's reference.
+ */
+internal fun captureCurrentTurnHumanAtlasRefScope(
+    messages: List<UIMessage>,
+    isAutomaticWake: Boolean = false,
+): HumanAtlasRefScope {
+    if (isAutomaticWake || messages.isEmpty()) return HumanAtlasRefScope(emptyMap())
+    var cursor = messages.lastIndex
+    // Allow skipping at most one trailing in-flight ASSISTANT reply for the active turn.
+    if (messages[cursor].role == MessageRole.ASSISTANT) {
+        cursor--
+    }
+    if (cursor < 0) return HumanAtlasRefScope(emptyMap())
+    val byId = LinkedHashMap<kotlin.uuid.Uuid, Set<String>>()
+    while (cursor >= 0) {
+        val msg = messages[cursor]
+        if (msg.role != MessageRole.USER ||
+            msg.orbisEvent != null ||
+            msg.orbisRecalled ||
+            msg.isSynthetic ||
+            msg.isOrbisInternalInput()
+        ) break
+        val refs = extractHumanMessageAtlasRefs(msg)
+        if (refs.isNotEmpty()) {
+            byId[msg.id] = refs
+        }
+        cursor--
+    }
+    return HumanAtlasRefScope(byId)
+}
+
+/**
+ * Re-verifies that a requested `atlas-<24hex>` reference belongs to one of the locked source
+ * message IDs for this run AND that at least one such source message still exists live, unrecalled,
+ * non-synthetic, and still contains the exact reference.
+ */
+internal fun verifyLiveHumanAtlasRefScope(
+    lockedScope: HumanAtlasRefScope,
+    liveMessages: List<UIMessage>,
+    memoryRef: String,
+): Boolean {
+    val normalized = memoryRef.trim().lowercase()
+    if (normalized.isEmpty() || lockedScope.isEmpty()) return false
+    val allowedIds = lockedScope.messageRefs.filterValues { normalized in it }.keys
+    if (allowedIds.isEmpty()) return false
+    val liveById = liveMessages.associateBy { it.id }
+    return allowedIds.any { id ->
+        val liveMsg = liveById[id] ?: return@any false
+        normalized in extractHumanMessageAtlasRefs(liveMsg)
+    }
+}
+
+/**
+ * Extracts explicit `atlas-<24hex>` memory references sent by the human in the CURRENT turn only.
+ * Never scans assistant messages, tool outputs, recalled/synthetic/sentinel events, or earlier turns.
+ */
+internal fun extractCurrentTurnHumanAtlasRefs(
+    messages: List<UIMessage>,
+    isAutomaticWake: Boolean = false,
+): Set<String> = captureCurrentTurnHumanAtlasRefScope(messages, isAutomaticWake).refs
+
+/** Derive a display handle from the scoped ST node, never the database id or its current order. */
+internal fun Atlas.Snapshot.memoryRefAt(index: Int): String? {
+    val id = stars.getOrNull(index)?.id?.takeIf(ATLAS_HEX64_REGEX::matches) ?: return null
+    val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.US_ASCII))
+    return "atlas-" + digest.toHexString(0, 12)
+}
+
+internal fun Atlas.Snapshot.copyRefForPrompt(value: String?, generation: Int): String? {
+    val (index, epoch) = parseSpectrumLinePrompt(value, stars.size) ?: return null
+    return if (epoch == generation) memoryRefAt(index) else null
+}
 
 internal fun normalizeSpectrumStarType(raw: String): String? = when (raw.trim().lowercase()) {
     "情感", "emotion", "星焰" -> "情感"
@@ -182,7 +307,14 @@ internal fun parseAtlasSnapshotRequest(args: JsonElement): AtlasSnapshotRequest 
     val starType = optStr("star_type")?.let {
         normalizeSpectrumStarType(it) ?: throw AtlasSnapshotException("atlas_invalid_arguments")
     }
-    val effectiveView = if (view == AtlasSpectrumViewPreset.SPIRAL && (starIndex != null || starType != null)) {
+    val memoryRef = if ("memory_ref" in obj) {
+        val ref = optStr("memory_ref")?.lowercase()
+        if (ref == null || !ATLAS_MEMORY_REF.matches(ref) || source == AtlasSnapshotSource.LOCAL ||
+            starIndex != null || starType != null || (view != AtlasSpectrumViewPreset.STAR && "view" in obj)
+        ) throw AtlasSnapshotException("atlas_invalid_arguments")
+        ref
+    } else null
+    val effectiveView = if (view == AtlasSpectrumViewPreset.SPIRAL && (starIndex != null || starType != null || memoryRef != null)) {
         AtlasSpectrumViewPreset.STAR
     } else {
         view
@@ -202,6 +334,7 @@ internal fun parseAtlasSnapshotRequest(args: JsonElement): AtlasSnapshotRequest 
         aspect = aspect,
         starIndex1Based = starIndex,
         starType = starType,
+        memoryRef = memoryRef,
         yaw = yaw,
         pitch = pitch,
         zoom = zoom,
@@ -217,6 +350,7 @@ internal fun resolveSpectrumStarTarget(
     snapshot: Atlas.Snapshot,
     starIndex1Based: Int? = null,
     starType: String? = null,
+    memoryRef: String? = null,
 ): ResolvedSpectrumStar? {
     if (snapshot.stars.isEmpty()) return null
     val ordered = snapshot.stars.indices.sortedWith(
@@ -225,6 +359,7 @@ internal fun resolveSpectrumStarTarget(
         }.thenBy { it }
     )
     val sortedIndex = when {
+        memoryRef != null -> ordered.indices.singleOrNull { snapshot.memoryRefAt(ordered[it]) == memoryRef } ?: return null
         starIndex1Based != null -> {
             val target = starIndex1Based - 1
             if (target !in ordered.indices) return null

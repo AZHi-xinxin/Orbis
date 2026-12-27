@@ -62,6 +62,7 @@ import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.BuildConfig
+import me.rerere.rikkahub.data.ai.compaction.isAuthoredCompactionThought
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.appearanceForStyle
@@ -78,6 +79,9 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
+
+internal fun UIMessagePart.Reasoning.blankReasoningLabel(): String =
+    if (isAuthoredCompactionThought()) "上下文整理摘要" else "服务未返回思考文本"
 
 internal const val DEFAULT_REASONING_FONT_SIZE_RATIO = 0.85f
 internal const val MIN_REASONING_FONT_SIZE_RATIO = 0.60f
@@ -308,11 +312,10 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
         bodyInk = LocalOrbisChatTextColor.current ?: OrbisTheme.colors.ink,
         alpha = appearance.reasoningTextAlpha,
     )
-    // Some compatible relays send a whitespace-only reasoning delta. Its receive time
-    // is not a measured thinking duration, and expanding it cannot reveal any text.
+    // A paired summary can have an intentionally empty thought, including plain-text input.
     if (BuildConfig.ORBIS_ENABLED && !generating && reasoning.reasoning.isBlank()) {
         Text(
-            text = "服务未返回思考文本",
+            text = reasoning.blankReasoningLabel(),
             style = MaterialTheme.typography.labelLarge.copy(
                 fontFamily = LocalTextStyle.current.fontFamily,
                 fontSize = typography.headerSp.sp,

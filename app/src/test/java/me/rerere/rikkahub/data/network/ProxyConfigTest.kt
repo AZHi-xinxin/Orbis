@@ -1,10 +1,16 @@
 package me.rerere.rikkahub.data.network
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 
 class ProxyConfigTest {
     @Test
@@ -45,5 +51,29 @@ class ProxyConfigTest {
         assertNull("http://localhost".toProxyOrNull())
         assertNull("http://user:password@localhost:8080".toProxyOrNull())
         assertNull("http://localhost:8080/path".toProxyOrNull())
+    }
+
+    @Test
+    fun `loopback hosts always bypass proxy while external hosts keep delegate`() {
+        assertTrue(isLoopbackProxyBypassHost("127.0.0.1"))
+        assertTrue(isLoopbackProxyBypassHost("127.0.1.1"))
+        assertTrue(isLoopbackProxyBypassHost("localhost"))
+        assertTrue(isLoopbackProxyBypassHost("LOCALHOST."))
+        assertTrue(isLoopbackProxyBypassHost("::1"))
+        assertTrue(isLoopbackProxyBypassHost("[::1]"))
+        assertFalse(isLoopbackProxyBypassHost("127.0.0.256"))
+        assertFalse(isLoopbackProxyBypassHost("192.168.1.1"))
+        assertFalse(isLoopbackProxyBypassHost("api.example.com"))
+
+        val vpnProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", 7890))
+        val delegate = object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> = listOf(vpnProxy)
+            override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
+        }
+        val selector = LoopbackBypassProxySelector(delegate)
+        assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI("http://127.0.0.1:18794/mcp")))
+        assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI("http://localhost:18796/v1/chat/completions")))
+        assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI("http://[::1]:18794/mcp")))
+        assertEquals(listOf(vpnProxy), selector.select(URI("https://api.example.com/v1")))
     }
 }

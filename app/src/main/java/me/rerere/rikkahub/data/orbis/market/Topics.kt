@@ -62,7 +62,7 @@ internal fun topicReminderStatus(context:Context,assistant:String):JsonObject {
         put("timezone",ZoneId.systemDefault().id);put("conversation",rule?.conversationId.orEmpty())
         put("changed_by",rule?.topicChangedBy.orEmpty());put("native_master_enabled",sentinels.rules.refresh().enabled)
         rule?.policy?.dailyScheduledAtMs?.let { put("scheduled_at_ms",it);put("scheduled_local",Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toString()) }
-        rule?.lastFiredAtMs?.let { put("last_accepted_at_ms",it) }
+        rule?.effectiveLastAcceptedAtMs()?.let { put("last_accepted_at_ms",it) }
         put("state",when {
             rule?.enabled!=true -> "已关闭"
             !sentinels.rules.refresh().enabled -> "哨兵总开关暂停"

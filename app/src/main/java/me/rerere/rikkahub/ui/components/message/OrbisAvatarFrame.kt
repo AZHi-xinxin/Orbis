@@ -75,8 +75,14 @@ internal fun OrbisAvatarWithFrame(
             val renderOverlay: @Composable () -> Unit = {
                 val clock = if (animate || LocalThemePreviewTime.current != null) LocalThemeMotionClock.current else null
                 val audio = if (animate) LocalThemeAudioLevel.current else null
-                val elapsed = clock?.value ?: 0L
-                val audioLevel = audio?.value ?: 0f
+                val frameHasMotion = frame.motion != null
+                val frameHasAudio = frame.audioResponse != null
+                val drawingHasMotion = remember(frame.drawing) {
+                    frame.drawing?.layers?.any { it.motion != null } == true
+                }
+                val drawingHasAudio = remember(frame.drawing) {
+                    frame.drawing?.layers?.any { it.audioResponse != null } == true
+                }
                 val frameBoxSize = computeOrbisAvatarFrameBoxSizeDp(avatarSize.value, frame.scale).dp
                 val offsetXDp = avatarSize * (frame.offsetX / 100f)
                 val offsetYDp = avatarSize * (frame.offsetY / 100f)
@@ -90,8 +96,16 @@ internal fun OrbisAvatarWithFrame(
                         .offset(x = offsetXDp, y = offsetYDp)
                         .graphicsLayer {
                             transformOrigin = TransformOrigin.Center
-                            val keyframe = frame.motion?.at(elapsed) ?: ThemeKeyframe(0f)
-                            val sound = frame.audioResponse?.at(audioLevel) ?: ThemeKeyframe(0f)
+                            val keyframe = if (frameHasMotion) {
+                                frame.motion?.at(clock?.value ?: 0L) ?: ThemeKeyframe(0f)
+                            } else {
+                                ThemeKeyframe(0f)
+                            }
+                            val sound = if (frameHasAudio) {
+                                frame.audioResponse?.at(audio?.value ?: 0f) ?: ThemeKeyframe(0f)
+                            } else {
+                                ThemeKeyframe(0f)
+                            }
                             rotationZ = keyframe.rotation + sound.rotation
                             scaleX = (keyframe.scale * sound.scale).coerceIn(0.1f, 3f)
                             scaleY = scaleX
@@ -120,9 +134,9 @@ internal fun OrbisAvatarWithFrame(
                             drawThemeLayers(
                                 drawing = drawing,
                                 paths = paths,
-                                elapsedMs = elapsed,
+                                elapsedMs = if (drawingHasMotion) clock?.value ?: 0L else 0L,
                                 opacity = 1f,
-                                audioLevel = audioLevel,
+                                audioLevel = if (drawingHasAudio) audio?.value ?: 0f else 0f,
                             )
                         }
                     }

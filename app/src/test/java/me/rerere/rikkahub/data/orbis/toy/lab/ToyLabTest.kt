@@ -279,4 +279,272 @@ class ToyLabTest {
             fail("must reject unknown privileged key")
         } catch (_: Exception) {}
     }
+
+    @Test fun commandSurfaceDigestIgnoresCosmeticMetadataButDetectsAnyHardwareCommandChange() {
+        val vibeAction = LabAction(
+            id = "vibe",
+            label = "震动",
+            meaning = "原始说明",
+            channel = "vib",
+            packet = LabPacket(service, characteristic, "55 04 00 00 01 32 aa", "no_response"),
+            stopPackets = listOf(LabPacket(service, characteristic, "55 04 00 00 00 00 aa", "no_response")),
+            params = listOf(LabByteParam("intensity", "强度", byteIndex = 5, min = 1, max = 255, defaultValue = 50)),
+        )
+        val base = profile().copy(actions = listOf(vibeAction))
+        base.validate(report)
+
+        val cosmeticOnly = base.copy(
+            name = "重命名方案",
+            model = "新备注型号",
+            firmware = "2.0-note",
+            protocol = "proto-doc-v2",
+            source = "补充来源说明",
+            notes = "纯文字说明更新，不改指令",
+            actions = listOf(
+                vibeAction.copy(
+                    label = "柔和连续震动",
+                    meaning = "更新了文字描述",
+                    packet = vibeAction.packet.copy(hex = "55 04 00 00 01 32 AA"),
+                    params = listOf(vibeAction.params.single().copy(label = "精细强度")),
+                )
+            ),
+        )
+        assertNotEquals(base.digest(), cosmeticOnly.digest())
+        assertEquals(base.commandSurfaceDigest(), cosmeticOnly.commandSurfaceDigest())
+
+        // Any BLE command, param range, channel, stop packet, repeatMs, or maxRunSeconds change MUST change digest!
+        assertNotEquals(
+            base.commandSurfaceDigest(),
+            base.copy(actions = listOf(vibeAction.copy(packet = vibeAction.packet.copy(hex = "55 04 00 00 01 33 AA")))).commandSurfaceDigest(),
+        )
+        assertNotEquals(
+            base.commandSurfaceDigest(),
+            base.copy(actions = listOf(vibeAction.copy(params = listOf(vibeAction.params.single().copy(max = 200))))).commandSurfaceDigest(),
+        )
+        assertNotEquals(
+            base.commandSurfaceDigest(),
+            base.copy(actions = listOf(vibeAction.copy(channel = "suction"))).commandSurfaceDigest(),
+        )
+        assertNotEquals(
+            base.commandSurfaceDigest(),
+            base.copy(repeatMs = 500).commandSurfaceDigest(),
+        )
+        assertNotEquals(
+            base.commandSurfaceDigest(),
+            base.copy(maxRunSeconds = 60).commandSurfaceDigest(),
+        )
+        assertNotEquals(
+            base.commandSurfaceDigest(),
+            base.copy(stop = base.stop!!.copy(hex = "55 04 00 00 00 01 AA")).commandSurfaceDigest(),
+        )
+    }
+
+    @Test fun multiChannelConcurrentRunAndIndependentChannelPauseKeepsOtherChannelRunning() = runTest {
+        val stopVib = LabPacket(service, characteristic, "55 04 00 00 00 00 AA", "no_response")
+        val stopSuc = LabPacket(service, characteristic, "55 09 00 00 00 00 00", "no_response")
+        val vib = LabAction(
+            id = "vibe",
+            label = "震动",
+            channel = "vib",
+            packet = LabPacket(service, characteristic, "55 04 00 00 01 32 AA", "no_response"),
+            stopPackets = listOf(stopVib),
+            repeatMs = 1000,
+            params = listOf(LabByteParam("intensity", "强度", byteIndex = 5, min = 1, max = 255, defaultValue = 50)),
+        )
+        val suc = LabAction(
+            id = "suction",
+            label = "吮吸",
+            channel = "suction",
+            packet = LabPacket(service, characteristic, "55 09 00 00 01 32 00", "no_response"),
+            stopPackets = listOf(stopSuc),
+            repeatMs = 1000,
+            params = listOf(LabByteParam("intensity", "吮吸强度", byteIndex = 5, min = 1, max = 255, defaultValue = 50)),
+        )
+        val dualProfile = profile().copy(
+            actions = listOf(vib, suc),
+            stop = null,
+            stopPackets = listOf(stopVib, stopSuc),
+            stopMethod = "packet_then_disconnect",
+        )
+        dualProfile.validate(report)
+        val revision = LabProfileRevision(1, dualProfile, 0, "synthetic")
+        val link = Fake(report)
+        val session = ToyLabSession(this)
+
+        session.start(link, revision, "vibe", 0, { true }, {}, continuous = true, params = mapOf("intensity" to 100))
+        runCurrent()
+        session.start(link, revision, "suction", 0, { true }, {}, continuous = true, params = mapOf("intensity" to 80))
+        runCurrent()
+
+        assertFalse(link.closed)
+        assertEquals(setOf("vib", "suction"), session.state.value.activeChannels.map { it.channel }.toSet())
+        assertTrue(link.packets.contains("55 04 00 00 01 64 AA"))
+        assertTrue(link.packets.contains("55 09 00 00 01 50 00"))
+
+        // Fine-tune vibration without disturbing suction
+        session.start(link, revision, "vibe", 0, { true }, {}, continuous = true, params = mapOf("intensity" to 160))
+        runCurrent()
+        assertFalse(link.closed)
+        assertEquals(setOf("vib", "suction"), session.state.value.activeChannels.map { it.channel }.toSet())
+        assertEquals("55 04 00 00 01 A0 AA", link.packets.last())
+
+        // Pause ONLY suction: only stopSuc is sent, vib keeps running and BLE link stays open!
+        val beforePauseCount = link.packets.size
+        session.pauseKeepLink(link, dualProfile, targetChannel = "suction")
+        runCurrent()
+        assertFalse(link.closed)
+        assertTrue(session.state.value.busy)
+        assertEquals(listOf("vib"), session.state.value.activeChannels.map { it.channel })
+        assertEquals(listOf(stopSuc.hex), link.packets.drop(beforePauseCount))
+
+        // Advance time: vib continues keepalive, suction does NOT repeat
+        val afterSuctionPause = link.packets.size
+        advanceTimeBy(1050); runCurrent()
+        val subsequent = link.packets.drop(afterSuctionPause)
+        assertTrue(subsequent.contains("55 04 00 00 01 A0 AA"))
+        assertFalse(subsequent.any { it.startsWith("55 09") })
+
+        // Pause all stops vib and keeps link open
+        session.pauseKeepLink(link, dualProfile)
+        runCurrent()
+        assertFalse(link.closed)
+        assertFalse(session.state.value.busy)
+        assertTrue(session.state.value.activeChannels.isEmpty())
+        assertEquals(stopVib.hex, link.packets.last())
+    }
+
+    @Test fun gracefulSwitchWaitsForInFlightBleWriteWithoutFalseWriteUncertainDisconnect() = runTest {
+        val slowLink = object : LabTransport {
+            override val report: LabDeviceReport = this@ToyLabTest.report
+            val packets = mutableListOf<String>()
+            var closed = false
+            override suspend fun subscribe(channel: LabNotify) = Unit
+            override suspend fun write(packet: LabPacket) {
+                delay(50) // Realistic 50ms BLE GATT write round-trip
+                packets += packet.hex
+            }
+            override fun close() { closed = true }
+        }
+        val session = ToyLabSession(this)
+        val firstJob = launch {
+            session.start(slowLink, rev(), "level_1", 0, { true }, {}, continuous = true)
+        }
+        advanceTimeBy(20); runCurrent() // Right in the middle of level_1's 50ms BLE write!
+        // Switching to level_2 mid-write waits gracefully for the 50ms write instead of cancelling & tearing down GATT!
+        val switchJob = launch {
+            session.start(slowLink, rev(), "level_2", 0, { true }, {}, continuous = true)
+        }
+        advanceTimeBy(200); runCurrent()
+        firstJob.join(); switchJob.join()
+
+        assertFalse(slowLink.closed)
+        assertTrue(session.state.value.busy)
+        assertFalse(session.state.value.trial?.writeUncertain == true)
+        assertEquals(
+            listOf(profile().actions[0].packet.hex, profile().actions[1].packet.hex),
+            slowLink.packets.take(2),
+        )
+        session.pauseKeepLink(slowLink, profile())
+        advanceTimeBy(100); runCurrent()
+        assertFalse(slowLink.closed)
+        assertFalse(session.state.value.busy)
+    }
+
+    @Test fun realWriteFailureMarksWriteUncertainAndClosesLinkWithoutAppendingStop() = runTest {
+        val link = Fake(report).also { it.blockWrite = true }
+        val session = ToyLabSession(this)
+        session.start(link, rev(), "level_1", 2, { true }, {})
+        advanceTimeBy(2001); runCurrent()
+        assertTrue(link.closed)
+        assertTrue(session.state.value.trial!!.writeUncertain)
+        assertFalse(session.state.value.trial!!.writeSucceeded)
+        assertFalse(session.state.value.trial!!.stopRequestSucceeded)
+        assertTrue(link.packets.isEmpty())
+    }
+
+    @Test fun emergencyStopAndRevocationTearDownAllConcurrentChannels() = runTest {
+        val stopVib = LabPacket(service, characteristic, "55 04 00 00 00 00 AA", "no_response")
+        val stopSuc = LabPacket(service, characteristic, "55 09 00 00 00 00 00", "no_response")
+        val vib = LabAction(
+            id = "vibe", label = "震动", channel = "vib",
+            packet = LabPacket(service, characteristic, "55 04 00 00 01 32 AA", "no_response"),
+            stopPackets = listOf(stopVib), repeatMs = 1000,
+        )
+        val suc = LabAction(
+            id = "suction", label = "吮吸", channel = "suction",
+            packet = LabPacket(service, characteristic, "55 09 00 00 01 32 00", "no_response"),
+            stopPackets = listOf(stopSuc), repeatMs = 1000,
+        )
+        val dualProfile = profile().copy(
+            actions = listOf(vib, suc), stop = null,
+            stopPackets = listOf(stopVib, stopSuc), stopMethod = "packet_then_disconnect",
+        )
+        val revision = LabProfileRevision(1, dualProfile, 0, "synthetic")
+
+        // 1. Emergency stop closes link and stops both channels
+        val link1 = Fake(report)
+        val session1 = ToyLabSession(this)
+        session1.start(link1, revision, "vibe", 0, { true }, {}, continuous = true)
+        runCurrent()
+        session1.start(link1, revision, "suction", 0, { true }, {}, continuous = true)
+        runCurrent()
+        var closedCount = 0
+        session1.stop()
+        advanceTimeBy(200); runCurrent()
+        assertTrue(link1.closed)
+        assertFalse(session1.state.value.busy)
+        assertTrue(session1.state.value.activeChannels.isEmpty())
+        assertTrue(link1.packets.contains(stopVib.hex))
+        assertTrue(link1.packets.contains(stopSuc.hex))
+
+        // 2. Revocation on one channel tears down sibling channel and fires onClosed once
+        var valid = true
+        val link2 = Fake(report)
+        val session2 = ToyLabSession(this)
+        session2.start(link2, revision, "vibe", 0, { valid }, { closedCount++ }, continuous = true)
+        runCurrent()
+        session2.start(link2, revision, "suction", 0, { valid }, { closedCount++ }, continuous = true)
+        runCurrent()
+        valid = false
+        advanceTimeBy(1200); runCurrent()
+        assertTrue(link2.closed)
+        assertFalse(session2.state.value.busy)
+        assertTrue(session2.state.value.activeChannels.isEmpty())
+        assertEquals(1, closedCount)
+        assertTrue(link2.packets.contains(stopVib.hex))
+        assertTrue(link2.packets.contains(stopSuc.hex))
+    }
+
+    @Test fun targetedPauseRejectsActionWithoutDedicatedStopPacketsWhenAnotherChannelIsRunning() = runTest {
+        val stopVib = LabPacket(service, characteristic, "55 04 00 00 00 00 AA", "no_response")
+        val stopSuc = LabPacket(service, characteristic, "55 09 00 00 00 00 00", "no_response")
+        val vib = LabAction(
+            id = "vibe", label = "震动", channel = "vib",
+            packet = LabPacket(service, characteristic, "55 04 00 00 01 32 AA", "no_response"),
+            stopPackets = listOf(stopVib), repeatMs = 1000,
+        )
+        val noStopAct = LabAction(
+            id = "pulse", label = "无独立停包", channel = "pulse",
+            packet = LabPacket(service, characteristic, "55 09 00 00 01 32 00", "no_response"),
+            stopPackets = emptyList(), repeatMs = 1000,
+        )
+        val p = profile().copy(
+            actions = listOf(vib, noStopAct), stop = null,
+            stopPackets = listOf(stopVib, stopSuc), stopMethod = "packet_then_disconnect",
+        )
+        val revision = LabProfileRevision(1, p, 0, "synthetic")
+        val link = Fake(report)
+        val session = ToyLabSession(this)
+        session.start(link, revision, "vibe", 0, { true }, {}, continuous = true)
+        runCurrent()
+        try {
+            session.pauseKeepLink(link, p, targetActionId = "pulse")
+            fail("must reject solo pause without dedicated stopPackets while another channel runs")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("独立 stopPackets"))
+        }
+        assertFalse(link.closed)
+        assertEquals(listOf("vib"), session.state.value.activeChannels.map { it.channel })
+        session.stop()
+    }
 }

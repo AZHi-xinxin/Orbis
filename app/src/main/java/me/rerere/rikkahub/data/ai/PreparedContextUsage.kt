@@ -81,3 +81,57 @@ internal fun validPreparedContextUsage(
         receipt.configurationDigest != configuration) return null
     return receipt.takeIf { it.historyDigest == preparedContextHistoryDigest(messages) }
 }
+
+/**
+ * UI display resolution for the chat header ring.
+ * Exact receipts stay exact; when only trailing uncompleted items follow the latest valid receipt
+ * (e.g. a newly sent human turn, an HTTP 429/error leaving no completed reply, or a silent pat),
+ * carry forward that exact verified receipt plus an estimate of the trailing delta marked as approximate.
+ * Any edit to earlier history, compaction epoch bump, or model/config change still returns null.
+ */
+internal data class ResolvedDisplayContextUsage(
+    val tokens: Long,
+    val preparedAtMillis: Long,
+    val approximate: Boolean,
+    val trailingTokensAdded: Long = 0L,
+)
+
+internal fun resolveDisplayPreparedContextUsage(
+    messages: List<UIMessage>,
+    epoch: Long,
+    assistantId: Uuid,
+    modelId: Uuid?,
+    configuration: String,
+): ResolvedDisplayContextUsage? {
+    validPreparedContextUsage(messages, epoch, assistantId, modelId, configuration)?.let { exact ->
+        return ResolvedDisplayContextUsage(
+            tokens = exact.tokens,
+            preparedAtMillis = exact.preparedAtMillis,
+            approximate = false,
+            trailingTokensAdded = 0L,
+        )
+    }
+    if (messages.isEmpty()) return null
+    var anchorIdx = messages.lastIndex
+    while (anchorIdx >= 0) {
+        val msg = messages[anchorIdx]
+        val isPendingTrailing = msg.orbisPat != null ||
+            msg.role == MessageRole.USER ||
+            (msg.role == MessageRole.ASSISTANT && msg.finishedAt == null)
+        if (!isPendingTrailing) break
+        anchorIdx--
+    }
+    if (anchorIdx < 0 || anchorIdx == messages.lastIndex) return null
+    val prefix = messages.subList(0, anchorIdx + 1)
+    val anchorReceipt = validPreparedContextUsage(prefix, epoch, assistantId, modelId, configuration)
+        ?: return null
+    val trailing = messages.subList(anchorIdx + 1, messages.size)
+    val added = me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(trailing).tokens
+        .coerceAtLeast(0L)
+    return ResolvedDisplayContextUsage(
+        tokens = anchorReceipt.tokens + added,
+        preparedAtMillis = anchorReceipt.preparedAtMillis,
+        approximate = true,
+        trailingTokensAdded = added,
+    )
+}

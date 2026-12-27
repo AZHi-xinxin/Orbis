@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -48,6 +49,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.appearanceForStyle
 import me.rerere.rikkahub.data.model.voiceNoteDurationMs
 import me.rerere.rikkahub.data.model.voiceNoteTranscript
 import me.rerere.rikkahub.data.model.voiceNotePlaybackKey
@@ -181,6 +183,15 @@ internal fun buildOrbisVoiceRenderedRows(
     return result
 }
 
+/** Selects the last rendered row that renders an actual message bubble (skips trailing process-only tool headers). */
+internal fun resolveOrbisVoiceBubbleNoteRowIndex(renderedRows: List<OrbisVoiceRenderedRow>): Int =
+    renderedRows.indexOfLast { row ->
+        when (row) {
+            is OrbisVoiceRenderedRow.Voice -> true
+            is OrbisVoiceRenderedRow.Content -> row.processOnlySteps.isEmpty()
+        }
+    }
+
 /** Shared main/drawer display path; rows are not database messages or provider requests. */
 @Composable
 internal fun OrbisVoiceNoteRows(
@@ -204,6 +215,9 @@ internal fun OrbisVoiceNoteRows(
         compactThinkingAndTools
     val renderedRows = remember(rows, liftProcessHeaders) {
         buildOrbisVoiceRenderedRows(rows, liftProcessHeaders)
+    }
+    val bubbleNoteRowIndex = remember(renderedRows) {
+        resolveOrbisVoiceBubbleNoteRowIndex(renderedRows)
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         renderedRows.forEachIndexed { displayIndex, rendered ->
@@ -233,6 +247,7 @@ internal fun OrbisVoiceNoteRows(
                                         onToolApproval = onToolApproval,
                                         onToolAnswer = onToolAnswer,
                                         onDeleteToolRecord = onDeleteToolRecord,
+                                        onLongClick = onBubbleLongClick,
                                     )
                                 }
                             }
@@ -250,6 +265,7 @@ internal fun OrbisVoiceNoteRows(
                                 onBubbleLongClick = onBubbleLongClick,
                                 overlayHeaderOverTopBand = rendered.leadingSteps.isNotEmpty() && !expanded && !mustExpand,
                                 showDateTime = isLastRow,
+                                showBubbleNote = displayIndex == bubbleNoteRowIndex,
                                 headerContent = if (rendered.leadingSteps.isNotEmpty()) {
                                     {
                                         OrbisLeadingProcessHeader(
@@ -262,6 +278,7 @@ internal fun OrbisVoiceNoteRows(
                                             onToolApproval = onToolApproval,
                                             onToolAnswer = onToolAnswer,
                                             onDeleteToolRecord = onDeleteToolRecord,
+                                            onLongClick = onBubbleLongClick,
                                         )
                                     }
                                 } else null,
@@ -297,6 +314,7 @@ internal fun OrbisVoiceNoteRows(
                                 overlayHeaderOverTopBand = rendered.leadingSteps.isNotEmpty() && !expanded && !mustExpand,
                                 isVoiceNoteRow = true,
                                 showDateTime = isLastRow,
+                                showBubbleNote = displayIndex == bubbleNoteRowIndex,
                                 headerContent = if (rendered.leadingSteps.isNotEmpty()) {
                                     {
                                         OrbisLeadingProcessHeader(
@@ -309,6 +327,7 @@ internal fun OrbisVoiceNoteRows(
                                             onToolApproval = onToolApproval,
                                             onToolAnswer = onToolAnswer,
                                             onDeleteToolRecord = onDeleteToolRecord,
+                                            onLongClick = onBubbleLongClick,
                                         )
                                     }
                                 } else null,
@@ -494,19 +513,178 @@ internal fun OrbisVoiceNoteBubble(
     }
 }
 
+private val VOICE_TRANSCRIPT_DARK_INK = Color(0xFF1F2421)
+private val VOICE_TRANSCRIPT_LIGHT_INK = Color(0xFFF6F7F5)
+
+internal data class OrbisVoiceTranscriptSpec(
+    val textColor: Color,
+    val cardBackgroundColor: Color?,
+    val cardBorderColor: Color?,
+    val cardAlpha: Float,
+    val autoContrastAdjusted: Boolean,
+)
+
+/**
+ * Pure contrast-adaptive style resolver for voice-note transcripts.
+ * - Always respects explicit [me.rerere.rikkahub.data.model.OrbisAppearance.voiceTranscriptTextColor].
+ * - Supports an optional light backing card (`voiceTranscriptCardOpacity` in 0f..1f) so bare text
+ *   never clashes with busy chat wallpapers or dark-bubble-on-light-page themes.
+ * - Guarantees >= 3.8 WCAG contrast against the card (when opacity >= 0.45) or against the solid
+ *   page surface (when not over a wallpaper) whenever no explicit custom color is set.
+ */
+internal fun resolveVoiceTranscriptPresentation(
+    appearance: me.rerere.rikkahub.data.model.OrbisAppearance,
+    voiceBubble: me.rerere.rikkahub.data.orbis.theme.ThemeBubble?,
+    proseBubble: me.rerere.rikkahub.data.orbis.theme.ThemeBubble?,
+    panelColor: Color,
+    pageColor: Color,
+    fallbackInk: Color,
+    overWallpaper: Boolean,
+): OrbisVoiceTranscriptSpec {
+    val norm = appearance.normalized()
+    val cardAlpha = norm.voiceTranscriptCardOpacity
+    val cardBase = (voiceBubble?.bg ?: proseBubble?.bg)?.let {
+        Color(me.rerere.rikkahub.data.orbis.theme.themeArgb(it))
+    } ?: panelColor
+
+    val explicitColor = norm.voiceTranscriptTextColor?.let { Color(it) }
+    val themeCandidate = (voiceBubble?.text ?: proseBubble?.text)?.let {
+        Color(me.rerere.rikkahub.data.orbis.theme.themeArgb(it))
+    } ?: norm.chatTextColor?.let { Color(it) } ?: fallbackInk
+
+    var adjusted = false
+    val resolvedText = when {
+        explicitColor != null -> explicitColor
+        cardAlpha >= 0.45f -> {
+            if (orbisColorContrastRatio(themeCandidate, cardBase) >= 3.8) {
+                themeCandidate
+            } else {
+                adjusted = true
+                val darkContrast = orbisColorContrastRatio(VOICE_TRANSCRIPT_DARK_INK, cardBase)
+                val lightContrast = orbisColorContrastRatio(VOICE_TRANSCRIPT_LIGHT_INK, cardBase)
+                if (darkContrast >= lightContrast) VOICE_TRANSCRIPT_DARK_INK else VOICE_TRANSCRIPT_LIGHT_INK
+            }
+        }
+        !overWallpaper -> {
+            if (orbisColorContrastRatio(themeCandidate, pageColor) >= 3.8) {
+                themeCandidate
+            } else {
+                adjusted = true
+                val darkContrast = orbisColorContrastRatio(VOICE_TRANSCRIPT_DARK_INK, pageColor)
+                val lightContrast = orbisColorContrastRatio(VOICE_TRANSCRIPT_LIGHT_INK, pageColor)
+                if (darkContrast >= lightContrast) VOICE_TRANSCRIPT_DARK_INK else VOICE_TRANSCRIPT_LIGHT_INK
+            }
+        }
+        else -> themeCandidate
+    }
+
+    val cardBg = if (cardAlpha > 0.01f) cardBase.copy(alpha = cardAlpha) else null
+    val cardBorder = if (cardAlpha > 0.01f) {
+        resolvedText.copy(alpha = (0.18f * cardAlpha).coerceIn(0.06f, 0.24f))
+    } else null
+
+    return OrbisVoiceTranscriptSpec(
+        textColor = resolvedText,
+        cardBackgroundColor = cardBg,
+        cardBorderColor = cardBorder,
+        cardAlpha = cardAlpha,
+        autoContrastAdjusted = adjusted,
+    )
+}
+
+internal data class OrbisVoiceTranscriptTypography(
+    val fontSizeSp: Float,
+    val lineHeightSp: Float,
+)
+
+internal fun computeVoiceTranscriptTypography(
+    baseFontSizeSp: Float,
+    ratio: Float,
+    baseLineHeightSp: Float? = null,
+): OrbisVoiceTranscriptTypography {
+    val safeBase = if (baseFontSizeSp.isFinite() && baseFontSizeSp > 0f) baseFontSizeSp.coerceIn(10f, 36f) else 14f
+    val safeRatio = me.rerere.rikkahub.data.model.normalizeVoiceTranscriptFontSizeRatio(ratio)
+    val fontSp = (safeBase * safeRatio).coerceIn(10f, 36f)
+    val lineMultiplier = if (baseLineHeightSp != null && baseLineHeightSp.isFinite() && baseLineHeightSp > safeBase) {
+        (baseLineHeightSp / safeBase).coerceIn(1.25f, 1.85f)
+    } else 1.42f
+    val lineSp = (fontSp * lineMultiplier).coerceAtLeast(fontSp * 1.25f)
+    return OrbisVoiceTranscriptTypography(fontSizeSp = fontSp, lineHeightSp = lineSp)
+}
+
 /** Rendering only: playback, export and original metadata stay with the caller. */
 @Composable internal fun OrbisVoiceNoteTranscript(text: String, user: Boolean) {
-    val theme=me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
-    val bubbles=theme?.body?.bubbles
-    val voice=if(user) bubbles?.voiceUser else bubbles?.voiceAssistant
-    val prose=if(user) bubbles?.user else bubbles?.assistant
-    val type=voice?.typography ?: prose?.typography ?: theme?.body?.typography
-    val style=type?.let { me.rerere.rikkahub.ui.pages.orbis.themePreviewTextStyle(it).copy(
-        fontFamily=if(theme?.followHumanFont != false) me.rerere.rikkahub.ui.theme.LocalChatFontFamily.current
-            else me.rerere.rikkahub.ui.pages.orbis.themeFont(it.fontFamily)) } ?: MaterialTheme.typography.bodyMedium
-    val color=(voice?.text ?: prose?.text)?.let {Color(me.rerere.rikkahub.data.orbis.theme.themeArgb(it))}
-        ?: LocalOrbisChatTextColor.current ?: androidx.compose.material3.LocalContentColor.current
-    Text(text,modifier=Modifier.testTag("orbis-voice-note-transcript"),style=style,color=color)
+    val theme = me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
+    val bubbles = theme?.body?.bubbles
+    val voice = if (user) bubbles?.voiceUser else bubbles?.voiceAssistant
+    val prose = if (user) bubbles?.user else bubbles?.assistant
+    val type = voice?.typography ?: prose?.typography ?: theme?.body?.typography
+    val customFont = me.rerere.rikkahub.ui.theme.LocalOrbisCustomFont.current
+    val customFamily = customFont?.takeIf {
+        it.font.scope == me.rerere.rikkahub.data.orbis.theme.THEME_FONT_SCOPE_GLOBAL ||
+            (!user && it.font.scope == me.rerere.rikkahub.data.orbis.theme.THEME_FONT_SCOPE_ASSISTANT_ONLY)
+    }?.fontFamily
+    val baseStyle = (type?.let {
+        me.rerere.rikkahub.ui.pages.orbis.themePreviewTextStyle(it).copy(
+            fontFamily = customFamily
+                ?: if (theme?.followHumanFont != false) me.rerere.rikkahub.ui.theme.LocalChatFontFamily.current
+                else me.rerere.rikkahub.ui.pages.orbis.themeFont(it.fontFamily),
+        )
+    } ?: MaterialTheme.typography.bodyMedium.let { base ->
+        if (customFamily != null) base.copy(fontFamily = customFamily) else base
+    })
+    val settings = me.rerere.rikkahub.ui.context.LocalSettings.current
+    val appearance = settings.displaySetting.appearanceForStyle(me.rerere.rikkahub.ui.pages.orbis.LocalOrbisDeepSeekStyle.current).normalized()
+    val baseSp = baseStyle.fontSize.takeIf { it.isSp && it.value.isFinite() && it.value > 0f }?.value
+        ?: (14f * settings.displaySetting.fontSizeRatio)
+    val baseLineSp = baseStyle.lineHeight.takeIf { it.isSp && it.value.isFinite() && it.value > 0f }?.value
+    val transcriptType = remember(baseSp, baseLineSp, appearance.voiceTranscriptFontSizeRatio) {
+        computeVoiceTranscriptTypography(baseSp, appearance.voiceTranscriptFontSizeRatio, baseLineSp)
+    }
+    val style = baseStyle.copy(
+        fontSize = transcriptType.fontSizeSp.sp,
+        lineHeight = transcriptType.lineHeightSp.sp,
+    )
+    val colors = me.rerere.rikkahub.ui.pages.orbis.OrbisTheme.colors
+    val fallbackInk = LocalOrbisChatTextColor.current ?: androidx.compose.material3.LocalContentColor.current
+    val hasWallpaper = (appearance.backgroundEnabled && !appearance.backgroundImage.isNullOrBlank()) ||
+        theme?.body?.background?.asset != null ||
+        settings.assistants.firstOrNull { it.id == settings.assistantId }?.background?.isNotBlank() == true
+    val spec = remember(appearance, voice, prose, colors.panel, colors.page, fallbackInk, hasWallpaper) {
+        resolveVoiceTranscriptPresentation(
+            appearance = appearance,
+            voiceBubble = voice,
+            proseBubble = prose,
+            panelColor = colors.panel,
+            pageColor = colors.page,
+            fallbackInk = fallbackInk,
+            overWallpaper = hasWallpaper,
+        )
+    }
+    if (spec.cardBackgroundColor != null) {
+        Surface(
+            modifier = Modifier.testTag("orbis-voice-note-transcript-card"),
+            shape = RoundedCornerShape(12.dp),
+            color = spec.cardBackgroundColor,
+            border = spec.cardBorderColor?.let { androidx.compose.foundation.BorderStroke(0.8.dp, it) },
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("orbis-voice-note-transcript"),
+                style = style,
+                color = spec.textColor,
+            )
+        }
+    } else {
+        Text(
+            text = text,
+            modifier = Modifier.testTag("orbis-voice-note-transcript"),
+            style = style,
+            color = spec.textColor,
+        )
+    }
 }
 
 @Composable internal fun OrbisVoiceNoteSurface(user: Boolean, content: @Composable () -> Unit) {
@@ -524,9 +702,18 @@ internal fun OrbisVoiceNoteBubble(
     val voiceTheme = me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current
     val voiceBubble = if (user) voiceTheme?.body?.bubbles?.voiceUser else voiceTheme?.body?.bubbles?.voiceAssistant
     val voiceType = voiceBubble?.typography
+    val customFont = me.rerere.rikkahub.ui.theme.LocalOrbisCustomFont.current
+    val customFamily = customFont?.takeIf {
+        it.font.scope == me.rerere.rikkahub.data.orbis.theme.THEME_FONT_SCOPE_GLOBAL ||
+            (!user && it.font.scope == me.rerere.rikkahub.data.orbis.theme.THEME_FONT_SCOPE_ASSISTANT_ONLY)
+    }?.fontFamily
     val voiceStyle = voiceType?.let { me.rerere.rikkahub.ui.pages.orbis.themePreviewTextStyle(it).copy(
-        fontFamily = if (voiceTheme?.followHumanFont != false) me.rerere.rikkahub.ui.theme.LocalChatFontFamily.current
-            else me.rerere.rikkahub.ui.pages.orbis.themeFont(it.fontFamily)) } ?: MaterialTheme.typography.bodyMedium
+        fontFamily = customFamily
+            ?: if (voiceTheme?.followHumanFont != false) me.rerere.rikkahub.ui.theme.LocalChatFontFamily.current
+            else me.rerere.rikkahub.ui.pages.orbis.themeFont(it.fontFamily)) }
+        ?: MaterialTheme.typography.bodyMedium.let { base ->
+            if (customFamily != null) base.copy(fontFamily = customFamily) else base
+        }
     Row(Modifier.widthIn(min = 128.dp, max = 280.dp).then(modifier)
         .padding(horizontal = ((voiceBubble?.padding ?: 12) + 6).dp, vertical = ((voiceBubble?.padding ?: 12) + 2).dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -82,6 +82,7 @@ data class LabAction(
     val stopPackets: List<LabPacket> = emptyList(),
     val repeatMs: Long? = null,
     val params: List<LabByteParam> = emptyList(),
+    val channel: String = "",
 ) {
     fun resolvePacket(values: Map<String, Int> = emptyMap()): LabPacket {
         if (params.isEmpty()) {
@@ -150,6 +151,9 @@ data class LabProfile(
         val hasProfileStop = stop != null || stopPackets.isNotEmpty()
         require((stopMethod == "packet_then_disconnect") == hasProfileStop) { "停止方式与停止数据必须对应；不推定0就是停止。" }
         actions.forEach { action ->
+            require(action.channel.isEmpty() || action.channel.matches(Regex("[a-zA-Z0-9_-]{1,24}"))) {
+                "动作 ${action.id} 的通道名须为1–24位字母、数字、下划线或短横线。"
+            }
             action.packet.validate(report)
             require(action.startup.size <= 16 && action.cycle.size <= 32 && action.stopPackets.size <= 8 && action.params.size <= 4)
             if (action.params.isNotEmpty()) {
@@ -172,6 +176,60 @@ data class LabProfile(
         require(notifications.distinct().size == notifications.size)
     }
     fun digest(): String = sha256(ToyLabJson.encodeToString(this))
+
+    /**
+     * Canonical digest of hardware-affecting BLE commands only.
+     * Cosmetic metadata (name/model/firmware/protocol/source/notes, action label/meaning,
+     * parameter display label) is intentionally excluded so editing descriptions does not
+     * invalidate local verification; any change to packets, channels, params ranges/defaults,
+     * handshake, notifications, stop packets, repeatMs, or maxRunSeconds always changes this digest.
+     */
+    fun commandSurfaceDigest(): String {
+        fun normalizePacket(p: LabPacket): LabPacket {
+            val canonicalHex = runCatching {
+                p.bytes().joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+            }.getOrElse { p.hex.trim().uppercase() }
+            return LabPacket(
+                service = p.service.trim().lowercase(),
+                characteristic = p.characteristic.trim().lowercase(),
+                hex = canonicalHex,
+                mode = p.mode,
+            )
+        }
+        fun normalizeStep(s: LabStep) = LabStep(normalizePacket(s.packet), s.delayAfterMs)
+        val canonical = LabProfile(
+            name = "",
+            model = "",
+            firmware = "",
+            protocol = "",
+            source = "",
+            actions = actions.sortedBy { it.id }.map { a ->
+                LabAction(
+                    id = a.id,
+                    label = "",
+                    packet = normalizePacket(a.packet),
+                    meaning = "",
+                    startup = a.startup.map(::normalizeStep),
+                    cycle = a.cycle.map(::normalizeStep),
+                    stopPackets = a.stopPackets.map(::normalizePacket),
+                    repeatMs = a.repeatMs,
+                    params = a.params.map { p -> p.copy(label = "") },
+                    channel = a.channel,
+                )
+            },
+            handshake = handshake.map(::normalizePacket),
+            notifications = notifications.map { n ->
+                LabNotify(n.service.trim().lowercase(), n.characteristic.trim().lowercase())
+            },
+            stop = stop?.let(::normalizePacket),
+            stopPackets = stopPackets.map(::normalizePacket),
+            stopMethod = stopMethod,
+            repeatMs = repeatMs,
+            maxRunSeconds = maxRunSeconds,
+            notes = "",
+        )
+        return sha256(ToyLabJson.encodeToString(canonical))
+    }
 }
 @Serializable
 data class LabProfileRevision(val revision: Int, val profile: LabProfile, val createdAt: Long, val author: String)
@@ -180,6 +238,7 @@ data class LabTrial(
     val id: String, val revision: Int, val actionId: String, val seconds: Int, val startedAt: Long,
     val writeSucceeded: Boolean = false, val transportResult: String = "", val stopRequestSucceeded: Boolean = false,
     val params: Map<String, Int> = emptyMap(),
+    val writeUncertain: Boolean = false,
 )
 @Serializable
 data class LabObservation(val trial: LabTrial, val reaction: String, val note: String,

@@ -21,6 +21,7 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.ai.util.providerErrorOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import java.net.URI
 
@@ -184,8 +185,7 @@ internal class ResponseApiStreamDecoder(
                 }
             }
             "response.completed", "response.incomplete" -> parseTerminalResponse(payload)
-            "response.failed" -> failWithResponseError(payload)
-            "error" -> failWithError(payload)
+            "response.failed", "error" -> failWithResponseError(payload)
             else -> parseServerToolStatusEvent(chunkType, itemId)
         }
     }
@@ -201,8 +201,12 @@ internal class ResponseApiStreamDecoder(
         } else {
             status
         }
+        val responseId = response?.get("id")?.jsonPrimitive?.contentOrNull
+        val responseModel = response?.get("model")?.jsonPrimitive?.contentOrNull
+        val rawUsage = response?.get("usage") as? JsonObject
+        val parsedUsage = parseUsage(rawUsage)
 
-        return buildList {
+        val chunks = buildList {
             (response?.get("output") as? JsonArray)?.forEach { output ->
                 val item = output as? JsonObject ?: return@forEach
                 when (item.stringValue("type")) {
@@ -210,17 +214,19 @@ internal class ResponseApiStreamDecoder(
                     "web_search_call" -> addAll(parseWebSearchSnapshot(item))
                 }
             }
-            val rawUsage = response?.get("usage") as? JsonObject
-            parseUsage(rawUsage)?.let { usage ->
-                try { onUsage?.invoke(usage, requireNotNull(rawUsage)) } catch (_: Exception) { }
+            parsedUsage?.let { usage ->
                 add(StreamChunk.Usage(usage))
             }
             addAll(state.finish(
                 finishReason = finishReason,
-                responseId = response?.get("id")?.jsonPrimitive?.contentOrNull,
-                model = response?.get("model")?.jsonPrimitive?.contentOrNull,
+                responseId = responseId,
+                model = responseModel,
             ))
         }
+        if (parsedUsage != null && rawUsage != null && chunks.any { it is StreamChunk.Finish }) {
+            try { onUsage?.invoke(parsedUsage, rawUsage) } catch (_: Exception) { }
+        }
+        return chunks
     }
 
     private fun parseMessageAnnotations(item: JsonObject): List<StreamChunk> =
@@ -269,15 +275,10 @@ internal class ResponseApiStreamDecoder(
     }
 
     private fun failWithResponseError(payload: JsonObject): Nothing {
-        val response = payload["response"]?.jsonObject
-        return failWithError(response?.get("error")?.takeUnless { it is JsonNull }
-            ?: response
-            ?: payload)
-    }
-
-    private fun failWithError(error: JsonElement): Nothing {
         state.abort()
-        throw error.parseErrorDetail()
+        val response = payload["response"] as? JsonObject
+        val error = response?.get("error")?.takeUnless { it is JsonNull } ?: response ?: payload
+        throw (payload.providerErrorOrNull() ?: error.parseErrorDetail())
     }
 
     private fun parseServerToolStatusEvent(chunkType: String, itemId: String?): List<StreamChunk> {

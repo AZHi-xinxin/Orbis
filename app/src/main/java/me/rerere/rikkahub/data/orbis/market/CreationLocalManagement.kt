@@ -103,6 +103,7 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
                 "avatar_frame" -> avatarFrameFile(record.localId).let { target ->
                     if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_avatar_frame_delete_failed" }; true }
                 }
+                "font" -> library.themes.deleteFont(record.localId)
                 else -> false // Only a stale, already removed theme/plugin record can be forgotten here.
             }
             val state = library.state()
@@ -110,7 +111,7 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
             CreationLocalDeleteResult(id, when { shared -> "local_record_removed_shared"; deleted -> "local_item_removed"; else -> "missing_record_removed" }, deleted, deleted)
         }
         // Keep reference lookup, current bytes and the repository's final guard in one lock.
-        if (record.kind == "image" || record.kind == "theme") library.themes.withLock(remove)
+        if (record.kind == "image" || record.kind == "theme" || record.kind == "font") library.themes.withLock(remove)
         else if (record.kind == "plugin") library.plugins.locked(remove) else remove()
     }
 
@@ -146,7 +147,7 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
     }
 
     private fun installation(record: CreationInstallation): CreationLocalInstallation {
-        val sharedIds = if (record.kind in setOf("image", "vector", "avatar_frame")) library.state().installations
+        val sharedIds = if (record.kind in setOf("image", "vector", "avatar_frame", "font")) library.state().installations
             .filter { it.id != record.id && it.kind == record.kind && it.localId == record.localId }.map { it.id }.sorted() else emptyList()
         var refs = emptyList<String>()
         var stateSignature = ""
@@ -161,6 +162,7 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
                 val standaloneRefs = buildList {
                     if (record.localId in themes.standaloneAvatarFrames?.assetList().orEmpty()) add("standalone_avatar_frame")
                     if (record.localId in themes.pendingAvatarFrames?.assetList().orEmpty()) add("pending_avatar_frame")
+                    themes.messageNotes.filterValues { it.asset == record.localId }.keys.sorted().forEach { add("bubble_note:$it") }
                     library.state().installations.filter { it.kind == "avatar_frame" && record.localId in it.assetCredits }.forEach { add("avatar_frame:${it.id}") }
                 }
                 refs = (themeRefs + standaloneRefs).sorted()
@@ -170,6 +172,16 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
             }
             "vector" -> observe(vectorFile(record.localId), 32 * 1024).also { exists = it.exists; stateSignature = it.toString() }.hash
             "avatar_frame" -> observe(avatarFrameFile(record.localId), 32 * 1024).also { exists = it.exists; stateSignature = it.toString() }.hash
+            "font" -> library.themes.withLock {
+                val themes = library.themes.snapshot()
+                refs = buildList {
+                    if (themes.customFont?.asset == record.localId) add("active_custom_font")
+                    themes.messageNotes.filterValues { it.fontAsset == record.localId }.keys.sorted().forEach { add("bubble_note:$it") }
+                }
+                observe(library.themes.fontAsset(record.localId), CREATION_FONT_BYTES).also {
+                    exists = it.exists; stateSignature = it.toString()
+                }.hash
+            }
             "theme" -> library.themes.withLock {
                 library.themes.snapshot().entries.firstOrNull { it.id == record.localId }?.let { entry ->
                     exists = true; stateSignature = themeJson.encodeToString(entry)
@@ -185,7 +197,7 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
         }
         val action = if (!exists) "delete_local" else when (record.kind) { "theme" -> "manage_theme"; "plugin" -> "manage_plugin"; else -> "delete_local" }
         val reason = when {
-            refs.isNotEmpty() && sharedIds.isEmpty() -> "素材仍被主题草稿或保留版本引用，请先在主题工作室移除引用；不会强制删除。"
+            refs.isNotEmpty() && sharedIds.isEmpty() -> if (record.kind == "font") "该字体正被当前 AI 使用，请先恢复默认字体或切换其他字体后再删除。" else "素材仍被主题草稿或保留版本引用，请先在主题工作室移除引用；不会强制删除。"
             action == "manage_theme" -> "请在主题工作室确认删除，当前主题及后续本地修改不会在这里直接移除。"
             action == "manage_plugin" -> "请在插件库卸载，以一并撤销授权并清理插件专属文件。"
             else -> null

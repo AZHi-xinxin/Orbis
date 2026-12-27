@@ -32,12 +32,12 @@ class CompanionNativeToolsTest {
         override fun captureScreen(): CompanionToolResult { captures++; return screenResult }
     }
 
-    @Test fun catalogHasExactly27UniqueNamesAndNoDuplicateUsageTools() {
+    @Test fun catalogHasExactly28UniqueNamesAndNoDuplicateUsageTools() {
         val catalog = CompanionNativeTools.descriptors()
-        assertEquals(27, catalog.size)
-        assertEquals(27, catalog.map { it.name }.toSet().size)
+        assertEquals(28, catalog.size)
+        assertEquals(28, catalog.map { it.name }.toSet().size)
         assertFalse(catalog.any { it.name in setOf("get_screen_time", "get_app_timeline", "reset_screen_time") })
-        assertEquals(setOf("save_memory", "read_memory", "get_runtime_status", "get_alarms"), catalog.filter { !it.requiresService }.map { it.name }.toSet())
+        assertEquals(setOf("save_memory", "read_memory", "get_runtime_status", "get_alarms", "set_anniversary"), catalog.filter { !it.requiresService }.map { it.name }.toSet())
         assertFalse(catalog.any { it.name == "get_l_service_status" || it.description.contains("Little L") })
         val legacy = CompanionToolCatalog.json()
         assertEquals((0 until legacy.length()).map { legacy.getJSONObject(it).getString("name") }, catalog.map { it.name })
@@ -46,27 +46,63 @@ class CompanionNativeToolsTest {
     @Test fun catalogDoesNotContactRuntime() {
         val runtime = FakeRuntime().also { it.action = { error("must not execute") } }
         val bridge = CompanionNativeTools(runtime, CompanionMemoryStore(temporary.root))
-        assertEquals(27, bridge.catalog().size)
+        assertEquals(28, bridge.catalog().size)
         assertEquals(0, runtime.calls)
     }
 
     @Test fun effectsMarkAllWritesIncludingScreenshotAndSentinel() {
         val writes = CompanionNativeTools.descriptors().filter { it.effect == "write" }.map { it.name }.toSet()
-        assertEquals(setOf("send_notification", "save_memory", "set_alarm", "cancel_alarm", "lock_screen", "play_music",
+        assertEquals(setOf("send_notification", "save_memory", "set_anniversary", "set_alarm", "cancel_alarm", "lock_screen", "play_music",
             "take_screenshot", "lock_app", "unlock_app", "focus_orbis", "redirect_to_orbis", "configure_sentinel", "test_sentinel"), writes)
     }
 
-    @Test fun anniversaryHelpIsReadOnlyAndNoNewWriteToolIsAdvertised() = runTest {
-        val runtime = FakeRuntime()
+    @Test fun anniversaryReadRemainsReadOnlyAndSetAnniversaryValidatesAndWorksWithoutService() = runTest {
+        val runtime = FakeRuntime().also { it.ready = false }
         val bridge = CompanionNativeTools(runtime, CompanionMemoryStore(temporary.root), StandardTestDispatcher(testScheduler))
-        assertFalse(bridge.catalog().any { it.name == "set_anniversary" })
         assertEquals("read", bridge.catalog().single { it.name == "get_anniversary" }.effect)
+        val setDesc = bridge.catalog().single { it.name == "set_anniversary" }
+        assertEquals("write", setDesc.effect)
+        assertFalse(setDesc.requiresService)
+
         assertEquals("invalid_arguments", bridge.execute("get_anniversary", """{"action":"delete"}""").errorCode)
-        assertEquals("unknown_tool", bridge.execute("set_anniversary", """{"name":"生日","date":"2000-02-29"}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":" ","date":"2026-07-10"}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":"A\nB","date":"2026-07-10"}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":"生日","date":"2026-02-29"}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":"生日","date":"2026-07-10","type":"annual"}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":"生日","date":"2026-07-10","reminder_days":["7"]}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":"生日","date":"2026-07-10","reminder_days":[400]}""").errorCode)
+        assertEquals("invalid_arguments", bridge.execute("set_anniversary", """{"name":"生日","date":"2026-07-10","delete":true}""").errorCode)
         assertEquals(0, runtime.calls)
+
+        // Legacy HTTP MCP must neither advertise nor allow set_anniversary (native approval path only).
+        assertFalse(CompanionToolCatalog.isLegacyMcpToolAllowed("set_anniversary"))
+        val legacyNames = (0 until CompanionToolCatalog.legacyMcpJson().length()).map {
+            CompanionToolCatalog.legacyMcpJson().getJSONObject(it).getString("name")
+        }.toSet()
+        assertFalse("set_anniversary" in legacyNames)
+        assertTrue("get_anniversary" in legacyNames)
+
+        runtime.action = { """{"ok":true,"outcome":"completed","changed":true,"item":{"name":"生日","date":"2026-07-10","type":"countdown","repeat_yearly":true,"pinned":false,"reminder_days":[7,1,0]}}""" }
+        val ok = bridge.execute("set_anniversary", """{"name":"生日","date":"2026-7-10","type":"countdown","repeat_yearly":true,"reminder_days":[7,1,0]}""")
+        assertTrue(ok.ok)
+        assertEquals("completed", ok.outcome)
+        assertEquals(0, runtime.preparations)
+        assertEquals(1, runtime.calls)
+
+        // Malformed or failed write receipts are never treated as success.
+        val badReceipt = companionLegacyResult("set_anniversary", "保存成功")
+        assertFalse(badReceipt.ok)
+        assertEquals("unknown", badReceipt.outcome)
+        assertEquals("anniversary_save_unknown", badReceipt.errorCode)
+
+        val pinsFull = companionLegacyResult("set_anniversary", """{"ok":false,"outcome":"not_started","error":{"code":"anniversary_pins_full"}}""")
+        assertFalse(pinsFull.ok)
+        assertEquals("not_started", pinsFull.outcome)
+        assertEquals("anniversary_pins_full", pinsFull.errorCode)
+
+        runtime.ready = true
         runtime.action = { ANNIVERSARY_HELP }
         assertTrue(bridge.execute("get_anniversary", """{"action":"help"}""").ok)
-        assertEquals(1, runtime.calls)
     }
 
     @Test fun oldRedirectNamesExecuteCanonicalToolsButAreNeverAdvertised() = runTest {
@@ -74,12 +110,19 @@ class CompanionNativeToolsTest {
         val received=mutableListOf<String>()
         runtime.action={received.add(it); "rule saved; foreground_switch_confirmed=false"}
         val bridge=CompanionNativeTools(runtime,CompanionMemoryStore(temporary.root),StandardTestDispatcher(testScheduler))
-        assertTrue(bridge.execute("focus_rikka","""{"enabled":false,"package_names":[]}""").ok)
-        assertTrue(bridge.execute("redirect_to_rikka","""{"package_names":[],"time_window":""}""").ok)
+        val focus = bridge.execute("focus_rikka","""{"enabled":false,"package_names":[]}""")
+        val redirect = bridge.execute("redirect_to_rikka","""{"package_names":[],"time_window":""}""")
+        for (result in listOf(focus, redirect)) {
+            assertTrue(result.ok)
+            assertEquals("rule saved; foreground_switch_confirmed=false", result.content)
+        }
         assertEquals(listOf("focus_orbis","redirect_to_orbis"),received)
         assertFalse(bridge.catalog().any { "rikka" in it.name })
         listOf("focus_orbis","redirect_to_orbis").forEach { name ->
-            assertTrue(bridge.catalog().single { it.name==name }.description.contains("仅表示规则已保存"))
+            val descriptor = bridge.catalog().single { it.name == name }
+            assertEquals("write", descriptor.effect)
+            assertTrue(descriptor.description.contains("规则"))
+            assertTrue(descriptor.description.contains("orbis_return_to_chat"))
         }
     }
 
@@ -205,7 +248,7 @@ class CompanionNativeToolsTest {
         assertEquals(10000, fields.getJSONObject("offset").getInt("maximum"))
         assertTrue(fields.getJSONObject("offset").getString("description").contains("next_offset"))
         assertFalse(schema.has("required"))
-        listOf("本应用", "不是系统时钟", "旧版记录", "不等于一定响铃", "不触发真实铃声").forEach {
+        listOf("只读", "本应用闹钟台账", "触发", "停止回执", "旧版记录可能不齐").forEach {
             assertTrue(descriptor.description.contains(it))
         }
         val setDescriptor = CompanionNativeTools.descriptors().single { it.name == "set_alarm" }
@@ -408,11 +451,17 @@ class CompanionNativeToolsTest {
         }
         val bridge = CompanionNativeTools(runtime, CompanionMemoryStore(temporary.root), StandardTestDispatcher(testScheduler))
         for (name in listOf("set_alarm", "cancel_alarm")) {
+            val before = runtime.calls
             val result = bridge.execute(name, "{\"hour\":12,\"minute\":0}")
             assertFalse(result.ok)
             assertEquals("operation_unavailable", result.errorCode)
             assertEquals("unknown", result.outcome)
-            assertTrue(result.toJson().contains("不要自动重试"))
+            val receipt = JSONObject(result.toJson())
+            assertFalse(receipt.getBoolean("ok"))
+            assertEquals("unknown", receipt.getString("outcome"))
+            assertEquals("operation_unavailable", receipt.getJSONObject("error").getString("code"))
+            assertTrue(receipt.getString("message").contains("核对状态"))
+            assertEquals(before + 1, runtime.calls)
         }
         assertEquals(2, runtime.calls)
     }

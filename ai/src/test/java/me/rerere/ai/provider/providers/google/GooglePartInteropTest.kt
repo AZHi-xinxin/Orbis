@@ -2,9 +2,11 @@ package me.rerere.ai.provider.providers.google
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.StreamChunkHandler
@@ -100,5 +102,25 @@ class GooglePartInteropTest {
         val err = assertThrows(IllegalStateException::class.java) { stream(text, failure) }
         val batchErr = assertThrows(InvocationTargetException::class.java) { batch("$failure,$text") }.cause!!
         for (ex in listOf(err, batchErr)) assertFalse(ex.message!!.contains("private-data"))
+    }
+
+    @Test fun editedReasoningWithStrippedSignatureIsOmittedFromGoogleWireWhileUneditedSurvives() {
+        val editedUnsigned = UIMessagePart.Reasoning(
+            reasoning = "跨模型整理后的自然心声",
+            metadata = buildJsonObject { put("orbis_reasoning_edited", true) },
+        )
+        val uneditedSigned = UIMessagePart.Reasoning(
+            reasoning = "原思考",
+            metadata = buildJsonObject { put("thoughtSignature", "sig-valid") },
+        )
+        val visibleText = UIMessagePart.Text("回复正文")
+
+        val editedWire = replay(listOf(editedUnsigned, visibleText))
+        assertEquals(1, editedWire.size)
+        assertEquals("回复正文", editedWire.single().jsonObject.getValue("text").jsonPrimitive.content)
+
+        val uneditedWire = replay(listOf(uneditedSigned, visibleText))
+        assertEquals(2, uneditedWire.size)
+        assertEquals("sig-valid", uneditedWire.first().jsonObject.getValue("thoughtSignature").jsonPrimitive.content)
     }
 }

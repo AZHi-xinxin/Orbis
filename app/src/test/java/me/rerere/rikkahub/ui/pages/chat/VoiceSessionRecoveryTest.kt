@@ -9,6 +9,8 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.rerere.asr.ASRController
+import me.rerere.asr.ASRInputDeviceInfo
+import me.rerere.asr.ASRInputDeviceKind
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.ASRVoiceTurn
@@ -245,6 +247,22 @@ class VoiceSessionRecoveryTest {
         } finally { r.voice.stopAndJoin() }
     }
 
+    @Test fun confirmingAnUninterruptedRouteDoesNotAnnounceFocusRecovery() = runTest {
+        val r = Rig(backgroundScope)
+        try {
+            r.start(muted = true); advanceTimeBy(201); runCurrent()
+            val originalNotice = r.voice.state.value.recoveryNotice
+            r.voice.setAudioFocusSuspended(false); runCurrent()
+            assertEquals(originalNotice, r.voice.state.value.recoveryNotice)
+            r.voice.setAudioFocusSuspended(true); runCurrent()
+            assertTrue(r.voice.state.value.recoveryNotice.orEmpty().contains("AUDIO_FOCUS_PAUSED"))
+            r.voice.setAudioFocusSuspended(false); runCurrent()
+            assertTrue(r.voice.state.value.recoveryNotice.orEmpty().contains("AUDIO_FOCUS_RESUMED"))
+            assertFalse(r.voice.state.value.microphoneEnabled)
+            assertTrue(r.recorders.isEmpty())
+        } finally { r.voice.stopAndJoin() }
+    }
+
     @Test fun mutedMicAndSpeakerChoicesSurviveFocusResume() = runTest {
         val r = Rig(backgroundScope)
         try {
@@ -474,5 +492,35 @@ class VoiceSessionRecoveryTest {
             assertTrue(r.ended.isEmpty())
             assertTrue(r.recorders.all { it.disposed })
         } finally { r.voice.stopAndJoin() }
+    }
+
+    @Test fun routedInputDeviceReflectsActiveRecorderReadbackAndClearsWhenMutedOrSuspended() = runTest {
+        val r = Rig(backgroundScope)
+        try {
+            r.start(); advanceTimeBy(201); runCurrent()
+            // Unreported initially -> null (UI must show unknown, never guess from output)
+            assertNull(r.voice.state.value.routedInputDevice)
+
+            val btMic = ASRInputDeviceInfo(7, ASRInputDeviceKind.BLUETOOTH_SCO, "WH-1000XM5")
+            r.recorders.last().state.value = r.recorders.last().state.value.copy(routedInputDevice = btMic)
+            runCurrent()
+            assertEquals(btMic, r.voice.state.value.routedInputDevice)
+
+            // Muting mic clears routedInputDevice immediately.
+            r.voice.setMicrophoneEnabled(false); runCurrent()
+            assertNull(r.voice.state.value.routedInputDevice)
+
+            // Re-enabling starts fresh recorder; reporting phone mic updates state.
+            r.voice.setMicrophoneEnabled(true); runCurrent()
+            val phoneMic = ASRInputDeviceInfo(1, ASRInputDeviceKind.BUILTIN_MIC, "Phone")
+            r.recorders.last().state.value = r.recorders.last().state.value.copy(routedInputDevice = phoneMic)
+            runCurrent()
+            assertEquals(phoneMic, r.voice.state.value.routedInputDevice)
+
+            // Focus suspension clears routedInputDevice.
+            r.voice.setAudioFocusSuspended(true); runCurrent()
+            assertNull(r.voice.state.value.routedInputDevice)
+        } finally { r.voice.stopAndJoin() }
+        assertNull(r.voice.state.value.routedInputDevice)
     }
 }

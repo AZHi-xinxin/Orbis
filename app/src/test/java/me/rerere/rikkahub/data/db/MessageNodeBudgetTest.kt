@@ -57,9 +57,11 @@ class MessageNodeBudgetTest {
     @Test fun `storage exact hard limit accepts boundary and refuses one extra byte`() {
         val node = nodeOfSize(MessageNodeBudget.MAX_NODE_BYTES)
         assertEquals(MessageNodeBudget.MAX_NODE_BYTES, MessageNodeBudget.measureNode(node.messages))
+        assertEquals(MessageNodeBudget.MAX_NODE_BYTES, MessageNodeBudget.measureNodeOrNull(node.messages))
         assertThrows(MessageNodeCapacityException::class.java) {
             MessageNodeBudget.measureNode(nodeOfSize(MessageNodeBudget.MAX_NODE_BYTES + 1).messages)
         }
+        assertNull(MessageNodeBudget.measureNodeOrNull(nodeOfSize(MessageNodeBudget.MAX_NODE_BYTES + 1).messages))
     }
 
     @Test fun `generation soft and hard limits preserve a recovery reserve`() {

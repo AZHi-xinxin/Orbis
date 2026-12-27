@@ -59,7 +59,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.ChatVideoAttachmentMeta
 import me.rerere.rikkahub.data.orbis.spaces.*
+import me.rerere.rikkahub.ui.components.ui.OrbisVideoPlayerDialog
 import org.koin.compose.koinInject
 import java.text.DateFormat
 import java.util.Date
@@ -107,6 +109,7 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
     var editingAlbum by remember { mutableStateOf<SpaceAlbum?>(null) }
     var movingPhoto by remember { mutableStateOf<SpacePhoto?>(null) }
     var importingSticker by remember { mutableStateOf(false) }
+    var aiVideoPermDialog by remember { mutableStateOf(false) }
     var secretTransferMenuOpen by remember { mutableStateOf(false) }
     var exportSingleStory by remember { mutableStateOf<SpaceStory?>(null) }
     var singleExportFormat by remember { mutableStateOf(SecretBaseExportFormat.TXT) }
@@ -143,6 +146,37 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                 catch (_: Exception) { failed++ }
             }
             notice = "已保存 $imported 张照片，原图片未改动。" + (if (failed > 0) "$failed 张未导入，请检查图片格式、大小和剩余空间。" else "") + if (uris.size > 30) "每批最多30张，剩余照片可再导入。" else ""
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) task {
+            val targetAlbum = selectedAlbumId?.takeIf { it != "default" }
+            var imported = 0; var failed = 0; var lastReason: String? = null
+            for (uri in uris.take(10)) {
+                try {
+                    val clip = importCompanionSpaceVideo(context, uri)
+                    store.addVideoPhoto(
+                        posterBytes = clip.posterJpegBytes,
+                        videoBytes = clip.videoBytes,
+                        videoMime = clip.mime,
+                        durationMs = clip.durationMs,
+                        albumId = targetAlbum,
+                    )
+                    imported++
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (e: Exception) {
+                    failed++
+                    lastReason = companionSpaceError(e)
+                }
+            }
+            notice = buildString {
+                if (imported > 0) append("已保存 $imported 段短视频，原视频未改动。")
+                if (failed > 0) {
+                    if (isNotEmpty()) append(" ")
+                    append("$failed 段未导入（${lastReason ?: "仅支持 ≤90 秒且 ≤32 MB 的 MP4/MOV/WebM"}）。")
+                }
+                if (uris.size > 10) append(" 每批最多 10 段，剩余可再导入。")
+            }
         }
     }
     val storyImportMimeTypes = remember {
@@ -292,10 +326,17 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                             onDismissRequest = { photoAddMenuOpen = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("从手机相册导入") },
+                                text = { Text("从手机相册导入照片") },
                                 onClick = {
                                     photoAddMenuOpen = false
                                     photoPicker.launch(arrayOf("image/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("从手机导入短视频（≤90秒）") },
+                                onClick = {
+                                    photoAddMenuOpen = false
+                                    videoPicker.launch(arrayOf("video/mp4", "video/webm", "video/quicktime", "video/*"))
                                 },
                             )
                             DropdownMenuItem(
@@ -310,6 +351,16 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
                                 onClick = {
                                     photoAddMenuOpen = false
                                     creatingAlbum = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    val allowed = snapshot?.allowAiVideoSave == true
+                                    Text("AI 存入短视频：${if (allowed) "已开启" else "已关闭"}")
+                                },
+                                onClick = {
+                                    photoAddMenuOpen = false
+                                    aiVideoPermDialog = true
                                 },
                             )
                             if (activePhotoAlbum != null) {
@@ -577,6 +628,35 @@ private fun CompanionSpacesContent(assistantId: String, assistantName: String, s
             },
         )
     }
+    if (aiVideoPermDialog) {
+        val currentlyAllowed = snapshot?.allowAiVideoSave == true
+        AlertDialog(
+            onDismissRequest = { aiVideoPermDialog = false },
+            title = { Text("AI 存入短视频权限") },
+            text = {
+                Text(
+                    if (currentlyAllowed) "当前已允许「$aiName」经审批把聊天中的短视频（≤90 秒、≤32 MB）存入照片墙。关闭后 AI 只能查看列表，无法写入短视频。"
+                    else "默认关闭。开启后允许「$aiName」在经过你审批的前提下，把当前对话里的短视频（≤90 秒、≤32 MB，上限 120 段）收藏进照片墙。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        aiVideoPermDialog = false
+                        val next = !currentlyAllowed
+                        task {
+                            store.setAllowAiVideoSave(next)
+                            notice = if (next) "已允许「$aiName」经审批存入短视频到照片墙。" else "已关闭 AI 存入短视频权限。"
+                        }
+                    },
+                ) { Text(if (currentlyAllowed) "关闭权限" else "开启权限") }
+            },
+            dismissButton = {
+                TextButton(onClick = { aiVideoPermDialog = false }) { Text("取消") }
+            },
+        )
+    }
     imagePreview?.let { id -> Dialog(onDismissRequest = { imagePreview = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         OrbisFullScreenDialogBars(lightSystemBars = false)
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
@@ -604,6 +684,7 @@ internal fun PhotoWallPreviewDialog(
     var draftNote by remember(photo.id, photo.revision) { mutableStateOf(photo.note) }
     var zoomScale by remember(photo.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(photo.id) { mutableStateOf(Offset.Zero) }
+    var playingVideo by remember(photo.id) { mutableStateOf(false) }
     val angle by animateFloatAsState(
         targetValue = if (showBack) 180f else 0f,
         animationSpec = tween(durationMillis = 360),
@@ -611,6 +692,8 @@ internal fun PhotoWallPreviewDialog(
     )
     val isBack = angle >= 90f
     val file = remember(store, photo.mediaId) { runCatching { store.mediaFile(photo.mediaId) }.getOrNull() }
+    val videoFile = remember(store, photo.videoMediaId) { photo.videoMediaId?.let { vid -> runCatching { store.mediaFile(vid) }.getOrNull() } }
+    val videoMime = remember(store, photo.videoMediaId) { photo.videoMediaId?.let { vid -> runCatching { store.mediaMeta(vid)?.mime }.getOrNull() } }
     val ambient = rememberPhotoAmbientColor(photo.mediaId, store, Color(0xFF1A181B))
     val paperBg = Color(0xFFFFFCF4)
     val paperInk = Color(0xFF3F3637)
@@ -630,6 +713,17 @@ internal fun PhotoWallPreviewDialog(
                 panOffset = Offset.Zero
             }
         }
+        if (playingVideo && videoFile != null) {
+            OrbisVideoPlayerDialog(
+                videoUrl = Uri.fromFile(videoFile).toString(),
+                videoMeta = ChatVideoAttachmentMeta(
+                    videoRef = photo.id,
+                    durationMs = photo.videoDurationMs ?: 0L,
+                    mimeType = videoMime ?: "video/mp4",
+                ),
+                onDismiss = { playingVideo = false },
+            )
+        }
         Surface(Modifier.fillMaxSize(), color = Color(0xFF0E0E10)) {
             Box(
                 Modifier
@@ -648,7 +742,12 @@ internal fun PhotoWallPreviewDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (isBack) "照片背面" else "照片正面",
+                            text = when {
+                                photo.isVideo && isBack -> "短视频背面"
+                                photo.isVideo -> "短视频正面"
+                                isBack -> "照片背面"
+                                else -> "照片正面"
+                            },
                             color = Color.White.copy(alpha = 0.88f),
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f).padding(start = 6.dp),
@@ -756,7 +855,7 @@ internal fun PhotoWallPreviewDialog(
                                 ) {
                                     AsyncImage(
                                         model = file,
-                                        contentDescription = "照片原图",
+                                        contentDescription = if (photo.isVideo) "短视频封面" else "照片原图",
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -767,6 +866,26 @@ internal fun PhotoWallPreviewDialog(
                                                 translationY = panOffset.y
                                             },
                                     )
+                                    if (photo.isVideo) {
+                                        Surface(
+                                            onClick = { if (videoFile != null) playingVideo = true },
+                                            enabled = videoFile != null,
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color.Black.copy(alpha = 0.68f),
+                                            border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.75f)),
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .testTag("space-photo-preview-play-video"),
+                                        ) {
+                                            Text(
+                                                text = if (videoFile != null) "▶ 播放短视频（${formatSpaceVideoDuration(photo.videoDurationMs)}）" else "短视频文件缺失",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 if (photo.note.isNotBlank()) {
                                     Surface(

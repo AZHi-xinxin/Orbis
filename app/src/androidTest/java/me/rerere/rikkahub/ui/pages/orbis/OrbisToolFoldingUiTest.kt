@@ -67,7 +67,7 @@ class OrbisToolFoldingUiTest {
         // Checking orbis_sentinel_read folds it; unchecking orbis_gallery_list unfolds it.
         compose.onNodeWithTag("orbis-folding-check-orbis_sentinel_read").performClick()
         compose.runOnIdle { assertTrue("orbis_sentinel_read" in latestConfig.foldedTools) }
-        compose.onNodeWithTag("orbis-folding-list").performScrollToNode(hasTestTag("orbis-folding-item-orbis_gallery_list"))
+        compose.onNodeWithTag("orbis-tool-folding-list").performScrollToNode(hasTestTag("orbis-folding-item-orbis_gallery_list"))
         compose.onNodeWithTag("orbis-folding-check-orbis_gallery_list").assertIsOn().performClick()
         compose.runOnIdle { assertTrue("orbis_gallery_list" in latestConfig.pinnedDirectTools) }
 

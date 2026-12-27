@@ -135,6 +135,80 @@ internal fun applyMentionSelection(
     )
 }
 
+internal fun containsCommunityMentionToken(
+    text: String,
+    label: String,
+    longerMentionLabels: Collection<String> = emptyList(),
+): Boolean {
+    val clean = label.trim()
+    if (clean.isEmpty() || text.length < clean.length + 1) return false
+    var i = 0
+    while (i <= text.length - clean.length - 1) {
+        val ch = text[i]
+        if ((ch == '@' || ch == '＠') &&
+            (i == 0 || !isEmailPrefixChar(text[i - 1])) &&
+            text.regionMatches(i + 1, clean, 0, clean.length, ignoreCase = false)
+        ) {
+            val shadowedByLonger = longerMentionLabels.any { longer ->
+                longer.length > clean.length &&
+                    i + 1 + longer.length <= text.length &&
+                    text.regionMatches(i + 1, longer, 0, longer.length, ignoreCase = false)
+            }
+            if (!shadowedByLonger) return true
+        }
+        i++
+    }
+    return false
+}
+
+/**
+ * Reconciles selected community room `mentions` whenever the composer text changes:
+ * - Inline mentions inserted via `@` autocomplete are removed as soon as their `@name` token
+ *   is edited or deleted from the composer text.
+ * - Mentions added via avatar long-press or the `@ 成员` dialog (not in [inlineMentionLabels])
+ *   are preserved while typing normal text, unless the user had an explicit `@name` token in
+ *   [previousText] and deleted it in [newText].
+ */
+internal fun reconcileComposerMentions(
+    mentions: List<JsonObject>,
+    inlineMentionLabels: Map<String, String>,
+    previousText: String,
+    newText: String,
+): Pair<List<JsonObject>, Map<String, String>> {
+    if (mentions.isEmpty()) return emptyList<JsonObject>() to emptyMap()
+    val allLabels = mentions.flatMap { member ->
+        val id = member.ms("id")
+        listOfNotNull(
+            inlineMentionLabels[id]?.trim()?.takeIf { it.isNotEmpty() },
+            member.ms("name").trim().takeIf { it.isNotEmpty() },
+            member.ms("number").trim().takeIf { it.isNotEmpty() },
+        )
+    }.distinct()
+    val keptMentions = mutableListOf<JsonObject>()
+    val keptInline = linkedMapOf<String, String>()
+    for (member in mentions) {
+        val id = member.ms("id")
+        val inlineLabel = inlineMentionLabels[id]?.trim()?.takeIf { it.isNotEmpty() }
+        if (inlineLabel != null) {
+            if (containsCommunityMentionToken(newText, inlineLabel, allLabels)) {
+                keptMentions += member
+                keptInline[id] = inlineLabel
+            }
+        } else {
+            val labels = listOf(
+                member.ms("name").trim(),
+                member.ms("number").trim(),
+            ).filter { it.isNotEmpty() }.distinct()
+            val existedBefore = labels.any { containsCommunityMentionToken(previousText, it, allLabels) }
+            val existsNow = labels.any { containsCommunityMentionToken(newText, it, allLabels) }
+            if (!existedBefore || existsNow) {
+                keptMentions += member
+            }
+        }
+    }
+    return keptMentions to keptInline
+}
+
 @Composable
 internal fun CommunityMentionPopup(
     candidates: List<JsonObject>,

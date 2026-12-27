@@ -78,6 +78,9 @@ object BodyRules {
     val json = Json { encodeDefaults = true; ignoreUnknownKeys = false }
     const val MAX_BYTES = 4 * 1024 * 1024
     const val MAX_SESSIONS = 128
+    const val MAX_RECEIPTS = 16_000
+    const val MAX_RULE_KEYWORDS = 32
+    const val MAX_RULE_SYNONYMS = 96
     private val safeId = Regex("[A-Za-z0-9_-]{1,80}")
     private val sha256 = Regex("[a-f0-9]{64}")
     fun id(value: String) = safeId.matches(value)
@@ -104,8 +107,8 @@ object BodyRules {
         def.rules.forEach {
             require(id(it.event) && !it.event.startsWith("host_") && it.deltas.isNotEmpty()) { "body_event_invalid" }
             checkDelta(it.deltas)
-            require(it.keywords.size <= 8 && it.keywords.all { word -> word.isNotBlank() && word.length <= 64 && word.none(Char::isISOControl) }) { "body_keyword_limit" }
-            require(it.synonyms.size <= 24 && it.synonyms.all { word -> word.isNotBlank() && word.length <= 64 && word.none(Char::isISOControl) }) { "body_keyword_limit" }
+            require(it.keywords.size <= MAX_RULE_KEYWORDS && it.keywords.all { word -> word.isNotBlank() && word.length <= 64 && word.none(Char::isISOControl) }) { "body_keyword_limit" }
+            require(it.synonyms.size <= MAX_RULE_SYNONYMS && it.synonyms.all { word -> word.isNotBlank() && word.length <= 64 && word.none(Char::isISOControl) }) { "body_keyword_limit" }
             require(it.weight.isFinite() && it.weight in 0.1..3.0) { "body_weight_invalid" }
         }
         require(def.absence.graceMinutes >= 0 && def.absence.capHours >= 1) { "body_absence_bounds" }
@@ -115,7 +118,7 @@ object BodyRules {
         require(def.cooling.event == null || def.cooling.event in events) { "body_cooling_event_invalid" }
         require(def.cooling.blockedEvents.size <= 64 && def.cooling.blockedEvents.all { it in events } &&
             def.cooling.cooldownMinutes in 1..1440) { "body_cooling_invalid" }
-        require(def.cooling.keywords.size <= 8 && def.cooling.synonyms.size <= 24 &&
+        require(def.cooling.keywords.size <= MAX_RULE_KEYWORDS && def.cooling.synonyms.size <= MAX_RULE_SYNONYMS &&
             (def.cooling.keywords + def.cooling.synonyms).all { it.isNotBlank() && it.length <= 64 && it.none(Char::isISOControl) }) { "body_keyword_limit" }
         BodyDeviceRules.validateEffects(def.deviceEffects, def.dimensions)
         BodyDeviceRules.validateEvents(def.deviceEvents, def.rules)
@@ -263,7 +266,7 @@ object BodyRules {
         BodyAutoTrigger.validate(state.auto)
         BodyInjectionRules.validate(state)
         BodyDeviceRules.validateProgress(state.deviceEventProgress)
-        require(state.schema == 1 && state.revision >= 0 && state.versions.size <= 64 && state.receipts.size <= 16000 &&
+        require(state.schema == 1 && state.revision >= 0 && state.versions.size <= 64 && state.receipts.size <= MAX_RECEIPTS &&
             state.logs.size <= 2000 && state.snapshot.sessions.size <= 128) { "body_storage_invalid" }
         require(state.versions.map { it.version } == (1..state.versions.size).toList()) { "body_version_invalid" }
         state.versions.forEach { validate(it.definition) }; state.draft?.let(::validate)

@@ -38,9 +38,12 @@ import org.koin.androidx.compose.koinViewModel
 import kotlin.math.roundToInt
 
 @Composable
-fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
+fun SettingPreferencesGeneralPage(
+    vm: SettingVM = koinViewModel(),
+    initialSection: String? = null,
+) {
     if (BuildConfig.ORBIS_ENABLED) {
-        OrbisChatPreferencesPage(vm)
+        OrbisChatPreferencesPage(vm, initialSection = initialSection)
         return
     }
     val settings by vm.settings.collectAsStateWithLifecycle()

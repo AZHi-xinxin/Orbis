@@ -235,6 +235,7 @@ class McpService : Service(), SensorEventListener {
             return
         }
         if (instance === this) instance = null
+        AndroidCompanionLockScreen.cancelAll(this)
         runtimeInitialized = false
         runtimeInitializing = false
         runtimePhase = "stopped"
@@ -518,7 +519,7 @@ class McpService : Service(), SensorEventListener {
         }
     }
     private fun handleToolsList(id: Any?): String {
-        val tools = CompanionToolCatalog.json()
+        val tools = CompanionToolCatalog.legacyMcpJson()
 
         return JSONObject().apply {
             put("jsonrpc", "2.0")
@@ -531,7 +532,11 @@ class McpService : Service(), SensorEventListener {
         val toolName = params.getString("name")
         val args = params.optJSONObject("arguments") ?: JSONObject()
 
-        val result = executeCompanionTool(toolName, args)
+        val result = if (!CompanionToolCatalog.isLegacyMcpToolAllowed(toolName)) {
+            "Rejected: $toolName 仅支持 Orbis 原生工具审批路径，不通过兼容 MCP 暴露。"
+        } else {
+            executeCompanionTool(toolName, args)
+        }
 
         return JSONObject().apply {
             put("jsonrpc", "2.0")
@@ -572,6 +577,7 @@ class McpService : Service(), SensorEventListener {
         return when (toolName) {
             "get_battery" -> toolGetBattery()
             "get_anniversary" -> toolGetAnniversary(args)
+            "set_anniversary" -> toolSetAnniversary(args)
             "get_weather" -> toolGetWeather()
             "get_steps" -> toolGetSteps()
             "send_notification" -> toolSendNotification(args)
@@ -580,7 +586,7 @@ class McpService : Service(), SensorEventListener {
             "set_alarm" -> toolSetAlarm(args)
             "cancel_alarm" -> toolCancelAlarm(args)
             "get_alarms" -> AndroidCompanionAlarms(this).query(args)
-            "lock_screen" -> toolLockScreen()
+            "lock_screen" -> toolLockScreen(args)
             "play_music" -> toolPlayMusic(args)
             "get_now_playing" -> toolGetNowPlaying()
             "take_screenshot" -> toolTakeScreenshot()
@@ -624,6 +630,10 @@ class McpService : Service(), SensorEventListener {
         if (args.optString("action", "list") == "help") ANNIVERSARY_HELP else
             companionAnniversaries(getSharedPreferences("lc_config", Context.MODE_PRIVATE))
                 .query(java.time.LocalDate.now())
+
+    private fun toolSetAnniversary(args: JSONObject): String =
+        companionAnniversaries(getSharedPreferences("lc_config", Context.MODE_PRIVATE))
+            .setJson(args, java.time.LocalDate.now())
 
     private fun toolGetWeather(): String = CompanionWeather().lookup(
         getSharedPreferences("lc_config", Context.MODE_PRIVATE).getString("city", "").orEmpty()
@@ -673,20 +683,8 @@ class McpService : Service(), SensorEventListener {
 
     private fun toolCancelAlarm(args: JSONObject): String = AndroidCompanionAlarms(this).cancel(args)
 
-    private fun toolLockScreen(): String {
-        return try {
-            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            val componentName = ComponentName(this, LockScreenReceiver::class.java)
-            if (dpm.isAdminActive(componentName)) {
-                dpm.lockNow()
-                "已锁屏"
-            } else {
-                "锁屏失败：未激活设备管理员，请在App中点击激活"
-            }
-        } catch (e: Exception) {
-            "锁屏失败：${e.message}"
-        }
-    }
+    private fun toolLockScreen(args: JSONObject): String =
+        AndroidCompanionLockScreen.requestLock(this, args)
 
     private fun toolPlayMusic(args: JSONObject): String {
         val query = args.optString("query", "")
@@ -1495,6 +1493,7 @@ ${if (personality.isNotEmpty()) "- $personality" else ""}
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(channel)
+        AndroidCompanionLockScreen.ensureCountdownChannel(nm)
     }
 
     private fun buildNotification(): Notification {

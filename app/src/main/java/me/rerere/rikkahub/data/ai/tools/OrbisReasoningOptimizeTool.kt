@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -164,32 +165,40 @@ internal fun createOrbisReasoningOptimizeTool(
             )
         }
 
-        val result = runCatching {
-            executor.execute(
+        val payload = try {
+            val batch = executor.execute(
                 scope = scope,
                 includeAllHistory = includeAll,
                 recentCount = recentCount,
                 messageIds = parsedIds,
             )
-        }
-        val payload = result.fold(
-            onSuccess = { batch ->
-                buildJsonObject {
-                    put("status", "completed")
-                    put("batch_id", batch.batchId)
-                    put("optimized_messages", batch.optimizedMessageCount)
-                    put("optimized_parts", batch.optimizedPartCount)
-                    put("skipped_signed_or_foreign", batch.skippedCount)
-                    put("undo_available_before_next_chat", true)
-                }
-            },
-            onFailure = { err ->
-                buildJsonObject {
-                    put("status", "rejected")
-                    put("error", err.message ?: "思考链整理未完成。")
-                }
+            val isPartial = batch.partial || batch.remainingMessageCount > 0 || batch.skippedConflictPartCount > 0
+            val totalMessages = maxOf(
+                batch.totalPlannedMessages,
+                batch.completedMessageCount + batch.remainingMessageCount,
+            )
+            buildJsonObject {
+                put("status", if (isPartial) "partial" else "completed")
+                put("batch_id", batch.batchId)
+                put("optimized_messages", batch.optimizedMessageCount)
+                put("touched_messages", batch.optimizedMessageCount)
+                put("completed_messages", batch.completedMessageCount)
+                put("total_messages", totalMessages)
+                put("remaining_messages", batch.remainingMessageCount)
+                put("optimized_parts", batch.optimizedPartCount)
+                put("skipped_signed_or_foreign", batch.skippedCount)
+                put("skipped_conflict_parts", batch.skippedConflictPartCount)
+                put("resumable", batch.remainingMessageCount > 0)
+                put("undo_available_before_next_chat", true)
             }
-        )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            buildJsonObject {
+                put("status", "rejected")
+                put("error", err.message ?: "思考链整理未完成。")
+            }
+        }
         listOf(UIMessagePart.Text(payload.toString()))
     },
 )

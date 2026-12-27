@@ -13,7 +13,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lover.connect.ui.components.StarSwitch
 import kotlinx.coroutines.CancellationException
@@ -73,43 +76,60 @@ internal fun OrbisNativeToolSelectionCard(
     error: String? = null,
     onToggle: (LocalToolOption, Boolean) -> Unit,
 ) {
+    val colors = OrbisTheme.colors
     OrbisInterfaceSurface("card", shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("给 $assistantName 的原生工具", style = MaterialTheme.typography.titleSmall)
+            Text("给 $assistantName 的原生工具", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = if (maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f) 2 else 1
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 options.chunked(columns).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { option ->
                 val (title, hint, tag) = when (option) {
-                    LocalToolOption.CompanionDevice -> Triple("手机与陪伴 · 原生工具", "不用添加本机 MCP；闹钟台账查询与运行诊断在服务关闭时也可读，其它能力按需检查服务和系统权限。", "companion")
-                    LocalToolOption.CompanionMemory -> Triple("离线记忆 · 读与保存", "只在本机保存；不需联网或启动陪伴服务，不自动迁移旧 App 的记忆。", "memory")
-                    LocalToolOption.BluetoothToy -> Triple("蓝牙 Toy · 状态、控制、停止", "仅能控制你在此页选择并连接的设备；点亮不会连接或启动设备。", "toy")
-                    LocalToolOption.LocalGarden -> Triple("本地后花园 · 查阅与新增", "授权这位 AI 查阅本机共用花园（包括你和其他已授权 AI 的记录），并经批准新增文字；查到的内容会进入该 AI 的模型上下文。不读远端、私聊或工作区，不自动删除或覆盖。", "garden")
-                    LocalToolOption.LocalReading -> Triple("本地藏书阁 · 允许写批注", "默认可读取本机书目及导入书籍的章节片段；空书库返回空。点亮后还可经批准追加批注。读到的片段会发送给当前聊天模型，不读取 VPS，也不自动上传整本书。", "reading")
-                    LocalToolOption.LocalSoup -> Triple("本地海龟汤 · 允许伙伴操作", "默认可读取本机公开进度；空对局返回空。点亮后可经批准保存提问、推理建议，使用提示或揭底。真正调用独立主持仍须逐次确认，可能计费；未揭底前不向伙伴提供汤底。", "soup")
+                    LocalToolOption.CompanionDevice -> Triple("手机与陪伴", "锁应用、看屏幕、闹钟等手机原生能力，免配 MCP。", "companion")
+                    LocalToolOption.CompanionMemory -> Triple("离线记忆", "只保存在本机的离线记忆，不依赖云端服务。", "memory")
+                    LocalToolOption.BluetoothToy -> Triple("蓝牙 Toy", "查看状态并控制你在此页已连接的蓝牙设备。", "toy")
+                    LocalToolOption.LocalGarden -> Triple("本地后花园", "查阅本机共用花园，经你确认后可写日记与心愿。", "garden")
+                    LocalToolOption.LocalReading -> Triple("本地藏书阁", "默认可读导入书库片段，点亮后可经确认追加批注。", "reading")
+                    LocalToolOption.LocalSoup -> Triple("本地海龟汤", "默认可读汤面进度，点亮后可经确认参与提问推理。", "soup")
                     else -> throw IllegalArgumentException("Unsupported native tool selection")
                 }
-                Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(title, style = MaterialTheme.typography.bodyMedium)
-                        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Surface(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.8.dp, colors.border.copy(alpha = 0.55f)),
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                            Text(hint, fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        }
+                        Spacer(Modifier.height(8.dp))
                         StarSwitch(checked = option in selected, enabled = canEdit,
                         onCheckedChange = { onToggle(option, it) },
                         modifier = Modifier.testTag("native-tool-toggle-$tag").semantics { contentDescription = title })
                     }
                 }
                 }
+                if (row.size < columns) Spacer(Modifier.weight(1f))
                 }
                 }
                 }
             }
-            Text("工具选用与执行批准分开；只读查询无需逐次确认，写入可选择「此次允许／以后允许」。系统授权仍由你确认。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OrbisCollapsibleHint(
+                summary = "只读查询无需弹窗，写入操作仍会先经你确认。",
+                detail = "工具选用与执行批准分开；只读查询无需逐次确认，写入可选择「此次允许／以后允许」。所有内容仅按需发给当前聊天模型，不自动读远端、私聊或工作区；系统权限仍由你手动授予。",
+            )
             if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }

@@ -41,6 +41,7 @@ import me.rerere.rikkahub.data.orbis.activities.bounded
 import me.rerere.rikkahub.data.orbis.theme.*
 import me.rerere.rikkahub.ui.components.message.OrbisMessageBubble
 import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
+import me.rerere.rikkahub.ui.theme.withCustomFont
 
 internal data class ChatTheme(val body: ThemePackage, val image: String?, val onImageError: (() -> Unit)? = null, val assets: Map<String, String> = emptyMap(), val followHumanFont: Boolean = true, val followHumanAccent: Boolean = false, val followHumanChrome: Boolean = followHumanAccent)
 internal val LocalChatTheme = staticCompositionLocalOf<ChatTheme?> { null }
@@ -89,9 +90,38 @@ private object ThemePresentationCache {
                 // Resolve each distinct immutable design once, not once per message.
                 val designs = if (state.allowMoodEffects) state.messageExpressions.values.distinct().associateWith(::resolve) else emptyMap()
                 val messages = state.messageExpressions.mapNotNull { (id, ref) -> designs[ref]?.let { id to it } }.toMap()
+                val customFont = state.customFont?.let { cf ->
+                    runCatching { store.fontAsset(cf.asset) }.getOrNull()?.let { fontFile ->
+                        me.rerere.rikkahub.ui.theme.loadCustomFontFamilyWithFallback(fontFile)?.let { family ->
+                            me.rerere.rikkahub.ui.theme.ActiveCustomFont(cf, family)
+                        }
+                    }
+                }
+                val noteFontCache = hashMapOf<String, FontFamily?>()
+                val messageNotes = state.messageNotes.mapNotNull { (msgId, note) ->
+                    when (note.type) {
+                        "image" -> {
+                            val path = note.asset?.let { runCatching { store.asset(it) }.getOrNull() }
+                                ?.takeIf { it.isFile }?.absolutePath
+                            if (path != null) msgId to me.rerere.rikkahub.ui.components.message.ResolvedBubbleNote(note, imagePath = path)
+                            else null
+                        }
+                        "native" -> {
+                            val family = note.fontAsset?.let { fa ->
+                                noteFontCache.getOrPut(fa) {
+                                    runCatching { store.fontAsset(fa) }.getOrNull()?.let {
+                                        me.rerere.rikkahub.ui.theme.loadCustomFontFamilyWithFallback(it)
+                                    }
+                                }
+                            }
+                            msgId to me.rerere.rikkahub.ui.components.message.ResolvedBubbleNote(note, fontFamily = family)
+                        }
+                        else -> null
+                    }
+                }.toMap()
                 ThemePresentation(chat, EmotionDisplay(state.allowMoodEffects,
                     expression?.let { state.resolve(it)?.name },
-                    if(state.allowMoodEffects) chat?.body?.expression else null), messages, state)
+                    if(state.allowMoodEffects) chat?.body?.expression else null), messages, state, customFont, messageNotes)
             }.getOrElse { value ?: ThemePresentation() }
         }
         value?.let { ThemePresentationCache.put(cacheKey, it.copy(emotion = it.emotion.copy(clear = {}))) }
@@ -126,11 +156,37 @@ private object ThemePresentationCache {
             assets = extraAssets,
         )
     }
-    CompositionLocalProvider(LocalChatTheme provides displayedTheme, LocalEmotionDisplay provides emotion,
-        me.rerere.rikkahub.ui.components.message.LocalAvatarFrames provides avatarFrames,
-        LocalMessageExpressions provides loaded.messages.mapValues { currentCallback(it.value)!! },
-        LocalChatFontFamily provides (theme?.takeUnless { it.followHumanFont }?.body?.typography?.fontFamily?.takeUnless { it == "default" }?.let(::themeFont) ?: LocalChatFontFamily.current)) {
-        ThemeMotionProvider(emotion.enabled || theme?.body?.hasMotion() == true || avatarFrames.hasMotion(), content)
+    val messageExpressions = remember(loaded.messages, scope) {
+        loaded.messages.mapValues { currentCallback(it.value)!! }
+    }
+    val activeCustomFont = loaded.customFont
+    val globalFontFamily = activeCustomFont?.takeIf { it.font.scope == THEME_FONT_SCOPE_GLOBAL }?.fontFamily
+    val resolvedChatFontFamily = globalFontFamily
+        ?: theme?.takeUnless { it.followHumanFont }?.body?.typography?.fontFamily?.takeUnless { it == "default" }?.let(::themeFont)
+        ?: LocalChatFontFamily.current
+    val baseTypography = MaterialTheme.typography
+    val effectiveTypography = remember(baseTypography, globalFontFamily) {
+        if (globalFontFamily != null) baseTypography.withCustomFont(globalFontFamily) else baseTypography
+    }
+    val provideTheme: @Composable () -> Unit = {
+        CompositionLocalProvider(LocalChatTheme provides displayedTheme, LocalEmotionDisplay provides emotion,
+            me.rerere.rikkahub.ui.components.message.LocalAvatarFrames provides avatarFrames,
+            LocalMessageExpressions provides messageExpressions,
+            LocalMessageNotes provides loaded.messageNotes,
+            me.rerere.rikkahub.ui.theme.LocalOrbisCustomFont provides activeCustomFont,
+            LocalChatFontFamily provides resolvedChatFontFamily) {
+            ThemeMotionProvider(emotion.enabled || theme?.body?.hasMotion() == true || avatarFrames.hasMotion(), content)
+        }
+    }
+    if (globalFontFamily != null) {
+        MaterialTheme(
+            colorScheme = MaterialTheme.colorScheme,
+            shapes = MaterialTheme.shapes,
+            typography = effectiveTypography,
+            content = provideTheme,
+        )
+    } else {
+        provideTheme()
     }
     }
 }
@@ -230,192 +286,397 @@ internal fun resolveChatTheme(state: ThemeState, ref: ThemeRef?, store: ThemeRep
         return importThemeImage(store, context.resources.openRawResource(resource).use { it.readBytes() })
     }
     var copied by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column {
-            Text("主题工作室", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            Text("让伙伴布置你们的聊天空间", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        importTheme()
-        if (browseMarket != null) OutlinedButton(onClick = browseMarket,
-            modifier = Modifier.fillMaxWidth().testTag("theme-browse-market")) { Text("去市场找素材与主题") }
-        val active = state.resolve()
-        Surface(color=colors.panel,shape=RoundedCornerShape(18.dp)) {
-            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text("内置材质主题",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-                Text("选一款预览，再换上你自己的背景图片。",color=colors.mutedInk,style=MaterialTheme.typography.bodySmall)
-                Text("按钮、辅助文字和默认输入字色跟随界面主题；手选字色会保留。",color=colors.mutedInk,style=MaterialTheme.typography.bodySmall)
-                MaterialThemePreset.entries.forEach { preset ->
-                    OutlinedButton(enabled=!busy,onClick={
-                        var ref: ThemeRef? = null
-                        task(after={preview=ref}) { ref=store.prepareMaterialPreset(preset,defaultWallpaper(preset)) }
-                    },modifier=Modifier.fillMaxWidth().testTag("material-preset-${preset.key}"),shape=RoundedCornerShape(14.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
-                            Text(preset.title,fontWeight=FontWeight.SemiBold)
-                            Text(preset.description,style=MaterialTheme.typography.bodySmall)
-                        }
-                    }
+    var activeQa by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OrbisOpaqueSectionCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("主题工作室", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("导入现成主题、逛市场挑皮肤，或让 AI 亲手布置你们的聊天空间。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
                 }
-                val preset=MaterialThemePreset.fromId(state.active?.id)
-                Button(enabled=!busy && preset!=null,onClick={
-                    backgroundTarget=state.active
-                    wallpaperPicker.launch("image/*")
-                },modifier=Modifier.fillMaxWidth().testTag("material-wallpaper"),shape=RoundedCornerShape(14.dp)) {
-                    Text("选择我的背景图片")
-                }
-                if(preset==null) Text("应用上面任意一款后，即可直接更换背景。",color=colors.mutedInk,style=MaterialTheme.typography.bodySmall)
-                else TextButton(enabled=!busy,onClick={val ref=state.active ?: return@TextButton
-                    task { store.setMaterialBackground(ref,defaultWallpaper(preset)) }
-                },modifier=Modifier.testTag("material-wallpaper-reset")) { Text("使用自带背景") }
+                OrbisHelpQuestionButton("查看主题工作室说明", onClick = { activeQa = "studio" })
+            }
+            importTheme()
+            if (browseMarket != null) {
+                OutlinedButton(
+                    onClick = browseMarket,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = true),
+                    modifier = Modifier.fillMaxWidth().testTag("theme-browse-market"),
+                ) { Text("去市场找素材与主题") }
             }
         }
-        Surface(color = colors.panel, shape = RoundedCornerShape(18.dp)) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("当前外观", color=colors.mutedInk, style=MaterialTheme.typography.labelSmall)
-                        Text(active?.name ?: "原来的手工外观", maxLines=1, overflow=TextOverflow.Ellipsis,
-                            style=MaterialTheme.typography.titleSmall, fontWeight=FontWeight.SemiBold)
-                    }
-                    if(state.active!=null) TextButton(onClick={ preview=state.active }) { Text("查看") }
+        val active = state.resolve()
+        OrbisOpaqueSectionCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("内置材质主题", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("选一款玻璃质感预览，再换上你自己的壁纸。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
                 }
-                val textRef = state.expression?.takeIf { state.allowMoodEffects } ?: state.active
-                if (textRef != null) {
-                    Text("调整当前显示主题的字色", style=MaterialTheme.typography.labelLarge)
-                    if (textRef != state.active) Text("当前情绪主题：${state.resolve(textRef)?.name.orEmpty()}",style=MaterialTheme.typography.bodySmall)
-                    MaterialTextTarget.entries.forEach { target ->
-                        OutlinedButton(enabled=!busy,onClick={textColorEdit=textRef to target},
-                            modifier=Modifier.fillMaxWidth().testTag("material-text-${target.name.lowercase()}")) { Text(target.title) }
+                OrbisHelpQuestionButton("查看内置材质说明", onClick = { activeQa = "material" })
+            }
+            MaterialThemePreset.entries.forEach { preset ->
+                OutlinedButton(
+                    enabled = !busy,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !busy),
+                    onClick = {
+                        var ref: ThemeRef? = null
+                        task(after = { preview = ref }) { ref = store.prepareMaterialPreset(preset, defaultWallpaper(preset)) }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("material-preset-${preset.key}"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(preset.title, fontWeight = FontWeight.SemiBold)
+                        Text(preset.description, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("手选字色会保留，可在调色框恢复主题原色。",style=MaterialTheme.typography.bodySmall)
-                    if (state.resolve(textRef)?.interfaceTheme != null) {
-                        InterfaceBackgroundStrengthControl(
-                            ref = textRef,
-                            strength = state.interfaceBackgroundStrength[textRef.id],
-                            enabled = !busy,
-                            onSave = { strength -> task { store.setInterfaceBackgroundStrength(textRef, strength) } },
+                }
+            }
+            val preset = MaterialThemePreset.fromId(state.active?.id)
+            Button(
+                enabled = !busy && preset != null,
+                onClick = {
+                    backgroundTarget = state.active
+                    wallpaperPicker.launch("image/*")
+                },
+                modifier = Modifier.fillMaxWidth().testTag("material-wallpaper"),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("选择我的背景图片")
+            }
+            if (preset == null) {
+                Text("先点上面任意一款应用后，就能直接换你自己的壁纸。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
+            } else {
+                OutlinedButton(
+                    enabled = !busy,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !busy),
+                    onClick = {
+                        val ref = state.active ?: return@OutlinedButton
+                        task { store.setMaterialBackground(ref, defaultWallpaper(preset)) }
+                    },
+                    modifier = Modifier.testTag("material-wallpaper-reset"),
+                ) { Text("使用自带背景") }
+            }
+        }
+        OrbisOpaqueSectionCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("当前外观", color = colors.mutedInk, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        active?.name ?: "原来的手工外观",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (state.active != null) {
+                    OutlinedButton(
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = true),
+                        onClick = { preview = state.active },
+                    ) { Text("查看") }
+                }
+            }
+            val textRef = state.expression?.takeIf { state.allowMoodEffects } ?: state.active
+            if (textRef != null) {
+                Text("调整当前显示主题的字色", style = MaterialTheme.typography.labelLarge)
+                if (textRef != state.active) {
+                    Text("当前情绪主题：${state.resolve(textRef)?.name.orEmpty()}", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                }
+                MaterialTextTarget.entries.forEach { target ->
+                    OutlinedButton(
+                        enabled = !busy,
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = !busy),
+                        onClick = { textColorEdit = textRef to target },
+                        modifier = Modifier.fillMaxWidth().testTag("material-text-${target.name.lowercase()}"),
+                    ) { Text(target.title) }
+                }
+                if (state.resolve(textRef)?.interfaceTheme != null) {
+                    InterfaceBackgroundStrengthControl(
+                        ref = textRef,
+                        strength = state.interfaceBackgroundStrength[textRef.id],
+                        enabled = !busy,
+                        onSave = { strength -> task { store.setInterfaceBackgroundStrength(textRef, strength) } },
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    enabled = !busy && state.previous.isNotEmpty(),
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !busy && state.previous.isNotEmpty()),
+                    onClick = { task { store.revert() } },
+                ) { Text("回到上一套") }
+                OutlinedButton(
+                    enabled = !busy && state.active != null,
+                    colors = orbisTonalButtonColors(),
+                    border = orbisTonalButtonBorder(enabled = !busy && state.active != null),
+                    onClick = { task { store.useOriginal() } },
+                ) { Text("使用手工外观") }
+            }
+            state.customFont?.let { cf ->
+                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                Row(
+                    Modifier.fillMaxWidth().testTag("theme-ai-custom-font-status"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("AI 当前字体", color = colors.mutedInk, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "${cf.name.ifBlank { cf.asset.take(12) }} · ${if (cf.scope == THEME_FONT_SCOPE_GLOBAL) "全局" else "仅 AI 回复"}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
-                }
-                FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                    TextButton(enabled=!busy && state.previous.isNotEmpty(),onClick={task { store.revert() }}) { Text("回到上一套") }
-                    TextButton(enabled=!busy && state.active!=null,onClick={task { store.useOriginal() }}) { Text("使用手工外观") }
+                    OutlinedButton(
+                        enabled = !busy,
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = !busy),
+                        onClick = { task { store.setCustomFont(null) } },
+                        modifier = Modifier.testTag("theme-ai-custom-font-reset"),
+                    ) { Text("恢复默认字体") }
                 }
             }
         }
-        Surface(color = colors.accent.copy(alpha = .08f), shape = RoundedCornerShape(22.dp)) {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OrbisOpaqueSectionCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("AI 装扮与显示开关", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                OrbisHelpQuestionButton("查看 AI 装扮与情绪皮肤说明", onClick = { activeQa = "ai_toggles" })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("交给 AI 自由装扮", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("允许它创建并切换新主题，随时可关闭。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
+                    Text("交给 AI 自由装扮", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("允许 TA 帮你设计并换上新主题，随时可关。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(state.allowAiApply, enabled = !busy, onCheckedChange = { allowed -> task { store.allowAiApply(allowed) } }, modifier = Modifier.testTag("theme-ai-auto-apply"))
             }
-        }
-        Surface(color = colors.accent.copy(alpha = .05f), shape = RoundedCornerShape(22.dp)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text("允许情绪皮肤与文字特效", style = MaterialTheme.typography.titleMedium)
-                        Text("让伙伴切换氛围、用光晕和轻颤表达。可随时恢复原主题。", style = MaterialTheme.typography.bodySmall)
+                        Text("允许情绪皮肤与文字特效", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("让 TA 随心情换氛围或加光晕轻颤，随时可退回原主题。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
                     }
-                    Switch(state.allowMoodEffects, enabled = !busy, onCheckedChange = { task { store.allowMoodEffects(it) } },
-                        modifier = Modifier.testTag("theme-mood-effects"))
+                    Switch(state.allowMoodEffects, enabled = !busy, onCheckedChange = { task { store.allowMoodEffects(it) } }, modifier = Modifier.testTag("theme-mood-effects"))
                 }
                 if (state.allowMoodEffects) {
-                    Text("情绪的名称和样式由伙伴自己设计。选中下方已发布的情绪方案即可试用。", style = MaterialTheme.typography.bodySmall)
-                    if (state.expression != null || state.messageExpressions.isNotEmpty() ||
-                        (state.bodyFollow.enabled && !state.bodyFollowPaused))
-                        TextButton(enabled = !busy, onClick = { task { store.humanReturnToBase() } }) { Text("恢复原主题") }
-                    if (state.bodyFollow.enabled && state.bodyFollowPaused)
-                        TextButton(enabled = !busy, onClick = { task { store.resumeBodyFollow() } }) { Text("继续自动跟随") }
-                    if (state.messageExpressions.isNotEmpty()) TextButton(enabled = !busy,
-                        onClick = { task { store.clearMessageExpressions() } }) { Text("清除逐消息外观（保留聊天）") }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.expression != null || state.messageExpressions.isNotEmpty() ||
+                            (state.bodyFollow.enabled && !state.bodyFollowPaused)
+                        ) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                colors = orbisTonalButtonColors(),
+                                border = orbisTonalButtonBorder(enabled = !busy),
+                                onClick = { task { store.humanReturnToBase() } },
+                            ) { Text("恢复原主题") }
+                        }
+                        if (state.bodyFollow.enabled && state.bodyFollowPaused) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                colors = orbisTonalButtonColors(),
+                                border = orbisTonalButtonBorder(enabled = !busy),
+                                onClick = { task { store.resumeBodyFollow() } },
+                            ) { Text("继续自动跟随") }
+                        }
+                        if (state.messageExpressions.isNotEmpty()) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                colors = orbisTonalButtonColors(),
+                                border = orbisTonalButtonBorder(enabled = !busy),
+                                onClick = { task { store.clearMessageExpressions() } },
+                            ) { Text("清除逐消息外观") }
+                        }
+                    }
                 }
-                Text("后台与系统关闭动画时静止；特效只改变显示，原消息和主题保留。", style = MaterialTheme.typography.bodySmall)
             }
-        }
-        Surface(color = colors.accent.copy(alpha = .05f), shape = RoundedCornerShape(22.dp)) {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("字体跟随我的设置", style = MaterialTheme.typography.titleMedium)
-                    Text("开启后，AI 气泡也使用你选择的聊天字体；选择系统默认即可恢复手机字体。关闭才使用 AI 主题指定的字体。", style = MaterialTheme.typography.bodySmall)
+                    Text("字体跟随我的设置", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("开：两边都用你自己选的字体；关：用主题自带字体。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(state.followHumanFont, enabled = !busy, onCheckedChange = { task { store.followHumanFont(it) } }, modifier = Modifier.testTag("theme-follow-human-font"))
             }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if(state.pending != null) Surface(color = colors.sand, shape = RoundedCornerShape(16.dp)) {
-            TextButton(onClick = { preview = state.pending }, modifier = Modifier.fillMaxWidth()) { Text("有一份新主题等你预览确认") }
+        error?.let {
+            OrbisOpaqueSectionCard {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("我的主题", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("${state.entries.size} 套", color = colors.mutedInk, style = MaterialTheme.typography.labelMedium)
+        if (state.pending != null) {
+            Surface(color = colors.sand, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, colors.border)) {
+                TextButton(onClick = { preview = state.pending }, modifier = Modifier.fillMaxWidth()) { Text("有一份新主题等你预览确认") }
+            }
         }
-        if (state.entries.isEmpty()) Text("还没有主题。开启当前助手的“AI 自定义美化”工具后，让它设计第一套吧。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
-        val entries=state.entries.sortedByDescending { it.id == state.active?.id }
-        val pageCount=((entries.size+5)/6).coerceAtLeast(1)
-        val shownPage=page.coerceIn(0,pageCount-1)
-        LaunchedEffect(pageCount) { page=page.coerceIn(0,pageCount-1) }
-        val selected=state.entries.firstOrNull { it.id==selectedId } ?: entries.firstOrNull()
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val columns=if(maxWidth>=280.dp) 3 else 2
-            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-              entries.drop(shownPage*6).take(6).chunked(columns).forEach { row ->
-               Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                row.forEach { entry ->
-                    val body=entry.draft ?: entry.versions.lastOrNull()?.let { state.displayBody(ThemeRef(entry.id,it.revision)) }
-                    Surface(Modifier.weight(1f).testTag("theme-tile-${entry.id}").clickable { selectedId=entry.id; if (entry.draft != null) draftPreview=entry },
-                        color=colors.panel,shape=RoundedCornerShape(14.dp),
-                        border=BorderStroke(if(selected?.id==entry.id) 1.5.dp else .5.dp,if(selected?.id==entry.id) colors.accent else colors.border)) {
-                        Column(Modifier.padding(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            if(body!=null) ThemeMiniSwatch(body)
-                            Text(body?.name.orEmpty(),maxLines=2,minLines=2,overflow=TextOverflow.Ellipsis,
-                                style=MaterialTheme.typography.labelMedium)
-                            Text(if(entry.id==state.active?.id) "当前使用" else if(entry.draft!=null) "草稿" else "第 ${entry.revision} 版",
-                                color=colors.mutedInk,style=MaterialTheme.typography.labelSmall)
+        OrbisOpaqueSectionCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("我的主题", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("${state.entries.size} 套", color = colors.mutedInk, style = MaterialTheme.typography.labelMedium)
+            }
+            if (state.entries.isEmpty()) {
+                Text("还没有主题，可以去市场下载，或点下面让 AI 给你设计第一套。", color = colors.mutedInk, style = MaterialTheme.typography.bodySmall)
+            }
+            val entries = state.entries.sortedByDescending { it.id == state.active?.id }
+            val pageCount = ((entries.size + 5) / 6).coerceAtLeast(1)
+            val shownPage = page.coerceIn(0, pageCount - 1)
+            LaunchedEffect(pageCount) { page = page.coerceIn(0, pageCount - 1) }
+            val selected = state.entries.firstOrNull { it.id == selectedId } ?: entries.firstOrNull()
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= 280.dp) 3 else 2
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    entries.drop(shownPage * 6).take(6).chunked(columns).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { entry ->
+                                val body = entry.draft ?: entry.versions.lastOrNull()?.let { state.displayBody(ThemeRef(entry.id, it.revision)) }
+                                Surface(
+                                    Modifier.weight(1f).testTag("theme-tile-${entry.id}").clickable {
+                                        selectedId = entry.id
+                                        if (entry.draft != null) draftPreview = entry
+                                    },
+                                    color = colors.tintedPanel,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(if (selected?.id == entry.id) 1.5.dp else 0.75.dp, if (selected?.id == entry.id) colors.accent else colors.border),
+                                ) {
+                                    Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (body != null) ThemeMiniSwatch(body)
+                                        Text(
+                                            body?.name.orEmpty(),
+                                            maxLines = 2,
+                                            minLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                        Text(
+                                            if (entry.id == state.active?.id) "当前使用" else if (entry.draft != null) "草稿" else "第 ${entry.revision} 版",
+                                            color = colors.mutedInk,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
-                repeat(columns-row.size) { Spacer(Modifier.weight(1f)) }
-               }
-              }
             }
-        }
-        if(entries.isNotEmpty()) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
-            horizontalArrangement=Arrangement.SpaceBetween) {
-            TextButton(enabled=shownPage>0,onClick={page=shownPage-1;selectedId=entries.getOrNull((shownPage-1)*6)?.id},modifier=Modifier.testTag("theme-page-prev")) { Text("上一页") }
-            Text("${shownPage+1} / $pageCount",style=MaterialTheme.typography.labelMedium,modifier=Modifier.testTag("theme-page-number"))
-            TextButton(enabled=shownPage+1<pageCount,onClick={page=shownPage+1;selectedId=entries.getOrNull((shownPage+1)*6)?.id},modifier=Modifier.testTag("theme-page-next")) { Text("下一页") }
-        }
-        selected?.let { entry ->
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                if (entry.draft != null) TextButton(enabled=!busy,onClick={draftPreview=entry}) { Text("预览草稿") }
-                entry.versions.lastOrNull()?.let { version ->
-                    TextButton(enabled=!busy,onClick={preview=ThemeRef(entry.id,version.revision)}) { Text("预览主题") }
-                    if (state.allowMoodEffects && version.body.expression != null) TextButton(enabled = !busy,
-                        onClick = { task { store.setExpression(ThemeRef(entry.id,version.revision)) } }) { Text("使用此情绪外观") }
+            if (entries.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    OutlinedButton(
+                        enabled = shownPage > 0,
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = shownPage > 0),
+                        onClick = { page = shownPage - 1; selectedId = entries.getOrNull((shownPage - 1) * 6)?.id },
+                        modifier = Modifier.testTag("theme-page-prev"),
+                    ) { Text("上一页") }
+                    Text("${shownPage + 1} / $pageCount", style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("theme-page-number"))
+                    OutlinedButton(
+                        enabled = shownPage + 1 < pageCount,
+                        colors = orbisTonalButtonColors(),
+                        border = orbisTonalButtonBorder(enabled = shownPage + 1 < pageCount),
+                        onClick = { page = shownPage + 1; selectedId = entries.getOrNull((shownPage + 1) * 6)?.id },
+                        modifier = Modifier.testTag("theme-page-next"),
+                    ) { Text("下一页") }
                 }
-                if(entry.authorRole=="ai") TextButton(enabled=!busy,onClick={task {store.delete(entry.id,entry.revision)}}) { Text("删除所选") }
+            }
+            selected?.let { entry ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (entry.draft != null) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            colors = orbisTonalButtonColors(),
+                            border = orbisTonalButtonBorder(enabled = !busy),
+                            onClick = { draftPreview = entry },
+                        ) { Text("预览草稿") }
+                    }
+                    entry.versions.lastOrNull()?.let { version ->
+                        OutlinedButton(
+                            enabled = !busy,
+                            colors = orbisTonalButtonColors(),
+                            border = orbisTonalButtonBorder(enabled = !busy),
+                            onClick = { preview = ThemeRef(entry.id, version.revision) },
+                        ) { Text("预览主题") }
+                        if (state.allowMoodEffects && version.body.expression != null) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                colors = orbisTonalButtonColors(),
+                                border = orbisTonalButtonBorder(enabled = !busy),
+                                onClick = { task { store.setExpression(ThemeRef(entry.id, version.revision)) } },
+                            ) { Text("使用此情绪外观") }
+                        }
+                    }
+                    if (entry.authorRole == "ai") {
+                        OutlinedButton(
+                            enabled = !busy,
+                            colors = orbisTonalButtonColors(),
+                            border = orbisTonalButtonBorder(enabled = !busy),
+                            onClick = { task { store.delete(entry.id, entry.revision) } },
+                        ) { Text("删除所选") }
+                    }
+                }
+            }
+            OrbisCopyButton(
+                label = "✦  让 AI 设计",
+                copiedLabel = "设计请求已复制，回聊天粘贴",
+                clipLabel = "主题设计请求",
+                textProvider = {
+                    "先用orbis_theme list/read查看当前主题。微调用patch修改原主题ID；另一套主题用新ID创建。drawing可绘制轮廓、渐变和动画关键帧，分别设计两边气泡与字体。发布并应用：publish→apply。"
+                },
+                tone = OrbisActionTone.PRIMARY,
+                persistSuccess = true,
+                onCopied = { copied = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            )
+            importImage { read -> task { importThemeImage(store, read()) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("自由绘制", "动态气泡", "独立字体", "原主题微调").forEach { label ->
+                    Surface(
+                        color = colors.tintedPanel,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.75.dp, colors.border),
+                    ) {
+                        Text(label, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), style = MaterialTheme.typography.labelSmall, color = colors.mutedInk)
+                    }
+                }
             }
         }
-        OrbisCopyButton(
-            label = "✦  让 AI 设计",
-            copiedLabel = "设计请求已复制，回聊天粘贴",
-            clipLabel = "主题设计请求",
-            textProvider = {
-                "先用orbis_theme list/read查看当前主题。微调用patch修改原主题ID；另一套主题用新ID创建。drawing可绘制轮廓、渐变和动画关键帧，分别设计两边气泡与字体。发布并应用：publish→apply。"
-            },
-            tone = OrbisActionTone.PRIMARY,
-            persistSuccess = true,
-            onCopied = { copied = true },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+    }
+    when (activeQa) {
+        "studio" -> OrbisQaHelpDialog(
+            title = "主题工作室 · 常见问题",
+            items = listOf(
+                OrbisQaEntry("怎么最省事换一套好看的皮肤？", "点「去市场找素材与主题」直接挑现成的下载，或者有别人分享的主题文件时点「导入主题（JSON / ZIP）」一键装上。"),
+                OrbisQaEntry("换主题会影响聊天记录或 AI 性格吗？", "完全不会，只换视觉外观，随时能点「回到上一套」或「使用手工外观」退回。"),
+            ),
+            onDismiss = { activeQa = null },
         )
-        importImage { read -> task { importThemeImage(store, read()) } }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("自由绘制", "动态气泡", "独立字体", "原主题微调").forEach { label ->
-                Surface(color = colors.accent.copy(alpha = .06f), shape = RoundedCornerShape(12.dp)) { Text(label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = colors.mutedInk) }
-            }
-        }
+        "material" -> OrbisQaHelpDialog(
+            title = "内置材质主题 · 常见问题",
+            items = listOf(
+                OrbisQaEntry("内置材质主题怎么玩？", "先选一款喜欢的玻璃/雾面风格点应用，再点「选择我的背景图片」换上你自己的壁纸，按钮和字色会自动适配，想改字色也能在下方「当前外观」里手调。"),
+            ),
+            onDismiss = { activeQa = null },
+        )
+        "ai_toggles" -> OrbisQaHelpDialog(
+            title = "AI 装扮与情绪皮肤 · 常见问题",
+            items = listOf(
+                OrbisQaEntry("「交给 AI 自由装扮」打开会怎样？", "打开后，你在聊天里说「帮我做一套森林主题」或「把气泡改成淡粉色」，TA 就能直接帮你做好并切换；关掉后 TA 只能出草稿等你手点确认。"),
+                OrbisQaEntry("「情绪皮肤与文字特效」是什么？", "允许伙伴用主题自带的光晕、微微晃动等氛围来表达情绪；特效只影响显示，不改原消息，省电模式或系统关动画时会自动静止。"),
+                OrbisQaEntry("「字体跟随我的设置」开还是关？", "推荐开启：这样两边气泡都稳稳用你在 Orbis 里选好的字体；如果你希望某套主题用它自己指定的特色字体，把它关掉就行。"),
+            ),
+            onDismiss = { activeQa = null },
+        )
     }
     draftPreview?.let { entry -> entry.draft?.let { body ->
         AlertDialog(onDismissRequest = { if (!busy) draftPreview = null }, title = { Text("草稿 · ${body.name}") },

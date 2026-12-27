@@ -4,6 +4,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.Clean
 import me.rerere.hugeicons.stroke.Delete01
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -37,9 +40,11 @@ import androidx.compose.material3.IconButton
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsTopBar as LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsScaffold as Scaffold
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -48,27 +53,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.OrbisStorageBreakdown
+import me.rerere.rikkahub.data.files.StorageSafetyTier
 import me.rerere.rikkahub.data.files.TemporaryFileCleanup
+import me.rerere.rikkahub.data.files.scanOrbisStorageBreakdown
 import me.rerere.rikkahub.data.sync.AutoBackupRuntime
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceTheme
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -114,12 +128,39 @@ fun SettingFilesPage(
     var pendingBatch by remember { mutableStateOf<List<ManagedFileEntity>?>(null) }
     var pendingUnlock by remember { mutableStateOf<ManagedFileEntity?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var storageExpanded by remember { mutableStateOf(false) }
+    var storageScanRevision by remember { mutableIntStateOf(0) }
+    var storageBreakdown by remember { mutableStateOf<OrbisStorageBreakdown?>(null) }
+    var storageScanning by remember { mutableStateOf(true) }
     LaunchedEffect(files, protectionRevision) {
         protectionReady = false
         try { locked = filesManager.lockedPaths(); protectionReady = true }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { toaster.show("无法读取附件保护状态；已暂停删除，不会清空原文件。") }
         selected = selected.intersect(files.map { it.id }.toSet())
+    }
+    LaunchedEffect(files.size, locked, storageScanRevision, showCleanSheet) {
+        if (showCleanSheet) return@LaunchedEffect
+        storageScanning = true
+        try {
+            val dbDir = context.getDatabasePath("rikkahub.db").parentFile
+            val audioUploadPaths = files.asSequence()
+                .filter { it.mimeType.startsWith("audio/", ignoreCase = true) }
+                .map { it.relativePath }
+                .toSet()
+            storageBreakdown = withContext(Dispatchers.IO) {
+                scanOrbisStorageBreakdown(
+                    filesDir = context.filesDir,
+                    cacheDir = context.cacheDir,
+                    noBackupFilesDir = context.noBackupFilesDir,
+                    databasesDir = dbDir,
+                    lockedRelativePaths = locked,
+                    audioUploadRelativePaths = audioUploadPaths,
+                )
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { storageBreakdown = null }
+        finally { storageScanning = false }
     }
     fun toggleLock(file: ManagedFileEntity) {
         if (busy || !protectionReady) return
@@ -272,6 +313,14 @@ fun SettingFilesPage(
                 selectedFolder = selectedFolder,
                 onFolderSelected = { selectedFolder = it }
             )
+            StorageBreakdownCard(
+                breakdown = storageBreakdown,
+                scanning = storageScanning,
+                expanded = storageExpanded,
+                onToggleExpanded = { storageExpanded = !storageExpanded },
+                onRefresh = { storageScanRevision++ },
+                onOpenCleanSheet = { showCleanSheet = true },
+            )
             Text("头像与已使用的壁纸默认锁定；长按附件可锁定或解锁。清空全部也会保留锁定项目。",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
             if (selecting) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -329,6 +378,133 @@ private enum class CleanRange(val days: Int?) {
     DAYS_14(14),
     DAYS_30(30),
     ALL(null),
+}
+
+@Composable
+private fun StorageBreakdownCard(
+    breakdown: OrbisStorageBreakdown?,
+    scanning: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenCleanSheet: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("setting-files-storage-breakdown"),
+        shape = RoundedCornerShape(16.dp),
+        color = CustomColors.listItemColors.containerColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable {
+                    if (breakdown == null && !scanning) {
+                        onRefresh()
+                    } else {
+                        onToggleExpanded()
+                    }
+                },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = when {
+                            scanning && breakdown == null -> "存储分类占用 · 统计中…"
+                            breakdown != null -> "存储分类占用 · 共 ${breakdown.totalBytes.fileSizeToString()}"
+                            else -> "存储分类占用 · 点击重试"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (expanded) "点击收起分类统计与大文件明细" else "点击展开各分类占用与安全清理边界",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(if (expanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+            }
+            if (expanded && breakdown != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                breakdown.categories.forEach { cat ->
+                    val (badgeText, badgeBg, badgeFg) = when (cat.tier) {
+                        StorageSafetyTier.SAFE_CACHE -> Triple("安全可清", Color(0xFFE6F4EA), Color(0xFF137333))
+                        StorageSafetyTier.MANAGED_MEDIA -> Triple("可按需管理", Color(0xFFFEF3C7), Color(0xFF92400E))
+                        StorageSafetyTier.CORE_PROTECTED -> Triple("核心保护·只读", Color(0xFFFDE8E8), Color(0xFFB91C1C))
+                    }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(cat.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
+                                Text(
+                                    badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeFg,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Box(Modifier.weight(1f))
+                            Text(
+                                cat.bytes.fileSizeToString(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            "${cat.fileCount} 项 · ${cat.description}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (breakdown.largestUploads.isNotEmpty()) {
+                    Text("较大聊天附件（前 ${breakdown.largestUploads.size} 项）", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    breakdown.largestUploads.forEach { item ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                "${if (item.locked) "🔒 " else ""}${item.fileName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                item.sizeBytes.fileSizeToString(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (breakdown.truncated) {
+                    Text("目录文件数超过上限，以上为已统计范围的估算值。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenCleanSheet, modifier = Modifier.weight(1f)) {
+                        Text("打开清理空间")
+                    }
+                    TextButton(enabled = !scanning, onClick = onRefresh) {
+                        Text(if (scanning) "统计中…" else "刷新统计")
+                    }
+                }
+                }
+            }
+        }
+    }
 }
 
 @Composable

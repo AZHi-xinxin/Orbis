@@ -410,7 +410,14 @@ fun Route.conversationRoutes(
             val message = node?.messages?.find { it.id == messageId }
                 ?: throw NotFoundException("Message not found")
 
-            chatService.regenerateAtMessage(uuid, message)
+            val accepted = chatService.regenerateAtMessage(uuid, message)
+            if (!accepted) {
+                call.respond(
+                    HttpStatusCode.Conflict,
+                    mapOf("status" to "rejected", "error" to "Conversation is busy or cannot regenerate right now"),
+                )
+                return@post
+            }
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 

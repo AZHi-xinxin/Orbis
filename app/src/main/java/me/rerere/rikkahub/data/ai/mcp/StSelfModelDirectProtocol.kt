@@ -286,50 +286,106 @@ internal object StSelfModelDirectProtocol {
         )
     }
 
+    /** Returns true when the assistant's chat provider and ST MCP endpoint share the same HTTP(S) origin. */
+    fun isSameOriginStGateway(chatProviderBaseUrl: String?, mcpServer: McpServerConfig?): Boolean {
+        val providerUrl = chatProviderBaseUrl?.trim()?.toHttpUrlOrNull() ?: return false
+        val rawMcpUrl = when (mcpServer) {
+            is McpServerConfig.SseTransportServer -> mcpServer.url
+            is McpServerConfig.StreamableHTTPServer -> mcpServer.url
+            null -> return false
+        }.trim()
+        val mcpUrl = rawMcpUrl.toHttpUrlOrNull() ?: return false
+        return providerUrl.scheme.equals(mcpUrl.scheme, ignoreCase = true) &&
+            providerUrl.host.equals(mcpUrl.host, ignoreCase = true) &&
+            providerUrl.port == mcpUrl.port
+    }
+
+    private fun extractSelfModelWriteTool(toolName: String, args: JsonObject): String? = when (toolName) {
+        "submit_self_model_candidate", "activate_self_model_candidate" -> toolName
+        TOOL_MANAGE -> args.str("action")
+            ?.takeIf { it == "submit_self_model_candidate" || it == "activate_self_model_candidate" }
+        else -> null
+    }
+
+    private fun hasExecutionRefArgument(toolName: String, args: JsonObject): Boolean {
+        if (args.str("execution_ref") != null) return true
+        if (toolName == TOOL_MANAGE) {
+            val inner = args["arguments"] as? JsonObject
+            if (inner?.str("execution_ref") != null) return true
+        }
+        return false
+    }
+
+    private fun isGatewayOrMixedNextAction(nextAction: String): Boolean {
+        val lowered = nextAction.lowercase()
+        return "execution_ref" in lowered || "gateway" in lowered || "网关" in nextAction
+    }
+
+    private fun collectRejectionPayloads(
+        resultText: String,
+        structuredContent: JsonObject?,
+    ): List<JsonObject> = buildList {
+        if (structuredContent != null) add(structuredContent)
+        if (resultText.isNotBlank() && resultText.length <= MAX_RECEIPT_TEXT_BYTES) {
+            val parsed = runCatching { receiptJson.parseToJsonElement(resultText) as? JsonObject }.getOrNull()
+            if (parsed != null) add(parsed)
+        }
+    }
+
     /**
      * Returns true when a Module 1 write tool (`submit_self_model_candidate` or `activate_self_model_candidate`,
      * directly or wrapped in `stbrain_manage`) is rejected by ST because direct password authorization or a
-     * fresh direct write context is required — including ST's outer execution guard returning
-     * `execution_binding_required` whose `next_action` explicitly directs the caller to `authorize_self_model`
-     * and `stbrain_open_direct`.
+     * fresh direct write context is required — excluding ST gateway sessions, calls already carrying
+     * `execution_ref`, and mixed gateway/direct `execution_binding_required` guidance (which would otherwise
+     * misdirect the assistant into `stbrain_open_direct` and trigger `409 st_wake_replaced_by_direct`).
      */
     fun isSelfModelDirectAuthRejection(
         toolName: String,
         args: JsonObject,
         resultText: String,
         structuredContent: JsonObject? = null,
+        isStGatewaySession: Boolean = false,
     ): Boolean {
-        val effectiveTool = when (toolName) {
-            "submit_self_model_candidate", "activate_self_model_candidate" -> toolName
-            TOOL_MANAGE -> args.str("action")
-                ?.takeIf { it == "submit_self_model_candidate" || it == "activate_self_model_candidate" }
-            else -> null
-        } ?: return false
-        if (effectiveTool.isEmpty()) return false
-
-        if (structuredContent != null && isSelfModelDirectAuthRejectionPayload(structuredContent)) {
-            return true
+        if (extractSelfModelWriteTool(toolName, args) == null) return false
+        val hasExecutionRef = hasExecutionRefArgument(toolName, args)
+        val payloads = collectRejectionPayloads(resultText, structuredContent)
+        if (payloads.isEmpty()) return false
+        if (payloads.any { isGatewayExecutionBindingRejectionPayload(it, isStGatewaySession, hasExecutionRef) }) {
+            return false
         }
-        if (resultText.isNotBlank() && resultText.length <= MAX_RECEIPT_TEXT_BYTES) {
-            val parsed = runCatching { receiptJson.parseToJsonElement(resultText) as? JsonObject }.getOrNull()
-            if (parsed != null && isSelfModelDirectAuthRejectionPayload(parsed)) {
-                return true
-            }
+        return payloads.any { isSelfModelDirectAuthRejectionPayload(it, isStGatewaySession, hasExecutionRef) }
+    }
+
+    private fun isSelfModelDirectAuthRejectionPayload(
+        payload: JsonObject,
+        isStGatewaySession: Boolean,
+        hasExecutionRef: Boolean,
+    ): Boolean {
+        if (payload.str("decision") != "reject") return false
+        val reasonCode = payload.str("reason_code") ?: return false
+        if (reasonCode == "self_password_required" || reasonCode == "direct_grant_required") {
+            return !isStGatewaySession && !hasExecutionRef
+        }
+        if (reasonCode == "execution_binding_required") {
+            if (isStGatewaySession || hasExecutionRef) return false
+            val nextAction = payload.str("next_action") ?: return false
+            return TOOL_AUTHORIZE in nextAction &&
+                TOOL_OPEN_DIRECT in nextAction &&
+                !isGatewayOrMixedNextAction(nextAction)
         }
         return false
     }
 
-    private fun isSelfModelDirectAuthRejectionPayload(payload: JsonObject): Boolean {
+    private fun isGatewayExecutionBindingRejectionPayload(
+        payload: JsonObject,
+        isStGatewaySession: Boolean,
+        hasExecutionRef: Boolean,
+    ): Boolean {
         if (payload.str("decision") != "reject") return false
-        val reasonCode = payload.str("reason_code") ?: return false
-        if (reasonCode == "self_password_required" || reasonCode == "direct_grant_required") {
-            return true
-        }
-        if (reasonCode == "execution_binding_required") {
-            val nextAction = payload.str("next_action") ?: return false
-            return TOOL_AUTHORIZE in nextAction && TOOL_OPEN_DIRECT in nextAction
-        }
-        return false
+        if (payload.str("reason_code") != "execution_binding_required") return false
+        if (isStGatewaySession || hasExecutionRef) return true
+        val nextAction = payload.str("next_action") ?: return false
+        return isGatewayOrMixedNextAction(nextAction)
     }
 
     /**
@@ -341,9 +397,33 @@ internal object StSelfModelDirectProtocol {
         args: JsonObject,
         resultText: String,
         structuredContent: JsonObject? = null,
+        isStGatewaySession: Boolean = false,
     ): String? {
-        if (!isSelfModelDirectAuthRejection(toolName, args, resultText, structuredContent)) return null
+        if (!isSelfModelDirectAuthRejection(toolName, args, resultText, structuredContent, isStGatewaySession)) {
+            return null
+        }
         return "[Orbis 宿主提示] 当前 ST 实例的模块一直连授权尚未就绪或已失效（本机旧缓存已自动清除）。请直接调用 orbis_st_self_model_authorize 请人类在原生安全密码框中输入模块一密码（无需终端或脚本，密码与一次性凭证不进入对话和日志），随后用新返回的 write_context_ref 继续提交、复核或激活。"
+    }
+
+    /**
+     * Returns a protective host hint when `execution_binding_required` occurs inside an ST gateway session or
+     * carries gateway/mixed `execution_ref` wording, warning the assistant NOT to invoke
+     * `orbis_st_self_model_authorize` / `stbrain_open_direct` (which triggers `409 st_wake_replaced_by_direct`).
+     */
+    fun detectGatewayExecutionBindingConflictHint(
+        toolName: String,
+        args: JsonObject,
+        resultText: String,
+        structuredContent: JsonObject? = null,
+        isStGatewaySession: Boolean = false,
+    ): String? {
+        if (extractSelfModelWriteTool(toolName, args) == null) return null
+        val hasExecutionRef = hasExecutionRefArgument(toolName, args)
+        val payloads = collectRejectionPayloads(resultText, structuredContent)
+        if (payloads.none { isGatewayExecutionBindingRejectionPayload(it, isStGatewaySession, hasExecutionRef) }) {
+            return null
+        }
+        return "[Orbis 宿主提示] 当前处于 ST 网关会话或命中网关执行绑定限制（execution_binding_required），请勿调用 orbis_st_self_model_authorize 或 stbrain_open_direct，以免与网关执行会话冲突（409 st_wake_replaced_by_direct）。请保持当前网关链路并等待有效 execution_ref 绑定后再重试。"
     }
 
     fun formatDurationLabel(seconds: Long): String {

@@ -43,8 +43,9 @@ internal class SelfCheckHost(private val context: Context, private val settings:
             section("approval") {
                 val approvals = ToolApprovalStore.get(context)
                 add("execution_approval", "工具执行确认", "info",
-                    if (approvals.allowsAll(owner)) "${address.human}已为当前AI保存执行授权；仍受工具开启和系统权限限制。" else "当前AI未开启全部执行自动允许；单项已记住授权仍有效，其余执行时显示确认卡。",
-                    "工具调用出现确认卡时选择本次允许或按需记住；不是把工具开关打开就自动允许所有操作。")
+                    if (approvals.allowsAll(owner)) "「始终允许当前 AI 的所有已启用工具」已开启。"
+                    else "「始终允许当前 AI 的所有已启用工具」未开启。单项「以后允许」按工具和连接匹配。",
+                    "在「本地工具 → 已允许的工具」管理本机授权。执行仍需相应的系统权限。")
             }
             if (focus == "permissions") {
                 val permissions = linkedMapOf("麦克风" to Manifest.permission.RECORD_AUDIO, "读取日历" to Manifest.permission.READ_CALENDAR,
@@ -138,19 +139,25 @@ internal class SelfCheckHost(private val context: Context, private val settings:
                 "侧栏→当前助手设置→MCP选择连接；设置→MCP管理地址和认证。其他助手的选择独立。")
             selected.take(20).forEachIndexed { i, server ->
                 val status = mcp.syncingStatus.value[server.id]
+                val diag = me.rerere.rikkahub.data.ai.mcp.classifyMcpStatus(status, server.commonOptions.enable)
                 val blocked = !server.commonOptions.enable || !boundary.permits("mcp", server.id.toString())
                 val text = when {
                     !server.commonOptions.enable -> "应用连接开关关闭。"
                     !boundary.permits("mcp", server.id.toString()) -> "当前AI自行停用了此MCP。"
                     status is McpStatus.Connected -> "最近连接状态为已连接；不等于全部工具已验收。"
                     status is McpStatus.NeedsAuthorization -> "需要${address.human}完成连接认证。"
-                    status is McpStatus.Error -> "最近连接报错；未读取或转发远端错误正文。"
+                    status is McpStatus.Error -> "最近连接报错（分类码=${diag.code}${diag.httpStatus?.let { "，HTTP $it" }.orEmpty()}）；未读取或转发远端错误正文。"
                     status is McpStatus.Connecting || status is McpStatus.Reconnecting || status is McpStatus.Authorizing -> "正在连接或认证。"
                     else -> "尚无已连接状态。"
                 }
+                val nextStep = if (status is McpStatus.Error) {
+                    "${diag.hint} 排障决策树查 orbis_help(topic=guide,chapter=troubleshooting)；修改非秘密项用 orbis_configure(action=repair_mcp,id=${server.id})，验通用 check(kind=mcp,id=${server.id})。"
+                } else {
+                    "用orbis_configure inspect(section=mcp)把id对应到名称与非秘密配置；check(kind=mcp,id=${server.id})可经批准握手检查。认证由${address.human}在设置→MCP完成。"
+                }
                 add("mcp_${i + 1}", "MCP ${i + 1}", if (blocked || status is McpStatus.Error) "blocked" else "info",
                     "id=${server.id}；$text 已开启${server.commonOptions.tools.count { it.enable }}项工具。",
-                    "用orbis_configure inspect把id对应到名称；check(kind=mcp,id=${server.id})可经批准握手检查。认证由${address.human}在设置→MCP完成。", "ai_with_existing_tools")
+                    nextStep, "ai_with_existing_tools")
             }
         }
         if (focus in setOf("tools", "model", "mcp")) section("tool_schema") {

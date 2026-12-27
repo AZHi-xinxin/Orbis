@@ -28,6 +28,9 @@ import me.rerere.ai.util.ORBIS_DEFAULT_WIRE_VIDEO_MAX_BYTES
 import me.rerere.ai.util.resolveLocalFileFromUri
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
+import me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis
+import me.rerere.rikkahub.data.orbis.audioanalysis.hasSupportedAudioAnalysisModel
+import me.rerere.rikkahub.data.orbis.video.ExtractedVideoAudioAnalysis
 import me.rerere.rikkahub.data.orbis.video.ExtractedVideoFrameSet
 import me.rerere.rikkahub.data.orbis.video.ExtractedVideoSubtitleResult
 import me.rerere.rikkahub.data.orbis.video.OrbisChatVideoInspectStore
@@ -110,6 +113,7 @@ internal enum class ChatVideoDeliveryMode {
     FRAMES_WITH_SUBTITLES,
     FRAMES_ONLY,
     SUBTITLES_ONLY,
+    AUDIO_ANALYSIS_ONLY,
     UNSUPPORTED,
 }
 
@@ -314,6 +318,9 @@ internal fun resolveChatVideoDeliveryPlan(
 
     val plannedFrames = OrbisChatVideoSampling.chooseFrameCount(meta.selectedSpanMs)
     val wantSubtitles = meta.includeSubtitles && meta.hasAudio && asrProvider != null
+    val wantAudioAnalysis = assistant.orbisAudioAnalysisEnabled &&
+        hasSupportedAudioAnalysisModel(settings) &&
+        meta.hasAudio
 
     if (googleNativeEligible && meta.preferNativeWhenSupported && withinNativeSize && meta.isConfirmedFullRange && !meta.isTrimmed) {
         return ChatVideoDeliveryPlan(
@@ -398,8 +405,21 @@ internal fun resolveChatVideoDeliveryPlan(
             ChatVideoDeliveryPlan(
                 mode = ChatVideoDeliveryMode.FRAMES_WITH_SUBTITLES,
                 plannedFrameCount = plannedFrames,
-                badgeText = "抽帧 $plannedFrames 张 · 附字幕",
-                detailText = "将在本机提取 $plannedFrames 张关键变化帧，并把所选区间音轨发往「$asrLabel」生成字幕随当轮发送；AI 如需细看某几秒可按需局部抽帧。",
+                badgeText = if (wantAudioAnalysis) "抽帧 $plannedFrames 张 · 字幕 + 原声分析" else "抽帧 $plannedFrames 张 · 附字幕",
+                detailText = if (wantAudioAnalysis) {
+                    "将在本机提取 $plannedFrames 张关键变化帧，发往「$asrLabel」生成字幕，并用所选原声分析模型补充视频原声线索；AI 如需细看某几秒可按需局部抽帧。"
+                } else {
+                    "将在本机提取 $plannedFrames 张关键变化帧，并把所选区间音轨发往「$asrLabel」生成字幕随当轮发送；AI 如需细看某几秒可按需局部抽帧。"
+                },
+                asrProviderLabel = asrLabel,
+                oversizeNativeWarning = oversizeWarning,
+            )
+        } else if (wantAudioAnalysis) {
+            ChatVideoDeliveryPlan(
+                mode = ChatVideoDeliveryMode.FRAMES_ONLY,
+                plannedFrameCount = plannedFrames,
+                badgeText = "抽帧 $plannedFrames 张 · 原声分析",
+                detailText = "将在本机提取 $plannedFrames 张关键变化帧，并用所选原声分析模型独立分析所选区间原声音轨随当轮发送；AI 如需细看某几秒可按需局部抽帧。",
                 asrProviderLabel = asrLabel,
                 oversizeNativeWarning = oversizeWarning,
             )
@@ -424,8 +444,23 @@ internal fun resolveChatVideoDeliveryPlan(
         return ChatVideoDeliveryPlan(
             mode = ChatVideoDeliveryMode.SUBTITLES_ONLY,
             plannedFrameCount = 0,
-            badgeText = "纯字幕 · 仅文字",
-            detailText = "当前模型为纯文本模型（不支持看画面），仅把所选区间音轨发往「$asrLabel」生成字幕后以文字发送。",
+            badgeText = if (wantAudioAnalysis) "纯字幕 + 原声分析 · 仅文字" else "纯字幕 · 仅文字",
+            detailText = if (wantAudioAnalysis) {
+                "当前模型为纯文本模型（不支持看画面），将把所选区间音轨发往「$asrLabel」生成字幕，并用原声分析模型补充声音线索后以文字发送。"
+            } else {
+                "当前模型为纯文本模型（不支持看画面），仅把所选区间音轨发往「$asrLabel」生成字幕后以文字发送。"
+            },
+            asrProviderLabel = asrLabel,
+            oversizeNativeWarning = null,
+        )
+    }
+
+    if (wantAudioAnalysis) {
+        return ChatVideoDeliveryPlan(
+            mode = ChatVideoDeliveryMode.AUDIO_ANALYSIS_ONLY,
+            plannedFrameCount = 0,
+            badgeText = "视频原声分析 · 仅声音线索",
+            detailText = "当前模型为纯文本模型（不支持看画面），将用所选原声分析模型独立分析视频音轨后以文字线索与转写发送。",
             asrProviderLabel = asrLabel,
             oversizeNativeWarning = null,
         )
@@ -474,10 +509,16 @@ internal sealed class PreparedChatVideoTurnResult {
         val rangeEndMs: Long,
         val subtitles: ExtractedVideoSubtitleResult?,
         val canInspectMore: Boolean,
+        val audioAnalysis: ExtractedVideoAudioAnalysis? = null,
     ) : PreparedChatVideoTurnResult()
 
     data class SubtitlesOnly(
         val subtitles: ExtractedVideoSubtitleResult,
+        val audioAnalysis: ExtractedVideoAudioAnalysis? = null,
+    ) : PreparedChatVideoTurnResult()
+
+    data class AudioAnalysisOnly(
+        val audioAnalysis: ExtractedVideoAudioAnalysis,
     ) : PreparedChatVideoTurnResult()
 
     data class Skipped(val reason: String) : PreparedChatVideoTurnResult()
@@ -581,6 +622,7 @@ private fun appendPreparedChatVideoParts(
                         frameTimestampsMs = wireFrames.map { it.timestampMs },
                         hasSubtitles = prepared.subtitles != null,
                         canInspectMore = prepared.canInspectMore,
+                        hasAudioAnalysis = prepared.audioAnalysis != null,
                     )
                 )
                 wireFrames.forEach { frame ->
@@ -596,6 +638,15 @@ private fun appendPreparedChatVideoParts(
                         )
                     )
                 }
+                prepared.audioAnalysis?.let { analysis ->
+                    destination.add(
+                        OrbisAttachmentMaterialFormat.videoAudioAnalysisPart(
+                            videoRef = meta.videoRef,
+                            analysis = analysis,
+                            framesAttached = true,
+                        )
+                    )
+                }
             }
         }
 
@@ -605,6 +656,25 @@ private fun appendPreparedChatVideoParts(
                     videoRef = meta.videoRef,
                     asrSourceLabel = prepared.subtitles.asrLabel,
                     transcript = prepared.subtitles.transcript,
+                    framesAttached = false,
+                )
+            )
+            prepared.audioAnalysis?.let { analysis ->
+                destination.add(
+                    OrbisAttachmentMaterialFormat.videoAudioAnalysisPart(
+                        videoRef = meta.videoRef,
+                        analysis = analysis,
+                        framesAttached = false,
+                    )
+                )
+            }
+        }
+
+        is PreparedChatVideoTurnResult.AudioAnalysisOnly -> {
+            destination.add(
+                OrbisAttachmentMaterialFormat.videoAudioAnalysisPart(
+                    videoRef = meta.videoRef,
+                    analysis = prepared.audioAnalysis,
                     framesAttached = false,
                 )
             )
@@ -633,7 +703,10 @@ private fun appendPreparedChatVideoParts(
 internal class OrbisChatVideoTurn(
     private val maxPartsPerTurn: Int = ORBIS_CHAT_VIDEO_MAX_PARTS_PER_TURN,
     private val useStVideoUniformText: Boolean = false,
-    private val prepareVideo: suspend (UIMessagePart.Video, ChatVideoAttachmentMeta) -> PreparedChatVideoTurnResult,
+    private val prepareVideoWithSlot: (suspend (Uuid, Int, UIMessagePart.Video, ChatVideoAttachmentMeta) -> PreparedChatVideoTurnResult)? = null,
+    private val prepareVideo: suspend (UIMessagePart.Video, ChatVideoAttachmentMeta) -> PreparedChatVideoTurnResult = { _, _ ->
+        PreparedChatVideoTurnResult.Skipped("未配置视频准备器")
+    },
 ) {
     private data class FrozenVideoSlotSignature(
         val url: String,
@@ -732,7 +805,8 @@ internal class OrbisChatVideoTurn(
                 target.parts.forEachIndexed { partIdx, part ->
                     if (part !is UIMessagePart.Video || remainingBudget <= 0) return@forEachIndexed
                     val meta = part.readChatVideoMeta()
-                    val prepared = prepareVideo(part, meta)
+                    val prepared = prepareVideoWithSlot?.invoke(target.id, partIdx, part, meta)
+                        ?: prepareVideo(part, meta)
                     preparedByPart[partIdx] = prepared
                     if (prepared !is PreparedChatVideoTurnResult.Skipped) {
                         remainingBudget -= 1
@@ -768,6 +842,15 @@ internal class OrbisChatVideoTurn(
                                     canInspect = false,
                                 )
                                 is PreparedChatVideoTurnResult.SubtitlesOnly -> ProjectedChatVideoBinding(
+                                    messageId = target.id,
+                                    videoRef = meta.videoRef,
+                                    videoUrl = part.url,
+                                    allowedStartMs = meta.startMs.coerceAtLeast(0L),
+                                    allowedEndMs = meta.effectiveEndMs,
+                                    durationMs = meta.durationMs,
+                                    canInspect = false,
+                                )
+                                is PreparedChatVideoTurnResult.AudioAnalysisOnly -> ProjectedChatVideoBinding(
                                     messageId = target.id,
                                     videoRef = meta.videoRef,
                                     videoUrl = part.url,
@@ -1059,6 +1142,9 @@ internal suspend fun prepareAndroidChatVideoTurn(
     part: UIMessagePart.Video,
     meta: ChatVideoAttachmentMeta,
     stVideoCapability: StVideoCapability? = null,
+    conversationId: Uuid? = null,
+    messageId: Uuid? = null,
+    partIndex: Int = 0,
 ): PreparedChatVideoTurnResult {
     val file = resolveChatVideoFile(part.url)
         ?: return PreparedChatVideoTurnResult.Skipped("本机视频文件不可用或已被移除")
@@ -1099,6 +1185,41 @@ internal suspend fun prepareAndroidChatVideoTurn(
         requirePreviewConfirmationForSt = true,
     )
 
+    val videoAudioConfig = if (hydratedMeta.hasAudio && conversationId != null && messageId != null) {
+        OrbisAudioAnalysis.captureConfig(settings, assistant)
+    } else null
+
+    suspend fun runOptionalVideoAudioAnalysis(rangeStartMs: Long, rangeEndMs: Long): ExtractedVideoAudioAnalysis? {
+        val cfg = videoAudioConfig ?: return null
+        val convId = conversationId ?: return null
+        val msgId = messageId ?: return null
+        if (cfg.errorCode != null) {
+            return ExtractedVideoAudioAnalysis(
+                status = "failed",
+                modelName = cfg.modelName,
+                errorCode = cfg.errorCode,
+            )
+        }
+        val wav = runCatching {
+            OrbisChatVideoProcessor.extractAudioTrackToAnalysisWav(context, file, rangeStartMs, rangeEndMs)
+        }.getOrElse {
+            return ExtractedVideoAudioAnalysis(
+                status = "failed",
+                modelName = cfg.modelName,
+                errorCode = "video_audio_extract_failed",
+            )
+        }
+        return OrbisAudioAnalysis.analyzeVideoAudio(
+            context = context,
+            config = cfg,
+            conversationId = convId,
+            messageId = msgId,
+            partIndex = partIndex,
+            wavFile = wav.wavFile,
+            truncatedByDurationCap = wav.truncatedByDurationCap,
+        )
+    }
+
     return when (plan.mode) {
         ChatVideoDeliveryMode.NATIVE_VIDEO -> {
             if (file.length() <= ORBIS_DEFAULT_WIRE_VIDEO_MAX_BYTES &&
@@ -1113,7 +1234,7 @@ internal suspend fun prepareAndroidChatVideoTurn(
                     canInspectMore = canInspectMore,
                 )
             } else {
-                // Safety fallback: never double-send; switch cleanly to local keyframes
+                // Safety fallback: never double-send; switch cleanly to local keyframes (+ optional audio analysis)
                 extractFramesAndOptionalSubtitles(
                     context = context,
                     httpClient = httpClient,
@@ -1124,6 +1245,7 @@ internal suspend fun prepareAndroidChatVideoTurn(
                     withSubtitles = false,
                     canInspectMore = canInspectMore,
                     strictBounds = hydratedMeta.isTrimmed,
+                    analyzeAudio = ::runOptionalVideoAudioAnalysis,
                 )
             }
         }
@@ -1164,6 +1286,7 @@ internal suspend fun prepareAndroidChatVideoTurn(
                     withSubtitles = hydratedMeta.includeSubtitles,
                     canInspectMore = canInspectMore,
                     strictBounds = hydratedMeta.isTrimmed,
+                    analyzeAudio = ::runOptionalVideoAudioAnalysis,
                 )
             }
         }
@@ -1178,6 +1301,7 @@ internal suspend fun prepareAndroidChatVideoTurn(
             withSubtitles = true,
             canInspectMore = canInspectMore,
             strictBounds = hydratedMeta.isTrimmed,
+            analyzeAudio = ::runOptionalVideoAudioAnalysis,
         )
 
         ChatVideoDeliveryMode.FRAMES_ONLY -> extractFramesAndOptionalSubtitles(
@@ -1190,6 +1314,7 @@ internal suspend fun prepareAndroidChatVideoTurn(
             withSubtitles = false,
             canInspectMore = canInspectMore,
             strictBounds = hydratedMeta.isTrimmed,
+            analyzeAudio = ::runOptionalVideoAudioAnalysis,
         )
 
         ChatVideoDeliveryMode.SUBTITLES_ONLY -> {
@@ -1200,7 +1325,14 @@ internal suspend fun prepareAndroidChatVideoTurn(
             }.getOrElse { err ->
                 return PreparedChatVideoTurnResult.Skipped("视频音轨字幕转写失败：${err.message ?: "请稍后重试"}")
             }
-            PreparedChatVideoTurnResult.SubtitlesOnly(sub)
+            val analysis = runOptionalVideoAudioAnalysis(startMs, endMs)
+            PreparedChatVideoTurnResult.SubtitlesOnly(sub, audioAnalysis = analysis)
+        }
+
+        ChatVideoDeliveryMode.AUDIO_ANALYSIS_ONLY -> {
+            val analysis = runOptionalVideoAudioAnalysis(startMs, endMs)
+                ?: return PreparedChatVideoTurnResult.Skipped("当前未开启或未配置可用的原声分析模型")
+            PreparedChatVideoTurnResult.AudioAnalysisOnly(analysis)
         }
 
         ChatVideoDeliveryMode.UNSUPPORTED -> PreparedChatVideoTurnResult.Skipped(plan.detailText)
@@ -1217,6 +1349,7 @@ private suspend fun extractFramesAndOptionalSubtitles(
     withSubtitles: Boolean,
     canInspectMore: Boolean,
     strictBounds: Boolean = false,
+    analyzeAudio: (suspend (Long, Long) -> ExtractedVideoAudioAnalysis?)? = null,
 ): PreparedChatVideoTurnResult {
     val frameSet = runCatching {
         OrbisChatVideoProcessor.extractKeyFrames(
@@ -1244,6 +1377,7 @@ private suspend fun extractFramesAndOptionalSubtitles(
             }.getOrNull()
         } else null
     } else null
+    val audioAnalysis = analyzeAudio?.invoke(startMs, effectiveEndMs)
 
     return PreparedChatVideoTurnResult.KeyFrames(
         frameSet = frameSet,
@@ -1251,6 +1385,7 @@ private suspend fun extractFramesAndOptionalSubtitles(
         rangeEndMs = effectiveEndMs,
         subtitles = subtitles,
         canInspectMore = canInspectMore,
+        audioAnalysis = audioAnalysis,
     )
 }
 

@@ -40,6 +40,12 @@ internal class ThemeRepository(private val root: File, private val availableByte
             state.validateInterfaceBackgroundStrength()
             state.standaloneAvatarFrames?.validate()
             state.pendingAvatarFrames?.validate()
+            state.customFont?.validate()
+            check(state.messageNotes.size <= THEME_BUBBLE_NOTE_MAX_ENTRIES) { "theme_store_invalid" }
+            state.messageNotes.forEach { (id, note) ->
+                check(isCanonicalBubbleNoteMessageId(id)) { "theme_store_invalid" }
+                note.validate()
+            }
             state.entries.forEach { e ->
                 check(e.id.matches(Regex("[A-Za-z0-9_-]{1,80}")) && e.authorRole in setOf("ai", "human") && e.versions.size <= 20 && e.revision >= 0) { "theme_store_invalid" }
                 e.draft?.validate(); e.versions.forEach { it.body.validate() }
@@ -361,6 +367,90 @@ internal class ThemeRepository(private val root: File, private val availableByte
     }
 
     fun asset(name: String): File { require(name.matches(Regex("[a-f0-9]{64}\\.(png|jpg|webp)"))) { "theme_asset_invalid" }; return file(name) }
+    fun fontAsset(name: String): File { require(name.matches(themeFontAssetRegex)) { "theme_font_invalid" }; return file(name) }
+    fun fonts(): List<String> = synchronized(lock) {
+        file("themes.json")
+        root.listFiles().orEmpty().filter { it.isFile && it.name.matches(themeFontAssetRegex) }.map { it.name }.sorted()
+    }
+    fun fontInventory(): JsonArray = synchronized(lock) {
+        val state = snapshot()
+        JsonArray(fonts().map { name ->
+            val active = state.customFont?.takeIf { it.asset == name }
+            val noteCount = state.messageNotes.values.count { it.fontAsset == name }
+            buildJsonObject {
+                put("asset", name)
+                put("format", name.substringAfterLast('.'))
+                put("bytes", fontAsset(name).length())
+                put("in_use", active != null || noteCount > 0)
+                if (noteCount > 0) put("bubble_note_refs", noteCount)
+                if (active != null) {
+                    put("name", active.name)
+                    put("scope", active.scope)
+                }
+            }
+        })
+    }
+    fun importFont(bytes: ByteArray, extension: String): String = synchronized(lock) {
+        require(extension in setOf("ttf", "otf")) { "theme_font_invalid" }
+        inspectFontBytes(bytes, expectedExtension = extension)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val name = "$hash.$extension"
+        val target = fontAsset(name)
+        if (!target.exists()) {
+            check(root.isDirectory || root.mkdirs()) { "theme_storage_unavailable" }
+            check(availableBytes(root) >= bytes.size.toLong() + 64L * 1024 * 1024) { "theme_storage_full" }
+            val tmp = file("font-${UUID.randomUUID()}.tmp")
+            try {
+                FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } finally { tmp.delete() }
+        }
+        signals.getOrPut(root.absolutePath) { MutableStateFlow(0) }.value++
+        name
+    }
+    fun setCustomFont(font: ThemeCustomFont?) = synchronized(lock) {
+        val state = snapshot()
+        if (font != null) {
+            font.validate()
+            check(fontAsset(font.asset).isFile) { "theme_font_missing" }
+        }
+        if (state.customFont != font) save(state.copy(customFont = font))
+    }
+    fun setMessageNote(messageId: String, note: ThemeBubbleNote?) = synchronized(lock) {
+        require(isCanonicalBubbleNoteMessageId(messageId)) { "theme_note_message_invalid" }
+        val state = snapshot()
+        if (note == null) {
+            if (messageId in state.messageNotes) save(state.copy(messageNotes = state.messageNotes - messageId))
+            return@synchronized
+        }
+        note.validate()
+        note.asset?.let { check(asset(it).isFile) { "theme_asset_missing" } }
+        note.fontAsset?.let { check(fontAsset(it).isFile) { "theme_font_missing" } }
+        val stamped = if (note.createdAtMs > 0L) note else note.copy(createdAtMs = System.currentTimeMillis())
+        val next = (state.messageNotes + (messageId to stamped)).pruneToBubbleNoteLimit()
+        save(state.copy(messageNotes = next))
+    }
+    fun removeMessageNotes(messageIds: Collection<String>): Int = synchronized(lock) {
+        if (messageIds.isEmpty()) return@synchronized 0
+        val state = snapshot()
+        if (state.messageNotes.isEmpty()) return@synchronized 0
+        val toRemove = messageIds.filter { it in state.messageNotes }.toSet()
+        if (toRemove.isEmpty()) return@synchronized 0
+        save(state.copy(messageNotes = state.messageNotes - toRemove))
+        toRemove.size
+    }
+    fun deleteFont(name: String): Boolean = synchronized(lock) {
+        val target = fontAsset(name)
+        val state = snapshot()
+        check(
+            state.customFont?.asset != name &&
+                state.messageNotes.values.none { it.fontAsset == name },
+        ) { "theme_font_in_use" }
+        if (!target.exists()) return@synchronized false
+        check(target.isFile && target.delete()) { "theme_font_delete_failed" }
+        signals.getOrPut(root.absolutePath) { MutableStateFlow(0) }.value++
+        true
+    }
     fun missingAssetFields(body: ThemePackage): List<String> = synchronized(lock) {
         body.assets.filterNot { asset(it).isFile }.flatMap { missing ->
             body.assetReferences().filterValues { it == missing }.keys.toList().ifEmpty { listOf("assets[${body.assets.indexOf(missing)}]") }
@@ -382,6 +472,7 @@ internal class ThemeRepository(private val root: File, private val availableByte
             } + buildList {
                 if (name in state.standaloneAvatarFrames?.assetList().orEmpty()) add("standaloneAvatarFrames")
                 if (name in state.pendingAvatarFrames?.assetList().orEmpty()) add("pendingAvatarFrames")
+                state.messageNotes.filterValues { it.asset == name }.keys.sorted().forEach { add("messageNote:$it") }
             }
             put("in_use", references.isNotEmpty())
             put("references", JsonArray(references.map(::JsonPrimitive)))
@@ -394,7 +485,8 @@ internal class ThemeRepository(private val root: File, private val availableByte
         check(
             state.entries.none { name in it.draft?.assets.orEmpty() || it.versions.any { v -> name in v.body.assets } } &&
                 name !in state.standaloneAvatarFrames?.assetList().orEmpty() &&
-                name !in state.pendingAvatarFrames?.assetList().orEmpty()
+                name !in state.pendingAvatarFrames?.assetList().orEmpty() &&
+                state.messageNotes.values.none { it.asset == name },
         ) {
             "theme_asset_in_use"
         }

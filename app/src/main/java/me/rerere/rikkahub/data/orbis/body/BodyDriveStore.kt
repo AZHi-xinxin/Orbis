@@ -122,6 +122,46 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
     @Synchronized fun snapshot(): BodyDriveState { ensureReadable(); return state }
     @Synchronized fun get(id: String): BodyDriveRule? { ensureReadable(); return state.rules.firstOrNull { it.id == id } }
     @Synchronized fun list(owner: String, conversation: String) = snapshot().rules.filter { it.assistantId == owner && it.conversationId == conversation }
+    @Synchronized fun listOwned(owner: String) = snapshot().rules.filter { it.assistantId == owner }
+
+    /**
+     * Atomically migrates enabled (or matching) body drives owned by [owner] from stale windows to [targetConversationId].
+     * Preserves authored prompts, thresholds, cooldowns, device policies, lastFiredAt, and armed/reset state
+     * so already-fired `after_reset` drives never re-fire immediately at the same value after migration.
+     */
+    @Synchronized fun rebindConversation(
+        owner: String,
+        targetConversationId: String,
+        fromConversationId: String? = null,
+        enabledOnly: Boolean = true,
+        ruleIds: Set<String>? = null,
+    ): Int {
+        ensureReadable()
+        require(listOf(owner, targetConversationId).all { runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) }) {
+            "body_drive_identity_invalid"
+        }
+        var moved = 0
+        val nextRules = state.rules.map { rule ->
+            val eligible = rule.assistantId == owner &&
+                rule.conversationId != targetConversationId &&
+                (fromConversationId == null || rule.conversationId == fromConversationId) &&
+                (!enabledOnly || rule.enabled) &&
+                (ruleIds == null || rule.id in ruleIds)
+            if (!eligible) rule else {
+                moved++
+                rule.copy(
+                    conversationId = targetConversationId,
+                    revision = rule.revision + 1,
+                    eventId = null,
+                    outcome = null,
+                )
+            }
+        }
+        if (moved > 0) {
+            save(state.copy(revision = state.revision + 1, rules = nextRules))
+        }
+        return moved
+    }
     @Synchronized fun put(rule: BodyDriveRule, expected: Long, definition: BodyDefinition): BodyDriveRule {
         ensureReadable()
         require(state.revision == expected) { "body_drive_revision_changed" }
@@ -196,6 +236,35 @@ class BodyDriveStore(private val read: () -> String?, private val write: (String
         // Never overwrite the edit or publish a partial batch as a completed decision.
         replaceAll(matching.map { it.copy(outcome = outcome) })
         return matching.size == claims.size
+    }
+
+    /**
+     * Reverts an un-delivered `checking` batch back to its pre-reserve state ONLY when a body-drive
+     * decision was deferred solely due to concurrent historical reasoning optimization (never after
+     * an inbox event or PAT has been committed), so `after_reset` rules remain armed for the next tick.
+     */
+    @Synchronized fun deferBatchForReasoning(
+        claims: List<BodyDriveRule>,
+        priorSnapshots: Map<String, BodyDriveRule>,
+    ): Boolean {
+        ensureReadable()
+        if (claims.isEmpty()) return false
+        val matching = claims.mapNotNull { claim ->
+            get(claim.id)?.takeIf { r ->
+                r.revision == claim.revision && r.eventId == claim.eventId && r.outcome == "checking"
+            }
+        }
+        if (matching.size != claims.size) return false
+        replaceAll(matching.map { current ->
+            val prior = priorSnapshots[current.id]
+            current.copy(
+                armed = prior?.armed ?: true,
+                lastFiredAt = prior?.lastFiredAt,
+                eventId = prior?.eventId,
+                outcome = prior?.outcome,
+            )
+        })
+        return true
     }
     @Synchronized fun recover() {
         ensureReadable()

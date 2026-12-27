@@ -73,4 +73,46 @@ class OrbisSelfConfigurationToolTest {
             .toString().contains("unknown_field"))
         assertEquals(1, prepared)
     }
+
+    @Test fun repairMcpToolRequiresApprovalTriggersReconnectAndReportsSanitizedStatus() = runBlocking {
+        val mcpServer = me.rerere.rikkahub.data.ai.mcp.McpServerConfig.StreamableHTTPServer(
+            commonOptions = me.rerere.rikkahub.data.ai.mcp.McpCommonOptions(
+                name = "OrbisST",
+                displayName = "ST 记忆库",
+                enable = true,
+                headers = listOf("Authorization" to "Bearer super-secret-st-token"),
+            ),
+            url = "http://127.0.0.1:18794/mcp",
+        )
+        var settings = initial.copy(
+            mcpServers = listOf(mcpServer),
+            assistants = listOf(owner.copy(mcpServers = setOf(mcpServer.id))),
+        )
+        var reconnectedId: String? = null
+        val tool = createOrbisSelfConfigurationTool(
+            owner = owner.id.toString(),
+            snapshot = { settings },
+            update = { transform -> settings = transform(settings); true },
+            network = { _, _, _ -> error("no_network") },
+            mcpStatuses = { mapOf(mcpServer.id to me.rerere.rikkahub.data.ai.mcp.McpStatus.Error("Error while sending message: unexpected end of stream")) },
+            onMcpRepaired = { reconnectedId = it.id.toString() },
+        )
+        val inspect = tool.execute(buildJsonObject { put("action", "inspect"); put("section", "mcp") })
+            .filterIsInstance<UIMessagePart.Text>().single().text
+        assertTrue(inspect.contains("mcp_eof_stream_closed"))
+        assertFalse(inspect.contains("super-secret-st-token"))
+
+        val repairArgs = buildJsonObject {
+            put("action", "repair_mcp")
+            put("id", mcpServer.id.toString())
+            put("endpoint", "http://127.0.0.1:18794/mcp?tool_profile=daily")
+            put("post_only", true)
+        }
+        assertTrue(tool.needsApproval(repairArgs))
+        val receipt = tool.execute(repairArgs).filterIsInstance<UIMessagePart.Text>().single().text
+        assertEquals(mcpServer.id.toString(), reconnectedId)
+        assertTrue(receipt.contains("tool_profile=daily"))
+        assertTrue(receipt.contains("\"post_only\":true"))
+        assertFalse(receipt.contains("super-secret-st-token"))
+    }
 }

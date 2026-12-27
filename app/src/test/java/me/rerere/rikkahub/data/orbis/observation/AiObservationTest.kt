@@ -40,6 +40,33 @@ class AiObservationTest {
         assertEquals("未配置", observationToolModels(Settings())["翻译"])
     }
 
+    @Test fun observationSanitizesMainAndToolModelsAndNeverLeaksRejectedValues() {
+        val safeModel = me.rerere.ai.provider.Model(modelId = "【常规】 正常模型-v2")
+        val badToolModel = me.rerere.ai.provider.Model(modelId = "[限时]sk-tool-secret-demo")
+        val provider = me.rerere.ai.provider.ProviderSetting.OpenAI(models = listOf(safeModel, badToolModel))
+        val settings = Settings(
+            providers = listOf(provider),
+            fastModelId = safeModel.id,
+            translateModeId = badToolModel.id,
+        )
+        val tools = observationToolModels(settings)
+        assertEquals("【常规】 正常模型-v2", tools["快速"])
+        assertEquals("已隐藏（未通过安全校验）", tools["翻译"])
+
+        val report = observationReport(
+            facts().copy(
+                model = "【VIP】 sk-main-secret-demo",
+                toolModels = tools,
+            )
+        )
+        assertTrue(report.contains("【常规】 正常模型-v2"))
+        assertFalse(report.contains("sk-main-secret-demo"))
+        assertFalse(report.contains("sk-tool-secret-demo"))
+        val parsed = Json.parseToJsonElement(report).jsonObject
+        assertEquals("已隐藏（未通过安全校验）", parsed["模型"]!!.jsonPrimitive.content)
+        assertEquals("当前模型名未通过安全校验，未记录对比", parsed["换模型"]!!.jsonPrimitive.content)
+    }
+
     @Test fun conciseFactsExcludeZeroEventsAndNoInstructions() {
         val text = observationReport(facts())
         val value = Json.parseToJsonElement(text).jsonObject

@@ -3,13 +3,12 @@ package me.rerere.rikkahub.ui.hooks
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.buffer
@@ -21,18 +20,28 @@ fun rememberSharedPreferenceString(
     defaultValue: String? = null
 ): MutableState<String?> {
     val context = LocalContext.current
-    val prefs = remember {
+    val prefs = remember(context) {
         context.getSharedPreferences("rikkahub.preferences", Context.MODE_PRIVATE)
     }
-    val stateFlow =
-        remember(keyForString, defaultValue) { prefs.getStringFlowForKey(keyForString, defaultValue) }
-    val state by stateFlow.collectAsStateWithLifecycle(prefs.getString(keyForString, defaultValue))
-    val currentState = rememberUpdatedState(state)
-    return remember {
+    val stored = remember(prefs, keyForString, defaultValue) {
+        mutableStateOf(prefs.getString(keyForString, defaultValue))
+    }
+    DisposableEffect(prefs, keyForString, defaultValue) {
+        stored.value = prefs.getString(keyForString, defaultValue)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, changedKey ->
+            if (changedKey == keyForString) {
+                stored.value = sp.getString(keyForString, defaultValue)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return remember(prefs, keyForString, stored) {
         object : MutableState<String?> {
             override var value: String?
-                get() = currentState.value
+                get() = stored.value
                 set(value) {
+                    stored.value = value
                     prefs.edit { putString(keyForString, value) }
                 }
 
@@ -48,18 +57,28 @@ fun rememberSharedPreferenceBoolean(
     defaultValue: Boolean = false
 ): MutableState<Boolean> {
     val context = LocalContext.current
-    val prefs = remember {
+    val prefs = remember(context) {
         context.getSharedPreferences("rikkahub.preferences", Context.MODE_PRIVATE)
     }
-    val stateFlow =
-        remember(keyForBoolean, defaultValue) { prefs.getBooleanFlowForKey(keyForBoolean, defaultValue) }
-    val state by stateFlow.collectAsStateWithLifecycle(prefs.getBoolean(keyForBoolean, defaultValue))
-    val currentState = rememberUpdatedState(state)
-    return remember {
+    val stored = remember(prefs, keyForBoolean, defaultValue) {
+        mutableStateOf(prefs.getBoolean(keyForBoolean, defaultValue))
+    }
+    DisposableEffect(prefs, keyForBoolean, defaultValue) {
+        stored.value = prefs.getBoolean(keyForBoolean, defaultValue)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, changedKey ->
+            if (changedKey == keyForBoolean) {
+                stored.value = sp.getBoolean(keyForBoolean, defaultValue)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return remember(prefs, keyForBoolean, stored) {
         object : MutableState<Boolean> {
             override var value: Boolean
-                get() = currentState.value
+                get() = stored.value
                 set(value) {
+                    stored.value = value
                     prefs.edit { putBoolean(keyForBoolean, value) }
                 }
 

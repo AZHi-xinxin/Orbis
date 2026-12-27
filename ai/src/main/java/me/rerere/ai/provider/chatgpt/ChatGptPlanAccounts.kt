@@ -42,11 +42,46 @@ internal data class PlanVault(val hostId: String = "urn:uuid:${UUID.randomUUID()
     override fun toString(): String = "ChatGptPlanVault(redacted)"
 }
 
-data class ChatGptPlanAccount(val id: String, val label: String, val signedIn: Boolean, val planEnabled: Boolean,
-    val welcomeSeen: Boolean, val verificationPending: Boolean = false)
+data class ChatGptPlanAccount(
+    val id: String,
+    val label: String,
+    val signedIn: Boolean,
+    val planEnabled: Boolean,
+    val welcomeSeen: Boolean,
+    val verificationPending: Boolean = false,
+    val removable: Boolean = !signedIn && !verificationPending,
+)
 
 internal val PlanCredential.accountLabel: String
     get() = "${email.ifBlank { "ChatGPT 账号" }} · ${id.take(8)}"
+
+/** Only a fully signed-out registration with no retained or pending credentials may be removed. */
+internal fun PlanCredential.isRemovableLocalRegistration(): Boolean =
+    accessToken.isBlank() && refreshToken.isBlank() && idToken.isBlank() && !identityPending && pendingNonce == null
+
+internal fun PlanVault.removeLocalRegistration(accountId: String): PlanVault {
+    require(accountId.isNotBlank()) { "siwc_registration_missing" }
+    val target = accounts.singleOrNull { it.id == accountId } ?: error("siwc_registration_missing")
+    check(target.isRemovableLocalRegistration()) { "siwc_registration_active" }
+    return copy(accounts = accounts.filterNot { it.id == accountId })
+}
+
+/** Pure storage-level coordinator shared by production vault and JVM unit tests. */
+internal fun removePlanRegistrationLocked(
+    accountId: String,
+    hasActiveCalls: () -> Boolean,
+    readVault: () -> PlanVault,
+    writeVault: (PlanVault) -> Unit,
+    verifyUnused: () -> Unit,
+) {
+    require(accountId.isNotBlank()) { "siwc_registration_missing" }
+    check(!hasActiveCalls()) { "siwc_registration_active" }
+    val vault = readVault()
+    val target = vault.accounts.singleOrNull { it.id == accountId } ?: error("siwc_registration_missing")
+    check(target.isRemovableLocalRegistration()) { "siwc_registration_active" }
+    verifyUnused()
+    writeVault(vault.removeLocalRegistration(accountId))
+}
 
 internal fun requireWritablePlanVaultSize(size: Int) {
     require(size in 29..1_048_576) { "siwc_vault_invalid" }
@@ -100,7 +135,20 @@ class ChatGptPlanAccounts(context: Context) {
         read().accounts.map { ChatGptPlanAccount(it.id,
             it.accountLabel, it.accessToken.isNotBlank() && !it.identityPending,
             ChatGptPlanProtocol.PERMISSION in it.scopes && it.accessToken.isNotBlank() && !it.identityPending,
-            it.welcomeSeen, it.identityPending) }
+            it.welcomeSeen, it.identityPending, it.isRemovableLocalRegistration()) }
+    }
+    /**
+     * True iff a local registration with exact full [accountId] currently exists in the vault.
+     * Wraps storage [java.io.IOException] as [IllegalStateException] (`siwc_vault_invalid`) so
+     * callers inside Settings DataStore transactions never misclassify vault I/O as Settings corruption.
+     */
+    fun hasRegistration(accountId: String): Boolean = synchronized(storageLock) {
+        if (accountId.isBlank()) return false
+        try {
+            read().accounts.any { it.id == accountId }
+        } catch (io: java.io.IOException) {
+            throw IllegalStateException("siwc_vault_invalid", io)
+        }
     }
     fun authorizationUrl(accountId: String?, redirect: String, state: String, nonce: String, verifier: String): String = synchronized(storageLock) {
         val vault = read()
@@ -208,6 +256,27 @@ class ChatGptPlanAccounts(context: Context) {
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
           catch (_: Exception) { false }
     } }
+
+    /**
+     * Removes a single local registration strictly by full [accountId] after re-verifying under
+     * [sessionMutex] and [storageLock] that it has no active calls, no signed-in/pending credentials,
+     * and passes [verifyUnused] against authoritative settings. Keeps [PlanVault.hostId] and all other cards.
+     * Production callers MUST supply [verifyUnused] (no silent no-op default).
+     */
+    suspend fun removeRegistration(accountId: String, verifyUnused: () -> Unit) =
+        withContext(Dispatchers.IO) {
+            sessionMutex.withLock {
+                synchronized(storageLock) {
+                    removePlanRegistrationLocked(
+                        accountId = accountId,
+                        hasActiveCalls = { calls.values.any { it.first == accountId } },
+                        readVault = ::read,
+                        writeVault = ::write,
+                        verifyUnused = verifyUnused,
+                    )
+                }
+            }
+        }
 
     private fun replaceCredential(account: PlanCredential) = synchronized(storageLock) {
         val vault = read()

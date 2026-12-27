@@ -12,9 +12,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.HostToolApproval
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mcp.withMcpModelName
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
 import org.junit.Assert.assertEquals
@@ -191,5 +193,54 @@ class OrbisToolFoldingTest {
         // 3. Backward-compatible deserialization on Assistant
         val restored = json.decodeFromString(Assistant.serializer(), "{}")
         assertEquals(OrbisToolFoldingConfig(), restored.orbisToolFolding)
+    }
+
+    @Test
+    fun aiToolUnfoldAndFoldCleanEquivalentRawAndHashedMcpAliases() = runTest {
+        val raw = "mcp__中文记忆服务__stbrain_recall"
+        val mcpTool = sampleTool(raw).copy(
+            hostApproval = HostToolApproval("mcp:srv-1:stbrain_recall", "1", "MCP 中文记忆服务 · stbrain_recall"),
+        ).withMcpModelName()
+        val alias = mcpTool.name
+        assertFalse(alias == raw)
+
+        var state = OrbisToolFoldingSnapshot(
+            enabled = true,
+            config = OrbisToolFoldingConfig(
+                useDefaultPreset = false,
+                foldedTools = setOf(alias),
+            ),
+        )
+        val tool = createOrbisToolFoldingTool(
+            readState = { state },
+            saveState = { en, cfg -> state = OrbisToolFoldingSnapshot(en, cfg); true },
+            catalogProvider = { listOf(mcpTool) },
+        )
+
+        // Unfolding by readable raw name must remove the hashed alias from foldedTools so runtime emits it directly.
+        val unfoldRes = json.parseToJsonElement(
+            (tool.execute(buildJsonObject {
+                put("action", "set")
+                put("unfold", JsonArray(listOf(JsonPrimitive(raw))))
+            }).single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertTrue(unfoldRes["ok"]!!.jsonPrimitive.boolean)
+        assertEquals(0, unfoldRes["folded_count"]!!.jsonPrimitive.int)
+        assertFalse(alias in state.config.foldedTools)
+        assertFalse(raw in state.config.foldedTools)
+        assertFalse(isToolFolded(mcpTool, state.config))
+
+        // Folding by hashed alias cleans any raw pin and folds at runtime.
+        state = state.copy(config = OrbisToolFoldingConfig(useDefaultPreset = true, pinnedDirectTools = setOf(raw)))
+        val foldRes = json.parseToJsonElement(
+            (tool.execute(buildJsonObject {
+                put("action", "set")
+                put("fold", JsonArray(listOf(JsonPrimitive(alias))))
+            }).single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertTrue(foldRes["ok"]!!.jsonPrimitive.boolean)
+        assertEquals(1, foldRes["folded_count"]!!.jsonPrimitive.int)
+        assertFalse(raw in state.config.pinnedDirectTools)
+        assertTrue(isToolFolded(mcpTool, state.config))
     }
 }

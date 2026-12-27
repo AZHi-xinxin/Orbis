@@ -59,8 +59,9 @@ object CompanionSentinelRuntime {
             (app.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager)
                 .checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName) == AppOpsManager.MODE_ALLOWED
         }.getOrDefault(false)
-        val usage = if (usageGranted && interactive && unlocked) AppRestRuntime.nonChatObservation(app) else null
-        val usageReset = usageGranted && AppRestRuntime.hasConfirmedUsageReset(app)
+        val sample = if (usageGranted) AppRestRuntime.nonChatSample(app) else null
+        val usage = sample?.usage?.takeIf { interactive && unlocked }
+        val usageReset = sample?.confirmedReset == true
         val battery = runCatching { app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
         val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1

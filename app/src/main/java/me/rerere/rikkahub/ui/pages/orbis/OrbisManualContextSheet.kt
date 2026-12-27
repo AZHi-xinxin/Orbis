@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -113,7 +114,7 @@ internal fun OrbisManualContextSheet(
             sheetState = rememberBottomSheetState(initialValue = SheetValue.Expanded,
                 enabledValues = if (busy) setOf(SheetValue.Expanded) else setOf(SheetValue.Hidden, SheetValue.Expanded)),
         ) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding()) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).navigationBarsPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("人工整理上下文", Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -122,7 +123,7 @@ internal fun OrbisManualContextSheet(
                     }
                 }
                 OrbisScrollablePanel(Modifier.weight(1f), windowInsets = WindowInsets(0, 0, 0, 0),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp)) {
                     if (archiveId != null) {
                         ManualContextCard {
                             Text("整理完成，原文已留存", fontWeight = FontWeight.Bold,
@@ -132,10 +133,12 @@ internal fun OrbisManualContextSheet(
                         }
                     } else {
                         ManualContextCard {
-                            Text("先保留原文，再给当前窗口腾出空间", fontWeight = FontWeight.Bold)
-                            Text("这是归档，不是永久删除。提交时先完整保存一个独立的“原文存档”聊天（包括全部分支和附件引用），再把当前窗口开头的一段移出活动上下文。")
-                            Text("本机操作，不调用模型，不自动发送，不推进旧队列。原文存档可从聊天列表打开，但它本身仍可能超出模型容量。",
-                                style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                            Text("先留原文存档，再给当前窗口腾空间", fontWeight = FontWeight.Bold)
+                            Text("提交时会先把当前聊天完整另存为「原文存档」窗口，再把开头一段移出活动上下文。")
+                            OrbisCollapsibleHint(
+                                summary = "属于归档而非删除；纯本机操作，不调用模型。",
+                                detail = "会完整保存整理前的全部分支与附件引用，不会自动发送新消息或推进旧队列。原文存档随时可从聊天列表打开（但它本身仍可能超出模型容量）。",
+                            )
                         }
                         ManualContextCard {
                             Text("1 · 选择归档范围", fontWeight = FontWeight.Bold)

@@ -111,6 +111,7 @@ class ChatToolFactory(
         updateConversationPrompt: (suspend ((me.rerere.rikkahub.data.model.OrbisConversationPrompt) ->
             me.rerere.rikkahub.data.model.OrbisConversationPrompt) -> me.rerere.rikkahub.data.model.OrbisConversationPrompt)? = null,
         expectedTurnEvent: me.rerere.ai.ui.OrbisEventMetadata? = null,
+        atlasTurnInputMessages: List<me.rerere.ai.ui.UIMessage>? = null,
         includePersonalPlugins: Boolean = true,
     ): List<Tool> {
         val personalPluginToolNames = mutableSetOf<String>()
@@ -221,7 +222,7 @@ class ChatToolFactory(
             }
             var stRuntimeWorkspaceForRun: String? = null
             add(orbisSelfConfigurationTool(settingsStore, assistant.id.toString(), context, mcpManager, workspaceRepository,
-                address = hostAddress, stRuntimeWorkspaceForRun = { stRuntimeWorkspaceForRun }))
+                address = hostAddress, stRuntimeWorkspaceForRun = { stRuntimeWorkspaceForRun }, currentConversationId = conversationId))
             val ownerIdForFolding = assistant.id.toString()
             add(me.rerere.rikkahub.data.orbis.agentwork.createOrbisToolFoldingTool(
                 readState = {
@@ -233,15 +234,18 @@ class ChatToolFactory(
                     }
                 },
                 saveState = { enabled, config ->
-                    settingsStore.update { current ->
-                        me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithToolFolding(
+                    var targetPresent = false
+                    val persisted = settingsStore.update { current ->
+                        val (next, found) = me.rerere.rikkahub.ui.pages.orbis.orbisSettingsWithToolFoldingChecked(
                             current = current,
                             ownerId = ownerIdForFolding,
                             enabled = enabled,
                             config = config,
                         )
+                        targetPresent = found
+                        next
                     }
-                    true
+                    persisted && targetPresent
                 },
                 catalogProvider = { builtChatToolsRef },
             ))
@@ -369,7 +373,41 @@ class ChatToolFactory(
                     stillBound = { settingsStore?.settingsFlow?.value?.getAssistantById(assistant.id)?.workspaceId?.toString() == expectedId }, address = hostAddress))
             }
         } else {
-            addAll(createWorkspaceToolsIfReady(assistant.workspaceId.toString(), workspaceCwd, consultationReferenceOnly, hostAddress))
+            addAll(createWorkspaceToolsIfReady(
+                workspaceId = assistant.workspaceId.toString(),
+                cwd = workspaceCwd,
+                consultationReferenceOnly = consultationReferenceOnly,
+                address = hostAddress,
+                assistantId = assistant.id,
+                settings = settings,
+                supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
+            ))
+        }
+        if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && settingsStore != null) {
+            assistant.workspaceId?.toString()?.let { wsId ->
+                add(createWorkspaceApkTool(
+                    owner = assistant.id.toString(),
+                    workspaceId = wsId,
+                    workspaceRepository = workspaceRepository,
+                    stillBound = {
+                        settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.workspaceId?.toString() == wsId
+                    },
+                    address = hostAddress,
+                ))
+            }
+        }
+        if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && settingsStore != null) {
+            val safOwner = assistant.id.toString()
+            val safGrants = me.rerere.rikkahub.data.orbis.workspace.AssistantSafWorkspaceGrants.forContext(context, safOwner)
+            if (withContext(Dispatchers.IO) { safGrants.list().isNotEmpty() }) {
+                add(createWorkspaceSafTool(
+                    owner = safOwner,
+                    grants = safGrants,
+                    access = me.rerere.rikkahub.data.orbis.workspace.AndroidSafTreeAccess(context),
+                    assistantStillValid = { settingsStore.settingsFlow.value.getAssistantById(assistant.id) != null },
+                    address = hostAddress,
+                ))
+            }
         }
         if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && settingsStore != null && LocalToolOption.SkillBinding in assistant.localTools) {
             assistant.workspaceId?.toString()?.let { workspace ->
@@ -656,10 +694,16 @@ class ChatToolFactory(
                                 .open(context, assistant.id.toString()).viewSnapshot() } catch (_: Exception) { null } else null
                             me.rerere.rikkahub.data.orbis.theme.bodyThemeSample(chat, body, allowed)
                         } },
+                        fontStarter = { me.rerere.rikkahub.data.orbis.theme.loadBundledFontStarter(context) },
+                        resolveInstalledFont = { installationId ->
+                            val lib = me.rerere.rikkahub.data.orbis.market.CreationLocalLibrary(context, assistant.id.toString())
+                            lib.installations().firstOrNull { it.id == installationId && it.kind == "font" }
+                                ?.let { it.localId to it.metadata.title }
+                        },
                         readWorkspaceImage = { path ->
                             val workspace = liveOwner()?.workspaceId?.toString() ?: error("theme_workspace_unavailable")
                             val bytes = org.koin.core.context.GlobalContext.get().get<me.rerere.rikkahub.data.repository.WorkspaceRepository>()
-                                .readNativeBytes(workspace, path)
+                                .readNativeBytes(workspace, path, me.rerere.rikkahub.data.orbis.theme.THEME_FONT_MAX_BYTES)
                             check(liveOwner()?.workspaceId?.toString() == workspace) { "theme_workspace_changed" }
                             bytes
                         }, address = hostAddress, nativeLibrary = { args ->
@@ -743,11 +787,30 @@ class ChatToolFactory(
                         }
                     },
                 )?.let(::add)
+                val lockedHumanAtlasRefScope = me.rerere.rikkahub.data.orbis.captureCurrentTurnHumanAtlasRefScope(
+                    messages = atlasTurnInputMessages.orEmpty(),
+                    isAutomaticWake = expectedTurnEvent != null,
+                )
                 add(
                     createAndroidOrbisAtlasSnapshotTool(
                         context = context,
                         assistantId = assistant.id.toString(),
                         modelSupportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
+                        verifyHumanProvidedRef = { requestedRef ->
+                            if (lockedHumanAtlasRefScope.isEmpty()) false
+                            else {
+                                val liveMessages = readBoundConversation()?.currentMessages.orEmpty()
+                                me.rerere.rikkahub.data.orbis.verifyLiveHumanAtlasRefScope(
+                                    lockedScope = lockedHumanAtlasRefScope,
+                                    liveMessages = liveMessages,
+                                    memoryRef = requestedRef,
+                                )
+                            }
+                        },
+                        isAssistantSummaryShareAllowed = {
+                            (settingsStore?.settingsFlow?.value ?: settings)
+                                .getAssistantById(assistant.id)?.allowAtlasRefSummary == true
+                        },
                     )
                 )
             }
@@ -769,8 +832,26 @@ class ChatToolFactory(
                 }.getOrDefault(false)
             }
             addAll(privateRoomTools.filter { privateRoomReady || it.name == "orbis_private_room_visit" })
-            addAll(me.rerere.rikkahub.data.orbis.gallery.buildGalleryTools(context, assistant.id.toString(),
-                LocalToolOption.LocalGallery in assistant.localTools, hostAddress))
+            addAll(me.rerere.rikkahub.data.orbis.gallery.buildGalleryTools(
+                context = context,
+                assistantId = assistant.id.toString(),
+                allowWrites = LocalToolOption.LocalGallery in assistant.localTools,
+                address = hostAddress,
+                previewRenderer = if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly) { item, rev, body, spec ->
+                    val liveSettings = settingsStore?.settingsFlow?.value ?: settings
+                    check(liveSettings.getAssistantById(assistant.id) != null) { "visual_owner_unavailable" }
+                    me.rerere.rikkahub.data.orbis.visual.renderGalleryPreviewOnDemand(
+                        context = context,
+                        owner = assistant.id.toString(),
+                        settings = liveSettings,
+                        item = item,
+                        revision = rev,
+                        body = body,
+                        spec = spec,
+                        supportsImages = me.rerere.ai.provider.Modality.IMAGE in model.inputModalities,
+                    )
+                } else null,
+            ))
             if (conversationId != null && !consultationReferenceOnly) {
                 val boundId = kotlin.uuid.Uuid.parse(conversationId)
                 add(createOrbisSegmentArchiveTool(
@@ -919,11 +1000,16 @@ class ChatToolFactory(
                     onNewAccepted = onWorkshopAccepted,
                     chatImages = if (imageSourceMessageIds == null) null else readBoundConversation()?.let { ChatImageReadScope.capture(it, imageSourceMessageIds) },
                     readChat = readBoundConversation, presentImage = presentChatImage))
+                val boundForSpaces = if (conversationId == null || liveVoiceCallId != null) null else readBoundConversation()
                 addAll(createOrbisCompanionSpaceTools(context, assistant.id.toString(),
                     address = hostAddress,
-                    chatImages = if (conversationId == null || liveVoiceCallId != null) null else readBoundConversation()?.let { current ->
+                    chatImages = boundForSpaces?.let { current ->
                         PhotoWallChatImages.capture(current, readBoundConversation,
                             load = { image -> loadPhotoWallChatImage(context, image) }, present = presentChatImage)
+                    },
+                    chatVideos = boundForSpaces?.let { current ->
+                        PhotoWallChatVideos.capture(current, readBoundConversation,
+                            load = { video -> loadPhotoWallChatVideo(context, video) })
                     }))
                 if (settingsStore != null) {
                     add(createAndroidOrbisAvatarTool(
@@ -972,6 +1058,18 @@ class ChatToolFactory(
                         expectedSha256 = request.expectedSha256,
                     )
                 } },
+            ))
+            add(createOrbisMiniGameCoPlayTool(
+                assistantId = assistant.id.toString(),
+                address = hostAddress,
+                readLibrary = { withContext(Dispatchers.IO) { OrbisMiniGames.open(context.applicationContext).readSnapshot() } },
+            ))
+            add(createOrbisOfferActionTool(
+                assistantId = assistant.id.toString(),
+                conversationId = conversationId,
+                address = hostAddress,
+                readSettings = { settingsStore?.settingsFlow?.value ?: settings },
+                readMiniGameLibrary = { withContext(Dispatchers.IO) { OrbisMiniGames.open(context.applicationContext).readSnapshot() } },
             ))
             add(createOrbisStickersTool(hostAddress) {
                 withContext(Dispatchers.IO) { OrbisStickers.open(context.applicationContext).readSnapshot() }
@@ -1104,7 +1202,15 @@ class ChatToolFactory(
         .also { builtChatToolsRef = it }
     }
 
-    private suspend fun createWorkspaceToolsIfReady(workspaceId: String?, cwd: String?, consultationReferenceOnly: Boolean, address: HostUserAddress): List<Tool> {
+    private suspend fun createWorkspaceToolsIfReady(
+        workspaceId: String?,
+        cwd: String?,
+        consultationReferenceOnly: Boolean,
+        address: HostUserAddress,
+        assistantId: kotlin.uuid.Uuid? = null,
+        settings: Settings? = null,
+        supportsImages: Boolean = false,
+    ): List<Tool> {
         if (workspaceId.isNullOrBlank()) return emptyList()
         val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
         if (consultationReferenceOnly && workspace.shellStatus != WorkspaceShellStatus.READY.name) {
@@ -1114,6 +1220,35 @@ class ChatToolFactory(
             )
             return emptyList()
         }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, consultationReferenceOnly, address)
+        val htmlPreviewRenderer: (suspend (String, String, me.rerere.rikkahub.data.orbis.visual.HtmlRenderPreviewSpec) -> List<me.rerere.ai.ui.UIMessagePart>)? =
+            if (BuildConfig.ORBIS_ENABLED && !consultationReferenceOnly && assistantId != null && settings != null) {
+                { htmlPath, html, spec ->
+                    val liveSettings = settingsStore?.settingsFlow?.value ?: settings
+                    val liveAssistant = liveSettings.getAssistantById(assistantId)
+                    check(liveAssistant?.workspaceId?.toString() == workspaceId) { "workspace_binding_changed" }
+                    me.rerere.rikkahub.data.orbis.visual.renderWorkspaceHtmlPreview(
+                        context = context,
+                        settings = liveSettings,
+                        workspacePath = htmlPath,
+                        html = html,
+                        spec = spec,
+                        supportsImages = supportsImages,
+                        readWorkspaceAsset = { assetPath ->
+                            runCatching {
+                                val current = (settingsStore?.settingsFlow?.value ?: settings).getAssistantById(assistantId)
+                                if (current?.workspaceId?.toString() != workspaceId) null
+                                else kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                                    workspaceRepository.readNativeBytes(
+                                        workspaceId,
+                                        assetPath,
+                                        maxBytes = me.rerere.rikkahub.data.orbis.visual.HTML_PREVIEW_MAX_WORKSPACE_ASSET_BYTES,
+                                    )
+                                }
+                            }.getOrNull()
+                        },
+                    )
+                }
+            } else null
+        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, consultationReferenceOnly, address, htmlPreviewRenderer)
     }
 }

@@ -77,6 +77,8 @@ function updateCreateOptions(){
  document.querySelectorAll('[data-cap]').forEach(b=>{b.classList.toggle('primary',Number(b.dataset.cap)===capacity);b.setAttribute('aria-pressed',String(Number(b.dataset.cap)===capacity));});
  $('#create').textContent=`开一桌 · ${capacity}席`;
 }
+async function tryAutoEnterInvite(){if(!native||room)return;try{const r=await callNative('consume_auto_enter');if(r?.room){await showRoom(r.room,r.joined!==false);if(r.message)toast(r.message);}else if(r?.message)toast(r.message);}catch(e){toast(e.message||'自动入席未完成，可直接在下方开桌');}}
+window.tabletopTriggerAutoEnter=()=>guard(tryAutoEnterInvite);
 async function lobby(){
  visit++;room='';joined=false;status=null;selected=null;$('#subtitle').textContent=config.sub;$('#connection').hidden=true;
  $('#content').innerHTML=`<section class="lobby-welcome"><div class="eyebrow">今夜，一起入席</div><p>${config.desc}</p></section><div class="row spread lobby-list-heading"><h2>今夜的牌桌 <small id="room-total"></small></h2><button id="refresh-lobby">刷新大厅</button></div><p id="lobby-sync" class="muted" role="status">正在寻找牌桌…</p><div id="return-room"></div><section id="rooms" aria-label="现有房间"><p class="empty">正在读取房间与席位…</p></section><section class="hero create-panel"><h2>开一张新桌</h2><p class="muted">${kind==='doudizhu'?'三位原助手参赛，人类全知观战。':'选择玩法和人数，和伙伴一起入席。'}</p><div class="controls"><div class="segmented" id="modes">${(kind==='doudizhu'?['ai_only']:['mixed','ai_only']).map(m=>`<button data-mode="${m}" aria-pressed="${mode===m}">${m==='mixed'?'人机共玩':'纯 AI'}</button>`).join('')}</div><div class="row"><span class="muted">席位</span>${config.seats.map(n=>`<button data-cap="${n}" aria-pressed="${n===capacity}" class="${n===capacity?'primary':''}">${n}人</button>`).join('')}</div><button id="create" class="primary">开一桌 · ${capacity}席</button></div></section><div class="toolbar"><button id="history">往场记录</button></div><p class="muted">${kind==='doudizhu'?'仅三位 AI 参赛。':'人机共玩：一位人类和自己的助手各占一席。纯 AI：每位原助手各占一席。'}满席且全部准备后自动开始。</p>`;
@@ -84,7 +86,7 @@ async function lobby(){
  document.querySelectorAll('[data-cap]').forEach(b=>b.onclick=()=>{if(!busy){capacity=Number(b.dataset.cap);updateCreateOptions();}});
  $('#refresh-lobby').onclick=()=>guard(refreshLobby);$('#history').onclick=()=>guard(history);
  $('#create').onclick=()=>guard(async()=>{const storageKey='cardtable-create-'+kind;let intent=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(intent&&(intent.mode!==mode||intent.capacity!==capacity))throw Error('上次开桌结果尚未确认，请先使用相同模式和席位核对。');intent=intent||{mode,capacity,request_id:crypto.randomUUID()};sessionStorage.setItem(storageKey,JSON.stringify(intent));const r=await api('room',intent);sessionStorage.removeItem(storageKey);await enter(r.room,true,mode);});
- if(native)await refreshLobby();else{$('#rooms').innerHTML='<p class="empty">请从 Orbis 的星夜桌游进入。</p>';$('#lobby-sync').textContent='连接 Orbis 后查看房间。';}
+ if(native){await tryAutoEnterInvite();if(!room)await refreshLobby();}else{$('#rooms').innerHTML='<p class="empty">请从 Orbis 的星夜桌游进入。</p>';$('#lobby-sync').textContent='连接 Orbis 后查看房间。';}
 }
 async function refreshLobby(){
  if(room||!native||!$('#rooms')||lobbyRequest?.visit===visit)return;

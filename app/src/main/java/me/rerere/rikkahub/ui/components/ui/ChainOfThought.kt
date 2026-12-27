@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.ui.components.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -70,6 +74,7 @@ private val LocalCardColor = staticCompositionLocalOf { Color.White }
  * @param collapsedAdaptiveWidth 是否在折叠态下使用内容自适应宽度
  * @param content 每个步骤的具体 UI，由 [ChainOfThoughtScope] 提供步骤构建能力
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun <T> ChainOfThought(
     modifier: Modifier = Modifier,
@@ -82,6 +87,7 @@ fun <T> ChainOfThought(
     retainWhenCollapsed: (T) -> Boolean = { false },
     showTimelineLine: Boolean = true,
     stepDividerColor: Color = Color.Unspecified,
+    onStepLongClick: (() -> Unit)? = null,
     content: @Composable ChainOfThoughtScope.(T) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -90,6 +96,7 @@ fun <T> ChainOfThought(
     val canCollapse = hiddenCount > 0
     ReportLiquidGlassDetail(canCollapse && expanded)
     val shouldFillCollapseControlWidth = expanded || !collapsedAdaptiveWidth
+    val haptics = LocalHapticFeedback.current
 
     CompositionLocalProvider(
         LocalCardColor provides cardColors.containerColor
@@ -129,7 +136,19 @@ fun <T> ChainOfThought(
                                 }
                             )
                             .clip(MaterialTheme.shapes.small)
-                            .clickable { expanded = !expanded }
+                            .then(
+                                if (onStepLongClick != null) {
+                                    Modifier.combinedClickable(
+                                        onClick = { expanded = !expanded },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onStepLongClick()
+                                        },
+                                    )
+                                } else {
+                                    Modifier.clickable { expanded = !expanded }
+                                }
+                            )
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -169,7 +188,7 @@ fun <T> ChainOfThought(
                 } else {
                     LocalContentColor.current.copy(alpha = 0.12f)
                 }
-                val scope = remember { ChainOfThoughtScopeImpl() }
+                val scope = remember(onStepLongClick) { ChainOfThoughtScopeImpl(onStepLongClick) }
                 Box(
                     modifier = if (showTimelineLine) {
                         Modifier.drawBehind {
@@ -260,7 +279,9 @@ interface ChainOfThoughtScope {
     )
 }
 
-private class ChainOfThoughtScopeImpl : ChainOfThoughtScope {
+private class ChainOfThoughtScopeImpl(
+    private val onLongClick: (() -> Unit)? = null,
+) : ChainOfThoughtScope {
     @Composable
     override fun ChainOfThoughtStep(
         icon: @Composable (() -> Unit)?,
@@ -326,6 +347,7 @@ private class ChainOfThoughtScopeImpl : ChainOfThoughtScope {
         ReportLiquidGlassDetail(hasContent && contentVisible && onClick == null)
         val shouldFillMaxWidth = !collapsedAdaptiveWidth || contentVisible
 
+        val haptics = LocalHapticFeedback.current
         Column(
             modifier = Modifier.then(
                 if (shouldFillMaxWidth) {
@@ -336,6 +358,7 @@ private class ChainOfThoughtScopeImpl : ChainOfThoughtScope {
             ),
         ) {
             // Label 行：Icon + Label + Extra + 指示器
+            @OptIn(ExperimentalFoundationApi::class)
             Row(
                 modifier = Modifier
                     .then(
@@ -349,11 +372,45 @@ private class ChainOfThoughtScopeImpl : ChainOfThoughtScope {
                         if (onClick != null) {
                             Modifier
                                 .clip(MaterialTheme.shapes.small)
-                                .clickable { onClick() }
+                                .then(
+                                    if (onLongClick != null) {
+                                        Modifier.combinedClickable(
+                                            onClick = onClick,
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onLongClick.invoke()
+                                            },
+                                        )
+                                    } else {
+                                        Modifier.clickable { onClick() }
+                                    }
+                                )
                         } else if (hasContent) {
                             Modifier
                                 .clip(MaterialTheme.shapes.small)
-                                .clickable { onExpandedChange(!expanded) }
+                                .then(
+                                    if (onLongClick != null) {
+                                        Modifier.combinedClickable(
+                                            onClick = { onExpandedChange(!expanded) },
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onLongClick.invoke()
+                                            },
+                                        )
+                                    } else {
+                                        Modifier.clickable { onExpandedChange(!expanded) }
+                                    }
+                                )
+                        } else if (onLongClick != null) {
+                            Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onLongClick.invoke()
+                                    },
+                                )
                         } else {
                             Modifier
                         }

@@ -3,11 +3,13 @@ package me.rerere.ai.util
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Response
 
 class HttpException(
     message: String,
@@ -19,7 +21,107 @@ class HttpException(
     val rejectedParameter: String? = null,
     /** Parsed only from the exact ST pre-generation busy contract, never free-form prose. */
     val gatewayBusyBeforeGeneration: Boolean = false,
+    /** Bounded numeric Retry-After seconds parsed from response header, if present. */
+    val retryAfterSeconds: Long? = null,
+    /** True when response headers positively identify a StillerBrain gateway response. */
+    val isStGatewayResponse: Boolean = false,
+    /** Independent veto for conflicting status fields or a response that already contains output. */
+    internal val blocksKeyFailover: Boolean = false,
 ) : RuntimeException(message)
+
+/** Parses positive integer Retry-After seconds in [1, 600]; ignores HTTP dates or malformed values. */
+fun parseRetryAfterSeconds(headerValue: String?): Long? {
+    val parsed = headerValue?.trim()?.toLongOrNull() ?: return null
+    return parsed.takeIf { it in 1L..600L }
+}
+
+private val ST_GATEWAY_RESPONSE_HEADERS = setOf(
+    "x-st-turn-control",
+    "x-st-image-files",
+    "x-st-usage-id",
+    "x-st-attachment-data-projection",
+    "x-st-thread-recovery",
+)
+
+internal fun Response.hasStGatewayHeader(): Boolean =
+    headers.names().any { it.lowercase() in ST_GATEWAY_RESPONSE_HEADERS }
+
+/**
+ * Bounded UTF-8 error-body read (<= 64 KiB) that works across both RealResponseBody and synthetic
+ * interceptor bodies without allocating unbounded memory.
+ */
+internal fun Response.readBoundedErrorBodyUtf8(maxBytes: Long = 65_536L): String? {
+    return runCatching {
+        val source = this.body.source()
+        if (source.request(maxBytes + 1)) return@runCatching null
+        source.buffer.readUtf8().takeIf { it.isNotBlank() }
+    }.getOrNull()
+}
+
+private val statusFields = listOf("code", "type", "status", "status_code")
+
+private fun JsonObject.hasConflictingStatus(): Boolean = statusFields.any {
+    (this[it] as? JsonPrimitive)?.contentOrNull.isConflictingNonQuotaCodeOrStatus()
+}
+
+/** Keep the provider identity together. A conflicting outer status can veto a retry. */
+internal fun JsonElement.providerErrorOrNull(outer: JsonObject? = null): HttpException? {
+    val root = this as? JsonObject ?: return parseRecognizedOpenAIErrorDetail()
+    val body = if (root["type"] == JsonPrimitive("response.failed")) {
+        root["response"] as? JsonObject ?: root
+    } else root
+    val error = body["error"] as? JsonObject ?: body["detail"] as? JsonObject ?: body
+    val detail = body.parseRecognizedOpenAIErrorDetail()
+    val code = (error["code"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    val type = (error["type"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (error["status"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    val message = detail?.message ?: code ?: type ?: return null
+    val identified = detail?.code != null || detail?.errorType != null
+    val directStatus = if (error === body || error["message"] is JsonPrimitive) type else null
+    return HttpException(
+        message = message.take(MAX_ERROR_MESSAGE_LENGTH),
+        code = if (identified) detail.code else code,
+        errorType = if (identified) detail.errorType ?: directStatus?.takeIf { detail.code == code } else type,
+        rejectedParameter = detail?.rejectedParameter,
+        gatewayBusyBeforeGeneration = detail?.gatewayBusyBeforeGeneration == true,
+        blocksKeyFailover = outer?.hasConflictingStatus() == true || root.hasConflictingStatus() || body.hasConflictingStatus() ||
+            error.hasConflictingStatus() || (body["output"] as? JsonArray)?.isNotEmpty() == true,
+    )
+}
+
+internal fun parseBoundedStructuredError(response: Response?): HttpException? {
+    val text = response?.readBoundedErrorBodyUtf8() ?: return null
+    return runCatching { Json.parseToJsonElement(text).providerErrorOrNull() }.getOrNull()
+}
+
+/**
+ * Inspects a non-streaming HTTP 200 JSON payload for an embedded non-null `error` envelope BEFORE
+ * parsing `choices`/`output`, so upstream/ST HTTP 200 error bodies throw a structured [HttpException]
+ * preserving `error.type` (including `stiller_gateway_error`) and `error.code` even when `message`
+ * is absent. When [hasValidOutput] is true (non-empty `choices`/`output` already present), returns
+ * null so valid responses are preserved without replaying to another key.
+ */
+internal fun JsonObject.embeddedHttp200ErrorOrNull(
+    response: Response,
+    hasValidOutput: Boolean = false,
+): HttpException? {
+    if (hasValidOutput) return null
+    val errElement = this["error"] ?: return null
+    if (errElement is JsonNull) return null
+    if (errElement is JsonPrimitive && errElement.contentOrNull.isNullOrBlank()) return null
+    val detail = providerErrorOrNull()
+    return HttpException(
+        message = detail?.message ?: errElement.toString().take(MAX_ERROR_MESSAGE_LENGTH),
+        code = detail?.code,
+        errorType = detail?.errorType,
+        blocksKeyFailover = detail?.blocksKeyFailover == true,
+        httpStatus = response.code,
+        rejectedParameter = detail?.rejectedParameter,
+        gatewayBusyBeforeGeneration = detail?.gatewayBusyBeforeGeneration == true,
+        retryAfterSeconds = parseRetryAfterSeconds(response.header("Retry-After")),
+        isStGatewayResponse = response.hasStGatewayHeader(),
+    )
+}
 
 private val diagnosticRequestParameters = setOf(
     "model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "top_k",

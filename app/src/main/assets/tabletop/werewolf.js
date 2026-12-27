@@ -42,8 +42,8 @@ async function menu(){
  if(observing)d.append(button('和当前助手观战',()=>guard(async()=>{await enter(room,false,true);d.close();})));
  d.append(button('返回大厅',()=>{d.close();guard(lobby);}));
 }
-async function enter(rid,observe=false,watch=false,aiOnly=false){if(entering)return;entering=true;const visit=++navigation;
- try{if(!observe)await callNative(watch?'watch':'connect',{room:rid,ai_only:aiOnly});
+async function enter(rid,observe=false,watch=false,aiOnly=false,alreadyConnected=false){if(entering)return;entering=true;const visit=++navigation;
+ try{if(!observe&&!alreadyConnected)await callNative(watch?'watch':'connect',{room:rid,ai_only:aiOnly});
  if(visit!==navigation)return;
  room=rid;status=null;observing=observe;watchingWithAi=watch;events=[];drafts={};pending=null;view?.destroy();
  view=new WerewolfView(root,{draft:getDraft,draftChanged:saveDraft,music:()=>music.button(),rules:rulesModal,connected:()=>!observing,reconnect:()=>guard(restoreRoomConnection),role,results,history,menu:()=>guard(menu),back:()=>guard(lobby),seat:n=>{const a=status.actors.find(a=>a.seat===n);if(a)modal(`${n}号 · ${a.name}`,el('p','',a.kind==='ai'?'AI 玩家':'人类玩家'),el('p','',a.alive?(a.afk?'已挂机':'在席'):'观战中'));},act:(a,b)=>guard(()=>write(a,b)),say:(text,channel)=>guard(()=>write('say',{text,channel}))});
@@ -92,7 +92,10 @@ async function lobby(){music.setActive(false);++navigation;view?.destroy();room=
  const create=el('section','ww-create-room');append(create,el('h3','','开一张新桌'),append(el('div','ww-room-actions'),button('人机共玩',()=>guard(()=>createRoom('mixed')),'primary'),button('纯 AI 局',()=>guard(()=>createRoom('ai_only')))));
  append(list,create,append(el('div','ww-lobby-links'),button('积分榜',()=>showScores()),button('刷新大厅',()=>guard(lobby))),el('p','ww-lobby-sync','正在读取人数与阶段…'));
  root.append(header,list);if(!native){lobbyCards.textContent='请在 Orbis 的「工具与娱乐 → 狼人杀」打开。';return;}
- await refreshLobby();
+async function tryAutoEnterInvite(){if(!native||room)return;try{const r=await callNative('consume_auto_enter');if(r?.room){await enter(r.room,false,r.observing===true,false,true);if(r.message){const n=el('div','ww-notice',r.message);n.setAttribute('role','status');root.append(n);setTimeout(()=>n.remove(),3200);}}else if(r?.message)error({message:r.message});}catch(e){error(e);}}
+window.tabletopTriggerAutoEnter=()=>guard(tryAutoEnterInvite);
+ await tryAutoEnterInvite();
+ if(!room)await refreshLobby();
 }
 async function createRoom(mode){const result=await api('room',{mode,request_id:id()});await enter(result.room,mode==='ai_only');}
 window.tabletopNavigateBack=()=>{const d=document.querySelector('dialog[open]');if(d)d.close();else if(room)guard(lobby);else guard(()=>callNative('close'));};

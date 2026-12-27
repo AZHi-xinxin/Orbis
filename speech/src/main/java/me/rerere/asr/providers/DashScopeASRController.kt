@@ -31,6 +31,7 @@ import me.rerere.asr.ASRFailureKind
 import me.rerere.asr.classifyASRTransportFailure
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
+import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
 import me.rerere.asr.EchoCancellationSession
 import me.rerere.asr.nativeEchoCancellation
@@ -68,6 +69,7 @@ class DashScopeASRController(
     @Volatile private var audioRecord: AudioRecord? = null
     private val recorderLock = Any()
     private var echoCancellation: EchoCancellationSession? = null
+    private var detachRoutingObserver: (() -> Unit)? = null
     private var onTranscriptChange: ((String) -> Unit)? = null
     private val completedTranscripts = Collections.synchronizedList(mutableListOf<String>())
     private val partialTranscripts = ConcurrentHashMap<String, String>()
@@ -265,6 +267,9 @@ class DashScopeASRController(
                             echoCancellationAvailable = echo.available, echoCancellationActive = echo.active) else it }
                     }
                     recorder.startRecording()
+                    detachRoutingObserver = recorder.attachRoutedInputObserver { inputDevice ->
+                        _state.update { if (audioRecord === recorder) it.copy(routedInputDevice = inputDevice) else it }
+                    }
                 }
                 val buffer = ByteArray(bufferSize)
                 while (isActive) {
@@ -412,7 +417,9 @@ class DashScopeASRController(
         audioRecord = null
         echoCancellation?.close()
         echoCancellation = null
-        _state.update { it.copy(echoCancellationAvailable = false, echoCancellationActive = false) }
+        detachRoutingObserver?.invoke()
+        detachRoutingObserver = null
+        _state.update { it.copy(echoCancellationAvailable = false, echoCancellationActive = false, routedInputDevice = null) }
         runCatching { old?.stop() }
         runCatching { old?.release() }
     }

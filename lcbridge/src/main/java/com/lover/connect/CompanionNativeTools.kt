@@ -42,6 +42,9 @@ data class CompanionToolResult(
             outcome == "unknown" -> "结果不确定，请核对状态。"
             errorCode in weatherProblems -> weatherProblems.getValue(errorCode!!)
             errorCode == "anniversary_data_invalid" -> "纪念日数据无法解析。请到手机与陪伴→本地资料核对纪念日。"
+            errorCode == "anniversary_ambiguous" -> "同名同日期有多条纪念日，请到手机与陪伴→本地资料核对后再修改，未改动记录。"
+            errorCode == "anniversary_pins_full" -> "置顶数已满（最多3个），请先取消一个置顶。"
+            errorCode == "anniversary_save_unknown" -> "纪念日保存结果未确认，请先重新查询，不要直接重试。"
             errorCode == "service_disabled" -> "陪伴服务已关闭。可在手机与陪伴中启动服务。"
             errorCode == "service_unavailable" -> "已尝试恢复原先启用的陪伴服务，但尚未就绪，本次操作未执行。可调用 companion_get_runtime_status 检查状态，或在手机与陪伴中点恢复运行。"
             else -> "本次未完成。请检查系统权限和工具参数。"
@@ -119,7 +122,7 @@ class CompanionNativeTools internal constructor(
     }
 
     companion object {
-        private val writes = setOf("send_notification", "save_memory", "set_alarm", "cancel_alarm", "lock_screen",
+        private val writes = setOf("send_notification", "save_memory", "set_anniversary", "set_alarm", "cancel_alarm", "lock_screen",
             "play_music", "take_screenshot", "lock_app", "unlock_app", "focus_orbis", "redirect_to_orbis",
             "configure_sentinel", "test_sentinel")
         fun descriptors(): List<CompanionToolDescriptor> {
@@ -129,7 +132,7 @@ class CompanionNativeTools internal constructor(
                 val name = item.getString("name")
                 val description = if (name == "take_screenshot") COMPANION_SCREEN_DESCRIPTION else item.getString("description")
                 CompanionToolDescriptor(name, description, item.getJSONObject("inputSchema").toString(),
-                    if (name in writes) "write" else "read", name !in setOf("save_memory", "read_memory", "get_runtime_status", "get_alarms"))
+                    if (name in writes) "write" else "read", name !in setOf("save_memory", "read_memory", "get_runtime_status", "get_alarms", "set_anniversary"))
             }
         }
     }
@@ -148,6 +151,7 @@ internal fun companionLegacyResult(name: String, value: String): CompanionToolRe
     if (name == "get_weather") return companionWeatherResult(value)
     if (name == "get_anniversary" && value.startsWith("纪念日解析失败"))
         return dispatchedFailure(name, "anniversary_data_invalid")
+    if (name == "set_anniversary") return companionAnniversaryWriteResult(value)
     if (name in setOf("set_alarm", "cancel_alarm", "get_alarms")) return companionAlarmResult(name, value)
     if (name == "test_sentinel" && value != "Sentinel test: delivered")
         return dispatchedFailure(name, "sentinel_delivery_unconfirmed")
@@ -188,6 +192,26 @@ private fun companionAlarmResult(name: String, value: String): CompanionToolResu
     } catch (_: Exception) { invalid }
 }
 
+private fun companionAnniversaryWriteResult(value: String): CompanionToolResult {
+    val invalid = CompanionToolResult(false, errorCode = "anniversary_save_unknown", outcome = "unknown")
+    return try {
+        val parser = JSONTokener(value)
+        val receipt = parser.nextValue() as? JSONObject ?: return invalid
+        if (parser.nextClean() != '\u0000') return invalid
+        val ok = receipt.opt("ok") as? Boolean ?: return invalid
+        val outcome = if (receipt.has("outcome")) receipt.get("outcome") as? String ?: return invalid
+            else if (ok) "completed" else "unknown"
+        if (outcome !in setOf("completed", "not_started", "failed", "unknown") ||
+            (ok && outcome != "completed") || (!ok && outcome == "completed")) return invalid
+        val errorCode = if (receipt.has("error") && !receipt.isNull("error")) {
+            if (ok) return invalid
+            val error = receipt.optJSONObject("error") ?: return invalid
+            (error.opt("code") as? String)?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,95}")) } ?: return invalid
+        } else if (ok) null else "anniversary_save_unknown"
+        CompanionToolResult(ok, content = value, errorCode = errorCode, outcome = outcome)
+    } catch (_: Exception) { invalid }
+}
+
 internal fun validateCompanionArguments(descriptor: CompanionToolDescriptor, args: JSONObject) {
     val schema = JSONObject(descriptor.inputSchemaJson)
     val properties = schema.getJSONObject("properties")
@@ -206,14 +230,40 @@ internal fun validateCompanionArguments(descriptor: CompanionToolDescriptor, arg
             }
             "boolean" -> require(value is Boolean)
             "array" -> {
-                require(value is JSONArray && value.length() <= 128)
-                for (i in 0 until value.length()) require(value.get(i) is String)
+                val maxItems = field.optInt("maxItems", 128).coerceAtMost(128)
+                require(value is JSONArray && value.length() <= maxItems)
+                val itemSchema = field.optJSONObject("items")
+                val itemType = itemSchema?.optString("type", "string") ?: "string"
+                for (i in 0 until value.length()) {
+                    val elem = value.get(i)
+                    when (itemType) {
+                        "string" -> require(elem is String)
+                        "integer" -> {
+                            require(elem is Number && elem.toDouble().isFinite() && elem.toDouble() == elem.toLong().toDouble())
+                            require(elem.toLong() >= (itemSchema?.optLong("minimum", Long.MIN_VALUE) ?: Long.MIN_VALUE))
+                            require(elem.toLong() <= (itemSchema?.optLong("maximum", Long.MAX_VALUE) ?: Long.MAX_VALUE))
+                        }
+                        else -> error("unsupported_schema")
+                    }
+                }
             }
             else -> error("unsupported_schema")
         }
     }
     when (descriptor.name) {
         "get_anniversary" -> require(args.optString("action", "list") in setOf("list", "help"))
+        "set_anniversary" -> {
+            val cleanName = args.getString("name").trim()
+            require(cleanName.isNotEmpty() && cleanName.length <= 200 &&
+                cleanName.none { it == '\r' || it == '\n' || it.isISOControl() })
+            require(normalizeDate(args.getString("date")) != null)
+            if (args.has("type")) require(args.getString("type") in setOf("countup", "countdown"))
+            if (args.has("reminder_days")) {
+                val arr = args.getJSONArray("reminder_days")
+                val list = (0 until arr.length()).map { arr.getLong(it).toInt() }
+                normalizeAnniversaryReminderDays(list)
+            }
+        }
         "set_alarm", "cancel_alarm" -> require(args.getLong("hour") in 0L..23L && args.getLong("minute") in 0L..59L)
         "save_memory" -> require(args.getString("key").isNotBlank() && args.getString("value").isNotBlank())
         "send_notification" -> require(args.getString("message").isNotBlank())

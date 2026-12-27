@@ -59,8 +59,31 @@ class CharacterStore(base: File, owner: String) {
     fun install(draft: CharacterDraft, expectedRevision: Long): CharacterProfile = synchronized(lock) {
         val old = read()
         require(old.revision == expectedRevision) { "character_conflict" }
-        val candidate = old.copy(pack = draft.pack, interactions = draft.interactions,
-            presentation = draft.presentation ?: old.presentation)
+        // Importing a character art pack must NEVER flip receiver-local device switches, quiet hours,
+        // or wipe today's local care note / receiver unlock pool when the pack omits lines.
+        val mergedPresentation = draft.presentation?.let { incoming ->
+            val oldP = old.presentation
+            incoming.copy(
+                todayNote = oldP.todayNote,
+                todayNoteDate = oldP.todayNoteDate,
+                showTodayNoteOnWidget = oldP.showTodayNoteOnWidget,
+                widgetTouchBodyEnabled = oldP.widgetTouchBodyEnabled,
+                widgetUnlockRefreshEnabled = oldP.widgetUnlockRefreshEnabled,
+                widgetUnlockQuietStart = oldP.widgetUnlockQuietStart,
+                widgetUnlockQuietEnd = oldP.widgetUnlockQuietEnd,
+                widgetUnlockGreetings = if (incoming.widgetUnlockGreetings.isNotEmpty()) {
+                    incoming.widgetUnlockGreetings
+                } else {
+                    oldP.widgetUnlockGreetings
+                },
+                builtinDefaultSuppressed = if (incoming.assets.any { it.colorModel == BuiltinCharacter.COLOR_MODEL }) {
+                    false
+                } else {
+                    oldP.builtinDefaultSuppressed
+                },
+            )
+        } ?: old.presentation
+        val candidate = old.copy(pack = draft.pack, interactions = draft.interactions, presentation = mergedPresentation)
         CharacterRules.validate(candidate)
         val referenced = candidate.presentation.assets.map { it.sha256 }.toSet()
         require(draft.assets.keys.all { it in referenced }) { "character_assets" }
@@ -76,19 +99,121 @@ class CharacterStore(base: File, owner: String) {
             .forEach { if (it.canonicalFile == it.absoluteFile && !Files.isSymbolicLink(it.toPath())) it.delete() }
         next
     }
-    /** Only an unconfigured owner receives the starter art. Never replaces a private portrait/gallery. */
+    /** Only an unconfigured owner receives the starter art. Never replaces a private portrait/gallery or an explicitly cleared builtin. */
     internal fun installDefaultIfEmpty(load: () -> CharacterDraft): CharacterProfile = synchronized(lock) {
         val old = read()
-        if (old.pack != null || old.presentation.assets.isNotEmpty()) return@synchronized old
+        if (old.pack != null || old.presentation.assets.isNotEmpty() || old.presentation.builtinDefaultSuppressed) return@synchronized old
         val draft = load()
+        val oldP = old.presentation
         val presentation = requireNotNull(draft.presentation).copy(
-            card = old.presentation.card, scene = old.presentation.scene,
-            greeting = old.presentation.greeting, colors = old.presentation.colors)
+            card = oldP.card,
+            scene = oldP.scene,
+            greeting = oldP.greeting,
+            colors = oldP.colors,
+            widgetCardAlpha = oldP.widgetCardAlpha,
+            widgetTextColor = oldP.widgetTextColor,
+            todayNote = oldP.todayNote,
+            todayNoteDate = oldP.todayNoteDate,
+            showTodayNoteOnWidget = oldP.showTodayNoteOnWidget,
+            widgetTouchBodyEnabled = oldP.widgetTouchBodyEnabled,
+            widgetUnlockRefreshEnabled = oldP.widgetUnlockRefreshEnabled,
+            widgetUnlockGreetings = oldP.widgetUnlockGreetings,
+            widgetUnlockQuietStart = oldP.widgetUnlockQuietStart,
+            widgetUnlockQuietEnd = oldP.widgetUnlockQuietEnd,
+        )
         install(draft.copy(presentation = presentation, interactions = old.interactions), old.revision)
+    }
+
+    /** Atomically removes a single widget asset, re-anchors pack/selection if needed, and prunes orphaned PNG files. */
+    fun removeAsset(assetId: String, expectedRevision: Long): CharacterProfile = synchronized(lock) {
+        val old = read()
+        require(old.revision == expectedRevision) { "character_conflict" }
+        val target = old.presentation.assets.firstOrNull { it.id == assetId }
+            ?: error("character_assets")
+        removeAssetsLocked(old, expectedRevision, suppressBuiltinDefault = target.colorModel == BuiltinCharacter.COLOR_MODEL) {
+            it.id == assetId
+        }
+    }
+
+    /** Atomically clears all bundled builtin 知序 assets (`colorModel == orbis-blue-v1`) and suppresses auto-reinstall. */
+    fun clearBuiltinAssets(expectedRevision: Long): CharacterProfile = synchronized(lock) {
+        val old = read()
+        require(old.revision == expectedRevision) { "character_conflict" }
+        removeAssetsLocked(old, expectedRevision, suppressBuiltinDefault = true) {
+            it.colorModel == BuiltinCharacter.COLOR_MODEL
+        }
+    }
+
+    /** Updates an asset's tag, optional display label, or emotion tag atomically under revision check. */
+    fun updateAssetMeta(
+        assetId: String,
+        tag: String? = null,
+        label: String? = null,
+        clearLabel: Boolean = false,
+        emotion: String? = null,
+        expectedRevision: Long,
+    ): CharacterProfile = synchronized(lock) {
+        val old = read()
+        require(old.revision == expectedRevision) { "character_conflict" }
+        require(old.presentation.assets.any { it.id == assetId }) { "character_assets" }
+        val normalizedLabel = when {
+            clearLabel -> null
+            label != null -> label.trim().takeIf { it.isNotEmpty() }
+            else -> null
+        }
+        val nextAssets = old.presentation.assets.map { asset ->
+            if (asset.id != assetId) asset else asset.copy(
+                tag = tag ?: asset.tag,
+                label = if (clearLabel || label != null) normalizedLabel else asset.label,
+                emotion = emotion ?: asset.emotion,
+            )
+        }
+        save(old.copy(presentation = old.presentation.copy(assets = nextAssets)), expectedRevision)
+    }
+
+    private fun removeAssetsLocked(
+        old: CharacterProfile,
+        expectedRevision: Long,
+        suppressBuiltinDefault: Boolean,
+        predicate: (CharacterAsset) -> Boolean,
+    ): CharacterProfile {
+        val removed = old.presentation.assets.filter(predicate)
+        val removedHashes = removed.map { it.sha256 }.toSet()
+        val nextPresentation = old.presentation.removingAssets(
+            predicate = predicate,
+            suppressBuiltinDefault = suppressBuiltinDefault,
+        )
+        val remainingHashes = nextPresentation.assets.map { it.sha256 }.toSet()
+        val oldPack = old.pack
+        val nextPack = if (oldPack != null && oldPack.sha256 in removedHashes && oldPack.sha256 !in remainingHashes) {
+            val fallback = nextPresentation.assets.firstOrNull { it.kind == CharacterAssetKind.POSE }
+                ?: nextPresentation.assets.firstOrNull { it.kind == CharacterAssetKind.EXPRESSION }
+                ?: nextPresentation.assets.firstOrNull()
+            when {
+                fallback != null -> oldPack.copy(
+                    sha256 = fallback.sha256,
+                    width = fallback.width,
+                    height = fallback.height,
+                )
+                old.interactions.lines.isEmpty() -> null
+                else -> oldPack
+            }
+        } else {
+            oldPack
+        }
+        val next = save(
+            old.copy(pack = nextPack, presentation = nextPresentation),
+            expectedRevision,
+        )
+        val keep = next.assetHashes()
+        root.listFiles().orEmpty()
+            .filter { it.name.matches(Regex("[a-f0-9]{64}\\.png")) && it.name.removeSuffix(".png") !in keep }
+            .forEach { if (it.canonicalFile == it.absoluteFile && !Files.isSymbolicLink(it.toPath())) it.delete() }
+        return next
     }
     fun export(out: OutputStream, includeLines: Boolean) = synchronized(lock) {
         val profile = read(); val pack = requireNotNull(profile.pack) { "character_missing" }
-        val presentation = profile.presentation.copy(greeting = if (includeLines) profile.presentation.greeting else "", expressionPolicy = null)
+        val presentation = sanitizePresentationForExport(profile.presentation, includeLines)
         CharacterArchive.write(out, CharacterDraft(pack, if (includeLines) profile.interactions else CharacterInteractions(), imageBytes(pack), presentation,
             presentation.assets.distinctBy { it.sha256 }.associate { it.sha256 to assetBytes(it) }), includeLines)
     }
@@ -164,7 +289,11 @@ object CharacterArchive {
         ZipOutputStream(out).use { zip ->
             val entries = linkedMapOf("manifest.json" to CharacterStore.json.encodeToString(draft.pack).toByteArray(), "portrait.png" to draft.png)
             if (includeLines) entries["interactions.json"] = CharacterStore.json.encodeToString(draft.interactions).toByteArray()
-            draft.presentation?.let { entries["presentation.json"] = CharacterStore.json.encodeToString(it.copy(greeting = if (includeLines) it.greeting else "", expressionPolicy = null)).toByteArray() }
+            draft.presentation?.let {
+                entries["presentation.json"] = CharacterStore.json.encodeToString(
+                    sanitizePresentationForExport(it, includeLines)
+                ).toByteArray()
+            }
             draft.assets.forEach { (sha, bytes) -> entries["asset-$sha.png"] = bytes }
             require(entries.values.sumOf { it.size.toLong() } <= TOTAL_BYTES) { "character_too_large" }
             require(entries.filterKeys { it.endsWith(".json") }.values.all { it.size <= CharacterRules.JSON_BYTES }) { "character_too_large" }
@@ -172,6 +301,23 @@ object CharacterArchive {
         }
     }
 }
+
+internal fun sanitizePresentationForExport(
+    presentation: CharacterPresentation,
+    includeLines: Boolean,
+): CharacterPresentation = presentation.copy(
+    greeting = if (includeLines) presentation.greeting else "",
+    todayNote = "",
+    todayNoteDate = "",
+    showTodayNoteOnWidget = false,
+    widgetTouchBodyEnabled = false,
+    widgetUnlockRefreshEnabled = false,
+    widgetUnlockQuietStart = "23:00",
+    widgetUnlockQuietEnd = "07:00",
+    widgetUnlockGreetings = if (includeLines) presentation.widgetUnlockGreetings else emptyList(),
+    expressionPolicy = null,
+    builtinDefaultSuppressed = false,
+)
 
 internal fun InputStream.characterReadBounded(limit: Int): ByteArray {
     val result = ByteArrayOutputStream(); val buffer = ByteArray(8192)

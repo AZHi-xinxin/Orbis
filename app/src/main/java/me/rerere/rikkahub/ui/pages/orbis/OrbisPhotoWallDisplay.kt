@@ -51,6 +51,7 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.orbis.spaces.OrbisCompanionSpacesStore
 import me.rerere.rikkahub.data.orbis.spaces.SpacePhoto
+import me.rerere.rikkahub.data.orbis.spaces.formatSpaceVideoDuration
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -125,6 +126,33 @@ internal fun PhotoWallImage(
             },
             onError = { failed = true },
         )
+        if (photo.isVideo && !failed && file != null) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(1.2.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("▶", color = Color.White, fontSize = 15.sp)
+            }
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp),
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.62f),
+            ) {
+                Text(
+                    text = "▶ ${formatSpaceVideoDuration(photo.videoDurationMs)}",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
         if (failed || file == null) {
             Text(
                 "照片暂时无法读取",

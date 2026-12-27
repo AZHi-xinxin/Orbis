@@ -170,6 +170,9 @@ class ConversationSession(
     fun hasUnfinishedJobs(): Boolean = activeJobs.any { !it.isCompleted }
 
     @Synchronized
+    fun unfinishedJobsSnapshot(): List<Job> = activeJobs.filter { !it.isCompleted }
+
+    @Synchronized
     fun cancelJobs(): List<Job> = activeJobs.toList().also { jobs ->
         _displayedGenerationJob.value = null
         // Cancel waiters first so a predecessor finishing cannot start the next approval.

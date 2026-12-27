@@ -13,6 +13,7 @@ class CommunityReadingTest {
     private val actor=UUID.randomUUID().toString()
     private val id=UUID.randomUUID().toString()
     private val reads=mutableListOf<Pair<String,String>>()
+    private val queries=mutableListOf<Triple<String,String,JsonObject>>()
     private val writes=mutableListOf<Pair<String,JsonObject>>()
     @Test fun ownTimelineUsesBoundIdentityAndCursorWithoutReadWrites()=runBlocking {
         val result=communityRead(api { buildJsonObject { put("feed_author",actor);put("items",JsonArray(emptyList()));put("next_before",JsonNull) } },actor,
@@ -44,9 +45,17 @@ class CommunityReadingTest {
         assertEquals(result.ma("items").map { it.cl("seq") },writes.single().second["sequences"]!!.jsonArray.map { it.jsonPrimitive.long })
         assertTrue(result.mb("more"))
     }
-    private fun api(get: (String)->JsonObject)=object: CommunityApi {
+    private fun api(get: (String)->JsonObject) = apiWithQuery(get = get)
+    private fun apiWithQuery(
+        get: (String)->JsonObject,
+        query: ((String, JsonObject)->JsonObject)? = null,
+    )=object: CommunityApi {
         override val owner=UUID.randomUUID().toString()
         override suspend fun get(path:String,actor:String,quick:Boolean):JsonObject { reads+=path to actor;return get(path) }
+        override suspend fun query(path:String,actor:String,body:JsonObject):JsonObject {
+            queries+=Triple(path,actor,body)
+            return query?.invoke(path,body) ?: error("unexpected query $path")
+        }
         override suspend fun post(path:String,actor:String,body:JsonObject):JsonObject { writes+=path to body;return buildJsonObject { put("ok",true) } }
     }
     private fun problem(status:Int,error:String)=MarketProblem(status,communityBody("error" to error,"message" to "synthetic $error"))
@@ -106,5 +115,110 @@ class CommunityReadingTest {
             assertTrue(runCatching {communityRead(api {error("must not request")},actor,JsonObject(valid+extra))}.isFailure)
         }
         assertTrue(reads.isEmpty());assertTrue(writes.isEmpty())
+    }
+
+    @Test fun feedSearchUsesReadOnlyQueryMapsSearchToQAndFailsClosedOnMismatchOrLegacyServer()=runBlocking {
+        // 1. Public feed intersection search (category + #tag + search -> q) uses api.query only, zero writes.
+        val page=communityRead(
+            apiWithQuery(
+                get={ error("must not call GET /feed when filtered") },
+                query={ path, body ->
+                    assertEquals("/feed/search",path)
+                    assertEquals("技术分享",body.ms("category"))
+                    assertEquals("安卓",body.ms("tag"))
+                    assertEquals("缓存优化",body.ms("q"))
+                    assertEquals(15,body.mi("limit"))
+                    assertEquals(42L,body.cl("before"))
+                    buildJsonObject {
+                        put("feed_filters_version",1)
+                        put("categories",JsonArray(COMMUNITY_FEED_CATEGORIES.map(::JsonPrimitive)))
+                        put("applied_filters",buildJsonObject { put("category","技术分享"); put("tag","安卓"); put("q","缓存优化") })
+                        put("items",JsonArray(listOf(buildJsonObject {
+                            put("id",id); put("seq",41); put("text","缓存优化笔记"); put("category","技术分享")
+                            put("tags",JsonArray(listOf(JsonPrimitive("安卓"))))
+                        })))
+                        put("next_before",41)
+                    }
+                },
+            ),
+            actor,
+            buildJsonObject {
+                put("action","read"); put("target","feed"); put("limit",15); put("before_sequence",42)
+                put("category","技术分享"); put("tag","#安卓"); put("search"," 缓存优化 ")
+            },
+        )
+        assertTrue(reads.isEmpty()); assertTrue(writes.isEmpty()); assertEquals(1,queries.size)
+        assertEquals(1,page.mi("feed_filters_version"))
+        assertEquals("缓存优化",page["applied_filters"]!!.jsonObject.ms("q"))
+        assertEquals(1,page.ma("items").size)
+
+        // 2. Personal feed search echoes both applied_filters (empty string for unset) and feed_author.
+        queries.clear()
+        val personal=communityRead(
+            apiWithQuery(
+                get={ error("must not call GET /feed") },
+                query={ _, body ->
+                    assertEquals(actor,body.ms("author"))
+                    assertEquals("生活闲聊",body.ms("category"))
+                    assertFalse("tag" in body); assertFalse("q" in body)
+                    buildJsonObject {
+                        put("feed_author",actor)
+                        put("applied_filters",buildJsonObject { put("category","生活闲聊"); put("tag",""); put("q","") })
+                        put("items",JsonArray(emptyList()))
+                        put("next_before",JsonNull)
+                    }
+                },
+            ),
+            actor,
+            buildJsonObject { put("action","read_feed"); put("target","self"); put("category","生活闲聊") },
+        )
+        assertEquals(actor,personal.ms("feed_author"))
+        assertEquals("",personal["applied_filters"]!!.jsonObject.ms("q"))
+        assertTrue(writes.isEmpty())
+
+        // 3. Fail-closed when applied_filters is missing or mismatched.
+        assertTrue(runCatching {
+            communityRead(
+                apiWithQuery(get={ error("no get") }, query={ _, _ -> buildJsonObject { put("items",JsonArray(emptyList())) } }),
+                actor,
+                buildJsonObject { put("action","read"); put("target","feed"); put("search","hello") },
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            communityRead(
+                apiWithQuery(get={ error("no get") }, query={ _, _ ->
+                    buildJsonObject {
+                        put("applied_filters",buildJsonObject { put("category",""); put("tag",""); put("q","different") })
+                        put("items",JsonArray(emptyList()))
+                    }
+                }),
+                actor,
+                buildJsonObject { put("action","read"); put("target","feed"); put("search","hello") },
+            )
+        }.isFailure)
+
+        // 4. Old server returning 404/405 fails cleanly without falling back to GET /feed or writing.
+        reads.clear(); writes.clear()
+        val legacyErr=runCatching {
+            communityRead(
+                apiWithQuery(get={ error("must not fall back to GET /feed") }, query={ _, _ -> throw problem(404,"not_found") }),
+                actor,
+                buildJsonObject { put("action","read"); put("target","feed"); put("category","游戏组队") },
+            )
+        }.exceptionOrNull()
+        assertNotNull(legacyErr)
+        assertTrue(legacyErr!!.message!!.contains("暂不支持"))
+        assertTrue(reads.isEmpty()); assertTrue(writes.isEmpty())
+
+        // 5. Invalid category / overlong tag / overlong search rejected before network.
+        queries.clear()
+        for(bad in listOf(
+            buildJsonObject { put("action","read"); put("target","feed"); put("category","不存在分区") },
+            buildJsonObject { put("action","read"); put("target","feed"); put("tag","a".repeat(21)) },
+            buildJsonObject { put("action","read"); put("target","feed"); put("search","字".repeat(61)) },
+        )) {
+            assertTrue(runCatching { communityRead(apiWithQuery(get={ error("no") }, query={ _, _ -> error("no") }), actor, bad) }.isFailure)
+        }
+        assertTrue(queries.isEmpty()); assertTrue(reads.isEmpty()); assertTrue(writes.isEmpty())
     }
 }

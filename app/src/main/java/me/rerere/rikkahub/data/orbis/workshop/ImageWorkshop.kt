@@ -40,7 +40,9 @@ class ImageWorkshop private constructor(private val context: Context) {
         referenceMode: String = "img2img", referenceStrength: Double = 0.6,
         authorizedChatReferences: Set<String> = emptySet(),
         validateChatReferences: suspend () -> Unit = {},
-        referenceIds: List<String> = emptyList()): WorkshopJob = withContext(Dispatchers.IO) {
+        referenceIds: List<String> = emptyList(),
+        targetVariants: List<String> = emptyList(),
+        resumeSourceJobId: String? = null): WorkshopJob = withContext(Dispatchers.IO) {
         val named = ledger.resolveReferences(assistantId, byAi, referenceIds)
         val namedFiles = named.map { it.asset.file }
         val allReferences = (references + namedFiles).distinct()
@@ -70,7 +72,8 @@ class ImageWorkshop private constructor(private val context: Context) {
             conversationId = conversationId, byAi = byAi, modelId = modelId,
             maker = workshopMakerLabel(provider, model), configHash = configurationHash(provider, model),
             prompt = prompt.trim(), widgetKit = widgetKit, references = allReferences, notifyConversation = byAi && notifyConversation,
-            referenceMode = referenceMode, referenceStrength = referenceStrength, namedReferences = named)
+            referenceMode = referenceMode, referenceStrength = referenceStrength, namedReferences = named,
+            targetVariants = targetVariants, resumeSourceJobId = resumeSourceJobId)
         validateChatReferences()
         synchronized(ledger) {
             ledger.validateReferences(assistantId, byAi, named)
@@ -98,8 +101,8 @@ class ImageWorkshop private constructor(private val context: Context) {
         ledger.state.value.jobs.filter { it.needsRecovery() }.forEach { enqueue(it.id) }
     }
 
-    fun delete(id: String, assistant: String, file: String? = null) {
-        ledger.delete(id, assistant, file)
+    fun delete(id: String, assistant: String, file: String? = null, assetIndex: Int? = null) {
+        ledger.delete(id, assistant, file, assetIndex)
         cleanDeletedOriginals()
     }
 

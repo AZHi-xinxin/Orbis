@@ -37,7 +37,7 @@ import kotlin.uuid.Uuid
 
 /** Only explicit human actions provision/reveal keys; opening the page never creates a grant. */
 @Composable
-internal fun DeviceEventConnectionCard(server: WebServerState) {
+internal fun DeviceEventConnectionCard(server: WebServerState, refreshAddress: suspend () -> Unit) {
     val context = LocalContext.current
     val settings = LocalSettings.current
     val service = koinInject<ChatService>()
@@ -151,7 +151,8 @@ internal fun DeviceEventConnectionCard(server: WebServerState) {
                 }) { Text("添加设备") }
             if (!server.isRunning) Text("Web 服务尚未启动，当前不会接收设备事件。", style = MaterialTheme.typography.bodySmall)
             else if (server.localhostOnly) Text("当前仅限本机访问。外部设备需使用本页的局域网访问设置。", style = MaterialTheme.typography.bodySmall)
-            var copiedDeviceId by remember { mutableStateOf<String?>(null) }
+            else if (base == null) Text("连接 Wi-Fi 后，点下方的刷新设备列表，重新获取局域网地址。", style = MaterialTheme.typography.bodySmall)
+            var copiedDeviceId by remember(base) { mutableStateOf<String?>(null) }
             var refreshState by remember { mutableStateOf<OrbisActionState>(OrbisActionState.Idle) }
             connections.forEach { device ->
                 val bindingReady = service.orbisEvents.inbox.state.value.bindings[device.source] == device.binding()
@@ -182,6 +183,7 @@ internal fun DeviceEventConnectionCard(server: WebServerState) {
                 onClick = {
                     refreshState = OrbisActionState.Working("刷新中…")
                     operation {
+                        refreshAddress()
                         notice = null
                         refreshState = OrbisActionState.Success("已刷新")
                     }

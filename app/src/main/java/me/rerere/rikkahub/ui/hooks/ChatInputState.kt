@@ -12,6 +12,7 @@ import me.rerere.ai.ui.isHumanThought
 import me.rerere.rikkahub.data.model.OrbisLocationCardData
 import me.rerere.rikkahub.data.model.createOrbisLocationCardPart
 import me.rerere.rikkahub.data.model.isOrbisLocationCard
+import me.rerere.rikkahub.data.model.isOrbisStickerCaption
 import kotlin.uuid.Uuid
 
 class ChatInputState {
@@ -55,14 +56,18 @@ class ChatInputState {
         humanThoughtContent.setTextAndPlaceCursorAtEnd(contents.filter { it.isHumanThought() }
             .filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
         val bodyContents = contents.filterNot { it.isHumanThought() }
-        val lastTextIndex = bodyContents.indexOfLast { it is UIMessagePart.Text && !it.isOrbisLocationCard() }
+        val lastTextIndex = bodyContents.indexOfLast {
+            it is UIMessagePart.Text && !it.isOrbisLocationCard() && !it.isOrbisStickerCaption()
+        }
         val text = if (lastTextIndex >= 0) {
             (bodyContents[lastTextIndex] as UIMessagePart.Text).text
         } else {
             ""
         }
         textContent.setTextAndPlaceCursorAtEnd(text)
-        messageContent = bodyContents.filter { it !is UIMessagePart.Text || it.isOrbisLocationCard() }
+        messageContent = bodyContents.filter {
+            it !is UIMessagePart.Text || it.isOrbisLocationCard() || it.isOrbisStickerCaption()
+        }
         editingParts = bodyContents
         editingAttachmentUrls = contents.mapNotNull { it.attachmentUrlOrNull() }.toSet()
     }
@@ -78,7 +83,9 @@ class ChatInputState {
         if (isEditing()) {
             val originalParts = editingParts
             if (originalParts != null) {
-                val editedTextIndex = originalParts.indexOfLast { it is UIMessagePart.Text && !it.isOrbisLocationCard() }
+                val editedTextIndex = originalParts.indexOfLast {
+                    it is UIMessagePart.Text && !it.isOrbisLocationCard() && !it.isOrbisStickerCaption()
+                }
                 val remainingAttachments = messageContent.toMutableList()
                 val merged = mutableListOf<UIMessagePart>()
 
@@ -90,7 +97,7 @@ class ChatInputState {
                             }
                         }
 
-                        part is UIMessagePart.Text && !part.isOrbisLocationCard() -> {
+                        part is UIMessagePart.Text && !part.isOrbisLocationCard() && !part.isOrbisStickerCaption() -> {
                             if (part.text.isNotBlank()) {
                                 merged.add(part)
                             }
@@ -117,7 +124,12 @@ class ChatInputState {
     }
 
     fun isEmpty(): Boolean {
-        return textContent.text.isBlank() && messageContent.isEmpty()
+        return textContent.text.isBlank() && messageContent.none { !it.isOrbisStickerCaption() }
+    }
+
+    fun addStickerParts(parts: List<UIMessagePart>) {
+        if (parts.isEmpty()) return
+        messageContent = messageContent + parts
     }
 
     fun addImages(uris: List<Uri>) {

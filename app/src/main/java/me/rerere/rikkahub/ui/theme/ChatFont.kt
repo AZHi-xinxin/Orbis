@@ -46,11 +46,8 @@ fun DisplaySetting.resolveChatFontFamily(context: Context): FontFamily = when (c
 
 private fun loadCustomFontFamily(context: Context, relativePath: String): FontFamily? {
     val file = resolveFilesDirFile(context, relativePath) ?: return null
-    if (!file.isFile) return null
-    return runCatching {
-        Typeface.createFromFile(file)
-        FontFamily(Font(file))
-    }.getOrNull()
+    // Human-imported personal fonts (e.g. full CJK typefaces) may exceed the 10 MiB AI/Market limit.
+    return loadCustomFontFamilyWithFallback(file, maxBytes = null)
 }
 
 private fun resolveFilesDirFile(context: Context, relativePath: String): File? {

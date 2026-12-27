@@ -14,7 +14,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import java.util.Timer
 import java.util.TimerTask
-import kotlin.math.abs
 
 /**
  * In-process, package-only observations for the single-app rest reminder.
@@ -26,13 +25,11 @@ import kotlin.math.abs
  */
 object AppRestRuntime {
     private const val SAMPLE_MS = 5_000L
-    private const val MAX_SAMPLE_GAP_MS = 15_000L
-    private const val CLOCK_TOLERANCE_MS = 250L
     private const val SAME_APP_HANDOFF_MS = 1_000L
     private const val MAX_EVENTS_PER_SAMPLE = 512
 
     private val lock = Any()
-    private val tracker = AppRestTracker(maxContinuationGapMs = MAX_SAMPLE_GAP_MS)
+    private val tracker = AppRestTracker()
     private val nonChatTracker = CompanionNonChatUsageTracker()
     private var appContext: Context? = null
     private var timer: Timer? = null
@@ -86,19 +83,21 @@ object AppRestRuntime {
         tracker.observation(SystemClock.elapsedRealtime(), System.currentTimeMillis())
     }
 
-    fun nonChatObservation(context: Context): CompanionAppUsageObservation? = synchronized(lock) {
+    internal data class NonChatSample(val usage: CompanionAppUsageObservation?, val confirmedReset: Boolean)
+
+    /** Duration and reset must come from the same usage event batch. */
+    internal fun nonChatSample(context: Context): NonChatSample? = synchronized(lock) {
         if (timer == null) return@synchronized null
         sampleLocked(context.applicationContext)
-        if (timer == null || confirmedPackage == null) return@synchronized null
-        nonChatTracker.observation(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        if (timer == null) return@synchronized null
+        val usage = if (confirmedPackage == null) null else
+            nonChatTracker.observation(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        NonChatSample(usage, explicitUsageReset)
     }
 
-    /** Negative evidence that the previous usage episode ended; not an inferred foreground app. */
-    fun hasConfirmedUsageReset(context: Context): Boolean = synchronized(lock) {
-        if (timer == null) return@synchronized false
-        sampleLocked(context.applicationContext)
-        timer != null && explicitUsageReset
-    }
+    fun nonChatObservation(context: Context): CompanionAppUsageObservation? = nonChatSample(context)?.usage
+
+    fun hasConfirmedUsageReset(context: Context): Boolean = nonChatSample(context)?.confirmedReset == true
 
     fun invalidate() = synchronized(lock) {
         resetAt(System.currentTimeMillis(), SystemClock.elapsedRealtime())
@@ -262,13 +261,19 @@ object AppRestRuntime {
             stopLocked()
             return
         }
-        val elapsedGap = elapsed - cursorElapsedMs
-        val wallGap = wall - cursorWallMs
-        if (elapsedGap < 0L || elapsedGap > MAX_SAMPLE_GAP_MS || wallGap < 0L ||
-            abs(wallGap - elapsedGap) > CLOCK_TOLERANCE_MS ||
-            !hasUsageAccess(context) || !screenAvailable(context)) {
+        val window = appRestSampleWindow(cursorWallMs, cursorElapsedMs, wall, elapsed, hostObservationEnabled)
+        if (window == null || !hasUsageAccess(context) || !screenAvailable(context)) {
             resetAt(wall, elapsed)
             return
+        }
+        if (window.restart) {
+            // The first poll after suspension may contain the only resume of a long session.
+            // Keep newer chat/lock/window barriers while clearing the old timing evidence.
+            resetTrackers()
+            confirmedPackage = null
+            pendingPauseAtMs = null
+            explicitUsageReset = false
+            lastAppliedWallMs = maxOf(lastAppliedWallMs, window.beginMs)
         }
         try {
             refreshExcludedPackages(context)
@@ -290,7 +295,7 @@ object AppRestRuntime {
             }
             // Bounded overlap also catches an OEM event published slightly late with an older
             // timestamp. De-duplicate in memory; never reconstruct pre-process usage duration.
-            val begin = (cursorWallMs - MAX_SAMPLE_GAP_MS).coerceAtLeast(0L)
+            val begin = window.beginMs
             val events = manager.queryEvents(begin, wall)
             if (events == null) {
                 resetAt(wall, elapsed)
@@ -327,10 +332,7 @@ object AppRestRuntime {
                     // Adjacent activities in the same app are not an app switch.
                     index++
                 } else {
-                    // Small sampling-clock jitter must not move tracker time backwards.
-                    val eventElapsed = if (current.wallMs < cursorWallMs) elapsed else
-                        (elapsed - (wall - current.wallMs)).coerceIn(cursorElapsedMs, elapsed)
-                    applyEvent(current, eventElapsed, next, context)
+                    applyEvent(current, window.eventElapsedMs(current.wallMs), next, context)
                 }
                 index++
             }

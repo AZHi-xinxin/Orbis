@@ -143,6 +143,7 @@ import me.rerere.rikkahub.data.model.OrbisVoicePcmBuffer
 import me.rerere.rikkahub.data.orbis.audioanalysis.hasSupportedAudioAnalysisModel
 import me.rerere.rikkahub.data.model.toggleOrbisComposerPanel
 import me.rerere.rikkahub.data.model.orbisComposerPanelAfterCapability
+import me.rerere.rikkahub.data.model.isOrbisStickerCaption
 import me.rerere.rikkahub.data.model.orbisStickerSendUnavailableReason
 import me.rerere.rikkahub.data.orbis.voice.OrbisVoiceNotes
 import me.rerere.rikkahub.service.OrbisVoiceCallPreflight
@@ -209,6 +210,7 @@ fun ChatInput(
     onOrbisPromptClick: (() -> Unit)? = null,
     orbisPromptActive: Boolean = false,
     onOrbisSendSticker: (suspend (String) -> Boolean)? = null,
+    onOrbisAttachSticker: (suspend (String) -> Boolean)? = null,
     onOrbisSendTextEmotion: ((String) -> Boolean)? = null,
     onOrbisSendVoiceNote: ((UIMessagePart.Audio) -> Boolean)? = null,
     onSetOrbisNavigationHidden: ((Boolean) -> Unit)? = null,
@@ -775,7 +777,7 @@ fun ChatInput(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         )
                     }
-                    if (state.messageContent.isNotEmpty()) {
+                    if (state.messageContent.any { !it.isOrbisStickerCaption() }) {
                         MediaFileInputRow(state = state)
                     }
                     val humanThoughtInput = if (state.isEditing()) state.hasExistingHumanThought
@@ -1206,6 +1208,7 @@ fun ChatInput(
                             }
                             OrbisComposerPanel.EMOTIONS -> OrbisStickerPanel(
                                 onSendImage = onOrbisSendSticker,
+                                onAttachToDraft = onOrbisAttachSticker,
                                 onSendText = onOrbisSendTextEmotion,
                                 sendEnabled = stickerUnavailableReason == null,
                                 sendUnavailableReason = stickerUnavailableReason,

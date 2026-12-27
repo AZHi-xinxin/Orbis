@@ -6,22 +6,26 @@
     <FrameLayout android:id="@+id/character_widget_canvas" android:layout_width="match_parent" android:layout_height="180dp"
         android:layout_gravity="center_vertical" android:background="@android:color/transparent">
     <!-- Complete card behind the sprite: changing pose cannot expose a baked-in hole. -->
-    <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent"
-        android:layout_marginTop="36dp" android:layout_marginBottom="16dp" android:layout_marginStart="14dp" android:layout_marginEnd="8dp"
+    <FrameLayout android:id="@+id/character_widget_card_container" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:layout_marginTop="24dp" android:layout_marginBottom="12dp" android:layout_marginStart="14dp" android:layout_marginEnd="8dp"
         android:clipToOutline="true" android:background="@drawable/orbis_character_widget_background">
         <ImageView android:id="@+id/character_widget_card" android:layout_width="match_parent" android:layout_height="match_parent"
             android:scaleType="centerCrop" android:importantForAccessibility="no" />
-        <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:layout_marginStart="122dp"
-            android:paddingStart="8dp" android:paddingEnd="10dp" android:paddingTop="8dp" android:paddingBottom="8dp" android:orientation="vertical" android:gravity="center_vertical">
+        <LinearLayout android:id="@+id/character_widget_text_column" android:layout_width="match_parent" android:layout_height="match_parent" android:layout_marginStart="122dp"
+            android:paddingStart="8dp" android:paddingEnd="10dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:orientation="vertical" android:gravity="center_vertical">
             <TextView android:id="@+id/character_widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:text="Orbis · 互动" android:textSize="12sp" android:textColor="#283B40" android:maxLines="1" android:ellipsize="end" />
             <TextClock android:id="@+id/character_widget_date" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:format12Hour="M月d日 EEEE" android:format24Hour="M月d日 EEEE" android:textSize="10sp" android:textColor="#465C60" />
             <TextClock android:id="@+id/character_widget_clock" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:format12Hour="h:mm" android:format24Hour="HH:mm" android:textSize="34sp" android:fontFamily="sans-serif-light" android:includeFontPadding="false" android:textColor="#283B40" />
+                android:format12Hour="h:mm" android:format24Hour="HH:mm" android:textSize="30sp" android:fontFamily="sans-serif-light" android:includeFontPadding="false" android:textColor="#283B40" />
             <TextView android:id="@+id/character_widget_hint" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:text="点此选择助手" android:textSize="11sp" android:textColor="#465C60" android:maxLines="2" android:ellipsize="end" />
         </LinearLayout>
+        <TextView android:id="@+id/character_widget_popout" android:layout_width="28dp" android:layout_height="28dp"
+            android:layout_gravity="top|end" android:layout_marginTop="4dp" android:layout_marginEnd="6dp"
+            android:gravity="center" android:text="↗" android:textSize="13sp" android:textColor="#465C60"
+            android:visibility="gone" android:contentDescription="放出桌面悬浮桌宠" />
     </FrameLayout>
     <ImageView android:id="@+id/character_widget_image" android:layout_width="148dp" android:layout_height="match_parent"
         android:layout_gravity="start|bottom" android:scaleType="fitCenter" android:src="@mipmap/ic_launcher" android:contentDescription="角色形象" />

@@ -21,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -83,6 +84,109 @@ class OrbisSegmentArchiveTest {
             storage = FileSegmentArchiveStorage(file, Any()),
         )
         return dir to repo
+    }
+
+    @Test
+    fun deleteRestoredPreservesMessagesAndOtherArchivesAndBlocksOldToolReplay() {
+        val (dir, repo) = newTempRepo()
+        try {
+            val messages = buildSampleConversationMessages()
+            val digest = repo.preview(messages, 2, 5).sourceDigest!!
+            fun archive(request: String) = repo.archive(
+                messages, 2, 5, digest, "已恢复的历史", "这份归档记录了选购商品的对话。", request,
+            )
+            val restored = repo.restore(archive("old-request").id)
+            val file = File(dir, "state.json")
+            // Simulate an older file and another writer adding a cold archive during confirmation.
+            val writer = SegmentArchiveRepository(repo.assistantId, repo.conversationId, FileSegmentArchiveStorage(file, Any()))
+            val other = writer.archive(
+                messages, 0, 1, writer.preview(messages, 0, 1).sourceDigest!!,
+                "另一份归档", "这份摘要只涉及最早的日常对话。", "another-request",
+            )
+            val cold = writer.setColdArchived(other.id, true)
+            file.writeText(JsonObject(json.parseToJsonElement(file.readText()).jsonObject - "deletedRequestDigests").toString())
+            assertFalse(file.readText().contains("deletedRequestDigests"))
+            repo.deleteRestored(restored)
+            assertEquals(listOf(cold), repo.states.value.archives)
+            assertEquals(messages.drop(2), projectSegmentArchivesForRequest(messages, writer.snapshot()))
+            val branch = messages.drop(2)
+            assertEquals(branch, projectSegmentArchivesForRequest(branch, writer.snapshot()))
+            assertNull(writer.find(restored.id))
+            val raw = file.readText()
+            assertFalse(raw.contains(restored.summary))
+            assertFalse(raw.contains("old-request"))
+            assertFalse(raw.contains("米白色毛衣"))
+            assertEquals("archive_history_deleted", assertThrows(SegmentArchiveRejected::class.java) {
+                archive("old-request")
+            }.code)
+            val next = archive("new-request")
+            assertThrows(SegmentArchiveRejected::class.java) { repo.deleteRestored(restored) }
+            assertEquals(listOf(cold, next), repo.snapshot().archives)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteRestoredRejectsActiveColdChangedBranchStaleOrDuplicateRecords() {
+        val (dir, repo) = newTempRepo()
+        try {
+            val messages = buildSampleConversationMessages()
+            val active = repo.archive(
+                messages, 0, 1, repo.preview(messages, 0, 1).sourceDigest!!,
+                "日常对话", "聊到了天气和草莓蛋糕的事情。", "never-delete-active",
+            )
+            val file = File(dir, "state.json")
+            fun rejected(candidate: SegmentArchiveRecord) {
+                val before = file.readText()
+                assertThrows(SegmentArchiveRejected::class.java) { repo.deleteRestored(candidate) }
+                assertEquals(before, file.readText())
+            }
+            assertEquals("source_not_in_branch", segmentArchiveProjectionStatus(messages.drop(2), active))
+            rejected(active)
+            rejected(active.copy(restored = true))
+            rejected(repo.setColdArchived(active.id, true))
+            val restored = repo.restore(active.id)
+            rejected(restored.copy(restoredAtMs = 0))
+            rejected(restored.copy(summary = "旧摘要"))
+            rejected(restored.copy(assistantId = "another-assistant"))
+            rejected(restored.copy(conversationId = "another-window"))
+            val duplicate = repo.snapshot().copy(archives = listOf(restored, active))
+            file.writeText(segmentArchiveJson.encodeToString(SegmentArchiveState.serializer(), duplicate))
+            rejected(restored)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteRestoredOnlyPublishesAfterStorageCommit() {
+        val store = object : SegmentArchiveStorage {
+            var raw: String? = null
+            var fail = false
+            override fun <T> locked(block: () -> T): T = synchronized(this) { block() }
+            override fun read() = raw
+            override fun write(content: String) {
+                if (fail) throw java.io.IOException("write failed")
+                raw = content
+            }
+        }
+        val repo = SegmentArchiveRepository("assistant", "window", store)
+        val messages = buildSampleConversationMessages()
+        val record = repo.archive(
+            messages, 2, 5, repo.preview(messages, 2, 5).sourceDigest!!,
+            "选购", "测试恢复后的单条记录删除操作。", "retry",
+        )
+        val restored = repo.restore(record.id)
+        val before = repo.states.value
+        store.fail = true
+        assertThrows(java.io.IOException::class.java) { repo.deleteRestored(restored) }
+        assertEquals(before, repo.states.value)
+        assertEquals(before, repo.snapshot())
+        store.fail = false
+        repo.deleteRestored(restored)
+        assertEquals(messages, projectSegmentArchivesForRequest(messages, repo.snapshot()))
+        assertTrue(repo.states.value.archives.isEmpty())
     }
 
     @Test

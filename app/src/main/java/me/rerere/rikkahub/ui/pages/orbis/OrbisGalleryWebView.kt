@@ -33,10 +33,20 @@ internal fun OrbisGalleryWebView(identity: String, html: String, modifier: Modif
     scriptsEnabled: Boolean = gallerySupportsSafeScripts(), onViewCreated: (WebView) -> Unit = {},
     onLoaded: () -> Unit = {},
     backgroundColor: Color = MaterialTheme.colorScheme.surface,
+    onConsoleMessage: ((level: String, message: String, line: Int) -> Unit)? = null,
+    subresourceLoader: ((relativePath: String) -> Pair<String, ByteArray>?)? = null,
+    documentPath: String = "/artwork.html",
 ) {
-    val policy = remember(identity) { OrbisGalleryHtmlPolicy() }
+    val policy = remember(identity, subresourceLoader != null, documentPath) {
+        OrbisGalleryHtmlPolicy(
+            allowSameOriginStaticSubresources = subresourceLoader != null,
+            documentPath = documentPath,
+        )
+    }
     val currentFailure = rememberUpdatedState(onFailure)
     val currentLoaded = rememberUpdatedState(onLoaded)
+    val currentConsole = rememberUpdatedState(onConsoleMessage)
+    val currentSubresource = rememberUpdatedState(subresourceLoader)
     val holder = remember { arrayOfNulls<OrbisGalleryNativeWebView>(1) }
     // Match the surrounding native surface even before the first Chromium frame exists.
     val opaqueBackground = backgroundColor.copy(alpha = 1f)
@@ -53,8 +63,18 @@ internal fun OrbisGalleryWebView(identity: String, html: String, modifier: Modif
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds().background(opaqueBackground)) {
         if (constraints.hasBoundedWidth && constraints.hasBoundedHeight && maxWidth > 0.dp && maxHeight > 0.dp) {
             key(identity) { AndroidView(modifier = Modifier.requiredSize(maxWidth, maxHeight).clipToBounds(), factory = { context ->
-                OrbisGalleryNativeWebView(context, policy, html, scriptsEnabled, opaqueBackground.toArgb(),
-                    onFailure = { currentFailure.value() }, onLoaded = { currentLoaded.value() }).also {
+                OrbisGalleryNativeWebView(
+                    context = context,
+                    policy = policy,
+                    html = html,
+                    scriptsEnabled = scriptsEnabled,
+                    backgroundColor = opaqueBackground.toArgb(),
+                    onFailure = { currentFailure.value() },
+                    onLoaded = { currentLoaded.value() },
+                    onConsoleMessage = { lvl, msg, ln -> currentConsole.value?.invoke(lvl, msg, ln) },
+                    subresourceLoader = if (subresourceLoader != null) ({ rel -> currentSubresource.value?.invoke(rel) }) else null,
+                    captureRuntimeErrors = onConsoleMessage != null,
+                ).also {
                     holder[0] = it
                     onViewCreated(it)
                 }
@@ -75,6 +95,9 @@ internal fun gallerySupportsSafeScripts(): Boolean =
 internal class OrbisGalleryNativeWebView(
     context: Context, private val policy: OrbisGalleryHtmlPolicy, html: String, scriptsEnabled: Boolean,
     backgroundColor: Int, private val onFailure: () -> Unit, private val onLoaded: () -> Unit,
+    private val onConsoleMessage: ((level: String, message: String, line: Int) -> Unit)? = null,
+    private val subresourceLoader: ((relativePath: String) -> Pair<String, ByteArray>?)? = null,
+    private val captureRuntimeErrors: Boolean = false,
 ) : WebView(context) {
     private var released = false
     private var loadScheduled = false
@@ -105,7 +128,16 @@ internal class OrbisGalleryNativeWebView(
             settings.setGeolocationEnabled(false); settings.mediaPlaybackRequiresUserGesture = true
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-            if (settings.javaScriptEnabled) WebViewCompat.addDocumentStartJavaScript(this, OrbisGalleryHtmlPolicy.BOOTSTRAP, setOf("*"))
+            if (settings.javaScriptEnabled) {
+                WebViewCompat.addDocumentStartJavaScript(this, OrbisGalleryHtmlPolicy.BOOTSTRAP, setOf("*"))
+                if (captureRuntimeErrors) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        me.rerere.rikkahub.data.orbis.visual.HTML_PREVIEW_ERROR_BRIDGE_JS,
+                        setOf("*"),
+                    )
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) { request.deny() }
                 override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) { callback?.invoke(origin, false, false) }
@@ -113,14 +145,48 @@ internal class OrbisGalleryNativeWebView(
                 override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean { result?.cancel(); return true }
                 override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean { result?.cancel(); return true }
                 override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean { result?.cancel(); return true }
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null && onConsoleMessage != null) {
+                        onConsoleMessage.invoke(
+                            consoleMessage.messageLevel()?.name ?: "LOG",
+                            consoleMessage.message().orEmpty(),
+                            consoleMessage.lineNumber(),
+                        )
+                    }
+                    return true
+                }
             }
             setDownloadListener { _, _, _, _, _ -> }
             webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-                    if (policy.isDocument(request.url.toString(), request.isForMainFrame, request.method)) WebResourceResponse("text/html", "UTF-8", 200, "OK",
-                        mapOf("Content-Security-Policy" to OrbisGalleryHtmlPolicy.CSP, "Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff", "Referrer-Policy" to "no-referrer", "X-DNS-Prefetch-Control" to "off"),
-                        ByteArrayInputStream(OrbisGalleryHtmlPolicy.hostedHtml(html).toByteArray()))
-                    else WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(byteArrayOf()))
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                    val url = request.url.toString()
+                    if (policy.isDocument(url, request.isForMainFrame, request.method)) {
+                        val extraScript = if (captureRuntimeErrors) {
+                            me.rerere.rikkahub.data.orbis.visual.HTML_PREVIEW_ERROR_BRIDGE_JS
+                        } else null
+                        return WebResourceResponse("text/html", "UTF-8", 200, "OK",
+                            mapOf("Content-Security-Policy" to policy.csp, "Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff", "Referrer-Policy" to "no-referrer", "X-DNS-Prefetch-Control" to "off"),
+                            ByteArrayInputStream(OrbisGalleryHtmlPolicy.hostedHtml(html, extraScript).toByteArray()))
+                    }
+                    val subPath = policy.sameOriginSubresourcePath(url, request.isForMainFrame, request.method)
+                    val loaded = if (subPath != null && subresourceLoader != null) {
+                        runCatching { subresourceLoader.invoke(subPath) }.getOrNull()
+                    } else null
+                    if (loaded != null) {
+                        val (mimeWithCharset, bytes) = loaded
+                        val mime = mimeWithCharset.substringBefore(';').trim()
+                        val encoding = if (mimeWithCharset.contains("charset=", ignoreCase = true)) "UTF-8" else null
+                        return WebResourceResponse(
+                            mime,
+                            encoding,
+                            200,
+                            "OK",
+                            mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
+                            ByteArrayInputStream(bytes),
+                        )
+                    }
+                    return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(byteArrayOf()))
+                }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                 @Deprecated("Deprecated in Java") override fun shouldOverrideUrlLoading(view: WebView?, url: String?) = true
                 override fun onPageFinished(view: WebView, url: String?) {

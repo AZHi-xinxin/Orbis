@@ -115,4 +115,98 @@ class StExecutionFoldingTest {
         assertTrue(item["locked_direct"]!!.jsonPrimitive.boolean)
         assertFalse(item["folded"]!!.jsonPrimitive.boolean)
     }
+
+    @Test
+    fun foldingOnlyLockedToolWithMasterSwitchOffPreservesDisabledStateAndStatusQueriesLongAsciiOriginalName() = runTest {
+        val longAsciiServer = "stvs".repeat(14)
+        val stOpen = mcp(server = longAsciiServer, name = "stbrain_open")
+        val raw = requireNotNull(stOpen.originalMcpName)
+        val alias = stOpen.name
+        assertFalse(raw == alias)
+        assertFalse("Hashed alias should truncate remote tool suffix", alias.contains("stbrain_open"))
+
+        // 1. Master switch OFF + default preset ON: folding ONLY locked stbrain_open (by raw OR alias)
+        //    must report skipped_locked_direct WITHOUT turning enabled=true (ordinary tools stay direct).
+        for (target in listOf(raw, alias)) {
+            var state = OrbisToolFoldingSnapshot(enabled = false, config = OrbisToolFoldingConfig(useDefaultPreset = true))
+            val controller = createOrbisToolFoldingTool(
+                readState = { state },
+                saveState = { enabled, config -> state = OrbisToolFoldingSnapshot(enabled, config); true },
+                catalogProvider = { listOf(stOpen, plain) },
+            )
+            val result = Json.parseToJsonElement(
+                (controller.execute(buildJsonObject {
+                    put("action", "set")
+                    put("fold", JsonArray(listOf(JsonPrimitive(target))))
+                }).single() as UIMessagePart.Text).text
+            ).jsonObject
+            assertTrue(result["ok"]!!.jsonPrimitive.boolean)
+            assertFalse("Master switch must remain OFF when every fold target was skipped as locked", state.enabled)
+            assertFalse(result["enabled"]!!.jsonPrimitive.boolean)
+            assertEquals(0, result["folded_count"]!!.jsonPrimitive.int)
+            assertEquals(listOf(target), result["skipped_locked_direct"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertTrue(partitionDeferredTools(listOf(stOpen, plain), enabled = state.enabled, foldingConfig = state.config).deferred.isEmpty())
+        }
+
+        // 2. status query finds legal >64-char ASCII MCP tool by BOTH original tool name ("stbrain_open") and model alias.
+        val state = OrbisToolFoldingSnapshot(enabled = false, config = OrbisToolFoldingConfig(useDefaultPreset = true))
+        val controller = createOrbisToolFoldingTool(
+            readState = { state },
+            saveState = { _, _ -> true },
+            catalogProvider = { listOf(stOpen, plain) },
+        )
+        for (q in listOf("stbrain_open", alias)) {
+            val statusRes = Json.parseToJsonElement(
+                (controller.execute(buildJsonObject {
+                    put("action", "status")
+                    put("query", q)
+                }).single() as UIMessagePart.Text).text
+            ).jsonObject
+            assertEquals("Query '$q' should match exactly 1 tool", 1, statusRes["matched"]!!.jsonPrimitive.int)
+            val item = statusRes["tools"]!!.jsonArray.single().jsonObject
+            assertEquals(alias, item["name"]!!.jsonPrimitive.content)
+            assertEquals(raw, item["original_name"]!!.jsonPrimitive.content)
+            assertFalse(item["folded"]!!.jsonPrimitive.boolean)
+            assertTrue(item["locked_direct"]!!.jsonPrimitive.boolean)
+        }
+    }
+
+    @Test
+    fun unfoldingLockedStToolDoesNotConsumePinnedDirectQuotaEvenAt500Cap() = runTest {
+        val longAsciiServer = "stvs".repeat(14)
+        val stOpen = mcp(server = longAsciiServer, name = "stbrain_open")
+        val raw = requireNotNull(stOpen.originalMcpName)
+        val alias = stOpen.name
+        val existing500Pins = (1..500).map { "mcp__other__tool_$it" }.toSet()
+
+        for (target in listOf(raw, alias)) {
+            var state = OrbisToolFoldingSnapshot(
+                enabled = true,
+                config = OrbisToolFoldingConfig(
+                    useDefaultPreset = true,
+                    pinnedDirectTools = existing500Pins,
+                    compactDirectDescriptions = false,
+                ),
+            )
+            val controller = createOrbisToolFoldingTool(
+                readState = { state },
+                saveState = { enabled, config -> state = OrbisToolFoldingSnapshot(enabled, config); true },
+                catalogProvider = { listOf(stOpen, plain) },
+            )
+            val result = Json.parseToJsonElement(
+                (controller.execute(buildJsonObject {
+                    put("action", "set")
+                    put("compact_direct", true)
+                    put("unfold", JsonArray(listOf(JsonPrimitive(target))))
+                }).single() as UIMessagePart.Text).text
+            ).jsonObject
+            assertTrue("Unfolding locked ST tool ($target) must not blow 500 pinned cap", result["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(result["saved"]!!.jsonPrimitive.boolean)
+            assertTrue(state.config.compactDirectDescriptions)
+            assertEquals(500, state.config.pinnedDirectTools.size)
+            assertFalse(raw in state.config.pinnedDirectTools)
+            assertFalse(alias in state.config.pinnedDirectTools)
+            assertFalse(isToolFolded(stOpen, state.config))
+        }
+    }
 }

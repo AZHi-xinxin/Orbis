@@ -82,19 +82,38 @@ internal object VolcengineASRProtocol {
         return Response(json?.get("result")?.jsonObject, flags and 2 != 0 || sequence < 0)
     }
 
-    fun voiceTurn(current: ASRVoiceTurn, result: JsonObject?): ASRVoiceTurn {
+    // A full response replaces the preceding preview. Only join segments within this packet.
+    fun transcript(result: JsonObject?): String? {
+        val full = result?.get("text")?.jsonPrimitive?.contentOrNull
+        if (!full.isNullOrBlank()) return full
+        val segments = result?.get("utterances")?.jsonArray ?: return full
+        if (segments.isEmpty()) return full
+        return buildString {
+            for (segment in segments) {
+                append(segment.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: return null)
+            }
+        }
+    }
+
+    fun voiceTurn(
+        current: ASRVoiceTurn,
+        result: JsonObject?,
+        text: String? = transcript(result),
+    ): ASRVoiceTurn {
         if (result == null || current.isComplete) return current
-        // result_type=full keeps sentence order. Retain the first sentence's identity even if
-        // its timestamp changes during second-pass correction; each voice connection owns one turn.
-        val first = result["utterances"]?.jsonArray?.firstOrNull()?.jsonObject
-        val text = first?.get("text")?.jsonPrimitive?.contentOrNull
-        val definite = first?.get("definite")?.jsonPrimitive?.booleanOrNull == true
+        val segments = result["utterances"]?.jsonArray
+        val first = segments?.firstOrNull()?.jsonObject
+        // A definite prefix can be followed by a partial sentence in the same full response.
+        val definite = !segments.isNullOrEmpty() && segments.all {
+            it.jsonObject["definite"]?.jsonPrimitive?.booleanOrNull == true
+        }
+        if (text.isNullOrBlank() && !definite) return current
         val id = current.itemId ?: "volc:${first?.get("start_time")?.jsonPrimitive?.contentOrNull ?: "0"}"
-        val hasSpeech = !text.isNullOrBlank() || !result["text"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
         val startMs = first?.get("start_time")?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
-        val endMs = first?.get("end_time")?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
-        val turn = if (hasSpeech || definite) current.started(id, startMs) else current
-        return if (definite && text != null) turn.stopped(id, endMs).completed(id, text) else turn
+        val turn = current.started(id, startMs)
+        if (!definite || text == null) return turn
+        val endMs = segments?.lastOrNull()?.jsonObject?.get("end_time")?.jsonPrimitive?.longOrNull?.takeIf { it >= 0 }
+        return turn.stopped(id, endMs).completed(id, text)
     }
 
     private fun gzip(data: ByteArray): ByteArray {

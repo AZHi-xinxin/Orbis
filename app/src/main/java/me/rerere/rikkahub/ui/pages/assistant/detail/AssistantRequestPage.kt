@@ -28,11 +28,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -51,12 +55,17 @@ import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.pages.orbis.OrbisToolFoldingManagerDialog
+import me.rerere.rikkahub.ui.pages.orbis.orbisScrollAnchor
+import me.rerere.rikkahub.ui.pages.orbis.orbisSectionHighlight
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
 @Composable
-fun AssistantRequestPage(id: String) {
+fun AssistantRequestPage(
+    id: String,
+    initialSection: String? = null,
+) {
     val vm: AssistantDetailVM = koinViewModel(
         parameters = {
             parametersOf(id)
@@ -161,6 +170,7 @@ fun AssistantRequestPage(id: String) {
             manualReasoningExclusionCounts = manualReasoningExclusionCounts,
             onClearAllManualReasoningExclusions = { vm.clearAllManualReasoningScrubExclusions() },
             onPreviewDeepSeekReasoningFilter = { draft -> vm.previewDeepSeekReasoningFilter(draft) },
+            initialSection = initialSection,
         )
     }
 }
@@ -174,6 +184,7 @@ internal fun AssistantRequestContent(
         me.rerere.ai.provider.providers.openai.ManualReasoningExclusionCounts(),
     onClearAllManualReasoningExclusions: (suspend () -> Result<Int>)? = null,
     onPreviewDeepSeekReasoningFilter: (suspend (me.rerere.ai.provider.providers.openai.DeepSeekReasoningFilterConfig) -> DeepSeekReasoningFilterPreviewUiState)? = null,
+    initialSection: String? = null,
 ) {
     val settings = LocalSettings.current
     var showFoldingManager by remember { mutableStateOf(false) }
@@ -226,17 +237,32 @@ internal fun AssistantRequestContent(
             onDismiss = { showInjectReasoningQa = false },
         )
     }
+    val scrollState = rememberScrollState()
+    var containerWindowTop by remember { mutableFloatStateOf(Float.NaN) }
+    val anchors = remember { mutableStateMapOf<String, Int>() }
+    var didAutoScroll by remember(initialSection) { mutableStateOf(false) }
+    val targetAnchorY = initialSection?.let { anchors[it] }
+    LaunchedEffect(initialSection, targetAnchorY) {
+        if (!didAutoScroll && targetAnchorY != null) {
+            didAutoScroll = true
+            scrollState.animateScrollTo((targetAnchorY - 24).coerceAtLeast(0))
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .onGloballyPositioned { containerWindowTop = it.positionInWindow().y }
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp)
             .padding(innerPadding)
             .imePadding(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .orbisScrollAnchor("background_wake_model", scrollState, { containerWindowTop }, anchors)
+                .orbisSectionHighlight(initialSection == "background_wake_model", cornerRadius = 12.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ),
@@ -298,7 +324,10 @@ internal fun AssistantRequestContent(
         HorizontalDivider()
 
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .orbisScrollAnchor("tool_folding", scrollState, { containerWindowTop }, anchors)
+                .orbisSectionHighlight(initialSection == "tool_folding", cornerRadius = 12.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ),
@@ -341,7 +370,10 @@ internal fun AssistantRequestContent(
         HorizontalDivider()
 
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .orbisScrollAnchor("history_reasoning_injection", scrollState, { containerWindowTop }, anchors)
+                .orbisSectionHighlight(initialSection == "history_reasoning_injection", cornerRadius = 12.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ),
@@ -393,15 +425,22 @@ internal fun AssistantRequestContent(
 
         HorizontalDivider()
 
-        DeepSeekReasoningFilterCard(
-            config = assistant.deepSeekReasoningFilter,
-            manualExclusionCounts = manualReasoningExclusionCounts,
-            onUpdate = { updatedConfig ->
-                onUpdate(assistant.copy(deepSeekReasoningFilter = updatedConfig))
-            },
-            onClearAllManualExclusions = onClearAllManualReasoningExclusions,
-            onPreviewRecentConversation = onPreviewDeepSeekReasoningFilter,
-        )
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .orbisScrollAnchor("ds_reasoning_filter", scrollState, { containerWindowTop }, anchors)
+                .orbisSectionHighlight(initialSection == "ds_reasoning_filter", cornerRadius = 12.dp),
+        ) {
+            DeepSeekReasoningFilterCard(
+                config = assistant.deepSeekReasoningFilter,
+                manualExclusionCounts = manualReasoningExclusionCounts,
+                onUpdate = { updatedConfig ->
+                    onUpdate(assistant.copy(deepSeekReasoningFilter = updatedConfig))
+                },
+                onClearAllManualExclusions = onClearAllManualReasoningExclusions,
+                onPreviewRecentConversation = onPreviewDeepSeekReasoningFilter,
+            )
+        }
 
         HorizontalDivider()
 

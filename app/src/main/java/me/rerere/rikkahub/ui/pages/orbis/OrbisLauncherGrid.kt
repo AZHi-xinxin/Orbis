@@ -32,6 +32,7 @@ internal data class OrbisLauncherSection(val key: String, val title: String? = n
 /** Preserve the established page sections; saved ordering only arranges entries inside each section. */
 internal val orbisLauncherSections = listOf(
     OrbisLauncherSection("community-games", ids = listOf("COMMUNITY", "TABLETOP", "BOARDGAMES")),
+    OrbisLauncherSection("encounter-feature", ids = listOf("ENCOUNTER"), fullWidth = true),
     OrbisLauncherSection("topic-reminder", ids = listOf("TOPIC_REMINDER"), fullWidth = true),
     OrbisLauncherSection("work", "工作台", orbisToolEntries.filter { it.group == OrbisToolGroup.WORK }.map { it.destination.name }),
     OrbisLauncherSection("play", "休息一下", orbisToolEntries.filter { it.group == OrbisToolGroup.PLAY && it.destination != OrbisToolDestination.COMMUNITY }.map { it.destination.name }),

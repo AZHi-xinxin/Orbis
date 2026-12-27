@@ -43,16 +43,37 @@ fun validateNativeConfiguration(rule: OrbisSentinelRule) {
         val start = sentinelMinute(rule.dailyAtLocal)
         rule.dailyWindowEndLocal?.let { require(sentinelMinute(it, true) != start) { "invalid_sentinel_time_window" } }
     } else require(rule.dailyAtLocal == null && rule.dailyWindowEndLocal == null) { "sentinel_daily_fields_not_applicable" }
-    require(rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK) || rule.topicReminder || rule.quietStartLocal == null) { "sentinel_quiet_fields_not_applicable" }
+    require(rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.SCREEN_OBSERVATION) || rule.topicReminder || rule.quietStartLocal == null) { "sentinel_quiet_fields_not_applicable" }
     require(rule.type == OrbisSentinelType.NIGHT_USAGE || rule.windowStartLocal == null) { "sentinel_window_fields_not_applicable" }
     require(rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.LOW_BATTERY) || rule.probabilityPercent == 100) { "sentinel_probability_not_applicable" }
+    require(rule.type == OrbisSentinelType.SCREEN_OBSERVATION ||
+        (rule.screenObservationMode == null && rule.leaveOrbisThresholdMs == null && rule.chatIdleThresholdMs == null)) {
+        "sentinel_screen_observation_fields_not_applicable"
+    }
     when (rule.type) {
         OrbisSentinelType.AGREEMENT -> require(rule.thresholdMs != null && rule.thresholdMs in 600_000L..86_400_000L) { "invalid_sentinel_agreement_interval" }
         OrbisSentinelType.SCREEN_UNLOCK -> require(rule.thresholdMs != null && rule.thresholdMs in 60_000L..86_400_000L) { "invalid_sentinel_screen_unlock_duration" }
-        OrbisSentinelType.SCREEN_OBSERVATION -> require(rule.intervalMs != null && rule.intervalMs in 1_800_000L..10_800_000L && rule.intervalMs % 1_800_000L == 0L) { "invalid_sentinel_observation_interval" }
+        OrbisSentinelType.SCREEN_OBSERVATION -> {
+            if (rule.isFlexibleScreenObservation()) {
+                require(rule.intervalMs == null) { "invalid_sentinel_observation_flexible" }
+                require(rule.leaveOrbisThresholdMs != null || rule.chatIdleThresholdMs != null) { "invalid_sentinel_observation_flexible" }
+                rule.leaveOrbisThresholdMs?.let {
+                    require(it in SCREEN_OBS_FLEX_MIN_THRESHOLD_MS..SCREEN_OBS_FLEX_MAX_THRESHOLD_MS) { "invalid_sentinel_observation_flexible" }
+                }
+                rule.chatIdleThresholdMs?.let {
+                    require(it in SCREEN_OBS_FLEX_MIN_THRESHOLD_MS..SCREEN_OBS_FLEX_MAX_THRESHOLD_MS) { "invalid_sentinel_observation_flexible" }
+                }
+                if (rule.rearm == OrbisSentinelRearm.AFTER_COOLDOWN) {
+                    require(rule.cooldownMs >= SCREEN_OBS_FLEX_MIN_COOLDOWN_MS) { "invalid_sentinel_observation_flexible_cooldown" }
+                }
+            } else {
+                require(rule.leaveOrbisThresholdMs == null && rule.chatIdleThresholdMs == null) { "invalid_sentinel_observation_interval" }
+                require(rule.intervalMs != null && rule.intervalMs in 1_800_000L..10_800_000L && rule.intervalMs % 1_800_000L == 0L) { "invalid_sentinel_observation_interval" }
+            }
+        }
         else -> Unit
     }
-    require(rule.refusalConfig == null || rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK)) { "sentinel_refusal_config_not_applicable" }
+    require(rule.refusalConfig == null || rule.type in setOf(OrbisSentinelType.AGREEMENT, OrbisSentinelType.SCREEN_UNLOCK, OrbisSentinelType.SCREEN_OBSERVATION)) { "sentinel_refusal_config_not_applicable" }
     validateSentinelRefusalConfig(rule.refusalConfig)
     require((rule.escalationAfter == null) == (rule.escalationPrompt == null)) { "invalid_sentinel_escalation" }
     if (rule.escalationAfter != null) require(rule.type == OrbisSentinelType.AGREEMENT && rule.escalationAfter >= 1 &&
@@ -107,7 +128,8 @@ fun sentinelNextDueAtMs(rule: OrbisSentinelRule, resumedAtMs: Long? = null): Lon
         OrbisSentinelType.RITUAL -> rule.policy.dailyScheduledAtMs?.takeIf {
             it >= baseline && rule.policy.lastOccurrenceKey != rule.policy.dailyDate
         }
-        OrbisSentinelType.INTERVAL, OrbisSentinelType.SCREEN_OBSERVATION -> sentinelIntervalNext(rule, resumedAtMs)
+        OrbisSentinelType.INTERVAL -> sentinelIntervalNext(rule, resumedAtMs)
+        OrbisSentinelType.SCREEN_OBSERVATION -> if (rule.isAnchoredIntervalRule()) sentinelIntervalNext(rule, resumedAtMs) else null
         else -> null
     }
 }

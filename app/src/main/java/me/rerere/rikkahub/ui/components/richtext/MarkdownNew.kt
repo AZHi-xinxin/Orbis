@@ -359,7 +359,7 @@ private fun HtmlParagraphContent(
 
     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
     val hasInlineMath = element.select("span.math").any { it.attr("inline") == "true" }
-    val colorScheme = MaterialTheme.colorScheme
+    val colorScheme = adaptiveMarkdownColorScheme()
     val textStyle = LocalTextStyle.current
 
     val (annotatedString, inlineContents) = remember(
@@ -460,11 +460,12 @@ private fun HtmlListItem(
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier.padding(vertical = 2.dp),
             ) {
+                val accentColor = adaptiveMarkdownAccentColor()
                 if (isTaskItem && checkboxInput != null) {
                     // Checkbox indicator
                     Surface(
                         shape = RoundedCornerShape(2.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                        color = accentColor.copy(alpha = 0.14f),
                         modifier = Modifier.padding(end = 4.dp, top = 2.dp),
                     ) {
                         Box(
@@ -477,7 +478,7 @@ private fun HtmlListItem(
                                 Icon(
                                     imageVector = HugeIcons.Tick01,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = accentColor,
                                 )
                             }
                         }
@@ -485,7 +486,7 @@ private fun HtmlListItem(
                 } else {
                     Text(
                         text = bulletText,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = accentColor,
                         modifier = Modifier.alignByBaseline(),
                     )
                 }
@@ -711,7 +712,7 @@ private fun HtmlProgress(element: Element) {
 @Composable
 private fun HtmlInlineGroup(nodes: List<Node>, onClickCitation: (String) -> Unit) {
     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
-    val colorScheme = MaterialTheme.colorScheme
+    val colorScheme = adaptiveMarkdownColorScheme()
     val textStyle = LocalTextStyle.current
     val density = LocalDensity.current
 
@@ -788,7 +789,7 @@ private fun HtmlInlineAsComposable(node: Node, onClickCitation: (String) -> Unit
 
                 else -> {
                     // Render as an inline text segment
-                    val colorScheme = MaterialTheme.colorScheme
+                    val colorScheme = adaptiveMarkdownColorScheme()
                     val textStyle = LocalTextStyle.current
                     val density = LocalDensity.current
                     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering

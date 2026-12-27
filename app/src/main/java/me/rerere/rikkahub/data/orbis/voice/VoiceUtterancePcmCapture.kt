@@ -13,7 +13,8 @@ class VoiceUtteranceAudio internal constructor(
     val wavBytes: ByteArray,
     val sampleRate: Int,
     val durationMs: Long,
-    val config: AudioAnalysisConfig,
+    val config: AudioAnalysisConfig?,
+    val assistantId: String = config?.assistantId.orEmpty(),
 ) {
     override fun toString(): String = "VoiceUtteranceAudio(redacted)"
 }
@@ -150,10 +151,11 @@ internal class ObservedVoiceUtteranceAsr(
     private val delegate: ASRController,
     private val callId: String,
     private val captureId: String,
-    private val config: AudioAnalysisConfig,
+    private val config: AudioAnalysisConfig?,
     private val allowed: () -> Boolean,
     private val capture: VoiceUtterancePcmCapture = VoiceUtterancePcmCapture(),
     private val possiblePlayback: () -> Boolean = { false },
+    private val assistantId: String = config?.assistantId.orEmpty(),
 ) : ASRController by delegate {
     @Volatile private var downstream: ((ByteArray, Int) -> Unit)? = null
     override fun setPcmObserver(observer: ((ByteArray, Int) -> Unit)?) { downstream = observer }
@@ -191,6 +193,6 @@ internal class ObservedVoiceUtteranceAsr(
         if (!runCatching(allowed).getOrDefault(false)) { capture.invalidate(); return null }
         val complete = capture.take(originalTranscript) ?: return null
         return VoiceUtteranceAudio(callId, captureId, pcm16MonoWav(complete.pcm, complete.sampleRate),
-            complete.sampleRate, complete.durationMs, config)
+            complete.sampleRate, complete.durationMs, config, assistantId)
     }
 }

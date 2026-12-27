@@ -37,6 +37,7 @@ class ThemeLauncherSectionsDeviceTest {
                     header={Text("工具与娱乐",color=colors.ink)},footer={Text("设备权限在后台管理",color=colors.mutedInk)}) {id,_,modifier ->
                     val item=orbisToolEntries.firstOrNull {it.destination.name==id}
                     if(item!=null) ToolsTile(item,true,modifier) {}
+                    else if(id=="ENCOUNTER") OrbisEncounterBannerCard(themeLauncherCatalog.getValue(id),"合成说明","等待开放",{},modifier)
                     else if(id in setOf("TABLETOP","BOARDGAMES")) OrbisToolEntryCard(themeLauncherCatalog.getValue(id),"合成说明",{},modifier) {Text("✦")}
                     else OutlinedButton(onClick={},modifier=modifier) {Text(themeLauncherCatalog.getValue(id))}
                 }

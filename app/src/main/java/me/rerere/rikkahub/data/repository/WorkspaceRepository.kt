@@ -87,9 +87,13 @@ class WorkspaceRepository(
             manager.readNativeChunk(workspace.root, path, offset, maxBytes, revision)
         }
 
-    suspend fun readNativeBytes(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun readNativeBytes(
+        id: String,
+        path: String,
+        maxBytes: Int = me.rerere.workspace.WorkspaceNativeFiles.MAX_FILE_BYTES,
+    ): ByteArray = withContext(Dispatchers.IO) {
         val workspace = dao.getById(id) ?: error("workspace_missing")
-        manager.readNativeBytes(workspace.root, path)
+        manager.readNativeBytes(workspace.root, path, maxBytes)
     }
 
     suspend fun listNativeFiles(id: String, path: String): List<WorkspaceFileEntry> = withContext(Dispatchers.IO) {

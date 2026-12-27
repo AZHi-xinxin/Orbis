@@ -316,4 +316,36 @@ class OrbisManualChaptersTest {
                 .any { it.jsonObject.getValue("id").jsonPrimitive.content == chapter })
         }
     }
+
+    @Test fun multiTermAndChinesePhraseChapterSearchAndBuiltinToolHelpWorkWithoutLooping() {
+        val voiceMulti = orbisManualChapterIndex(query = "语音 思考").getValue("chapters").jsonArray
+            .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        assertTrue("Expected voice chapter for '语音 思考', got $voiceMulti", "voice" in voiceMulti)
+
+        val voicePhrase = orbisManualChapterIndex(query = "语音通话免思考").getValue("chapters").jsonArray
+            .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        assertTrue("Expected voice or agent_work chapter for '语音通话免思考', got $voicePhrase", "voice" in voicePhrase || "agent_work" in voicePhrase)
+
+        val actionCard = Tool(
+            name = "orbis_offer_action",
+            description = "递出直达行动卡",
+            execute = { emptyList() },
+        )
+        val alarm = Tool(
+            name = "companion_set_alarm",
+            description = "设定一次性手机闹钟",
+            execute = { emptyList() },
+        )
+        val search = Tool(
+            name = "search_web",
+            description = "联网搜索网页资料",
+            execute = { emptyList() },
+        )
+        val help = appendOrbisHelpTool(listOf(actionCard, alarm, search), build, true).last()
+        for (toolName in listOf("orbis_offer_action", "companion_set_alarm", "search_web")) {
+            val res = call(help, """{"topic":"tool","tool_name":"$toolName"}""")
+            assertTrue("Expected ok=true for $toolName, got $res", res.getValue("ok").jsonPrimitive.boolean)
+            assertEquals(toolName, res.getValue("tool_name").jsonPrimitive.content)
+        }
+    }
 }

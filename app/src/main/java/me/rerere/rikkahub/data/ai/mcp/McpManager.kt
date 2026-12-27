@@ -23,16 +23,20 @@ import kotlinx.coroutines.isActive
 import me.rerere.rikkahub.data.orbis.plugins.PluginMcpPolicy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.oauth.CustomTabsOAuthAuthorizationLauncher
 import me.rerere.oauth.OAuthHttpClient
 import me.rerere.oauth.OAuthLoopbackCallbackServer
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
+import me.rerere.rikkahub.data.network.LoopbackBypassProxySelector
 import me.rerere.rikkahub.utils.JsonInstant
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import kotlin.io.encoding.Base64
@@ -52,6 +56,7 @@ class McpManager(
     val elicitationBroker = McpElicitationBroker()
     val stSelfModelAuth = StSelfModelAuthCoordinator()
     private val okHttpClient = OkHttpClient.Builder()
+        .proxySelector(LoopbackBypassProxySelector())
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.MINUTES)
         .writeTimeout(120, TimeUnit.SECONDS)
@@ -76,7 +81,7 @@ class McpManager(
     private val statusStore = McpStatusStore()
     private val strictHttpClient = HttpClient(OkHttp) {
         followRedirects = false
-        engine { preconfigured = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build() }
+        engine { preconfigured = buildStrictMcpOkHttpClient(okHttpClient) }
         install(ContentNegotiation) { json(Json { isLenient = true }) }
         install(SSE)
     }
@@ -178,7 +183,9 @@ class McpManager(
         args: JsonObject,
         owner: McpElicitationOwner? = null,
     ): List<UIMessagePart> {
-        check(settingsStore.settingsFlow.value.mcpServers.firstOrNull { it.id == serverId }?.let { pluginPolicy.owns(it) } != true) { "plugin_human_action_required" }
+        val settings = settingsStore.settingsFlow.value
+        val mcpServer = settings.mcpServers.firstOrNull { it.id == serverId }
+        check(mcpServer?.let { pluginPolicy.owns(it) } != true) { "plugin_human_action_required" }
         val result = try {
             sessionRegistry.callTool(serverId, toolName, args, owner)
         } catch (e: CancellationException) {
@@ -188,7 +195,8 @@ class McpManager(
         }
         val imageRequest = StMemoryImageProtocol.readArguments(toolName, args)
         val ownerAssistantId = owner?.assistantId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-            ?: settingsStore.settingsFlow.value.getCurrentAssistant().id
+            ?: settings.getCurrentAssistant().id
+        val isStGatewaySession = resolveIsStGatewaySession(settings, ownerAssistantId, mcpServer)
         var stHintEmitted = false
         val parts = result.content.flatMap { content ->
             when (content) {
@@ -199,18 +207,21 @@ class McpManager(
                         return@flatMap listOf(UIMessagePart.Text(e.message ?: "ST 图片校验失败。"))
                     }
                     if (decoded == null) {
-                        val hint = if (!stHintEmitted) {
-                            StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+                        val hintAction = if (!stHintEmitted) {
+                            detectStSelfModelHint(
                                 toolName = toolName,
                                 args = args,
                                 resultText = content.text,
                                 structuredContent = result.structuredContent,
+                                isStGatewaySession = isStGatewaySession,
                             )
                         } else null
-                        if (hint != null) {
+                        if (hintAction != null) {
                             stHintEmitted = true
-                            stSelfModelAuth.clearLease(ownerAssistantId, serverId)
-                            listOf(UIMessagePart.Text(content.text), UIMessagePart.Text(hint))
+                            if (hintAction.second) {
+                                stSelfModelAuth.clearLease(ownerAssistantId, serverId)
+                            }
+                            listOf(UIMessagePart.Text(content.text), UIMessagePart.Text(hintAction.first))
                         } else {
                             listOf(UIMessagePart.Text(content.text))
                         }
@@ -224,18 +235,63 @@ class McpManager(
             }
         }
         if (!stHintEmitted && result.structuredContent != null) {
-            val hint = StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+            val hintAction = detectStSelfModelHint(
                 toolName = toolName,
                 args = args,
                 resultText = "",
                 structuredContent = result.structuredContent,
+                isStGatewaySession = isStGatewaySession,
             )
-            if (hint != null) {
-                stSelfModelAuth.clearLease(ownerAssistantId, serverId)
-                return parts + UIMessagePart.Text(hint)
+            if (hintAction != null) {
+                if (hintAction.second) {
+                    stSelfModelAuth.clearLease(ownerAssistantId, serverId)
+                }
+                return parts + UIMessagePart.Text(hintAction.first)
             }
         }
         return parts
+    }
+
+    private fun resolveIsStGatewaySession(
+        settings: me.rerere.rikkahub.data.datastore.Settings,
+        ownerAssistantId: Uuid,
+        mcpServer: McpServerConfig?,
+    ): Boolean {
+        if (mcpServer == null) return false
+        val assistant = settings.assistants.firstOrNull { it.id == ownerAssistantId }
+            ?: settings.getCurrentAssistant()
+        val chatModel = settings.findModelById(assistant.chatModelId ?: settings.chatModelId) ?: return false
+        val provider = settings.providers.firstOrNull { p -> p.models.any { it.id == chatModel.id } } ?: return false
+        val baseUrl = when (provider) {
+            is ProviderSetting.OpenAI -> provider.baseUrl
+            is ProviderSetting.Claude -> provider.baseUrl
+            is ProviderSetting.Google -> if (provider.vertexAI) null else provider.baseUrl
+        }
+        return StSelfModelDirectProtocol.isSameOriginStGateway(baseUrl, mcpServer)
+    }
+
+    private fun detectStSelfModelHint(
+        toolName: String,
+        args: JsonObject,
+        resultText: String,
+        structuredContent: JsonObject?,
+        isStGatewaySession: Boolean,
+    ): Pair<String, Boolean>? {
+        StSelfModelDirectProtocol.detectSelfPasswordRequiredHint(
+            toolName = toolName,
+            args = args,
+            resultText = resultText,
+            structuredContent = structuredContent,
+            isStGatewaySession = isStGatewaySession,
+        )?.let { return it to true }
+        StSelfModelDirectProtocol.detectGatewayExecutionBindingConflictHint(
+            toolName = toolName,
+            args = args,
+            resultText = resultText,
+            structuredContent = structuredContent,
+            isStGatewaySession = isStGatewaySession,
+        )?.let { return it to false }
+        return null
     }
 
     /** Native consumers need structuredContent and isError before rendering loses that envelope. */
@@ -374,3 +430,26 @@ class McpManager(
         return UIMessagePart.Image(url = filesManager.getFile(entity).toUri().toString())
     }
 }
+
+/**
+ * Builds the strict no-redirect / no-replay OkHttpClient used for strict-endpoint and POST-only
+ * MCP connections. Uses a dedicated zero-idle connection pool and closes HTTP/1.1 POST sockets
+ * immediately after each response so servers with short keep-alive timeouts (such as uvicorn's
+ * 5-second default on local ST) never leave stale half-closed sockets in the pool to fail with
+ * `unexpected end of stream` when `retryOnConnectionFailure(false)` is active.
+ */
+internal fun buildStrictMcpOkHttpClient(base: OkHttpClient): OkHttpClient =
+    base.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+        .addInterceptor { chain ->
+            val request = chain.request()
+            if (request.method.equals("POST", ignoreCase = true) && request.header("Connection") == null) {
+                chain.proceed(request.newBuilder().header("Connection", "close").build())
+            } else {
+                chain.proceed(request)
+            }
+        }
+        .build()

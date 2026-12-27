@@ -160,7 +160,8 @@ class WorkspaceManager(
     fun readNativeChunk(root: String, path: String, offset: Long, maxBytes: Int, revision: String? = null): WorkspaceFileChunk =
         nativeFiles.readChunk(nativePath(root, path), offset, maxBytes, revision)
 
-    fun readNativeBytes(root: String, path: String): ByteArray = nativeFiles.readBytes(nativePath(root, path))
+    fun readNativeBytes(root: String, path: String, maxBytes: Int = WorkspaceNativeFiles.MAX_FILE_BYTES): ByteArray =
+        nativeFiles.readBytes(nativePath(root, path), maxBytes)
 
     /** Lists the same host-backed mounts used by native reads, without requiring a Linux shell. */
     fun listNativeFiles(root: String, path: String): List<WorkspaceFileEntry> {

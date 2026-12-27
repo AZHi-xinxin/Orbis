@@ -80,5 +80,43 @@ internal class SettingsReadProtection {
         true
     }
 
+    /**
+     * Serializes an external-store critical section (such as removing a ChatGPT Plan registration)
+     * against [update] using the exact same [mutex], supplying the latest trusted committed
+     * [Settings] snapshot (never a stale UI [StateFlow] emission or uninitialized dummy).
+     * If [readLatest] fails with [IOException], latches read-only and publishes [readOnlySnapshot]
+     * via [publish] so UI state matches write protection immediately.
+     */
+    suspend fun <T> withWriteLock(
+        readLatest: (suspend () -> Settings)? = null,
+        publish: ((Settings) -> Unit)? = null,
+        action: suspend (latest: Settings) -> T,
+    ): T = mutex.withLock {
+        val cached = lastSuccessful
+        check(!unavailable && cached != null && !cached.init) {
+            "settings_not_ready_or_read_failed"
+        }
+        val latest = if (readLatest != null) {
+            val fresh = try {
+                readLatest()
+            } catch (error: IOException) {
+                unavailable = true
+                publish?.invoke(readOnlySnapshot())
+                throw error
+            }
+            check(!fresh.init && fresh.readRevision >= cached.readRevision) {
+                "settings_source_not_ready"
+            }
+            if (fresh.readRevision > cached.readRevision) {
+                lastSuccessful = fresh
+                publish?.invoke(fresh)
+            }
+            fresh
+        } else {
+            cached
+        }
+        action(latest)
+    }
+
     private fun readOnlySnapshot(): Settings = lastSuccessful?.copy(init = true) ?: Settings.dummy()
 }

@@ -46,11 +46,13 @@ class OrbisCharacterActivity : ComponentActivity() {
         currentRoute = intent
         setContent {
             val widgetId = currentRoute?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-            val directOwner = currentRoute?.getStringExtra("character_owner")
+            val openChatOwner = currentRoute?.getStringExtra("open_chat_owner")
+            val directOwner = openChatOwner ?: currentRoute?.getStringExtra("character_owner")
+            val launchChatDirectly = widgetId != AppWidgetManager.INVALID_APPWIDGET_ID || !openChatOwner.isNullOrBlank()
             val developmentPreview = BuildConfig.DEBUG && currentRoute?.getBooleanExtra("development_room_preview", false) == true
             // A warm widget launch must discard the previous owner's stage immediately,
             // including its pending work and TTS, before resolving the new binding.
-            key(widgetId, directOwner, developmentPreview) {
+            key(widgetId, directOwner, launchChatDirectly, developmentPreview) {
             val settings by koinInject<SettingsStore>().settingsFlow.collectAsStateWithLifecycle()
             var resolved by remember { mutableStateOf(false) }
             var owner by remember { mutableStateOf<String?>(null) }
@@ -66,7 +68,7 @@ class OrbisCharacterActivity : ComponentActivity() {
             val assistant = settings.assistants.firstOrNull { it.id.toString() == resolvedOwner }
             me.rerere.rikkahub.ui.theme.RikkahubTheme { OrbisVisualTheme {
                 if (assistant != null) key(owner) {
-                    if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    if (launchChatDirectly) {
                         val repository = koinInject<ConversationRepository>()
                         var failed by remember { mutableStateOf(false) }
                         LaunchedEffect(assistant.id) {

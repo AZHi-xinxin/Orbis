@@ -1,9 +1,16 @@
 package me.rerere.rikkahub.data.orbis.integration
 
+import java.net.URI
 import java.util.UUID
 import kotlinx.serialization.json.*
 import me.rerere.ai.provider.*
+import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.mcp.McpStatus
+import me.rerere.rikkahub.data.ai.mcp.classifyMcpStatus
+import me.rerere.rikkahub.data.ai.mcp.serverUrl
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.canUseCallNativeAudio
+import me.rerere.rikkahub.data.model.canUseVideoCallBurstFrames
 import me.rerere.rikkahub.data.orbis.memory.OrbisMemoryMode
 import me.rerere.tts.provider.TTSProviderSetting
 import kotlin.uuid.Uuid
@@ -55,9 +62,20 @@ internal object AiConfigurationRules {
                     put("base_url", publicUrl?.let(::JsonPrimitive) ?: JsonNull)
                     put("supports_tools", ModelAbility.TOOL in model.abilities)
                     put("supports_images", Modality.IMAGE in model.inputModalities)
+                    put("supports_audio", model.supportsAudioInput)
                     put("credential_returned", false)
                 })
             }
+            val canCallNativeAudio = assistant.canUseCallNativeAudio(model, effective)
+            val canVideoBurst = assistant.canUseVideoCallBurstFrames(model, effective)
+            put("call_multimodal_capabilities", buildJsonObject {
+                put("model_supports_audio", model?.supportsAudioInput == true)
+                put("model_supports_images", model != null && Modality.IMAGE in model.inputModalities)
+                put("call_native_audio_enabled", assistant.orbisCallNativeAudioEnabled)
+                put("video_call_burst_frames_enabled", assistant.orbisVideoCallBurstFramesEnabled)
+                put("can_offer_call_native_audio", canCallNativeAudio)
+                put("can_offer_video_call_burst_frames", canVideoBurst)
+            })
             val resolvedTtsId = settings.selectedTTSProviderId.takeIf { it in existingTtsIds }
             put("selected_tts_id", resolvedTtsId?.let { JsonPrimitive(it.toString()) } ?: JsonNull)
             if (includeCatalog) put("providers", JsonArray(settings.providers.map { provider -> buildJsonObject {
@@ -75,10 +93,9 @@ internal object AiConfigurationRules {
                 put("mode", assistant.orbisMemoryMode.name.lowercase()); put("auto_inject", assistant.orbisMemoryAutoInject)
                 put("semantic_recall", assistant.orbisSemanticRecall)
             })
-            if (includeCatalog) put("mcp", JsonArray(settings.mcpServers.filter { it.id in assistant.mcpServers }.map { server -> buildJsonObject {
-                put("id", server.id.toString()); put("name", server.commonOptions.displayTitle.take(160))
-                put("enabled", server.commonOptions.enable); put("tool_count", server.commonOptions.tools.count { it.enable })
-            } }))
+            if (includeCatalog) put("mcp", JsonArray(settings.mcpServers.filter { it.id in assistant.mcpServers }.map { server ->
+                mcpInspectSummary(server)
+            }))
             put("backup_tool", "orbis_backup")
         }
     }
@@ -205,5 +222,99 @@ internal object AiConfigurationRules {
             is TTSProviderSetting.SystemTTS -> Triple("system", "", "")
         }
         put("kind", detail.first); put("model", detail.second.take(240)); put("voice", detail.third.take(240))
+    }
+
+    /** Public non-secret URL projection for inspect: strips userInfo/fragment and redacts arbitrary queries. */
+    fun sanitizedMcpEndpointForInspect(rawUrl: String): String? {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase()?.takeIf { it in setOf("http", "https") } ?: return null
+        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+        val port = if ((scheme == "https" && uri.port == 443) || (scheme == "http" && uri.port == 80)) -1 else uri.port
+        val path = uri.rawPath.orEmpty()
+        val query = when {
+            uri.rawQuery.isNullOrEmpty() -> ""
+            uri.rawQuery == "tool_profile=daily" -> "?tool_profile=daily"
+            else -> "?<redacted>"
+        }
+        val portPart = if (port > 0) ":$port" else ""
+        return "$scheme://$host$portPart$path$query"
+    }
+
+    /** Non-secret MCP metadata for AI self-inspection and troubleshooting; never returns credentials or raw header names. */
+    fun mcpInspectSummary(server: McpServerConfig, status: McpStatus? = null): JsonObject {
+        val authHeader = server.commonOptions.headers.firstOrNull { it.first.equals("authorization", ignoreCase = true) }?.second
+        val hasAuth = !authHeader.isNullOrBlank() || server.commonOptions.oauth?.isAuthorized == true
+        val hasBearer = authHeader != null && authHeader.startsWith("Bearer ") && authHeader.removePrefix("Bearer ").isNotBlank()
+        val diag = status?.let {
+            classifyMcpStatus(it, enabled = if (it is McpStatus.Error) true else server.commonOptions.enable)
+        }
+        return buildJsonObject {
+            put("id", server.id.toString())
+            put("name", server.commonOptions.displayTitle.take(160))
+            put("enabled", server.commonOptions.enable)
+            put("tool_count", server.commonOptions.tools.count { it.enable })
+            put("transport", when (server) {
+                is McpServerConfig.StreamableHTTPServer -> "streamable_http"
+                is McpServerConfig.SseTransportServer -> "sse"
+            })
+            put("endpoint", sanitizedMcpEndpointForInspect(server.serverUrl)?.let(::JsonPrimitive) ?: JsonNull)
+            put("post_only", server is McpServerConfig.StreamableHTTPServer && server.commonOptions.postOnly)
+            put("has_auth_header", hasAuth)
+            if (authHeader != null) put("auth_has_bearer_prefix", hasBearer)
+            put("connection_status", when (status) {
+                McpStatus.Connected -> "connected"
+                McpStatus.Connecting, is McpStatus.Reconnecting, McpStatus.Authorizing -> "connecting"
+                McpStatus.NeedsAuthorization -> "needs_authorization"
+                is McpStatus.Error -> "error"
+                else -> "idle"
+            })
+            if (status is McpStatus.Error && diag != null) {
+                put("error_code", diag.code)
+                diag.httpStatus?.let { put("http_status", it) }
+            }
+        }
+    }
+
+    /**
+     * Repairs non-secret transport/endpoint/postOnly fields on an assistant-owned, non-plugin MCP.
+     * Never reads or modifies headers, OAuth credentials, or the human enable switch.
+     */
+    fun repairMcp(
+        settings: Settings,
+        owner: String,
+        id: String,
+        transport: String? = null,
+        endpoint: String? = null,
+        postOnly: Boolean? = null,
+        isPluginOwned: (McpServerConfig) -> Boolean = { false },
+    ): Settings {
+        val assistant = requireOwner(settings, owner)
+        require(transport != null || endpoint != null || postOnly != null) { "missing_change" }
+        val uuid = runCatching { Uuid.parse(id) }.getOrNull() ?: error("mcp_not_owned")
+        val old = settings.mcpServers.singleOrNull { it.id == uuid && it.id in assistant.mcpServers }
+            ?: error("mcp_not_owned")
+        check(!isPluginOwned(old)) { "mcp_plugin_managed" }
+        val targetTransport = when (transport) {
+            null -> if (old is McpServerConfig.SseTransportServer) "sse" else "streamable_http"
+            "streamable_http", "sse" -> transport
+            else -> error("invalid_transport")
+        }
+        if (targetTransport == "sse" && postOnly == true) error("sse_has_no_post_only")
+        val targetUrl = if (endpoint == null) old.serverUrl else {
+            val draftKind = if (targetTransport == "sse") "mcp_sse" else "mcp_http"
+            runCatching {
+                ConnectionDraft(draftKind, old.commonOptions.displayTitle.ifBlank { "MCP" }.take(60), endpoint, auth = "none")
+                    .normalized().endpoint
+            }.getOrElse { error("invalid_endpoint") }
+        }
+        val nextOptions = old.commonOptions.copy(
+            postOnly = if (targetTransport == "streamable_http") (postOnly ?: old.commonOptions.postOnly) else false,
+        )
+        val updated: McpServerConfig = if (targetTransport == "sse") {
+            McpServerConfig.SseTransportServer(id = old.id, commonOptions = nextOptions, url = targetUrl)
+        } else {
+            McpServerConfig.StreamableHTTPServer(id = old.id, commonOptions = nextOptions, url = targetUrl)
+        }
+        return settings.copy(mcpServers = settings.mcpServers.map { if (it.id == old.id) updated else it })
     }
 }

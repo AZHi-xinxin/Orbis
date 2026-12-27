@@ -37,6 +37,19 @@ val repositoryModule = module {
                     assistantId.toString(),
                     conversationId.toString(),
                 )
+            },
+            onMessageIdsDeleted = { assistantId, deletedIds ->
+                val messageNodeDao = get<me.rerere.rikkahub.data.db.dao.MessageNodeDAO>()
+                val compactionDao = get<me.rerere.rikkahub.data.db.AppDatabase>().orbisCompactionDao()
+                me.rerere.rikkahub.data.orbis.theme.pruneOrphanedBubbleNotes(
+                    context = observationContext,
+                    assistantId = assistantId.toString(),
+                    candidateMessageIds = deletedIds,
+                    isStillReferenced = { msgId ->
+                        val needle = me.rerere.rikkahub.utils.JsonInstant.encodeToString(msgId)
+                        messageNodeDao.hasFileReference(needle) || compactionDao.hasMessageReference(needle)
+                    },
+                )
             })
     }
 

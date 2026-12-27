@@ -52,10 +52,11 @@ internal fun OrbisProactiveDecisionEntry() {
         { open = true; refresh() })
     if (open) AlertDialog(onDismissRequest = { if (!busy) open = false }, title = { Text("主动联系判断") },
         text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("为选中的闲置/定时提醒增加一次只读判断。模型选择 NO_ACTION 时不产生聊天气泡或通知；决定联系才走原助手、原对话的正常回复和工具权限。")
-            Text("判断本身也消耗你所配置模型的用量。最多每 24 小时 3 次，至少间隔 30 分钟；失败、取消、沉默都计入次数，不自动重试。", style = MaterialTheme.typography.bodySmall)
-            Text("判断仅使用现有文字、角色、会话提示和可用本地记忆；不调用工具、不新读屏、不生图、不发起 OCR，也不另存服务端聊天副本。", style = MaterialTheme.typography.bodySmall)
-            Text("离开对话后仍可只读判断。有人正在提交、队列暂停、等待工具确认或恢复状态无法确认时会跳过，不会偷偷新开聊天。", style = MaterialTheme.typography.bodySmall)
+            Text("提醒到点时先让 AI 自己想一想：想说话再发消息，觉得不用打扰就安静跳过。")
+            OrbisCollapsibleHint(
+                summary = "判断也会消耗模型用量（每日最多 3 次，间隔 ≥30 分钟）。",
+                detail = "仅读取现有文字与本地记忆做只读判断，不调用工具、不读屏、不生图；正在对话、队列暂停或等待确认时自动跳过。无论决定联系、保持安静还是取消都计入当日次数，不自动重试。",
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("启用只读判断")
                 Switch(state.settings.enabled, enabled = !busy && error == null, onCheckedChange = {

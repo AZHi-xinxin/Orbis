@@ -13,6 +13,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
+import me.rerere.rikkahub.data.ai.mcp.mcpModelName
 import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
 
 /**
@@ -26,6 +27,22 @@ import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
  */
 internal const val DEFERRED_CALL_TOOL = "orbis_tool_call"
 internal const val TOOL_FOLDING_TOOL = "orbis_tool_folding"
+internal const val ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT = 500
+
+internal fun sanitizeToolFoldingConfig(config: OrbisToolFoldingConfig): OrbisToolFoldingConfig = config.copy(
+    foldedTools = config.foldedTools.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        .take(ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT).toSet(),
+    pinnedDirectTools = config.pinnedDirectTools.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        .take(ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT).toSet(),
+)
+
+internal fun toolFoldingOverrideLimitViolation(config: OrbisToolFoldingConfig): Pair<String, Int>? {
+    val foldedSize = config.foldedTools.map { it.trim() }.filter { it.isNotEmpty() }.distinct().size
+    if (foldedSize > ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT) return "folded_tools" to foldedSize
+    val pinnedSize = config.pinnedDirectTools.map { it.trim() }.filter { it.isNotEmpty() }.distinct().size
+    if (pinnedSize > ORBIS_TOOL_FOLDING_OVERRIDE_LIMIT) return "pinned_direct_tools" to pinnedSize
+    return null
+}
 
 private val SYSTEM_REQUIRED_DIRECT_TOOL_NAMES = setOf(
     DISCOVERY_TOOL,
@@ -36,11 +53,12 @@ private val SYSTEM_REQUIRED_DIRECT_TOOL_NAMES = setOf(
 )
 
 private val CORE_DIRECT_TOOL_NAMES = setOf(
-    // Discovery, proxy, folding, tasks, self-check & help
+    // Discovery, proxy, folding, tasks, action cards, self-check & help
     DISCOVERY_TOOL,
     DEFERRED_CALL_TOOL,
     TOOL_FOLDING_TOOL,
     TASK_TOOL,
+    me.rerere.rikkahub.ui.components.message.ORBIS_OFFER_ACTION_TOOL_NAME,
     "orbis_help",
     "orbis_self_check",
     "ask_user",
@@ -121,16 +139,26 @@ internal fun isSystemRequiredDirectTool(tool: Tool, pendingToolNames: Set<String
     return false
 }
 
-internal fun isDefaultCoreDirectToolName(toolName: String, approvalLabel: String? = null): Boolean {
+internal fun isDefaultCoreDirectToolName(
+    toolName: String,
+    approvalLabel: String? = null,
+    originalMcpName: String? = null,
+): Boolean {
     if (toolName in CORE_DIRECT_TOOL_NAMES) return true
+    if (originalMcpName != null && originalMcpName in CORE_DIRECT_TOOL_NAMES) return true
     if (me.rerere.rikkahub.data.orbis.privateroom.isPrivateRoomToolName(toolName)) return true
     if (toolName.startsWith("mcp__StillerBrain__", ignoreCase = true)) return true
+    val canonical = originalMcpName ?: toolName
+    if (canonical.startsWith("mcp__StillerBrain", ignoreCase = true)) {
+        val serverSegment = canonical.removePrefix("mcp__").substringBefore("__", missingDelimiterValue = "")
+        if (serverSegment.startsWith("StillerBrain", ignoreCase = true)) return true
+    }
     if (approvalLabel?.startsWith("MCP StillerBrain", ignoreCase = true) == true) return true
     return false
 }
 
 internal fun isCoreDirectTool(tool: Tool, pendingToolNames: Set<String> = emptySet()): Boolean {
-    if (isDefaultCoreDirectToolName(tool.name, tool.hostApproval?.label) || tool.requiresStDirectCall()) return true
+    if (isDefaultCoreDirectToolName(tool.name, tool.hostApproval?.label, tool.originalMcpName) || tool.requiresStDirectCall()) return true
     if (pendingToolNames.any { tool.matchesMcpModelName(it) || tool.name == it }) return true
     return false
 }
@@ -140,12 +168,24 @@ internal fun isToolNameFolded(
     config: OrbisToolFoldingConfig,
     originalMcpName: String? = null,
     approvalLabel: String? = null,
+    extraAliases: Set<String> = emptySet(),
 ): Boolean {
-    if (isSystemRequiredDirectToolName(toolName)) return false
-    fun matches(set: Set<String>) = toolName in set || (originalMcpName != null && originalMcpName in set)
+    if (isSystemRequiredDirectToolName(toolName) ||
+        (originalMcpName != null && isSystemRequiredDirectToolName(originalMcpName))
+    ) return false
+    val computedAlias = mcpModelName(toolName).takeIf { it != toolName }
+    val originalAlias = originalMcpName?.let { orig -> mcpModelName(orig).takeIf { it != orig } }
+    fun matches(set: Set<String>): Boolean {
+        if (set.isEmpty()) return false
+        if (toolName in set) return true
+        if (computedAlias != null && computedAlias in set) return true
+        if (originalMcpName != null && originalMcpName in set) return true
+        if (originalAlias != null && originalAlias in set) return true
+        return extraAliases.any { it in set }
+    }
     if (matches(config.pinnedDirectTools)) return false
     if (matches(config.foldedTools)) return true
-    return if (config.useDefaultPreset) !isDefaultCoreDirectToolName(toolName, approvalLabel) else false
+    return if (config.useDefaultPreset) !isDefaultCoreDirectToolName(toolName, approvalLabel, originalMcpName) else false
 }
 
 internal fun isToolFolded(
@@ -161,17 +201,35 @@ internal fun toggleToolFoldingInConfig(
     config: OrbisToolFoldingConfig,
     toolName: String,
     fold: Boolean,
+    extraAliases: Set<String> = emptySet(),
+    isLockedDirect: Boolean = false,
 ): OrbisToolFoldingConfig {
-    if (isSystemRequiredDirectToolName(toolName)) return config
+    val equivalents = buildSet {
+        add(toolName)
+        val computed = mcpModelName(toolName)
+        if (computed != toolName) add(computed)
+        addAll(extraAliases)
+    }
+    val locked = isLockedDirect || equivalents.any(::isSystemRequiredDirectToolName)
+    if (locked) {
+        return if (fold) config else config.copy(
+            foldedTools = config.foldedTools - equivalents,
+            pinnedDirectTools = config.pinnedDirectTools - equivalents,
+        )
+    }
     return if (fold) {
         config.copy(
-            foldedTools = config.foldedTools + toolName,
-            pinnedDirectTools = config.pinnedDirectTools - toolName,
+            foldedTools = (config.foldedTools - equivalents) + toolName,
+            pinnedDirectTools = config.pinnedDirectTools - equivalents,
         )
     } else {
         config.copy(
-            foldedTools = config.foldedTools - toolName,
-            pinnedDirectTools = if (config.useDefaultPreset) config.pinnedDirectTools + toolName else config.pinnedDirectTools - toolName,
+            foldedTools = config.foldedTools - equivalents,
+            pinnedDirectTools = if (config.useDefaultPreset) {
+                (config.pinnedDirectTools - equivalents) + toolName
+            } else {
+                config.pinnedDirectTools - equivalents
+            },
         )
     }
 }

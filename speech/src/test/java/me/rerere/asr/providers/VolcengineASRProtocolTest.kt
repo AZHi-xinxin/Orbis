@@ -79,12 +79,69 @@ class VolcengineASRProtocolTest {
         assertEquals("您好。", completed.finalText)
     }
 
-    @Test fun `cumulative and repeated results cannot replace an already finalized turn`() {
+    @Test fun `cumulative segments without top level text are joined once and completed turns stay immutable`() {
         val result = Json.parseToJsonElement("""{"utterances":[{"text":"第一句","definite":true},{"text":"第二句","definite":true}]}""").jsonObject
         val turn = VolcengineASRProtocol.voiceTurn(ASRVoiceTurn(), result)
-        assertEquals("第一句", turn.finalText)
+        assertEquals("第一句第二句", turn.finalText)
         assertEquals(turn, VolcengineASRProtocol.voiceTurn(turn, result))
         assertEquals(turn, VolcengineASRProtocol.voiceTurn(turn, Json.parseToJsonElement("""{"utterances":[{"text":"其他","definite":true}]}""").jsonObject))
+    }
+
+    @Test fun `definite prefix and partial tail wait for a complete corrected full response`() {
+        val preview = Json.parseToJsonElement("""
+            {"text":"一二，三","utterances":[
+                {"text":"一二","start_time":120,"end_time":800,"definite":true},
+                {"text":"三","start_time":950,"end_time":1200,"definite":false}
+            ]}
+        """).jsonObject
+        val turn = VolcengineASRProtocol.voiceTurn(ASRVoiceTurn(), preview)
+        assertNotNull(turn.itemId)
+        assertFalse(turn.speechEnded)
+        assertNull(turn.finalText)
+        assertNull(turn.audioEndMs)
+        val final = Json.parseToJsonElement("""
+            {"text":"一二，三四。","utterances":[
+                {"text":"一二","start_time":90,"end_time":800,"definite":true},
+                {"text":"三四","start_time":950,"end_time":1450,"definite":true}
+            ]}
+        """).jsonObject
+        val complete = VolcengineASRProtocol.voiceTurn(turn, final)
+        assertTrue(complete.isComplete)
+        assertEquals(turn.itemId, complete.itemId)
+        assertEquals("一二，三四。", complete.finalText)
+        assertEquals(90L, complete.audioStartMs)
+        assertEquals(1450L, complete.audioEndMs)
+    }
+
+    @Test fun `voice note text follows full packets even after an earlier sentence was definite`() {
+        val first = Json.parseToJsonElement("""{"text":"hello","utterances":[{"text":"hello","definite":true}]}""").jsonObject
+        val last = VolcengineASRProtocol.decode(serverFrame(
+            """{"result":{"text":"","utterances":[{"text":"hello","definite":true},{"text":" world","definite":true}]}}""",
+            flags = 3, compressed = true,
+        ))
+        assertTrue(last.isLast)
+        assertEquals("hello", VolcengineASRProtocol.transcript(first))
+        assertEquals("hello world", VolcengineASRProtocol.transcript(last.result))
+        val call = VolcengineASRProtocol.voiceTurn(ASRVoiceTurn(), first)
+        assertEquals(call, VolcengineASRProtocol.voiceTurn(call, last.result))
+    }
+
+    @Test fun `missing or partial segment cannot commit a prefix or revive an older preview`() {
+        val initial = ASRVoiceTurn().started("turn")
+        for (payload in listOf(
+            """{"utterances":[{"text":"一","definite":true},{"text":"二"}]}""",
+            """{"utterances":[{"text":"一","definite":false},{"text":"二","definite":true}]}""",
+            """{"utterances":[{"text":"一","definite":true},{"definite":true}]}""",
+            """{"text":"一二","utterances":[]}""",
+        )) {
+            val turn = VolcengineASRProtocol.voiceTurn(initial, Json.parseToJsonElement(payload).jsonObject)
+            assertFalse(turn.speechEnded)
+            assertNull(turn.finalText)
+        }
+        assertNull(VolcengineASRProtocol.transcript(null))
+        assertNull(VolcengineASRProtocol.transcript(Json.parseToJsonElement(
+            """{"utterances":[{"text":"first"},{"definite":true}]}"""
+        ).jsonObject))
     }
 
     @Test fun `preview without utterances marks active speech and empty definite completes`() {

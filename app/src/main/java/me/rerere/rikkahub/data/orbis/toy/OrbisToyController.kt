@@ -252,15 +252,17 @@ class OrbisToyController private constructor(context: Context) {
             expectedEpoch == activationEpoch && expectedScope == approvalScope() && hasConnectionPermission()
         }
     }
+    suspend fun stopAndDisconnectNow(reason: String = "已尝试停止并断开。") = withContext(Dispatchers.Main.immediate) {
+        sequence++; activationEpoch++
+        stopScan(); connectJob?.cancel(); connectJob = null
+        session.stop(disconnect = true, reason = reason)
+        links.values.toList().forEach { it.close() }; links.clear()
+        candidates.clear()
+        discoveryMutable.value = ToyDiscoveryState(message = reason)
+    }
+
     fun stopAndDisconnect(reason: String = "已尝试停止并断开。") {
-        scope.launch {
-            sequence++; activationEpoch++
-            stopScan(); connectJob?.cancel(); connectJob = null
-            session.stop(disconnect = true, reason = reason)
-            links.values.toList().forEach { it.close() }; links.clear()
-            candidates.clear()
-            discoveryMutable.value = ToyDiscoveryState(message = reason)
-        }
+        scope.launch { stopAndDisconnectNow(reason) }
     }
 
     private inner class GattToyTransport(override var profile: ToyProfile) : ToyTransport {

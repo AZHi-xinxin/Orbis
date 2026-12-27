@@ -272,7 +272,11 @@ fun UIMessage.withVoiceNoteTranscripts(
         trailingFinishTurnVoiceNoteClosure(parts, orbisVoiceNoteFinishedToolCallIds)
     } else null
     val projected = parts.mapNotNull { part ->
-        if (call && part is UIMessagePart.Audio && part.isCallObservationAudio()) {
+        if (part is UIMessagePart.Audio && part.isCallNativeAudio()) {
+            // Transient call native audio is only projected by OrbisNativeAudioProjection on the current turn;
+            // older turns or non-audio models already have the ASR transcript text in this message.
+            null
+        } else if (call && part is UIMessagePart.Audio && part.isCallObservationAudio()) {
             // No repeated ASR or failure paragraph. The opening rule establishes this source.
             part.callObservationNote()?.let { UIMessagePart.Text("【声音补充】$it") }
         } else part.voiceNoteRequestPart(includeAudioObservation = role == MessageRole.USER, address = address)

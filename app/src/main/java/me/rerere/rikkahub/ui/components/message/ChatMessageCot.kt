@@ -91,15 +91,18 @@ sealed interface ThinkingStep {
 sealed interface MessagePartBlock {
     data class ThinkingBlock(val steps: List<ThinkingStep>) : MessagePartBlock
     data class ContentBlock(val part: UIMessagePart, val index: Int) : MessagePartBlock
+    data class ImageGroupBlock(val items: List<ChatImageTileItem>, val startIndex: Int) : MessagePartBlock
 }
 
 /**
- * 将 parts 分组成 ThinkingBlock 和 ContentBlock
- * 连续的 Reasoning、客户端 Tool 和 ServerTool 会被分组到一个 ThinkingBlock 中
+ * 将 parts 分组成 ThinkingBlock、ImageGroupBlock 和 ContentBlock
+ * 连续的 Reasoning、客户端 Tool 和 ServerTool 会被分组到一个 ThinkingBlock 中；
+ * 连续 2 张及以上普通图片会被分组到一个 ImageGroupBlock 中用于横向多图网格排布 (#68)。
  */
 fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
     val result = mutableListOf<MessagePartBlock>()
     var currentThinkingSteps = mutableListOf<ThinkingStep>()
+    var currentImages = mutableListOf<ChatImageTileItem>()
 
     fun flushThinkingSteps() {
         if (currentThinkingSteps.isNotEmpty()) {
@@ -108,14 +111,37 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
         }
     }
 
+    fun flushImages() {
+        if (currentImages.size >= 2) {
+            result.add(
+                MessagePartBlock.ImageGroupBlock(
+                    items = currentImages.toList(),
+                    startIndex = currentImages.first().partIndex,
+                )
+            )
+            currentImages = mutableListOf()
+        } else if (currentImages.size == 1) {
+            val single = currentImages.first()
+            result.add(MessagePartBlock.ContentBlock(single.image, single.partIndex))
+            currentImages = mutableListOf()
+        }
+    }
+
     this.fastForEachIndexed { index, part ->
         when (part) {
             is UIMessagePart.Text -> {
                 val historical = part.deepSeekHistoryTool()
-                if (historical != null) currentThinkingSteps.add(ThinkingStep.ServerToolStep(historical))
-                else { flushThinkingSteps(); result.add(MessagePartBlock.ContentBlock(part, index)) }
+                if (historical != null) {
+                    flushImages()
+                    currentThinkingSteps.add(ThinkingStep.ServerToolStep(historical))
+                } else {
+                    flushThinkingSteps()
+                    flushImages()
+                    result.add(MessagePartBlock.ContentBlock(part, index))
+                }
             }
             is UIMessagePart.Reasoning -> {
+                flushImages()
                 currentThinkingSteps.add(ThinkingStep.ReasoningStep(part))
             }
 
@@ -123,20 +149,37 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
                 val voices = part.successfulOrbisVoiceNotes()
                 if (voices.isNotEmpty()) {
                     flushThinkingSteps()
+                    flushImages()
                     voices.forEach { result.add(MessagePartBlock.ContentBlock(it, index)) }
-                } else currentThinkingSteps.add(ThinkingStep.ToolStep(part))
+                } else {
+                    flushImages()
+                    currentThinkingSteps.add(ThinkingStep.ToolStep(part))
+                }
             }
 
             is UIMessagePart.ServerTool -> {
+                flushImages()
                 currentThinkingSteps.add(ThinkingStep.ServerToolStep(part))
+            }
+
+            is UIMessagePart.Image -> {
+                flushThinkingSteps()
+                if (isGroupableChatImagePart(part)) {
+                    currentImages.add(ChatImageTileItem(partIndex = index, image = part))
+                } else {
+                    flushImages()
+                    result.add(MessagePartBlock.ContentBlock(part, index))
+                }
             }
 
             else -> {
                 flushThinkingSteps()
+                flushImages()
                 result.add(MessagePartBlock.ContentBlock(part, index))
             }
         }
     }
     flushThinkingSteps()
+    flushImages()
     return result
 }

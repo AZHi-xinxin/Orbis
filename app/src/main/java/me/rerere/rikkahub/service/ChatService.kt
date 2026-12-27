@@ -6,6 +6,7 @@ import me.rerere.ai.provider.providers.openai.withManualReasoningScrubExcluded
 import me.rerere.rikkahub.data.model.ChatAudioRoute
 import me.rerere.rikkahub.data.model.chatAudioRoute
 import me.rerere.rikkahub.data.model.callAudioAnalysisEnabled
+import me.rerere.rikkahub.data.model.callNativeAudioActive
 
 import me.rerere.rikkahub.data.model.withMessageRecall
 import me.rerere.rikkahub.data.orbis.boundary.BoundaryWakePermit
@@ -99,8 +100,10 @@ import me.rerere.rikkahub.data.orbis.OrbisQueuePauseStore
 import me.rerere.rikkahub.data.orbis.QueuePauseStatus
 import me.rerere.rikkahub.data.orbis.FreshHumanInputRecoveryStore
 import me.rerere.rikkahub.data.orbis.FreshHumanRecoveryStatus
+import me.rerere.rikkahub.data.ai.reasoning.canOptimizeHistoricalReasoning
 import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStore
 import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStatus
+import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeSummary
 import me.rerere.rikkahub.data.orbis.orbisEventCompletionState
 import me.rerere.rikkahub.data.ai.transformers.OrbisEventTransformer
 import me.rerere.ai.ui.canResumeToolExecution
@@ -301,6 +304,26 @@ class ChatService(
     private val bodyStatus: me.rerere.rikkahub.data.orbis.body.BodyStatusRuntime? = null,
 ) {
     private val gatewayRequests = OrbisGatewayRequestLedger()
+    @Volatile private var callNativeAudioSweepJob: Job? = null
+
+    private fun scheduleCallNativeAudioCleanupSweep(deleteAllNow: Boolean = false) {
+        val previous = callNativeAudioSweepJob
+        callNativeAudioSweepJob = appScope.launch(Dispatchers.IO) {
+            previous?.cancel()
+            runCatching { me.rerere.rikkahub.data.model.cleanupCallNativeAudioCache(context, deleteAll = deleteAllNow) }
+            while (isActive) {
+                val nextDelay = runCatching {
+                    me.rerere.rikkahub.data.model.nextCallNativeAudioExpiryDelayMs(context)
+                }.getOrNull() ?: break
+                delay(nextDelay + 500L)
+                runCatching { me.rerere.rikkahub.data.model.cleanupCallNativeAudioCache(context) }
+            }
+        }
+    }
+
+    init {
+        scheduleCallNativeAudioCleanupSweep()
+    }
     private val gatewayInvocations = GatewayInvocationTracker<OrbisGatewayRequest>(key = { it.requestId })
     private val gatewayTurnControl by lazy { OrbisGatewayTurnControl(httpClient) }
     private val gatewayThreadControl by lazy { OrbisGatewayThreadControl(httpClient) }
@@ -314,7 +337,48 @@ class ChatService(
 
     private val reasoningOptimizationStates =
         MutableStateFlow<Map<Uuid, me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState>>(emptyMap())
-    private val reasoningOptimizationJobs = ConcurrentHashMap<Uuid, Job>()
+    private val reasoningOptimizationCoordinator =
+        me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationCoordinator()
+    private val reasoningCommitSequences =
+        java.util.concurrent.ConcurrentHashMap<Uuid, java.util.concurrent.atomic.AtomicLong>()
+
+    fun reasoningOptimizationCommitSequence(conversationId: Uuid): Long =
+        reasoningCommitSequences[conversationId]?.get() ?: 0L
+
+    private fun recordReasoningOptimizationCommit(conversationId: Uuid) {
+        reasoningCommitSequences
+            .computeIfAbsent(conversationId) { java.util.concurrent.atomic.AtomicLong(0L) }
+            .incrementAndGet()
+    }
+
+    internal fun liveReasoningInvariantConversation(conversationId: Uuid, assistantId: Uuid): Conversation? {
+        val session = sessions[conversationId] ?: return null
+        return synchronized(session) {
+            if (sessions[conversationId] !== session || !session.isInitialized) return@synchronized null
+            val base = session.state.value
+            if (base.id == conversationId && base.assistantId == assistantId && !base.isConsultation) base else null
+        }
+    }
+    private val reasoningResumeStore by lazy {
+        val file = AtomicFile(File(context.noBackupFilesDir, me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningResumeCheckpointStore.FILE_NAME))
+        me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningResumeCheckpointStore(
+            read = {
+                if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists())
+                    file.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }
+                else null
+            },
+            write = { text ->
+                val output = file.startWrite()
+                try {
+                    output.write(text.toByteArray(Charsets.UTF_8))
+                    file.finishWrite(output)
+                } catch (failure: Throwable) {
+                    file.failWrite(output)
+                    throw failure
+                }
+            },
+        )
+    }
     private val reasoningOptimizationRunner by lazy {
         me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationRunner(
             context = context,
@@ -334,13 +398,148 @@ class ChatService(
         }
 
     fun isReasoningOptimizationRunning(conversationId: Uuid): Boolean =
-        reasoningOptimizationStates.value[conversationId]?.isRunning == true
+        reasoningOptimizationCoordinator.isActive(conversationId) ||
+            reasoningOptimizationStates.value[conversationId]?.isRunning == true
 
-    private fun clearReasoningOptimizationUndoOnNewChat(conversationId: Uuid) {
-        reasoningOptimizationStates.update { map ->
-            val cur = map[conversationId] ?: return@update map
-            if (cur.isRunning || cur.lastBatch == null && cur.errorMessage == null) map
-            else map - conversationId
+    /**
+     * Atomically verifies no reasoning optimization/undo is active and clears prior undo/resume
+     * state under [OrbisReasoningOptimizationCoordinator.runIfIdle] so send admission and
+     * generation bump can never race a concurrent optimization start.
+     * Returns true if idle (and cleared), false if optimization/undo is currently active.
+     */
+    private fun tryClearReasoningOptimizationOnNewChat(conversationId: Uuid): Boolean {
+        val convIdStr = conversationId.toString()
+        val clearedGen = reasoningOptimizationCoordinator.runIfIdle(conversationId) {
+            val curState = reasoningOptimizationStates.value[conversationId]
+            if (curState?.isRunning == true) return@runIfIdle null
+            val gen = reasoningResumeStore.bumpGeneration(convIdStr)
+            reasoningOptimizationStates.update { map ->
+                val cur = map[conversationId] ?: return@update map
+                if (cur.isRunning || (cur.lastBatch == null && cur.errorMessage == null && cur.resumeCheckpoint == null && cur.checkpointPersistenceWarning == null && !cur.checkpointReadFailed && !cur.checkpointDiskCleanupFailed)) map
+                else map - conversationId
+            }
+            gen
+        } ?: return false
+        appScope.launch(Dispatchers.IO) {
+            runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, clearedGen) }
+        }
+        return true
+    }
+
+    fun retryRestoreReasoningResumeCheckpoint(conversationId: Uuid) {
+        val session = sessions[conversationId] ?: return
+        val snapshot = synchronized(session) {
+            if (sessions[conversationId] === session && session.isInitialized) session.state.value else null
+        } ?: return
+        restoreReasoningResumeCheckpointAsync(snapshot)
+    }
+
+    private fun restoreReasoningResumeCheckpointAsync(conversation: Conversation) {
+        if (conversation.isConsultation || isReasoningOptimizationRunning(conversation.id)) return
+        val convIdStr = conversation.id.toString()
+        val gen = reasoningResumeStore.currentGeneration(convIdStr)
+        appScope.launch(Dispatchers.IO) {
+            if (isReasoningOptimizationRunning(conversation.id)) return@launch
+            val lookup = reasoningResumeStore.lookupIfGeneration(
+                conversationId = convIdStr,
+                expectedGeneration = gen,
+                expectedAssistantId = conversation.assistantId.toString(),
+            )
+            val rawCheckpoint = when (lookup) {
+                is me.rerere.rikkahub.data.ai.reasoning.ReasoningCheckpointLookupResult.Found -> lookup.checkpoint
+                me.rerere.rikkahub.data.ai.reasoning.ReasoningCheckpointLookupResult.GenerationMismatch -> return@launch
+                me.rerere.rikkahub.data.ai.reasoning.ReasoningCheckpointLookupResult.Missing -> {
+                    reasoningOptimizationStates.update { map ->
+                        me.rerere.rikkahub.data.ai.reasoning.applyColdRestoreCheckpointState(
+                            currentMap = map,
+                            conversationId = conversation.id,
+                            generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                            isRunning = isReasoningOptimizationRunning(conversation.id),
+                            decision = me.rerere.rikkahub.data.ai.reasoning.ColdRestoreStateDecision.ClearReadFailure,
+                        )
+                    }
+                    return@launch
+                }
+                me.rerere.rikkahub.data.ai.reasoning.ReasoningCheckpointLookupResult.InvalidOrStale -> {
+                    runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, gen) }
+                    reasoningOptimizationStates.update { map ->
+                        me.rerere.rikkahub.data.ai.reasoning.applyColdRestoreCheckpointState(
+                            currentMap = map,
+                            conversationId = conversation.id,
+                            generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                            isRunning = isReasoningOptimizationRunning(conversation.id),
+                            decision = me.rerere.rikkahub.data.ai.reasoning.ColdRestoreStateDecision.ClearReadFailure,
+                        )
+                    }
+                    return@launch
+                }
+                is me.rerere.rikkahub.data.ai.reasoning.ReasoningCheckpointLookupResult.ReadFailed -> {
+                    // Never delete the checkpoint file on transient I/O or decode failure; surface
+                    // a recoverable warning so retrying or reopening the chat can recover the intact file.
+                    reasoningOptimizationStates.update { map ->
+                        me.rerere.rikkahub.data.ai.reasoning.applyColdRestoreCheckpointState(
+                            currentMap = map,
+                            conversationId = conversation.id,
+                            generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                            isRunning = isReasoningOptimizationRunning(conversation.id),
+                            decision = me.rerere.rikkahub.data.ai.reasoning.ColdRestoreStateDecision.MarkReadFailed,
+                        )
+                    }
+                    return@launch
+                }
+            }
+            val currentSettings = settingsStore.settingsFlow.value
+            val assistant = currentSettings.assistants.singleOrNull { it.id == conversation.assistantId }
+            val activeModelId = assistant?.let {
+                currentSettings.findModelById(it.chatModelId ?: currentSettings.chatModelId)?.modelId
+            }
+            val modelIdMap = currentSettings.providers.flatMap { it.models }.associate { it.id to it.modelId }
+            val excludedArchived = if (rawCheckpoint.scope == me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES) {
+                emptySet()
+            } else {
+                reasoningOptimizationRunner.resolveArchivedExcludedMessageIds(conversation)
+            }
+            val reconciled = me.rerere.rikkahub.data.ai.reasoning.reconcileReasoningResumeCheckpoint(
+                checkpoint = rawCheckpoint,
+                conversation = conversation,
+                activeModelId = activeModelId,
+                modelIdLookup = modelIdMap::get,
+                excludedMessageIds = excludedArchived,
+            )
+            if (reconciled == null) {
+                runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, gen) }
+                reasoningOptimizationStates.update { map ->
+                    me.rerere.rikkahub.data.ai.reasoning.applyColdRestoreCheckpointState(
+                        currentMap = map,
+                        conversationId = conversation.id,
+                        generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                        isRunning = isReasoningOptimizationRunning(conversation.id),
+                        decision = me.rerere.rikkahub.data.ai.reasoning.ColdRestoreStateDecision.ClearReadFailure,
+                    )
+                }
+                return@launch
+            }
+            if (reconciled != rawCheckpoint) {
+                runCatching { reasoningResumeStore.saveIfGeneration(reconciled, gen) }
+            }
+            reasoningOptimizationStates.update { map ->
+                me.rerere.rikkahub.data.ai.reasoning.applyColdRestoreCheckpointState(
+                    currentMap = map,
+                    conversationId = conversation.id,
+                    generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                    isRunning = isReasoningOptimizationRunning(conversation.id),
+                    decision = me.rerere.rikkahub.data.ai.reasoning.ColdRestoreStateDecision.Restored(reconciled),
+                )
+            }
+        }
+    }
+
+    private fun pokeDeferredWakesAfterReasoningOptimization() {
+        appScope.launch(Dispatchers.Main.immediate) {
+            runCatching { startIndependentEventDispatcher() }
+        }
+        appScope.launch(Dispatchers.IO) {
+            runCatching { nativeSentinels.tick() }
         }
     }
 
@@ -576,11 +775,19 @@ class ChatService(
             OrbisVideoCallRuntime.get(context).cameraFailure("旧通话的自动画面未恢复；可以重新说话或发起新通话。")
             return CompletableDeferred<String?>().apply { complete(null) }
         }
+        val expectedGeneration = OrbisVideoCallRuntime.get(context).state.value.cameraGeneration
         val binding = newVoiceReplyBinding(conversationId, callId)
         fun current(): Boolean {
+            val video = OrbisVideoCallRuntime.get(context)
+            val videoState = video.state.value
             return voiceBindingCurrent(binding) && mayAcceptPeriodicVideoFrame(conversationId, callId) &&
-                OrbisVideoCallRuntime.get(context).permitsLiveRequest(
-                getConversationFlow(conversationId).value.assistantId.toString(), conversationId.toString(), callId)
+                videoState.cameraGeneration == expectedGeneration &&
+                videoState.cameraEnabled && videoState.foreground &&
+                video.permitsLiveRequest(
+                    getConversationFlow(conversationId).value.assistantId.toString(),
+                    conversationId.toString(),
+                    callId,
+                )
         }
         val observer = appScope.async(start = CoroutineStart.LAZY) {
             val queued = voiceIngressMutex.withLock {
@@ -612,7 +819,7 @@ class ChatService(
             record.status == OrbisVoiceCallStatus.ACTIVE) { "通话所属窗口或状态已改变，未发送给其他 AI。" }
         check(text.isNotBlank()) { context.getString(R.string.chat_page_voice_empty) }
         val scopedAudio = originalAudio?.takeIf { it.callId == callId &&
-            it.config.assistantId == record.assistantId }
+            it.assistantId == record.assistantId }
         val reply = synchronized(acceptingSession) {
             if (needsHumanContinuation(acceptingSession)) {
                 val result = CompletableDeferred<String?>()
@@ -791,6 +998,8 @@ class ChatService(
 
     suspend fun endVoiceCall(callId: String, end: OrbisVoiceCallEnd) {
         liveVoiceContexts.remove(callId)
+        val noOtherLiveCalls = liveVoiceContexts.isEmpty()
+        scheduleCallNativeAudioCleanupSweep(deleteAllNow = noOtherLiveCalls)
         val record = voiceCalls.update(callId) { old -> old.copy(
             status = if (end.reason in setOf(OrbisVoiceCallEndReason.USER, OrbisVoiceCallEndReason.AI_END))
                 OrbisVoiceCallStatus.ENDED else OrbisVoiceCallStatus.INTERRUPTED,
@@ -1132,7 +1341,17 @@ class ChatService(
                     ?: conversationRepo.getConversationById(uuid)?.currentMessages.orEmpty()
             })
     }
-    private val nativeSentinels by lazy { me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context) }
+    private val nativeSentinels by lazy {
+        me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context).also { host ->
+            orbisEvents.inbox.addStatusListener { event -> host.finalizeAutoCleanForEvent(event) }
+            val activeIds = orbisEvents.inbox.state.value.events
+                .filter { me.rerere.rikkahub.data.orbis.isNativeSentinelSource(it.source) &&
+                    it.state in setOf("accepted", "queued", "generating", "pending_tool") }
+                .map { it.eventId }
+                .toSet()
+            runCatching { host.rules.pruneCompletedAutoClean(activeIds) }
+        }
+    }
     private val mergeRollbackStore by lazy { me.rerere.rikkahub.data.orbis.OrbisConversationMergeStore.open(context) }
     val mergeRollbackSummaries: StateFlow<Map<String, me.rerere.rikkahub.data.orbis.ConversationMergeRollbackSummary>>
         get() = mergeRollbackStore.summaries
@@ -1255,15 +1474,23 @@ class ChatService(
         return snapshot?.takeIf { it.id == conversationId && it.assistantId == assistantId && !it.isConsultation }
     }
 
-    fun mayRunBodyDriveDecision(conversationId: Uuid, assistantId: Uuid, snapshot: Conversation): Boolean {
-        if (snapshot.id != conversationId || snapshot.assistantId != assistantId || snapshot.isConsultation ||
+    fun mayRunBodyDriveDecision(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        snapshot: Conversation,
+        ignoreReasoningOptimization: Boolean = false,
+    ): Boolean {
+        val reasoningBusy = !ignoreReasoningOptimization && isReasoningOptimizationRunning(conversationId)
+        if (reasoningBusy ||
+            snapshot.id != conversationId || snapshot.assistantId != assistantId || snapshot.isConsultation ||
             settingsStore.settingsFlow.value.init || settingsStore.settingsFlow.value.getAssistantById(assistantId) == null ||
             queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId) ||
             snapshot.currentMessages.any { it.getTools().any { tool -> !tool.isExecuted || tool.isPending } }) return false
         val session = sessions[conversationId]
             ?: return sessions[conversationId] == null
         return synchronized(session) {
-            if (sessions[conversationId] !== session || !session.isInitialized ||
+            if ((!ignoreReasoningOptimization && isReasoningOptimizationRunning(conversationId)) ||
+                sessions[conversationId] !== session || !session.isInitialized ||
                 session.displayedSnapshot() != snapshot || session.manualContextWriteInProgress ||
                 queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)) false
             else session.humanContinuation.value?.communityIdleAndSaved()
@@ -1274,11 +1501,54 @@ class ChatService(
         }
     }
 
+    /**
+     * Atomically verifies non-reasoning body-drive readiness AND live invariant digest inside a
+     * single `synchronized(session)` block so rapid consecutive historical reasoning commits can
+     * never race between reading `displayedSnapshot()` and validating admission.
+     * Returns the verified live snapshot, or `null` if any real protection or non-reasoning edit exists.
+     */
+    internal fun mayRunBodyDriveDecisionIgnoringReasoningDiff(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        expectedInvariantDigest: String,
+    ): Conversation? {
+        if (settingsStore.settingsFlow.value.init ||
+            settingsStore.settingsFlow.value.getAssistantById(assistantId) == null ||
+            queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)
+        ) return null
+        val session = sessions[conversationId] ?: return null
+        return synchronized(session) {
+            if (sessions[conversationId] !== session || !session.isInitialized ||
+                session.manualContextWriteInProgress ||
+                queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)
+            ) return@synchronized null
+            val idle = session.humanContinuation.value?.communityIdleAndSaved()
+                ?: (!session.hasUnfinishedJobs() && session.submittingMessage == null &&
+                    session.processingStatus.value == null)
+            if (!idle) return@synchronized null
+            val displayed = session.displayedSnapshot()
+            if (displayed.id != conversationId || displayed.assistantId != assistantId || displayed.isConsultation ||
+                displayed.currentMessages.any { it.getTools().any { tool -> !tool.isExecuted || tool.isPending } }
+            ) return@synchronized null
+            if (me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(displayed) != expectedInvariantDigest) {
+                return@synchronized null
+            }
+            displayed
+        }
+    }
+
     /** Read-only admission for an opted-in background decision. Never initializes or resumes a chat. */
-    fun mayRunProactiveDecision(conversationId: Uuid, assistantId: Uuid, persistedSnapshot: Conversation? = null): Boolean = try {
+    fun mayRunProactiveDecision(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        persistedSnapshot: Conversation? = null,
+        ignoreReasoningOptimization: Boolean = false,
+    ): Boolean = try {
         val session = sessions[conversationId]
         val snapshot = session?.state?.value ?: persistedSnapshot
-        if (!queuePauseRecoveryReady || snapshot == null || snapshot.id != conversationId || snapshot.assistantId != assistantId ||
+        val reasoningBusy = !ignoreReasoningOptimization && isReasoningOptimizationRunning(conversationId)
+        if (reasoningBusy ||
+            !queuePauseRecoveryReady || snapshot == null || snapshot.id != conversationId || snapshot.assistantId != assistantId ||
             snapshot.isConsultation || session?.isInitialized == false ||
             settingsStore.settingsFlow.value.getAssistantById(assistantId) == null || generationJournal.hasCheckpoint(conversationId)) false
         else if (session == null) {
@@ -1321,7 +1591,8 @@ class ChatService(
                         automaticHold = automaticWakeHoldStore.status(id),
                         automaticHoldReason = automaticWakeHoldStore.pauseReason(id),
                     ).restriction(),
-                    busy = session.hasUnfinishedJobs() || session.submittingMessage != null || session.processingStatus.value != null,
+                    busy = session.hasUnfinishedJobs() || session.submittingMessage != null ||
+                        session.processingStatus.value != null || reasoningBusy,
                     saving = session.manualContextWriteInProgress,
                     pendingApproval = session.state.value.currentMessages.any { it.getTools().any { tool -> !tool.isExecuted } },
                     readyHumanInput = false,
@@ -1329,9 +1600,389 @@ class ChatService(
         }
     } catch (_: Exception) { false }
 
+    /**
+     * Strict read-only admission for a NEW refusable-sentinel judgment (agreement / screen_unlock).
+     * Never writes to disk (never calls [ensureQueuePauseRecovery]), never clears holds, and never
+     * replays prior turns. Fails closed on storage uncertainty, mixed/manual/in-memory pauses,
+     * multi-target gateway conflicts, unconfirmed gateways, automatic holds, DETACHED/ACTIVE/owner
+     * restrictions, pending tools, checkpoints, and original-session live state even when a
+     * continuation lane appears idle.
+     */
+    fun refusableSentinelDecisionRestriction(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        persistedSnapshot: Conversation? = null,
+        ignoreReasoningOptimization: Boolean = false,
+        expectedReasoningInvariantDigest: String? = null,
+    ): String? = try {
+        val id = conversationId.toString()
+        val assistantIdStr = assistantId.toString()
+        val pauseStorageReady = queuePauseRecoveryReady
+        val reasoningBusy = !ignoreReasoningOptimization && isReasoningOptimizationRunning(conversationId)
+        val session = sessions[conversationId]
+        if (session == null) {
+            val initialSettings = settingsStore.settingsFlow.value
+            if (persistedSnapshot == null || persistedSnapshot.id != conversationId ||
+                persistedSnapshot.assistantId != assistantId || persistedSnapshot.isConsultation ||
+                initialSettings.init || initialSettings.getAssistantById(assistantId) == null ||
+                (expectedReasoningInvariantDigest != null &&
+                    me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(persistedSnapshot) != expectedReasoningInvariantDigest)
+            ) {
+                "decision_target_invalid"
+            } else {
+                evaluateIndependentDecisionStores(
+                    conversationId = id,
+                    assistantId = assistantIdStr,
+                    storageReady = pauseStorageReady,
+                    queuePauseStore = queuePauseStore,
+                    gatewayRecoveryHoldStore = gatewayRecoveryHoldStore,
+                    gatewayRecoveryScopeStore = gatewayRecoveryScopeStore,
+                    automaticWakeHoldStore = automaticWakeHoldStore,
+                    futureAutomaticWakeRecoveryGuard = futureAutomaticWakeRecoveryGuard,
+                    freshHumanRecoveryStore = freshHumanRecoveryStore,
+                    coldPendingOrUnexecutedTools = persistedSnapshot.currentMessages.any {
+                        it.getTools().any { tool -> !tool.isExecuted || tool.isPending }
+                    },
+                    coldBusy = reasoningBusy,
+                    readSessionState = null,
+                    readHasUnsettledCheckpoint = { generationJournal.hasCheckpoint(conversationId) },
+                    readHasUnsettledEndedGateway = { endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled } },
+                    readResettingOrStoppingGateway = {
+                        queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)
+                    },
+                    readOwnerStillValid = {
+                        val latestSettings = settingsStore.settingsFlow.value
+                        sessions[conversationId] == null &&
+                            !latestSettings.init &&
+                            latestSettings.getAssistantById(assistantId) != null &&
+                            persistedSnapshot.id == conversationId &&
+                            persistedSnapshot.assistantId == assistantId &&
+                            !persistedSnapshot.isConsultation
+                    },
+                )
+            }
+        } else synchronized(session) {
+            evaluateIndependentDecisionStores(
+                conversationId = id,
+                assistantId = assistantIdStr,
+                storageReady = pauseStorageReady,
+                queuePauseStore = queuePauseStore,
+                gatewayRecoveryHoldStore = gatewayRecoveryHoldStore,
+                gatewayRecoveryScopeStore = gatewayRecoveryScopeStore,
+                automaticWakeHoldStore = automaticWakeHoldStore,
+                futureAutomaticWakeRecoveryGuard = futureAutomaticWakeRecoveryGuard,
+                freshHumanRecoveryStore = freshHumanRecoveryStore,
+                readSessionState = {
+                    val displayed = session.displayedSnapshot()
+                    val baseState = session.state.value
+                    val lane = session.humanContinuation.value
+                    DecisionSessionSnapshot(
+                        memoryQueuePaused = session.messageQueue.state.value.paused,
+                        gatewayRecoveryBlocked = session.gatewayRecoveryBlocked,
+                        // Even when a continuation lane is idle, keep checking the original session's local recovery & writers.
+                        localRecoveryBlocked = session.generationRecoveryBlocked,
+                        continuationBusy = lane != null && !lane.communityIdleAndSaved(),
+                        busy = session.hasUnfinishedJobs() ||
+                            session.submittingMessage != null ||
+                            session.processingStatus.value != null ||
+                            reasoningBusy,
+                        saving = session.manualContextWriteInProgress,
+                        pendingOrUnexecutedTools = displayed.currentMessages.any {
+                            it.getTools().any { tool -> !tool.isExecuted || tool.isPending }
+                        } || baseState.currentMessages.any {
+                            it.getTools().any { tool -> !tool.isExecuted || tool.isPending }
+                        },
+                        activeQueuedHumanInput = session.messageQueue.state.value.blocksExplicitImmediateInput(),
+                        pendingLegacyAutomaticWake = session.automaticWakeQueue.pending.isNotEmpty(),
+                    )
+                },
+                readHasUnsettledCheckpoint = { generationJournal.hasCheckpoint(conversationId) },
+                readHasUnsettledEndedGateway = { endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled } },
+                readResettingOrStoppingGateway = {
+                    queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)
+                },
+                readOwnerStillValid = {
+                    val latestSettings = settingsStore.settingsFlow.value
+                    val latestDisplayed = session.displayedSnapshot()
+                    val latestBase = session.state.value
+                    sessions[conversationId] === session &&
+                        session.isInitialized &&
+                        !latestSettings.init &&
+                        latestSettings.getAssistantById(assistantId) != null &&
+                        latestBase.id == conversationId &&
+                        latestBase.assistantId == assistantId &&
+                        !latestBase.isConsultation &&
+                        latestDisplayed.id == conversationId &&
+                        latestDisplayed.assistantId == assistantId &&
+                        !latestDisplayed.isConsultation &&
+                        (persistedSnapshot == null || (
+                            me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(persistedSnapshot, latestDisplayed) &&
+                                me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(persistedSnapshot, latestBase)
+                        )) &&
+                        (expectedReasoningInvariantDigest == null || (
+                            me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(latestDisplayed) == expectedReasoningInvariantDigest &&
+                                me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(latestBase) == expectedReasoningInvariantDigest
+                        ))
+                },
+            )
+        }
+    } catch (_: Exception) { "decision_admission_check_failed" }
+
+    fun mayRunRefusableSentinelDecision(
+        conversationId: Uuid,
+        assistantId: Uuid,
+        persistedSnapshot: Conversation? = null,
+    ): Boolean = refusableSentinelDecisionRestriction(conversationId, assistantId, persistedSnapshot) == null
+
+    internal sealed interface SentinelDecisionConversationLookup {
+        data class Ready(val conversation: Conversation) : SentinelDecisionConversationLookup
+        data object Missing : SentinelDecisionConversationLookup
+        data object DivergedOrUninitialized : SentinelDecisionConversationLookup
+        data object ReasoningOptimizationBusy : SentinelDecisionConversationLookup
+    }
+
+    /**
+     * Persisted-verified read-only lookup for refusable-sentinel judgments.
+     * Always reads Room so externally deleted conversations (e.g. Web DELETE) or reassigned owners
+     * are never served from a stale RAM session; on a hot session, compares via persisted-semantic
+     * snapshot equality so pure display/transient diffs (pin/title/newConversation/sub-ms nanos)
+     * never false-block or misreport `missing`, while real divergence returns [DivergedOrUninitialized].
+     * When ONLY a racing historical reasoning optimization causes a Room/RAM mismatch between reads,
+     * re-reads once (or returns [ReasoningOptimizationBusy] while still running) instead of falsely
+     * retiring the event.
+     */
+    internal suspend fun lookupRefusableSentinelDecisionConversation(
+        conversationId: Uuid,
+        assistantId: Uuid,
+    ): SentinelDecisionConversationLookup {
+        var lastOnlyReasoningRace = false
+        repeat(3) { attempt ->
+            val seqBeforeRead = reasoningOptimizationCommitSequence(conversationId)
+            val persisted = withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) }
+                ?: return SentinelDecisionConversationLookup.Missing
+            if (persisted.id != conversationId || persisted.assistantId != assistantId || persisted.isConsultation) {
+                return SentinelDecisionConversationLookup.Missing
+            }
+            val session = sessions[conversationId] ?: return SentinelDecisionConversationLookup.Ready(persisted)
+            var retryForReasoningRace = false
+            val outcome = synchronized(session) {
+                if (sessions[conversationId] !== session || !session.isInitialized) {
+                    lastOnlyReasoningRace = false
+                    SentinelDecisionConversationLookup.DivergedOrUninitialized
+                } else {
+                    val displayed = session.displayedSnapshot()
+                    val base = session.state.value
+                    if (me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(persisted, displayed) &&
+                        me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(persisted, base) &&
+                        displayed.assistantId == assistantId &&
+                        !displayed.isConsultation
+                    ) {
+                        lastOnlyReasoningRace = false
+                        SentinelDecisionConversationLookup.Ready(persisted)
+                    } else {
+                        val optRunning = isReasoningOptimizationRunning(conversationId)
+                        val optCommitted = reasoningOptimizationCommitSequence(conversationId) != seqBeforeRead
+                        val onlyReasoningDiff = (optRunning || optCommitted) &&
+                            displayed.assistantId == assistantId && !displayed.isConsultation &&
+                            base.assistantId == assistantId && !base.isConsultation &&
+                            me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(persisted) ==
+                                me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(displayed) &&
+                            me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(persisted) ==
+                                me.rerere.rikkahub.data.orbis.sentinel.sentinelReasoningInvariantDigest(base)
+                        lastOnlyReasoningRace = onlyReasoningDiff
+                        when {
+                            onlyReasoningDiff && attempt < 2 -> {
+                                retryForReasoningRace = true
+                                null
+                            }
+                            onlyReasoningDiff -> SentinelDecisionConversationLookup.ReasoningOptimizationBusy
+                            else -> SentinelDecisionConversationLookup.DivergedOrUninitialized
+                        }
+                    }
+                }
+            }
+            if (!retryForReasoningRace && outcome != null) return outcome
+        }
+        return if (lastOnlyReasoningRace || isReasoningOptimizationRunning(conversationId)) {
+            SentinelDecisionConversationLookup.ReasoningOptimizationBusy
+        } else {
+            SentinelDecisionConversationLookup.DivergedOrUninitialized
+        }
+    }
+
+    suspend fun refusableSentinelDecisionConversation(conversationId: Uuid, assistantId: Uuid): Conversation? =
+        (lookupRefusableSentinelDecisionConversation(conversationId, assistantId) as? SentinelDecisionConversationLookup.Ready)?.conversation
+
+    /**
+     * Transactional sentinel PAT commit: acquires any live session's edit lock in a cancellable
+     * context, re-verifies caller job/event/rule/master state + strict admission BEFORE entering
+     * [NonCancellable], and appends ONLY to an existing, semantically unchanged Room row matching
+     * [expected] (never calling insertConversation to resurrect deleted chats).
+     * Returns null on commit/idempotent match, or a sanitized refusal code without mutating state.
+     * Leaves manual [appendSilentPatMessage] untouched.
+     */
+    suspend fun appendSentinelSilentPat(
+        expected: Conversation,
+        assistantId: Uuid,
+        pat: me.rerere.ai.ui.OrbisPatMetadata,
+        verifyCallerActive: () -> String? = { null },
+        reasoningCommitBaseline: Long? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        if (expected.assistantId != assistantId || expected.isConsultation) return@withContext "pat_target_owner_changed"
+        val settings = settingsStore.settingsFlow.value
+        val humanLabel = settings.displaySetting.userNickname.trim()
+            .ifBlank { me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress).human }
+        val createdAtLocal = kotlinx.datetime.Instant.fromEpochMilliseconds(pat.createdAtMs)
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+        val patMsg = UIMessage(
+            role = if (pat.actor == "human") MessageRole.USER else MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text(me.rerere.ai.ui.formatPatModelContextLine(pat, humanLabel))),
+            createdAt = createdAtLocal,
+            orbisPat = pat,
+        )
+        val patNode = MessageNode(messages = listOf(patMsg), selectIndex = 0)
+        val liveSession = sessions[expected.id]
+        reconcileAndCommitSentinelPat(
+            expected = expected,
+            assistantId = assistantId,
+            reasoningCommitBaseline = reasoningCommitBaseline,
+            editMutex = liveSession?.orbisPromptEditMutex,
+            verifyCallerActive = verifyCallerActive,
+            checkSessionLiveness = {
+                val currentSession = sessions[expected.id]
+                when {
+                    liveSession == null && currentSession != null -> "proactive_session_not_synced"
+                    liveSession != null && currentSession !== liveSession -> "decision_owner_changed"
+                    else -> null
+                }
+            },
+            isReasoningOptimizationRunning = { isReasoningOptimizationRunning(expected.id) },
+            readReasoningCommitSequence = { reasoningOptimizationCommitSequence(expected.id) },
+            checkNonReasoningRestriction = { snapshot ->
+                refusableSentinelDecisionRestriction(
+                    expected.id, assistantId, persistedSnapshot = snapshot, ignoreReasoningOptimization = true
+                )
+            },
+            readLiveConversation = { liveReasoningInvariantConversation(expected.id, assistantId) },
+            readPersistedConversation = { conversationRepo.getConversationById(expected.id) },
+            commitOnce = { targetExpected, verifyBeforeWrite ->
+                conversationRepo.appendSentinelSilentPatIfUnchanged(targetExpected, patNode, verifyBeforeWrite)
+            },
+            onCommitted = { committedAgainst ->
+                val mirrorTarget = liveSession ?: sessions[expected.id]
+                mirrorTarget?.let { target ->
+                    synchronized(target) {
+                        if (sessions[expected.id] === target && target.isInitialized &&
+                            me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(committedAgainst, target.state.value)
+                        ) {
+                            target.state.update { latest ->
+                                if (latest.messageNodes.any { it.currentMessage.orbisPat?.patId == pat.patId }) latest
+                                else latest.copy(messageNodes = latest.messageNodes + patNode)
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    /**
+     * Transactional body-drive silent PAT commit: mirrors [appendSentinelSilentPat] using
+     * [reconcileAndCommitSentinelPat] + [ConversationRepository.appendSentinelSilentPatIfUnchanged].
+     * Never calls `insertConversation` (cannot resurrect a deleted chat), never silently succeeds
+     * when the target conversation was deleted/reassigned/concurrently edited, and returns `null`
+     * ONLY on confirmed transactional commit or idempotent `patId` match.
+     */
+    suspend fun appendBodyDriveSilentPat(
+        expected: Conversation,
+        assistantId: Uuid,
+        pat: me.rerere.ai.ui.OrbisPatMetadata,
+        verifyCallerActive: () -> String? = { null },
+        reasoningCommitBaseline: Long? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        if (expected.assistantId != assistantId || expected.isConsultation) return@withContext "pat_target_owner_changed"
+        val settings = settingsStore.settingsFlow.value
+        val humanLabel = settings.displaySetting.userNickname.trim()
+            .ifBlank { me.rerere.ai.ui.HostUserAddress(settings.displaySetting.hostUserAddress).human }
+        val createdAtLocal = kotlinx.datetime.Instant.fromEpochMilliseconds(pat.createdAtMs)
+            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
+        val patMsg = UIMessage(
+            role = if (pat.actor == "human") MessageRole.USER else MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text(me.rerere.ai.ui.formatPatModelContextLine(pat, humanLabel))),
+            createdAt = createdAtLocal,
+            orbisPat = pat,
+        )
+        val patNode = MessageNode(messages = listOf(patMsg), selectIndex = 0)
+        val liveSession = sessions[expected.id]
+        reconcileAndCommitSentinelPat(
+            expected = expected,
+            assistantId = assistantId,
+            reasoningCommitBaseline = reasoningCommitBaseline,
+            editMutex = liveSession?.orbisPromptEditMutex,
+            verifyCallerActive = verifyCallerActive,
+            checkSessionLiveness = {
+                val currentSession = sessions[expected.id]
+                when {
+                    liveSession == null && currentSession != null -> "proactive_session_not_synced"
+                    liveSession != null && currentSession !== liveSession -> "decision_owner_changed"
+                    liveSession != null && synchronized(liveSession) { liveSession.humanContinuation.value != null } ->
+                        "body_drive_changed"
+                    else -> null
+                }
+            },
+            isReasoningOptimizationRunning = { isReasoningOptimizationRunning(expected.id) },
+            readReasoningCommitSequence = { reasoningOptimizationCommitSequence(expected.id) },
+            checkNonReasoningRestriction = { snapshot ->
+                when {
+                    snapshot == null -> {
+                        val live = liveReasoningInvariantConversation(expected.id, assistantId)
+                        val probe = live ?: expected
+                        if (mayRunBodyDriveDecision(expected.id, assistantId, probe, ignoreReasoningOptimization = true)) null
+                        else "body_drive_changed"
+                    }
+                    liveSession != null -> {
+                        val matchesLive = synchronized(liveSession) {
+                            sessions[expected.id] === liveSession && liveSession.isInitialized &&
+                                me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(snapshot, liveSession.state.value)
+                        }
+                        if (!matchesLive) "decision_target_invalid"
+                        else if (mayRunBodyDriveDecision(expected.id, assistantId, snapshot, ignoreReasoningOptimization = true)) null
+                        else "body_drive_changed"
+                    }
+                    else -> {
+                        if (mayRunBodyDriveDecision(expected.id, assistantId, snapshot, ignoreReasoningOptimization = true)) null
+                        else "body_drive_changed"
+                    }
+                }
+            },
+            readLiveConversation = { liveReasoningInvariantConversation(expected.id, assistantId) },
+            readPersistedConversation = { conversationRepo.getConversationById(expected.id) },
+            commitOnce = { targetExpected, verifyBeforeWrite ->
+                conversationRepo.appendSentinelSilentPatIfUnchanged(targetExpected, patNode, verifyBeforeWrite)
+            },
+            onCommitted = { committedAgainst ->
+                val mirrorTarget = liveSession ?: sessions[expected.id]
+                mirrorTarget?.let { target ->
+                    synchronized(target) {
+                        if (sessions[expected.id] === target && target.isInitialized &&
+                            me.rerere.rikkahub.data.repository.matchesSentinelPersistedSnapshot(committedAgainst, target.state.value)
+                        ) {
+                            target.state.update { latest ->
+                                if (latest.messageNodes.any { it.currentMessage.orbisPat?.patId == pat.patId }) latest
+                                else latest.copy(messageNodes = latest.messageNodes + patNode)
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
     private fun automaticWakeAdmissionReason(session: ConversationSession): String? = automaticWakeAdmissionReason(
         restriction = automaticWakeRestriction(session),
-        busy = session.hasUnfinishedJobs() || session.submittingMessage != null,
+        busy = session.hasUnfinishedJobs() || session.submittingMessage != null || isReasoningOptimizationRunning(session.id),
         saving = session.manualContextWriteInProgress,
         pendingApproval = session.state.value.currentMessages.any { it.getTools().any { tool -> !tool.isExecuted } },
         readyHumanInput = !session.messageQueue.state.value.paused && session.messageQueue.state.value.messages
@@ -1440,7 +2091,11 @@ class ChatService(
         withContext(Dispatchers.IO) { orbisEvents.inbox.bind(sources, binding) }
     }
 
-    suspend fun acceptOrbisEvent(input: OrbisIncomingEvent, expectedSentinelGeneration: Long? = null): Pair<OrbisInboxEvent, Boolean> = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+    suspend fun acceptOrbisEvent(
+        input: OrbisIncomingEvent,
+        expectedSentinelGeneration: Long? = null,
+        beforeCommitNew: (((String, String) -> OrbisInboxEvent?) -> Boolean)? = null,
+    ): Pair<OrbisInboxEvent, Boolean> = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
       orbisEventDispatchMutex.withLock {
         val binding = orbisEvents.inbox.binding(input.source) ?: error("event_source_not_bound")
         if (me.rerere.rikkahub.data.orbis.isDeviceEventSource(input.source)) require(
@@ -1480,7 +2135,8 @@ class ChatService(
         require(settingsStore.settingsFlow.first { !it.init }.assistants.any { it.id.toString() == binding.assistantId }) { "event_assistant_missing" }
         val accepted = withContext(Dispatchers.IO) { orbisEvents.inbox.accept(input, binding, System.currentTimeMillis(),
             expectedSentinelGeneration ?: nativeSentinels.rules.refresh().masterGeneration,
-            independentDelivery = true) }
+            independentDelivery = true,
+            beforeCommitNew = beforeCommitNew) }
         if (accepted.first.independentDelivery) {
             if (!nativeSentinels.mayDeliver(accepted.first)) withContext(Dispatchers.IO) {
                 orbisEvents.inbox.mark(accepted.first.id, "suppressed", "sentinel_paused_no_replay")
@@ -1515,6 +2171,7 @@ class ChatService(
       }
       orbisEventDispatchMutex.withLock {
         settingsStore.settingsFlow.first { !it.init }
+        withContext(Dispatchers.IO) { ensureQueuePauseRecovery() }
         orbisEventsAtStartup.forEach { event ->
             if (!event.historyCommitted && me.rerere.rikkahub.data.orbis.isImageWorkshopSource(event.source) &&
                 !me.rerere.rikkahub.data.orbis.workshop.ImageWorkshop.open(context).acceptsResultEvent(
@@ -1578,6 +2235,9 @@ class ChatService(
             withContext(Dispatchers.IO) { orbisEvents.inbox.mark(event.id, "target_invalid", "target_changed_before_queue") }
             return
         }
+        // Defer background sentinel / body-drive / workshop wakes while this window is polishing
+        // historical reasoning; independent events stay accepted in inbox and drain once done.
+        if (isReasoningOptimizationRunning(id)) return
         sessions[id]?.let { existing -> existing.humanContinuation.value?.let { lane ->
             // Wait for the live continuation's normal durable handoff; never summarize a stale baseline.
             if (summaryCall != null || microphoneWake != null) return
@@ -1618,7 +2278,8 @@ class ChatService(
                 if (session.humanContinuation.value != null ||
                     session.hasUnfinishedJobs() || session.submittingMessage != null ||
                     session.manualContextWriteInProgress || queueControls.isResetting(id) ||
-                    gatewayStopInFlight.contains(id)) return
+                    gatewayStopInFlight.contains(id) ||
+                    isReasoningOptimizationRunning(id)) return
                 val parts = eventMessageParts(event)
                 if (!orbisEvents.inbox.claimIndependentDispatch(event.id)) return
                 val input = QueuedMessage(id = messageId, parts = parts, answer = event.wake,
@@ -1852,6 +2513,7 @@ class ChatService(
     // 错误状态
     private val _errors = MutableStateFlow<List<ChatError>>(emptyList())
     val errors: StateFlow<List<ChatError>> = _errors.asStateFlow()
+    private val previousTurnErrors = me.rerere.rikkahub.data.orbis.diagnostics.PreviousTurnErrorReceiptStore()
 
     fun addError(
         error: Throwable,
@@ -2028,6 +2690,161 @@ class ChatService(
         return session.displayedGenerationJob
     }
 
+    /** Returns true while [conversationId] has any in-flight generation, tool continuation, or pending submission. */
+    fun isConversationTurnBusy(conversationId: Uuid): Boolean {
+        val session = sessions[conversationId] ?: return false
+        return synchronized(session) {
+            session.hasUnfinishedJobs() ||
+                session.submittingMessage != null ||
+                session.displayedJobSnapshot()?.isCompleted == false ||
+                session.humanContinuation.value?.job?.value?.isCompleted == false ||
+                session.externalAssistantAppendInProgress ||
+                session.manualContextWriteInProgress ||
+                queueControls.isResetting(session.id)
+        }
+    }
+
+    /** Non-mutating check of whether an automated co-play turn is blocked by preserved user state (editing, pending tool approval, pause/recovery). */
+    internal fun peekAutomatedCoPlayBlockReason(conversationId: Uuid): String? {
+        if (isReasoningOptimizationRunning(conversationId)) {
+            return "思考链整理中，棋步暂未发送，请整理完再试。"
+        }
+        val session = sessions[conversationId] ?: return null
+        val admission = synchronized(session) { evaluateSessionCoPlayAdmissionLocked(session) }
+        return (admission as? me.rerere.rikkahub.data.orbis.AutomatedCoPlayAdmission.Blocked)?.reason
+    }
+
+    /** Ensures [conversationId] has finished loading history from storage before automated co-play admission checks. */
+    suspend fun ensureConversationInitializedForCoPlay(conversationId: Uuid) {
+        val session = getOrCreateSession(conversationId)
+        if (!session.isInitialized) {
+            runCatching { initializeDisplayedConversation(conversationId) }
+        }
+    }
+
+    private fun evaluateSessionCoPlayAdmissionLocked(
+        session: ConversationSession,
+    ): me.rerere.rikkahub.data.orbis.AutomatedCoPlayAdmission {
+        val queueState = session.messageQueue.state.value
+        val lane = session.humanContinuation.value
+        val hasLane = lane != null
+        val displayedMessages = lane?.state?.value?.currentMessages
+        val hasPendingApproval = session.state.value.currentMessages.any {
+            it.getTools().any { tool -> !tool.isExecuted }
+        } || (displayedMessages != null && displayedMessages.any {
+            it.getTools().any { tool -> !tool.isExecuted }
+        })
+        return me.rerere.rikkahub.data.orbis.evaluateAutomatedCoPlayAdmission(
+            sessionInitialized = session.isInitialized,
+            reasoningOptimizing = isReasoningOptimizationRunning(session.id),
+            hasActiveTurnOrWrite = session.hasUnfinishedJobs() ||
+                session.submittingMessage != null ||
+                session.displayedJobSnapshot()?.isCompleted == false ||
+                lane?.job?.value?.isCompleted == false ||
+                session.externalAssistantAppendInProgress ||
+                session.manualContextWriteInProgress ||
+                queueControls.isResetting(session.id),
+            hasPendingToolApproval = hasPendingApproval,
+            hasEditingQueuedMessage = queueState.messages.any { it.isEditing },
+            queuePaused = queueState.paused,
+            hasUnheldQueuedMessages = queueState.messages.any { it.recoveryHeldReason == null },
+            boundaryBlocked = boundaryPaused(session) || boundaryModelDisabled(session),
+            recoveryBlockedWithoutLane = session.generationRecoveryBlocked && !hasLane,
+            gatewayBlockedWithoutLane = gatewaySubmissionBlocked(session.id) && !hasLane,
+            automaticWakeHoldBlocked = automaticWakeHoldStore.status(session.id.toString()) != QueuePauseStatus.UNPAUSED,
+        )
+    }
+
+    /**
+     * Atomically verifies idle state & dispatches an automated co-play turn inside [session]'s lock.
+     * - Never preempts an active generation / continuation / manual chat (returns BusyRetryLater).
+     * - Never enqueues behind an editing or paused MessageQueue head or cancels pending tool approvals (returns Blocked).
+     * - Returns Dispatched(job) tracking this exact run so callers never rely on timeout guesses.
+     */
+    internal fun submitAutomatedCoPlayTurnIfIdle(
+        conversationId: Uuid,
+        content: List<UIMessagePart>,
+    ): me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission {
+        if (content.isEmptyInputMessage()) {
+            return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.Blocked("棋步内容为空，未发送。")
+        }
+        val session = getOrCreateSession(conversationId)
+        synchronized(session) {
+            when (val admission = evaluateSessionCoPlayAdmissionLocked(session)) {
+                me.rerere.rikkahub.data.orbis.AutomatedCoPlayAdmission.BusyRetryLater ->
+                    return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.BusyRetryLater
+                is me.rerere.rikkahub.data.orbis.AutomatedCoPlayAdmission.Blocked ->
+                    return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.Blocked(admission.reason)
+                me.rerere.rikkahub.data.orbis.AutomatedCoPlayAdmission.Ready -> Unit
+            }
+            if (!tryClearReasoningOptimizationOnNewChat(conversationId)) {
+                return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.BusyRetryLater
+            }
+            if (session.humanContinuation.value != null) {
+                val job = startHumanContinuation(
+                    session,
+                    QueuedMessage(
+                        parts = content.toList(),
+                        answer = true,
+                        orbisUserMessageTime = captureHumanMessageTime(session),
+                        audioAnalysisConfig = captureAudioAnalysisConfig(session, content),
+                    ),
+                )
+                return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.Dispatched(job)
+            }
+            val messageId = Uuid.random()
+            val freshPermit = issueFreshHumanPermit(session, messageId)
+            session.messageQueue.enqueue(
+                parts = content,
+                answer = true,
+                id = messageId,
+                orbisUserMessageTime = captureHumanMessageTime(session),
+                freshHumanInputPermit = freshPermit,
+                audioAnalysisConfig = captureAudioAnalysisConfig(session, content),
+                automatedCoPlayTurn = true,
+            )
+            val job = dispatchNextQueuedMessage(conversationId)
+            if (job == null) {
+                // Fail-closed rollback inside the same session lock: never leave a zombie game move in MessageQueue.
+                session.messageQueue.remove(messageId)
+                return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.Blocked(
+                    "聊天窗口当前无法立即派发棋步，已保留原队列状态。"
+                )
+            }
+            return me.rerere.rikkahub.data.orbis.OrbisCoPlayTurnSubmission.Dispatched(job)
+        }
+    }
+
+    /**
+     * Suspends until all currently running generation / continuation jobs for [conversationId]
+     * finish cleanly, so automated same-conversation game turns never overlap an active tool
+     * continuation on upstream gateways. Manual human chat keeps normal interruption semantics.
+     */
+    suspend fun awaitConversationTurnIdle(conversationId: Uuid) {
+        val session = sessions[conversationId] ?: return
+        while (true) {
+            val jobs = synchronized(session) {
+                buildList<Job> {
+                    session.displayedJobSnapshot()?.takeIf { !it.isCompleted }?.let(::add)
+                    session.humanContinuation.value?.job?.value?.takeIf { !it.isCompleted }?.let(::add)
+                    session.unfinishedJobsSnapshot().forEach(::add)
+                }.distinct()
+            }
+            if (jobs.isNotEmpty()) {
+                jobs.forEach { it.join() }
+                continue
+            }
+            val stillBusy = synchronized(session) {
+                session.submittingMessage != null ||
+                    session.externalAssistantAppendInProgress ||
+                    session.manualContextWriteInProgress ||
+                    queueControls.isResetting(session.id)
+            }
+            if (!stillBusy) break
+            kotlinx.coroutines.delay(50L)
+        }
+    }
+
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> {
         return getOrCreateSession(conversationId).processingStatus
     }
@@ -2202,6 +3019,9 @@ class ChatService(
             // Read after obtaining the lock. A delayed initializer cannot replace a newer commit.
             if (session.isInitialized) {
                 if (selectAssistant) settingsStore.updateAssistant(session.state.value.assistantId)
+                if (reasoningOptimizationStates.value[conversationId]?.checkpointReadFailed == true) {
+                    restoreReasoningResumeCheckpointAsync(session.state.value)
+                }
                 return@withLock
             }
             val conversation = conversationRepo.getConversationById(conversationId)?.let { stored ->
@@ -2257,12 +3077,14 @@ class ChatService(
                     updateConversation(conversationId, conversation, restoreCommittedPrompt = true)
                     session.isInitialized = true
                     synchronized(session) { humanContinuationFor(session, continuation).requestSave() }
+                    restoreReasoningResumeCheckpointAsync(conversation)
                     if (selectAssistant) settingsStore.updateAssistant(conversation.assistantId)
                     return@withLock
                 }
                 val recovered = recoverGenerationCheckpoint(session, conversation)
                 updateConversation(conversationId, recovered, restoreCommittedPrompt = true)
                 session.isInitialized = true
+                restoreReasoningResumeCheckpointAsync(recovered)
                 if (selectAssistant) settingsStore.updateAssistant(conversation.assistantId)
             } else {
                 check(selectAssistant) { "event_target_missing" }
@@ -2491,6 +3313,70 @@ class ChatService(
         appScope.launch { recoverMessageQueue(conversationId) }
     }
 
+    internal data class FutureAutomaticWakeRecoveryInspection(
+        val needed: Boolean,
+        val reasonLabels: List<String>,
+        val explicitLocalHoldReason: String? = null,
+        val hasTransportHold: Boolean = false,
+    )
+
+    /** Presentation only. Read-only inspection of why a conversation requires recovery review. */
+    internal fun inspectFutureAutomaticWakeRecovery(conversationId: Uuid): FutureAutomaticWakeRecoveryInspection = try {
+        val id = conversationId.toString()
+        val labels = mutableListOf<String>()
+        val freshReason = freshHumanRecoveryStorage.pauseReason(id)
+        val autoEvidence = automaticWakeHoldStore.readStrictEvidence(id)
+        val guardStatus = futureAutomaticWakeRecoveryGuard.status(id)
+        val gatewayHoldStatus = gatewayRecoveryHoldStore.status(id)
+        val unresolvedScope = gatewayRecoveryScopeStore.hasUnresolvedScope(id)
+        val sessionGatewayBlocked = sessions[conversationId]?.gatewayRecoveryBlocked == true
+        val hasTransportHold = gatewayHoldStatus != QueuePauseStatus.UNPAUSED ||
+            unresolvedScope != false ||
+            sessionGatewayBlocked
+        if (hasTransportHold) {
+            val summary = gatewayRecoveryScopeStore.summary(id)
+            labels += when (summary) {
+                GatewayRecoveryScopeSummary.CONFLICT -> "存在多条旧连接记录，需逐条核对"
+                GatewayRecoveryScopeSummary.UNAVAILABLE -> "连接保护记录暂时不可读"
+                else -> "旧 ST 网关连接尚未确认结束"
+            }
+        }
+        val explicitLocalHoldReason = when (autoEvidence) {
+            StrictPauseEvidence.Clear -> null
+            StrictPauseEvidence.UncertainOrUnavailable -> {
+                labels += "自动唤醒保护记录暂时不可读"
+                null
+            }
+            is StrictPauseEvidence.Held -> {
+                if (autoEvidence.reason != "gateway_terminal_unconfirmed" || !hasTransportHold) {
+                    automaticWakeHoldReasonLabel(autoEvidence.reason)?.let { labels += it }
+                }
+                autoEvidence.reason.takeIf(::isExplicitLocalAutomaticHoldReason)
+            }
+        }
+        if (freshReason != null && !hasTransportHold && explicitLocalHoldReason == null) {
+            labels += "旧轮分离态保护尚未解除（可点恢复检查）"
+        }
+        if (guardStatus != QueuePauseStatus.UNPAUSED) {
+            labels += "上次恢复记录尚未确认落盘"
+        }
+        val needed = freshReason != null ||
+            autoEvidence !is StrictPauseEvidence.Clear ||
+            guardStatus != QueuePauseStatus.UNPAUSED ||
+            hasTransportHold
+        FutureAutomaticWakeRecoveryInspection(
+            needed = needed,
+            reasonLabels = labels.distinct(),
+            explicitLocalHoldReason = explicitLocalHoldReason,
+            hasTransportHold = hasTransportHold,
+        )
+    } catch (_: Exception) {
+        FutureAutomaticWakeRecoveryInspection(
+            needed = true,
+            reasonLabels = listOf("保护记录暂时不可读，请检查本机存储"),
+        )
+    }
+
     /** Presentation only. Do not create an uninitialized session with the current UI's assistant. */
     fun futureAutomaticWakeRecoveryNeeded(conversationId: Uuid): Boolean = try {
         val id = conversationId.toString()
@@ -2505,24 +3391,90 @@ class ChatService(
     /** Caller owns a local admission barrier. Only fresh authenticated IDLE evidence is accepted.
      * No legacy queue recovery, stop endpoint, human queue resume, model or tool is called here.
      */
-    private suspend fun refreshIdleGatewayForAutomaticWake(session: ConversationSession, explicitHuman: Boolean): Boolean {
+    private suspend fun refreshIdleGatewayForAutomaticWake(
+        session: ConversationSession, explicitHuman: Boolean, review: GatewayConflictReview? = null,
+        onReviewFailure: ((String) -> Unit)? = null,
+        onSingleLaneFailure: ((String) -> Unit)? = null,
+        acknowledgedLocalHoldReason: String? = null,
+    ): Boolean {
         val id = session.id.toString()
+        fun reportSingleLaneFailure(
+            failure: SingleGatewayRecoveryFailure,
+            routeLabel: String? = null,
+            automaticHoldReason: String? = null,
+        ) {
+            if (review == null && onSingleLaneFailure != null) {
+                onSingleLaneFailure(gatewaySingleLaneRecoveryNotice(failure, routeLabel, automaticHoldReason))
+            }
+        }
+        if (review == null && onSingleLaneFailure != null) {
+            val scopeSummary = gatewayRecoveryScopeStore.summary(id)
+            if (scopeSummary == GatewayRecoveryScopeSummary.UNAVAILABLE ||
+                gatewayRecoveryHoldStore.status(id) == QueuePauseStatus.UNAVAILABLE ||
+                queuePauseStore.status(id) == QueuePauseStatus.UNAVAILABLE ||
+                automaticWakeHoldStore.status(id) == QueuePauseStatus.UNAVAILABLE ||
+                futureAutomaticWakeRecoveryGuard.status(id) == QueuePauseStatus.UNAVAILABLE
+            ) {
+                reportSingleLaneFailure(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE)
+                return false
+            }
+            if (scopeSummary == GatewayRecoveryScopeSummary.CONFLICT) {
+                reportSingleLaneFailure(SingleGatewayRecoveryFailure.CONFLICT)
+                return false
+            }
+        }
         val before = session.state.value
         val settingsBefore = settingsStore.settingsFlow.value
-        val assistant = settingsBefore.getAssistantById(before.assistantId) ?: return false
-        val model = settingsBefore.findModelById(assistant.chatModelId ?: settingsBefore.chatModelId) ?: return false
-        val provider = model.findProvider(settingsBefore.providers)?.copyProvider(models = emptyList()) ?: return false
-        val fingerprint = threadRecoveryFingerprint(session.id, assistant, model, provider) ?: return false
+        val assistant = settingsBefore.getAssistantById(before.assistantId) ?: run {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.ASSISTANT_OR_MODEL_MISSING)
+            return false
+        }
+        val model = settingsBefore.findModelById(assistant.chatModelId ?: settingsBefore.chatModelId) ?: run {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.ASSISTANT_OR_MODEL_MISSING)
+            return false
+        }
+        val provider = model.findProvider(settingsBefore.providers)?.copyProvider(models = emptyList()) ?: run {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.ASSISTANT_OR_MODEL_MISSING)
+            return false
+        }
+        val routeLabel = ReviewRoute(provider, model).label()
+        val fingerprint = threadRecoveryFingerprint(session.id, assistant, model, provider) ?: run {
+            val failure = if (!orbisThreadRecoveryCustomizationsSafe(assistant.customHeaders, assistant.customBodies) ||
+                !orbisThreadRecoveryCustomizationsSafe(model.customHeaders, model.customBodies)
+            ) SingleGatewayRecoveryFailure.CUSTOM_OPTIONS_UNSAFE else SingleGatewayRecoveryFailure.ROUTE_UNAVAILABLE
+            reportSingleLaneFailure(failure, routeLabel)
+            return false
+        }
         val scopeBefore = gatewayRecoveryScopeStore.status(id, fingerprint)
+        val reviewedRoutes = if (review == null) null else {
+            if (!explicitHuman || review.conversationId != session.id || review.assistantId != before.assistantId ||
+                fingerprint != review.current || gatewayRecoveryHoldStore.pauseReason(id) != "gateway_terminal_unconfirmed")
+                return false
+            val latest = gatewayRecoveryScopeStore.conflict(id) ?: return false
+            val resolved = withContext(Dispatchers.Default) {
+                resolveGatewayReview(latest, before.assistantId, settingsBefore)
+            }
+            if (resolved.check != review) return false
+            resolved.routes
+        }
         val freshBefore = freshHumanStatus(session)
         val gatewayBefore = gatewayRecoveryHoldStore.status(id)
-        val automaticBefore = runCatching { automaticWakeHoldStore.pauseReason(id) }.getOrElse { return false }
+        val automaticBefore = runCatching { automaticWakeHoldStore.pauseReason(id) }.getOrElse {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE)
+            return false
+        }
         val guardBefore = futureAutomaticWakeRecoveryGuard.status(id)
         val endedBefore = endedGatewayRecoveries[session.id]
         val humanBefore = session.messageQueue.state.value
         val voiceRevision = voiceCalls.revision.value
         val calls = voiceCalls.list(conversationId = id, limit = 1000)
-        fun capturedOwnersMatch(): Boolean = gatewayRecoveryOwnersMatch(
+        fun capturedOwnersMatch(): Boolean = if (review != null) {
+            endedBefore.orEmpty().all { old ->
+                old.session === session && old.assistantId == before.assistantId &&
+                    (old.settled || threadRecoveryFingerprint(session.id, assistant, old.model, old.provider)
+                        ?.let { it in review.known || it == review.current } == true)
+            }
+        } else gatewayRecoveryOwnersMatch(
             currentSession = session, currentAssistantId = before.assistantId,
             expectedModel = model, currentModel = model,
             expectedProvider = provider, currentProvider = provider,
@@ -2544,21 +3496,119 @@ class ChatService(
         fun stillOwner(): Boolean = localReady() && session.state.value == before &&
             settingsStore.settingsFlow.value == settingsBefore && session.messageQueue.state.value == humanBefore &&
             gatewayRecoveryScopeStore.status(id, fingerprint) == scopeBefore &&
+            (review == null || (gatewayRecoveryScopeStore.conflict(id) == review.snapshot &&
+                runCatching { gatewayRecoveryHoldStore.pauseReason(id) }.getOrElse { return false } == "gateway_terminal_unconfirmed")) &&
             freshHumanStatus(session) == freshBefore && gatewayRecoveryHoldStore.status(id) == gatewayBefore &&
-            automaticWakeHoldStore.pauseReason(id) == automaticBefore &&
+            runCatching { automaticWakeHoldStore.pauseReason(id) }.getOrElse { return false } == automaticBefore &&
             futureAutomaticWakeRecoveryGuard.status(id) == guardBefore && endedGatewayRecoveries[session.id] === endedBefore
-        if (!mayRefreshAutomaticWakeTransport(scopeBefore, explicitHuman, localReady(), freshBefore, automaticBefore) ||
-            !stillOwner() || withContext(Dispatchers.IO) { generationJournal.hasCheckpoint(session.id) }) return false
+        val ready = if (review == null) {
+            mayRefreshAutomaticWakeTransport(
+                scope = scopeBefore,
+                explicitHuman = explicitHuman,
+                localReady = localReady(),
+                freshStatus = freshBefore,
+                automaticReason = automaticBefore,
+                acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+            )
+        } else {
+            localReady() && freshBefore in setOf(FreshHumanRecoveryStatus.NONE, FreshHumanRecoveryStatus.ACTIVE,
+                FreshHumanRecoveryStatus.DETACHED) && (if (acknowledgedLocalHoldReason != null) {
+                explicitHuman && automaticHoldMatchesConfirmation(
+                    automaticReason = automaticBefore,
+                    acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+                    allowGatewayUnconfirmed = true,
+                )
+            } else {
+                automaticHoldMatchesConfirmation(
+                    automaticReason = automaticBefore,
+                    acknowledgedLocalHoldReason = null,
+                    allowGatewayUnconfirmed = true,
+                )
+            })
+        }
+        if (!ready) {
+            if (review != null && onReviewFailure != null) {
+                val explicitReason = automaticBefore?.takeIf(::isExplicitLocalAutomaticHoldReason)
+                if (acknowledgedLocalHoldReason != null && automaticBefore != acknowledgedLocalHoldReason) {
+                    onReviewFailure("窗口的本地保护原因已变化，请关闭弹窗重新核对后再恢复。")
+                } else if (explicitReason != null && acknowledgedLocalHoldReason != explicitReason) {
+                    onReviewFailure("当前窗口存在未确认或已变化的本地保护原因，请关闭弹窗重新核对后再恢复。")
+                }
+            }
+            if (review == null && onSingleLaneFailure != null) {
+                reportSingleLaneFailure(
+                    classifySingleGatewayPreProbeFailure(
+                        scopeStatus = scopeBefore,
+                        scopeSummary = gatewayRecoveryScopeStore.summary(id),
+                        gatewayHoldStatus = gatewayBefore,
+                        queuePauseStatus = queuePauseStore.status(id),
+                        guardStatus = guardBefore,
+                        freshStatus = freshBefore,
+                        automaticHoldReason = automaticBefore,
+                        generationRecoveryBlocked = session.generationRecoveryBlocked,
+                        hasActiveLocalWork = session.hasUnfinishedJobs() || session.submittingMessage != null ||
+                            session.manualContextWriteInProgress,
+                        hasPendingTools = before.currentMessages.any { it.getTools().any { tool -> !tool.isExecuted } },
+                        hasActiveCall = calls.size >= 1000 || calls.any {
+                            it.status in setOf(OrbisVoiceCallStatus.CONNECTING, OrbisVoiceCallStatus.ACTIVE) ||
+                                it.archiveStatus == OrbisVoiceArchiveStatus.GENERATING
+                        },
+                        capturedOwnersMatch = capturedOwnersMatch(),
+                    ),
+                    routeLabel,
+                    automaticBefore,
+                )
+            }
+            return false
+        }
+        if (!stillOwner()) {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
+            return false
+        }
+        if (withContext(Dispatchers.IO) { generationJournal.hasCheckpoint(session.id) }) {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.UNFINISHED_CHECKPOINT, routeLabel)
+            return false
+        }
         val idle = try {
-            kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                gatewayThreadControl.probe(provider, model, id).state == OrbisGatewayThreadState.IDLE
-            } == true
+            if (review != null && reviewedRoutes != null) {
+                val labels = reviewedRoutes.mapValues { it.value.label() } + (fingerprint to ReviewRoute(provider, model).label())
+                val outcome = reviewedGatewaysProbeOutcome(review, labels, ::stillOwner) { fp ->
+                    if (fp == fingerprint) gatewayThreadControl.probe(provider, model, id).state
+                    else reviewedRoutes.getValue(fp).let { gatewayThreadControl.probe(it.provider, it.model, id).state }
+                }
+                if (outcome != ReviewedGatewayProbeOutcome.AllIdle) {
+                    onReviewFailure?.invoke(reviewedGatewayFailureNotice(outcome))
+                    false
+                } else true
+            } else {
+                val state = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                    gatewayThreadControl.probe(provider, model, id).state
+                }
+                if (state != OrbisGatewayThreadState.IDLE) {
+                    if (onSingleLaneFailure != null) {
+                        reportSingleLaneFailure(resolveSingleGatewayProbeFailure(state, stillOwner()), routeLabel)
+                    }
+                    false
+                } else true
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { false }
-        if (!idle || !stillOwner()) return false
+        catch (_: Exception) {
+            if (review == null && onSingleLaneFailure != null) {
+                reportSingleLaneFailure(resolveSingleGatewayProbeFailure(null, stillOwner()), routeLabel)
+            }
+            false
+        }
+        if (!idle) return false
+        if (!stillOwner()) {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
+            return false
+        }
         return session.orbisPromptEditMutex.withLock {
-            if (withContext(Dispatchers.IO) { generationJournal.hasCheckpoint(session.id) }) return@withLock false
-            synchronized(session) {
+            if (withContext(Dispatchers.IO) { generationJournal.hasCheckpoint(session.id) }) {
+                reportSingleLaneFailure(SingleGatewayRecoveryFailure.UNFINISHED_CHECKPOINT, routeLabel)
+                return@withLock false
+            }
+            val committed = synchronized(session) {
                 commitRecoveredGatewayLane(stillOwner = ::stillOwner,
                     establishTransportGuard = {
                         session.gatewayRecoveryBlocked = true
@@ -2569,7 +3619,16 @@ class ChatService(
                         session.automaticWakeQueue.holdAllForRecovery()
                     }, reconcileAutomaticHold = {
                         automaticWakeHoldStore.resumeIfReason(id, "gateway_terminal_unconfirmed")
-                    }, clearScope = { gatewayRecoveryScopeStore.clearAfterConfirmedIdle(id, fingerprint) },
+                        if (explicitHuman && acknowledgedLocalHoldReason != null &&
+                            acknowledgedLocalHoldReason == automaticBefore &&
+                            isExplicitLocalAutomaticHoldReason(automaticBefore)
+                        ) {
+                            automaticWakeHoldStore.resumeIfReason(id, automaticBefore)
+                        }
+                    }, clearScope = {
+                        if (review == null) gatewayRecoveryScopeStore.clearAfterConfirmedIdle(id, fingerprint)
+                        else gatewayRecoveryScopeStore.clearReviewedConflict(review.snapshot)
+                    },
                     clearFreshRestriction = { freshHumanRecoveryStore.clearAfterConfirmedIdle(id, before.assistantId.toString()) },
                     resumeHumanQueue = {}, // A sentinel must never start old human backlog.
                     clearTransportGuard = {
@@ -2581,6 +3640,8 @@ class ChatService(
                         endedGatewayRecoveries.remove(session.id)
                     })
             }
+            if (!committed) reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
+            committed
         }
     }
 
@@ -2588,8 +3649,33 @@ class ChatService(
      * Explicit future-only acknowledgement. Never calls the legacy queue recovery (which may
      * send human backlog), remote stop, a model, or a tool. Unknown old tool receipts stay unknown.
      */
-    suspend fun recoverFutureAutomaticWakes(conversationId: Uuid): QueueRecoveryResult =
-        withContext(Dispatchers.Main.immediate) {
+    internal suspend fun gatewayConflictReview(conversationId: Uuid): GatewayReviewCheck =
+        withContext(Dispatchers.IO) {
+            val snapshot = gatewayRecoveryScopeStore.conflict(conversationId.toString())
+            val assistantId = snapshot?.let { conversationRepo.getConversationById(conversationId)?.assistantId }
+            resolveGatewayReview(snapshot, assistantId, settingsStore.settingsFlow.value).check
+        }
+
+    internal suspend fun recoverReviewedGatewayConflict(
+        review: GatewayConflictReview, checked: Set<Int>,
+        acknowledgedLocalHoldReason: String? = null,
+    ): QueueRecoveryResult {
+        if (!review.fullyChecked(checked))
+            return QueueRecoveryState(QueueRecoveryPhase.PENDING, "请逐条核对旧连接。")
+        return recoverFutureAutomaticWakes(review.conversationId, review, acknowledgedLocalHoldReason)
+    }
+
+    suspend fun recoverFutureAutomaticWakes(
+        conversationId: Uuid,
+        acknowledgedLocalHoldReason: String? = null,
+    ): QueueRecoveryResult =
+        recoverFutureAutomaticWakes(conversationId, null, acknowledgedLocalHoldReason)
+
+    private suspend fun recoverFutureAutomaticWakes(
+        conversationId: Uuid,
+        review: GatewayConflictReview?,
+        acknowledgedLocalHoldReason: String? = null,
+    ): QueueRecoveryResult = withContext(Dispatchers.Main.immediate) {
             fun result(phase: QueueRecoveryPhase, text: String) = QueueRecoveryState(phase, text)
             if (gatewayStopInFlight.contains(conversationId) || !queueControls.beginLocalResetIfIdle(conversationId))
                 return@withContext result(QueueRecoveryPhase.PENDING,
@@ -2605,20 +3691,94 @@ class ChatService(
                 queueControls.awaitInterrupted(conversationId)
                 voiceRecovery.join()
                 initializeConversation(conversationId, selectAssistant = false)
-                if (session.gatewayRecoveryBlocked || gatewayRecoveryHoldStore.status(conversationId.toString()) == QueuePauseStatus.PAUSED ||
-                    gatewayRecoveryScopeStore.hasUnresolvedScope(conversationId.toString()) == true) {
-                    refreshIdleGatewayForAutomaticWake(session, explicitHuman = true)
+                if (acknowledgedLocalHoldReason != null) {
+                    val liveEvidence = automaticWakeHoldStore.readStrictEvidence(conversationId.toString())
+                    val liveReason = (liveEvidence as? StrictPauseEvidence.Held)?.reason
+                    if (liveEvidence is StrictPauseEvidence.UncertainOrUnavailable) {
+                        return@withContext result(
+                            QueueRecoveryPhase.PENDING,
+                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE),
+                        )
+                    }
+                    if (!isExplicitLocalAutomaticHoldReason(acknowledgedLocalHoldReason) || liveReason != acknowledgedLocalHoldReason) {
+                        return@withContext result(
+                            QueueRecoveryPhase.PENDING,
+                            "窗口的本地保护状态已变化，请重新检查保护原因后再确认恢复。",
+                        )
+                    }
                 }
+                if (review != null) {
+                    var failureNotice: String? = null
+                    val restored = refreshIdleGatewayForAutomaticWake(
+                        session,
+                        explicitHuman = true,
+                        review = review,
+                        onReviewFailure = { failureNotice = it },
+                        acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+                    )
+                    return@withContext if (restored) reviewedConflictResult(
+                        session.messageQueue.state.value.paused ||
+                            queuePauseStore.status(conversationId.toString()) != QueuePauseStatus.UNPAUSED,
+                        automaticWakeHoldStore.status(conversationId.toString()) != QueuePauseStatus.UNPAUSED,
+                    )
+                    else result(QueueRecoveryPhase.PENDING,
+                        failureNotice ?: "连接或窗口状态有变化，或仍有连接未确认空闲。请结束正在进行的任务，检查网关后重新核对。")
+                }
+                var transportFailureNotice: String? = null
+                val transportRefreshed = if (session.gatewayRecoveryBlocked ||
+                    gatewayRecoveryHoldStore.status(conversationId.toString()) == QueuePauseStatus.PAUSED ||
+                    gatewayRecoveryScopeStore.hasUnresolvedScope(conversationId.toString()) == true
+                ) {
+                    refreshIdleGatewayForAutomaticWake(
+                        session,
+                        explicitHuman = true,
+                        onSingleLaneFailure = { transportFailureNotice = it },
+                        acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+                    )
+                } else false
                 val id = conversationId.toString()
                 val before = session.state.value
                 val settingsBefore = settingsStore.settingsFlow.value
                 val assistant = settingsBefore.getAssistantById(before.assistantId)
-                if (assistant == null || before.isConsultation || freshHumanScope(session) == null)
-                    return@withContext result(QueueRecoveryPhase.PENDING, "当前会话或模型设置尚未就绪，未改变哨兵保护。")
+                if (before.isConsultation)
+                    return@withContext result(QueueRecoveryPhase.PENDING, "咨询会话不支持此恢复操作，未改变哨兵保护。")
+                if (assistant == null || freshHumanScope(session) == null) {
+                    val notice = resolveUnavailableModelOrScopeRecoveryNotice(
+                        scopeSummary = gatewayRecoveryScopeStore.summary(id),
+                        gatewayHoldStatus = gatewayRecoveryHoldStore.status(id),
+                        transportFailureNotice = transportFailureNotice,
+                        queuePauseStatus = queuePauseStore.status(id),
+                        automaticHoldStatus = automaticWakeHoldStore.status(id),
+                        guardStatus = futureAutomaticWakeRecoveryGuard.status(id),
+                        freshStatus = freshHumanStatus(session),
+                    )
+                    return@withContext result(QueueRecoveryPhase.PENDING, notice)
+                }
                 val freshBefore = freshHumanStatus(session)
-                val automaticBefore = automaticWakeHoldStore.pauseReason(id)
+                if (freshBefore == FreshHumanRecoveryStatus.UNAVAILABLE)
+                    return@withContext result(
+                        QueueRecoveryPhase.PENDING,
+                        gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE),
+                    )
+                val automaticBefore = when (val evidence = automaticWakeHoldStore.readStrictEvidence(id)) {
+                    StrictPauseEvidence.UncertainOrUnavailable ->
+                        return@withContext result(
+                            QueueRecoveryPhase.PENDING,
+                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE),
+                        )
+                    StrictPauseEvidence.Clear -> null
+                    is StrictPauseEvidence.Held -> evidence.reason
+                }
                 val guardReason = "future_wake_" + before.assistantId.toString().replace("-", "")
-                val guardBefore = futureAutomaticWakeRecoveryGuard.pauseReason(id)
+                val guardBefore = when (val evidence = futureAutomaticWakeRecoveryGuard.readStrictEvidence(id)) {
+                    StrictPauseEvidence.UncertainOrUnavailable ->
+                        return@withContext result(
+                            QueueRecoveryPhase.PENDING,
+                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE),
+                        )
+                    StrictPauseEvidence.Clear -> null
+                    is StrictPauseEvidence.Held -> evidence.reason
+                }
                 if (guardBefore != null && guardBefore != guardReason)
                     return@withContext result(QueueRecoveryPhase.PENDING, "恢复记录属于其他助手，未解除保护。")
                 val voiceRevision = voiceCalls.revision.value
@@ -2644,8 +3804,22 @@ class ChatService(
                     gatewayRecoveryHoldStore.status(id) == QueuePauseStatus.UNPAUSED &&
                     gatewayRecoveryScopeStore.hasUnresolvedScope(id) == false &&
                     endedGatewayRecoveries[conversationId].orEmpty().all { it.settled }
-                if (!transportClear()) return@withContext result(QueueRecoveryPhase.PENDING,
-                    "仍有旧连接未确认结束或连接保护记录不可读，请先核对连接；本次不会强行停止远端请求。")
+                if (!transportClear()) {
+                    val scopeSummary = gatewayRecoveryScopeStore.summary(id)
+                    val gatewayHoldStatus = gatewayRecoveryHoldStore.status(id)
+                    val notice = when {
+                        scopeSummary == GatewayRecoveryScopeSummary.UNAVAILABLE ||
+                            gatewayHoldStatus == QueuePauseStatus.UNAVAILABLE ->
+                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE)
+                        scopeSummary == GatewayRecoveryScopeSummary.CONFLICT ->
+                            GATEWAY_SCOPE_CONFLICT_GUIDANCE
+                        transportFailureNotice != null -> transportFailureNotice!!
+                        endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled } ->
+                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.CAPTURED_OWNER_MISMATCH)
+                        else -> gatewayWakeRecoveryNotice(scopeSummary)
+                    }
+                    return@withContext result(QueueRecoveryPhase.PENDING, notice)
+                }
                 fun stillOwner(): Boolean =
                     sessions[conversationId] === session && session.isInitialized &&
                         session.state.value == before && settingsStore.settingsFlow.value == settingsBefore &&
@@ -2656,21 +3830,36 @@ class ChatService(
                         !session.manualContextWriteInProgress && !session.generationRecoveryBlocked &&
                         before.currentMessages.none { it.getTools().any { tool -> !tool.isExecuted } } &&
                         freshHumanStatus(session) == expectedFresh &&
-                        automaticWakeHoldStore.pauseReason(id) == expectedAutomatic &&
-                        futureAutomaticWakeRecoveryGuard.pauseReason(id) == expectedGuard &&
+                        runCatching { automaticWakeHoldStore.pauseReason(id) }.getOrElse { return false } == expectedAutomatic &&
+                        runCatching { futureAutomaticWakeRecoveryGuard.pauseReason(id) }.getOrElse { return false } == expectedGuard &&
                         queuePauseStore.status(id) != QueuePauseStatus.UNAVAILABLE && transportClear()
                 if (!mayRecoverFutureAutomaticWakes(freshBefore, automaticBefore,
-                        localReady = stillOwner(), transportClear = transportClear(), activeCall = activeCall))
+                        localReady = stillOwner(), transportClear = transportClear(), activeCall = activeCall,
+                        acknowledgedLocalHoldReason = acknowledgedLocalHoldReason))
                     return@withContext result(QueueRecoveryPhase.PENDING,
                         when {
+                            session.generationRecoveryBlocked ->
+                                gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.LOCAL_RECOVERY_BLOCKED)
                             freshBefore !in setOf(FreshHumanRecoveryStatus.NONE, FreshHumanRecoveryStatus.DETACHED) ->
                                 "旧轮授权或助手归属尚待核对，不能只凭此按钮解除保护。"
-                            automaticBefore !in setOf(null, "unknown_tool_result", "legacy_unknown_tool_result") ->
-                                "自动事件仍有未确认保存的回执或其他保护原因，请先核对记录；不会补发。"
+                            automaticBefore !in setOf(null, "unknown_tool_result", "legacy_unknown_tool_result") &&
+                                !(acknowledgedLocalHoldReason != null &&
+                                    acknowledgedLocalHoldReason == automaticBefore &&
+                                    isExplicitLocalAutomaticHoldReason(automaticBefore)) ->
+                                automaticWakeHoldDetailNotice(automaticBefore)
                             else -> "会话、模型设置或本地保存状态已变化，请等待完成后再试；未解除保护。"
                         })
+                fun humanQueueStillPaused(): Boolean =
+                    session.messageQueue.state.value.paused || queuePauseStore.status(id) != QueuePauseStatus.UNPAUSED
                 if (freshBefore == FreshHumanRecoveryStatus.NONE && automaticBefore == null && guardBefore == null)
-                    return@withContext result(QueueRecoveryPhase.SUCCESS, "今后的哨兵没有被此保护暂停，无需恢复；未补发旧消息。")
+                    return@withContext result(
+                        QueueRecoveryPhase.SUCCESS,
+                        futureAutomaticWakeSuccessNotice(
+                            transportRefreshed = transportRefreshed,
+                            localRecovered = false,
+                            humanQueueStillPaused = humanQueueStillPaused(),
+                        ),
+                    )
 
                 // This lock order matches event admission: inbox -> session history. Events arriving
                 // after this boundary wait outside the transaction and retain their own identities.
@@ -2724,8 +3913,14 @@ class ChatService(
                     if (checkpointPresent) "本地回复恢复记录仍在收尾，保护保留；请等待保存完成后重试。"
                     else "核对期间会话或配置有变化，保护保留，请稍后再试。")
                 freshHumanInputGates.remove(conversationId)
-                result(QueueRecoveryPhase.SUCCESS,
-                    "已恢复今后的哨兵。旧积压事件已保留为不再补发；旧消息、工具和通话均未重做。")
+                result(
+                    QueueRecoveryPhase.SUCCESS,
+                    futureAutomaticWakeSuccessNotice(
+                        transportRefreshed = transportRefreshed,
+                        localRecovered = true,
+                        humanQueueStillPaused = humanQueueStillPaused(),
+                    ),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -3175,8 +4370,10 @@ class ChatService(
             // a legacy hold must not relabel its unknown destination as the current connection.
             val assistant = settingsStore.settingsFlow.value.getAssistantById(assistantId)
             threadRecoveryFingerprint(session.id, assistant, model, provider)?.let {
-                gatewayRecoveryScopeStore.record(session.id.toString(), it)
+                gatewayRecoveryScopeStore.record(session.id.toString(), it, assistantId.toString())
             }
+        } catch (_: Exception) { session.generationRecoveryBlocked = true }
+        try {
             gatewayRecoveryHoldStore.pause(session.id.toString(), "gateway_terminal_unconfirmed")
         }
         catch (_: Exception) { session.generationRecoveryBlocked = true }
@@ -3509,11 +4706,69 @@ class ChatService(
     /** Only the newly accepted input reaches this hook. Playback, retry and tool steps never do. */
     private suspend fun prepareHumanAudioInput(session: ConversationSession, input: QueuedMessage,
         message: UIMessage): UIMessage {
-        val config = input.audioAnalysisConfig ?: return message
         if (!BuildConfig.ORBIS_ENABLED || message.role != MessageRole.USER || message.id != input.id ||
             input.orbisEventId != null || session.state.value.isConsultation ||
-            config.assistantId != session.state.value.assistantId.toString() ||
             input.voiceCallKind !in setOf(null, "turn")) return message
+
+        // Live voice/video call native audio direct-passthrough path (#19):
+        // attaches transient cache WAV only for the current call turn when the assistant enabled it
+        // and the active chat model+provider support native audio. Skips redundant auxiliary analysis.
+        val callPacket = input.originalVoiceAudio?.takeIf {
+            input.voiceCallKind == "turn" && it.callId == input.voiceCallId &&
+                it.assistantId == session.state.value.assistantId.toString()
+        }
+        if (callPacket != null) {
+            val settings = settingsStore.settingsFlow.value
+            val assistant = settings.getAssistantById(session.state.value.assistantId)
+            val model = assistant?.let { settings.findModelById(boundaryModelId(it, settings.chatModelId)) }
+            val provider = model?.let { it.providerOverwrite ?: it.findProvider(settings.providers) }
+            val isStRoute = me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient
+                .isEligibleStOpenAiRoute(provider = provider, model = model)
+            val stAudioEnabled = if (assistant != null && isStRoute &&
+                assistant.callNativeAudioActive(model, provider, stAudioEnabled = true, isStRoute = false)
+            ) {
+                val httpClient = runCatching {
+                    org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>()
+                }.getOrElse { okhttp3.OkHttpClient() }
+                me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.resolveAudioEnabled(
+                    client = httpClient,
+                    provider = provider,
+                    model = model,
+                )
+            } else null
+            val callLive = liveVoiceContexts[callPacket.callId]
+            if (assistant != null && callLive?.status == OrbisVoiceCallStatus.ACTIVE &&
+                callLive.assistantId == assistant.id.toString() &&
+                callLive.conversationId == session.id.toString() &&
+                assistant.callNativeAudioActive(model, provider, stAudioEnabled = stAudioEnabled, isStRoute = isStRoute)
+            ) {
+                val transientAudio = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = java.io.File(context.cacheDir, me.rerere.rikkahub.data.model.CALL_NATIVE_AUDIO_DIR).apply { mkdirs() }
+                        me.rerere.rikkahub.data.model.cleanupCallNativeAudioCache(context)
+                        val safeCallId = callPacket.callId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24)
+                        val safeCaptureId = callPacket.captureId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24)
+                        val file = java.io.File(dir, "$safeCallId-$safeCaptureId.wav")
+                        file.writeBytes(callPacket.wavBytes)
+                        scheduleCallNativeAudioCleanupSweep()
+                        UIMessagePart.Audio(
+                            url = file.toURI().toString(),
+                            metadata = kotlinx.serialization.json.buildJsonObject {
+                                put(me.rerere.rikkahub.data.model.ORBIS_CALL_NATIVE_AUDIO_KEY, kotlinx.serialization.json.JsonPrimitive(true))
+                                put("call_id", kotlinx.serialization.json.JsonPrimitive(callPacket.callId))
+                                put("duration_ms", kotlinx.serialization.json.JsonPrimitive(callPacket.durationMs))
+                            },
+                        )
+                    }.getOrNull()
+                }
+                if (transientAudio != null) {
+                    return message.copy(parts = message.parts + transientAudio)
+                }
+            }
+        }
+
+        val config = input.audioAnalysisConfig ?: return message
+        if (config.assistantId != session.state.value.assistantId.toString()) return message
         // Re-evaluate at acceptance: the main model may have changed while this input was queued.
         // Keep the original opt-in and endpoint snapshot. Native mode never starts an observer job.
         if (input.voiceCallKind == null) {
@@ -3605,19 +4860,22 @@ class ChatService(
         if (content.isEmptyInputMessage()) return false
         val session = getOrCreateSession(conversationId)
         if (boundaryPaused(session) || (answer && boundaryModelDisabled(session))) return false
-        if (isReasoningOptimizationRunning(conversationId)) {
-            addError(
-                IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再发新消息（或先取消整理）；草稿仍保留。"),
-                conversationId,
-                title = "思考链整理中，消息未发送",
-            )
-            return false
-        }
-        clearReasoningOptimizationUndoOnNewChat(conversationId)
         synchronized(session) {
             if (session.externalAssistantAppendInProgress) {
                 addError(IllegalStateException("外部消息正在保存，请稍后重试；输入草稿仍保留。"),
                     conversationId, title = "消息未发送，草稿保留")
+                return false
+            }
+            if (orbisQuote != null && !needsHumanContinuation(session, freshHumanInput = true)) {
+                check(session.isInitialized) { "聊天尚未读完，请稍后发送引用。" }
+                session.state.value.requireCurrentQuote(orbisQuote)
+            }
+            if (!tryClearReasoningOptimizationOnNewChat(conversationId)) {
+                addError(
+                    IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再发新消息（或先取消整理）；草稿仍保留。"),
+                    conversationId,
+                    title = "思考链整理中，消息未发送",
+                )
                 return false
             }
             if (needsHumanContinuation(session, freshHumanInput = true)) {
@@ -3628,10 +4886,6 @@ class ChatService(
             }
             val messageId = Uuid.random()
             val freshPermit = issueFreshHumanPermit(session, messageId)
-            if (orbisQuote != null) {
-                check(session.isInitialized) { "聊天尚未读完，请稍后发送引用。" }
-                session.state.value.requireCurrentQuote(orbisQuote)
-            }
             if (freshPermit != null || session.messageQueue.state.value.paused) prepareExplicitFreshInput(session)
             else if (session.messageQueue.state.value.messages.isEmpty()) session.messageQueue.resume()
             session.messageQueue.enqueue(content, answer, id = messageId, orbisQuote = orbisQuote,
@@ -3701,6 +4955,21 @@ class ChatService(
                     storage.save(snapshot)
                 }
             }, onFailure = { failure ->
+                addError(failure, session.id, title = "本轮未能完成，请查看下方原因")
+            }, onSaveFailure = { failure ->
+                // Background persistence errors stay storage notices and must never overwrite a
+                // human turn's generation failure receipt (even if a delayed save throws after a
+                // newer human turn starts).
+                addError(failure, session.id, title = "本轮未能完成，请查看下方原因")
+            }, onGenerationFailure = { turnSnapshot, turnInput, failure ->
+                if (BuildConfig.ORBIS_ENABLED) {
+                    me.rerere.rikkahub.data.ai.transformers.recordHumanContinuationGenerationFailureIfEligible(
+                        store = previousTurnErrors,
+                        turnSnapshot = turnSnapshot,
+                        turnInput = turnInput,
+                        failure = failure,
+                    )
+                }
                 addError(failure, session.id, title = "本轮未能完成，请查看下方原因")
             }, onIdleSaved = { lane ->
                 // Saving/producer completion only schedules a local handoff. Never replay an
@@ -3776,7 +5045,7 @@ class ChatService(
             orbisVoiceCallId = input.voiceCallId, orbisVoiceCallKind = input.voiceCallKind)
         recordBodyHuman(session.state.value, userMessage)
         val generation = lane.send(userMessage, input.answer, onInputPersisted,
-            prepareInput = if (input.audioAnalysisConfig == null) null else ({ accepted ->
+            prepareInput = if (input.audioAnalysisConfig == null && input.originalVoiceAudio == null) null else ({ accepted ->
                 prepareHumanAudioInput(session, input, accepted)
             })) { snapshot, owner, publish ->
             try {
@@ -3910,6 +5179,7 @@ class ChatService(
                         snapshot.id.toString(), voiceCallId = voiceRecord?.id, allowAmbientCallBinding = false,
                         imageSourceMessageIds = sourceIds,
                         expectedTurnEvent = snapshot.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                        atlasTurnInputMessages = snapshot.currentMessages,
                         boundaryPauseAllowed = { boundaryRecoveryRevision != null &&
                             boundaryHost.recoveryPending(assistant.id.toString(), snapshot.id.toString(), boundaryRecoveryRevision) },
                         readActiveConversation = { requireOwner(); lane.state.value },
@@ -3978,6 +5248,23 @@ class ChatService(
                 add(me.rerere.rikkahub.data.ai.transformers.OrbisQuotedReplyTransformer)
                 add(me.rerere.rikkahub.data.ai.transformers.OrbisUserMessageTimeTransformer)
             }
+            val continuationTargetMessageId = if (BuildConfig.ORBIS_ENABLED && !snapshot.isConsultation) {
+                me.rerere.rikkahub.data.ai.transformers.resolveEligiblePreviousTurnErrorTargetMessageId(snapshot.currentMessages)
+            } else null
+            val isEligibleHumanContinuationTurn = continuationTargetMessageId != null
+            val capturedContinuationError = if (isEligibleHumanContinuationTurn) {
+                previousTurnErrors.peek(assistant.id, snapshot.id)
+            } else null
+            val continuationReceiptTransformer = if (capturedContinuationError != null && continuationTargetMessageId != null) {
+                me.rerere.rikkahub.data.ai.transformers.PreviousTurnErrorReceiptTransformer(
+                    receipt = capturedContinuationError,
+                    targetMessageId = continuationTargetMessageId,
+                    projectedAtMs = System.currentTimeMillis(),
+                )
+            } else null
+            val continuationInputsWithReceipt = if (continuationReceiptTransformer != null) {
+                continuationInputs + continuationReceiptTransformer
+            } else continuationInputs
             requireOwner()
             var current = snapshot
             var generationPrefixCount = snapshot.messageNodes.lastIndex.coerceAtLeast(0)
@@ -4007,6 +5294,8 @@ class ChatService(
             }
             var completed = false
             var stopped: OrbisGatewayTerminalReason? = null
+            var stoppedByHistoryBudget = false
+            var stoppedByToolSteps = false
             val notifyChat = voiceRecord == null && !snapshot.isConsultation
             val senderName = assistant.name.ifBlank { model.displayName }
             var notificationEnded = false
@@ -4032,7 +5321,7 @@ class ChatService(
                     includeCompactionReminder = true,
                     // Pure prompt/reply transformations must not disappear merely because a
                     // previous request is finishing. File-backed history rewrites remain separate.
-                    inputTransformers = continuationInputs,
+                    inputTransformers = continuationInputsWithReceipt,
                     outputTransformers = outputTransformers,
                     // Human continuations (including recovery, regeneration, tool approval, and
                     // tabletop turns) still belong to this companion's original chat and must
@@ -4082,8 +5371,14 @@ class ChatService(
                             }
                         }
                         is GenerationChunk.TerminalResponse -> completed = true
-                        is GenerationChunk.HistoryBudgetStop, is GenerationChunk.ToolStepLimitStop ->
+                        is GenerationChunk.HistoryBudgetStop -> {
                             stopped = OrbisGatewayTerminalReason.BUDGET_EXHAUSTED
+                            stoppedByHistoryBudget = true
+                        }
+                        is GenerationChunk.ToolStepLimitStop -> {
+                            stopped = OrbisGatewayTerminalReason.BUDGET_EXHAUSTED
+                            stoppedByToolSteps = true
+                        }
                         else -> Unit
                     }
                 }
@@ -4105,8 +5400,20 @@ class ChatService(
                 if (foregroundStarted) ChatGenerationForegroundService.release(context, generationId)
             }
             requireOwner()
+            val pendingApproval = gatewayApprovalBatch(current, model.id.toString(), pendingOnly = true)
+            if (isEligibleHumanContinuationTurn) {
+                when {
+                    stoppedByHistoryBudget ->
+                        previousTurnErrors.recordCode(assistant.id, snapshot.id, "message_node_storage_limit")
+                    stoppedByToolSteps ->
+                        previousTurnErrors.recordCode(assistant.id, snapshot.id, "tool_step_limit_reached")
+                    completed && stopped == null && pendingApproval == null &&
+                        capturedContinuationError != null && continuationReceiptTransformer?.wasProjected == true ->
+                        previousTurnErrors.clearIfMatching(assistant.id, snapshot.id, capturedContinuationError.id)
+                }
+            }
             HumanGatewayOutcome(completed,
-                pendingApproval = gatewayApprovalBatch(current, model.id.toString(), pendingOnly = true),
+                pendingApproval = pendingApproval,
                 stopped = stopped)
         }
     }
@@ -4567,8 +5874,23 @@ class ChatService(
                 val effectiveImageInput = requireImageInput || (callRecord?.video == true &&
                     queued.voiceCallKind in setOf("turn", "opening", "visual"))
                 if (effectiveImageInput) {
-                    val selected = settings.findModelById(callRecord?.modelId?.let { Uuid.parse(it) }
-                        ?: assistant.chatModelId ?: settings.chatModelId)
+                    val primaryModelId = callRecord?.modelId?.let { Uuid.parse(it) }
+                        ?: assistant.chatModelId ?: settings.chatModelId
+                    val effectiveModelId = if (callRecord == null && event != null &&
+                        me.rerere.rikkahub.data.model.isBackgroundWakeEventSource(event.source)
+                    ) {
+                        me.rerere.rikkahub.data.model.resolveAssistantBackgroundWakeModelId(
+                            settings = settings,
+                            assistant = assistant,
+                            primaryModelId = primaryModelId,
+                            isHiddenDecision = false,
+                            isBackgroundWakeEvent = true,
+                            requireImageInput = true,
+                        )
+                    } else {
+                        primaryModelId
+                    }
+                    val selected = settings.findModelById(effectiveModelId)
                     check(selected?.inputModalities?.contains(me.rerere.ai.provider.Modality.IMAGE) == true) {
                         "本次绑定的模型不可用或不支持图片输入，没有把图片请求降级为文字发送。"
                     }
@@ -4649,7 +5971,7 @@ class ChatService(
                 }
                 inputReceipt?.complete(true)
                 session.submittingMessage = null
-                if (event == null && queued.voiceCallId == null && queued.acknowledgeSafetyHold &&
+                if (event == null && queued.voiceCallId == null && !queued.automatedCoPlayTurn && queued.acknowledgeSafetyHold &&
                     freshHumanStatus(session) == FreshHumanRecoveryStatus.NONE) acknowledgeAutomaticHold(session)
 
                 if (event != null) withContext(Dispatchers.IO) { orbisEvents.inbox.mark(event.id, "displayed") }
@@ -4740,7 +6062,8 @@ class ChatService(
                 // The ordinary autoplay collector must not read a late voice reply again.
                 if (callRecord?.wakePhrase == null && (queued.reply == null || queued.boundaryRecoveryRevision != null)) notifyGenerationDone(session, completed)
             } catch (e: Exception) {
-                if (e !is CancellationException && !generationAttempted && queued.orbisEventId == null &&
+                if (e !is CancellationException && !generationAttempted && !queued.automatedCoPlayTurn &&
+                    queued.orbisEventId == null &&
                     queued.boundaryRecoveryRevision == null &&
                     (queued.voiceCallId == null && queued.voiceCallKind == null ||
                         queued.voiceCallKind == "turn" && liveVoiceContexts.containsKey(queued.voiceCallId)) &&
@@ -4772,16 +6095,18 @@ class ChatService(
                                 saveConversation(conversationId, attempted)
                                 eventInputCommitted = true
                             } else synchronized(session) {
-                                session.messageQueue.retainUndispatched(queued)
-                                session.messageQueue.holdInputsForRecovery(setOf(queued.id))
+                                if (session.messageQueue.retainUndispatchedIfHumanInput(queued)) {
+                                    session.messageQueue.holdInputsForRecovery(setOf(queued.id))
+                                }
                             }
                         } catch (_: Exception) {
                             // Keep a visible copy as well as the original history/journal on disk;
                             // local persistence uncertainty cannot silently discard accepted input.
                             session.generationRecoveryBlocked = true
                             synchronized(session) {
-                                session.messageQueue.retainUndispatched(queued)
-                                session.messageQueue.holdInputsForRecovery(setOf(queued.id))
+                                if (session.messageQueue.retainUndispatchedIfHumanInput(queued)) {
+                                    session.messageQueue.holdInputsForRecovery(setOf(queued.id))
+                                }
                             }
                         }
                     }
@@ -4797,7 +6122,7 @@ class ChatService(
                 // Keep exactly this human input; never requeue a possibly committed or dispatched turn.
                 if (queued.orbisEventId == null && queued.boundaryRecoveryRevision == null && !eventInputCommitted && !inputSaveAttempted &&
                     queued.voiceCallKind !in setOf("archive", "restore", "summary_wake", "visual") && e !is CancellationException) {
-                    synchronized(session) { session.messageQueue.retainUndispatched(queued) }
+                    synchronized(session) { session.messageQueue.retainUndispatchedIfHumanInput(queued) }
                 }
                 if (queued.voiceCallKind == "summary_wake") withContext(kotlinx.coroutines.NonCancellable) {
                     runCatching {
@@ -4817,8 +6142,18 @@ class ChatService(
                                     if (independent) "wake_preflight_failed" else automaticWakeRestriction(session) ?: "wake_preflight_failed")
                             }
                         } else {
+                            val reason = when {
+                                !eventInputCommitted ->
+                                    "input_save_interrupted_no_auto_retry"
+                                session.humanContinuation.value != null ->
+                                    "superseded_by_human_continuation"
+                                !generationAttempted ->
+                                    "interrupted_before_generation_no_auto_retry"
+                                else ->
+                                    "dispatch_interrupted_no_auto_retry"
+                            }
                             recordAutomaticReceiptSafely(session) {
-                                orbisEvents.inbox.mark(id, "unknown", "dispatch_interrupted_no_auto_retry")
+                                orbisEvents.inbox.mark(id, "unknown", reason)
                             }
                         }
                     }
@@ -4829,8 +6164,10 @@ class ChatService(
                 } else if (e.isSavedVoiceInterruption()) queued.reply?.complete(null) else queued.reply?.completeExceptionally(e)
                 e.printStackTrace()
                 if (e is CancellationException) throw e
-                // A malformed archive / page commit must not pause otherwise healthy text conversations.
-                if (queued.voiceCallKind !in setOf("archive", "restore", "summary_wake", "visual")) session.messageQueue.pause()
+                // A malformed archive / page commit / automated co-play turn must not pause otherwise healthy text conversations.
+                if (queued.voiceCallKind !in setOf("archive", "restore", "summary_wake", "visual") && !queued.automatedCoPlayTurn) {
+                    session.messageQueue.pause()
+                }
                 addError(e, conversationId, title = context.getString(R.string.error_title_send_message))
             } finally {
                 ordinaryInputHandoff?.let { captured -> synchronized(session) {
@@ -4844,7 +6181,7 @@ class ChatService(
             voiceGenerationJobs.remove(queued.id, job)
             if (cause != null && !bodyEntered.get() && queued.orbisEventId == null &&
                 queued.voiceCallId == null && queued.boundaryRecoveryRevision == null) synchronized(session) {
-                session.messageQueue.retainUndispatched(queued)
+                session.messageQueue.retainUndispatchedIfHumanInput(queued)
             }
             if (cause != null && !bodyEntered.get() && queued.orbisEventId != null) {
                 appScope.launch(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
@@ -4959,14 +6296,13 @@ class ChatService(
         conversationId: Uuid,
         message: UIMessage,
         regenerateAssistantMsg: Boolean = true
-    ) = synchronized(getOrCreateSession(conversationId)) {
+    ): Boolean = synchronized(getOrCreateSession(conversationId)) {
         val session = getOrCreateSession(conversationId)
-        if (boundaryPaused(session) || boundaryModelDisabled(session)) return@synchronized
-        if (isReasoningOptimizationRunning(conversationId)) {
-            addError(IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再重新生成。"), conversationId)
-            return@synchronized
+        if (boundaryPaused(session) || boundaryModelDisabled(session)) return@synchronized false
+        if (session.externalAssistantAppendInProgress) {
+            addError(IllegalStateException("外部消息正在保存，请稍后重试；原输入未修改。"), conversationId)
+            return@synchronized false
         }
-        clearReasoningOptimizationUndoOnNewChat(conversationId)
         if (session.state.value.isConsultation) consultationFeature.requireEnabled()
         // A paused old queue is not a remaining history conflict. Editing already proves
         // durable ownership; explicit retry must not recreate a recovery-only lane merely
@@ -4974,31 +6310,71 @@ class ChatService(
         if (needsHumanContinuation(session, explicitRegeneration = true)) {
             if (message.role != MessageRole.USER && !regenerateAssistantMsg) {
                 session.humanContinuation.value?.requestSave()
-                return@synchronized
+                return@synchronized true
             }
-            // Decide before creating/cancelling any lane. A refused old-tool retry is only a
-            // short local notice, not a pause, a recovery error, or permission to replay tools.
-            val current = session.humanContinuation.value?.state?.value ?: session.state.value
+            // Decide before creating/cancelling any lane or clearing reasoning progress.
+            // A refused old-tool retry is only a short local notice, not a pause, a recovery error,
+            // or permission to replay tools.
+            val existingLane = session.humanContinuation.value
+            val current = existingLane?.state?.value ?: session.state.value
             val plan = prepareHumanContinuationRegeneration(current, message)
-            val rejection = if (plan is HumanContinuationRegeneration.Blocked) plan.notice else {
-                val lane = humanContinuationFor(session)
-                lane.regenerate(message) { snapshot, owner, publish ->
-                    recordObservedRegeneration(current, message)
-                    val completed = generateHumanContinuation(session, lane, snapshot, owner, publish,
-                        // prepareHumanContinuationRegeneration already verified this tail has no tool
-                        // records and no unfinished tools; honor the user's current tool grants/allow-all.
-                        requireFreshToolApproval = false, allowCompaction = false)
-                    if (lane.isCurrent(owner)) notifyGenerationDone(session, completed)
+            if (plan is HumanContinuationRegeneration.Blocked) {
+                appScope.launch(Dispatchers.Main.immediate) {
+                    android.widget.Toast.makeText(context, plan.notice, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                return@synchronized false
+            }
+            if (existingLane == null) {
+                if (!tryClearReasoningOptimizationOnNewChat(conversationId)) {
+                    addError(IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再重新生成。"), conversationId)
+                    return@synchronized false
                 }
             }
-            if (rejection != null) appScope.launch(Dispatchers.Main.immediate) {
-                android.widget.Toast.makeText(context, rejection, android.widget.Toast.LENGTH_SHORT).show()
+            var reasoningBusyBlocked = false
+            val lane = existingLane ?: humanContinuationFor(session)
+            val rejection = lane.regenerate(
+                message = message,
+                beforeAccept = {
+                    if (existingLane != null && !tryClearReasoningOptimizationOnNewChat(conversationId)) {
+                        reasoningBusyBlocked = true
+                        "正在整理当前窗口的思考链，请稍候完成后再重新生成。"
+                    } else null
+                },
+            ) { snapshot, owner, publish ->
+                recordObservedRegeneration(current, message)
+                val completed = generateHumanContinuation(session, lane, snapshot, owner, publish,
+                    // prepareHumanContinuationRegeneration already verified this tail has no tool
+                    // records and no unfinished tools; honor the user's current tool grants/allow-all.
+                    requireFreshToolApproval = false, allowCompaction = false)
+                if (lane.isCurrent(owner)) notifyGenerationDone(session, completed)
             }
-            return@synchronized
+            if (rejection != null) {
+                if (reasoningBusyBlocked) {
+                    addError(IllegalStateException(rejection), conversationId)
+                } else {
+                    appScope.launch(Dispatchers.Main.immediate) {
+                        android.widget.Toast.makeText(context, rejection, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return@synchronized false
+            }
+            return@synchronized true
         }
         if (gatewaySubmissionBlocked(conversationId)) {
             addError(IllegalStateException("旧轮正在核对，暂不重新生成。"), conversationId)
-            return@synchronized
+            return@synchronized false
+        }
+        if (session.isInitialized && (message.role == MessageRole.USER || regenerateAssistantMsg)) {
+            val currentConv = session.state.value
+            val matchedNode = currentConv.getMessageNodeByMessage(message)
+            if (matchedNode == null || currentConv.messageNodes.indexOf(matchedNode) < 0) {
+                addError(IllegalStateException("消息已变化，请重新选择。"), conversationId)
+                return@synchronized false
+            }
+        }
+        if (!tryClearReasoningOptimizationOnNewChat(conversationId)) {
+            addError(IllegalStateException("正在整理当前窗口的思考链，请稍候完成后再重新生成。"), conversationId)
+            return@synchronized false
         }
         val previousJob = session.getJob()
 
@@ -5048,6 +6424,7 @@ class ChatService(
         }
 
         session.setJob(job)
+        true
     }
 
     private fun recordObservedRegeneration(conversation: Conversation, message: UIMessage) {
@@ -5142,7 +6519,9 @@ class ChatService(
                                 conversationId = conversationId.toString(),
                                 voiceCallId = voiceBinding.callId,
                                 allowAmbientCallBinding = voiceBinding.allowAmbientCallBinding,
-                                expectedTurnEvent = conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                                expectedTurnEvent = conversation.currentMessages.takeWhile { it.id != pendingOwner.id }
+                                    .lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                                atlasTurnInputMessages = conversation.currentMessages.takeWhile { it.id != pendingOwner.id },
                                 imageSourceMessageIds = approvalSourceIds,
                                 recallOwnMessage = { recallAiMessage(conversationId, assistant.id, it) },
                                 editHistoricalReasoning = { targetConvId, targetMsgId, transform ->
@@ -5309,7 +6688,9 @@ class ChatService(
                         withContext(Dispatchers.IO) {
                             chatToolFactory.createTools(settings, assistant, model, snapshot.workspaceCwd,
                                 snapshot.id.toString(), voiceCallId = voiceRecord?.id, allowAmbientCallBinding = false,
-                                expectedTurnEvent = snapshot.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                                expectedTurnEvent = snapshot.currentMessages.takeWhile { it.id != target.message.id }
+                                    .lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                                atlasTurnInputMessages = snapshot.currentMessages.takeWhile { it.id != target.message.id },
                                 imageSourceMessageIds = approvalSourceIds,
                                 readActiveConversation = { lane.state.value },
                                 recallOwnMessage = { recallAiMessage(snapshot.id, assistant.id, it) },
@@ -5428,7 +6809,22 @@ class ChatService(
             customHeaders = boundAssistant.customHeaders.filterNot { it.name.lowercase() in sourceHeaders } + listOf(
                 CustomHeader("X-ST-Source-Kind", consultationTurn.sourceKind),
                 CustomHeader("X-Request-ID", consultationTurn.requestId)))
-        val selectedModel = settings.findModelById(boundaryModelId(assistant, settings.chatModelId))
+        val primaryModelId = boundaryModelId(assistant, settings.chatModelId)
+        val effectiveModelId = if (voiceRecord == null && consultationTurn == null && triggeringEvent != null &&
+            me.rerere.rikkahub.data.model.isBackgroundWakeEventSource(triggeringEvent.source)
+        ) {
+            me.rerere.rikkahub.data.model.resolveAssistantBackgroundWakeModelId(
+                settings = settings,
+                assistant = assistant,
+                primaryModelId = primaryModelId,
+                isHiddenDecision = false,
+                isBackgroundWakeEvent = true,
+                requireImageInput = requireImageInput,
+            )
+        } else {
+            primaryModelId
+        }
+        val selectedModel = settings.findModelById(effectiveModelId)
             ?: throw IllegalStateException("No chat model selected")
         val model = if (consultationTurn == null) selectedModel else selectedModel.copy(
             customHeaders = selectedModel.customHeaders.filterNot { it.name.lowercase() in sourceHeaders })
@@ -5505,15 +6901,15 @@ class ChatService(
         ) {
             val session = getOrCreateSession(conversationId)
             session.orbisPromptEditMutex.withLock {
-                session.writeFence.requireCurrent()
-                if (session.humanContinuation.value != null) throw CancellationException("旧生成已交给独立续聊")
-                val current = session.state.value
-                epoch?.let { requireCompactionEpoch(it, current.compactionEpoch) }
-                val handle = checkNotNull(checkpointHandle)
-                // Earlier-message regeneration may produce several tool/model turns. Insert
-                // them before the untouched suffix, never replace unrelated later messages.
-                val updated = projectGenerationMessages(current, messages)
                 withContext(Dispatchers.IO) {
+                    session.writeFence.requireCurrent()
+                    if (session.humanContinuation.value != null) throw CancellationException("旧生成已交给独立续聊")
+                    val current = session.state.value
+                    epoch?.let { requireCompactionEpoch(it, current.compactionEpoch) }
+                    val handle = checkNotNull(checkpointHandle)
+                    // Earlier-message regeneration may produce several tool/model turns. Insert
+                    // them before the untouched suffix, never replace unrelated later messages.
+                    val updated = projectGenerationMessages(current, messages)
                     // A checkpoint may fit its 8 MiB envelope while a single SQLite row is
                     // already too large for Android to load. Admit every complete branch row
                     // before BOTH the journal and the session can observe the new candidate.
@@ -5521,27 +6917,55 @@ class ChatService(
                         updated, handle.prefixCount, handle.suffixCount)
                     generationJournal.checkpoint(handle, updated.assistantId, updated.compactionEpoch,
                         updated.messageNodes.drop(handle.prefixCount).dropLast(handle.suffixCount), transition)
-                }
-                voiceCallId?.let { callId ->
-                    voiceCalls.update(callId) { captureVoiceCallSource(it, updated, finished = false,
-                        capturedAtMs = System.currentTimeMillis()) }
-                }
-                // Only publish content after its bounded private tail is safely on disk.
-                updateConversation(conversationId, updated)
-                if (consultationTurn != null && transition != null) {
-                    val saved = requireConsultationCheckpoint(conversationId)
-                    val outputIds = saved.outputMessageIds + updated.currentMessages.filter {
-                        it.id.toString() !in saved.baselineMessageIds && it.id != consultationTurn.inputId && !it.isCompactionSummary()
-                    }.map { it.id.toString() }
-                    consultationStore.write(saved.copy(messages = updated.currentMessages.filter {
-                        it.id == consultationTurn.inputId || it.id.toString() in outputIds
-                    }, outputMessageIds = outputIds,
-                        toolInFlight = if (transition.status == GenerationToolStatus.STARTED) transition.callId else null))
+                    voiceCallId?.let { callId ->
+                        voiceCalls.update(callId) { captureVoiceCallSource(it, updated, finished = false,
+                            capturedAtMs = System.currentTimeMillis()) }
+                    }
+                    // Only publish content after its bounded private tail is safely on disk.
+                    updateConversation(conversationId, updated)
+                    if (consultationTurn != null && transition != null) {
+                        val saved = requireConsultationCheckpoint(conversationId)
+                        val outputIds = saved.outputMessageIds + updated.currentMessages.filter {
+                            it.id.toString() !in saved.baselineMessageIds && it.id != consultationTurn.inputId && !it.isCompactionSummary()
+                        }.map { it.id.toString() }
+                        consultationStore.write(saved.copy(messages = updated.currentMessages.filter {
+                            it.id == consultationTurn.inputId || it.id.toString() in outputIds
+                        }, outputMessageIds = outputIds,
+                            toolInFlight = if (transition.status == GenerationToolStatus.STARTED) transition.callId else null))
+                    }
                 }
             }
         }
 
         voiceSettlement?.enterGeneration()
+        val expectedIncomingHumanId = freshHumanInput?.takeIf {
+            it.orbisEventId == null && it.voiceCallKind in setOf(null, "turn")
+        }?.id
+        val initialTurnMessagesForReceipt = initialConversation.currentMessages.let { msgs ->
+            if (messageRange != null && messageRange.start >= 0 && messageRange.endInclusive < msgs.size) {
+                msgs.subList(messageRange.start, messageRange.endInclusive + 1)
+            } else {
+                msgs
+            }
+        }
+        val eligibleHumanReceiptTargetId = if (
+            BuildConfig.ORBIS_ENABLED &&
+            consultationTurn == null &&
+            triggeringEvent == null &&
+            voiceCallKind in setOf(null, "turn") &&
+            (freshHumanInput == null || expectedIncomingHumanId != null)
+        ) {
+            me.rerere.rikkahub.data.ai.transformers.resolveEligiblePreviousTurnErrorTargetMessageId(
+                messages = initialTurnMessagesForReceipt,
+                expectedIncomingMessageId = expectedIncomingHumanId,
+            )
+        } else null
+        val isEligibleHumanErrorReceiptTurn = eligibleHumanReceiptTargetId != null
+        val capturedPreviousTurnError = if (isEligibleHumanErrorReceiptTurn) {
+            previousTurnErrors.peek(assistant.id, conversationId)
+        } else null
+        val previousTurnErrorProjectedAtMs = if (capturedPreviousTurnError != null) System.currentTimeMillis() else 0L
+        var previousTurnReceiptTransformer: me.rerere.rikkahub.data.ai.transformers.PreviousTurnErrorReceiptTransformer? = null
         return runCatching {
 
             // reset suggestions
@@ -5596,6 +7020,7 @@ class ChatService(
                     allowAmbientCallBinding = allowAmbientCallBinding,
                     imageSourceMessageIds = sourceIds,
                     expectedTurnEvent = inputMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent,
+                    atlasTurnInputMessages = inputMessages,
                     boundaryPauseAllowed = {
                         (recoveryRevision != null && boundaryHost.recoveryPending(assistant.id.toString(), conversationId.toString(), recoveryRevision)) ||
                             boundaryHost.permitsWake(wakePermit, assistant.id.toString(), conversationId.toString())
@@ -5668,6 +7093,26 @@ class ChatService(
                     tool.execute(arguments)
                 })
             }
+            val turnInputMessages = conversation.currentMessages.let {
+                if (messageRange != null) {
+                    it.subList(messageRange.start, messageRange.endInclusive + 1)
+                } else {
+                    it
+                }
+            }
+            val receiptTargetMessageId = if (capturedPreviousTurnError != null && isEligibleHumanErrorReceiptTurn) {
+                me.rerere.rikkahub.data.ai.transformers.resolveEligiblePreviousTurnErrorTargetMessageId(
+                    messages = turnInputMessages,
+                    expectedIncomingMessageId = expectedIncomingHumanId ?: eligibleHumanReceiptTargetId,
+                )
+            } else null
+            previousTurnReceiptTransformer = if (capturedPreviousTurnError != null && receiptTargetMessageId != null) {
+                me.rerere.rikkahub.data.ai.transformers.PreviousTurnErrorReceiptTransformer(
+                    receipt = capturedPreviousTurnError,
+                    targetMessageId = receiptTargetMessageId,
+                    projectedAtMs = previousTurnErrorProjectedAtMs,
+                )
+            } else null
             generationLoop.generateText(
                 requireActiveTurn = {
                     if (voiceCallKind == "visual" && (voiceCallId == null ||
@@ -5680,13 +7125,7 @@ class ChatService(
                     networkSetting = settings.networkSetting.copy(enableAutoRetry = false)),
                 model = model,
                 processingStatus = session.processingStatus,
-                messages = conversation.currentMessages.let {
-                    if (messageRange != null) {
-                        it.subList(messageRange.start, messageRange.endInclusive + 1)
-                    } else {
-                        it
-                    }
-                },
+                messages = turnInputMessages,
                 assistant = assistant,
                 conversationId = conversationId,
                 boundaryRecoveryRevision = freshHumanInput?.boundaryRecoveryRevision,
@@ -5711,6 +7150,7 @@ class ChatService(
                     add(workspaceReminderTransformer)
                     add(me.rerere.rikkahub.data.ai.transformers.OrbisQuotedReplyTransformer)
                     add(me.rerere.rikkahub.data.ai.transformers.OrbisUserMessageTimeTransformer)
+                    previousTurnReceiptTransformer?.let { add(it) }
                 },
                 outputTransformers = outputTransformers,
                 tools = scopedTools,
@@ -5980,6 +7420,11 @@ class ChatService(
                 OrbisScreenShareRuntime.getIfInitialized()?.setNotice("画面已关闭，本轮未继续发送图片；可直接打字或说话继续。")
             } else {
                 it.printStackTrace()
+                if (isEligibleHumanErrorReceiptTurn &&
+                    it !is me.rerere.rikkahub.data.ai.transformers.ScreenShareFrameRevokedException
+                ) {
+                    previousTurnErrors.recordFailure(initialConversation.assistantId, conversationId, it)
+                }
                 addError(it, conversationId, title = context.getString(R.string.error_title_generation))
                 Logging.log(TAG, "handleMessageComplete: $it")
                 Logging.log(TAG, it.stackTraceToString())
@@ -6010,12 +7455,29 @@ class ChatService(
                 }
                 gatewayInvocations.finish(gatewayInvocation)
             }
-            if (historyCapacityStopped) addError(IllegalStateException(
-                "本轮聊天记录已接近手机的安全读取容量，已保存完成的步骤并停止继续调用。" +
-                    "如在格子里写作品，已写入的草稿仍保留；请发一条新消息，按草稿编号和位置继续，" +
-                    "不要重试已经完成的工具。"), conversationId)
-            if (toolStepLimitStopped) addError(IllegalStateException(
-                "本轮已达到连续工具步骤上限，已保留完成结果并停止继续调用；请核对后发送新消息，不要重做已完成的工具。"), conversationId)
+            if (historyCapacityStopped) {
+                if (isEligibleHumanErrorReceiptTurn) {
+                    previousTurnErrors.recordCode(initialConversation.assistantId, conversationId, "message_node_storage_limit")
+                }
+                addError(IllegalStateException(
+                    "本轮聊天记录已接近手机的安全读取容量，已保存完成的步骤并停止继续调用。" +
+                        "如在格子里写作品，已写入的草稿仍保留；请发一条新消息，按草稿编号和位置继续，" +
+                        "不要重试已经完成的工具。"), conversationId)
+            }
+            if (toolStepLimitStopped) {
+                if (isEligibleHumanErrorReceiptTurn) {
+                    previousTurnErrors.recordCode(initialConversation.assistantId, conversationId, "tool_step_limit_reached")
+                }
+                addError(IllegalStateException(
+                    "本轮已达到连续工具步骤上限，已保留完成结果并停止继续调用；请核对后发送新消息，不要重做已完成的工具。"), conversationId)
+            }
+            if (isEligibleHumanErrorReceiptTurn &&
+                !historyCapacityStopped && !toolStepLimitStopped && capturedPreviousTurnError != null &&
+                previousTurnReceiptTransformer?.wasProjected == true &&
+                gatewayApprovalBatch(finalConversation, model.id.toString(), pendingOnly = true) == null
+            ) {
+                previousTurnErrors.clearIfMatching(initialConversation.assistantId, conversationId, capturedPreviousTurnError.id)
+            }
 
             // runCatching has completed the Room commit AND journal acknowledgement.
             // This callback only returns the local proof; the caller still checks the
@@ -6557,15 +8019,27 @@ class ChatService(
     }
 
     suspend fun previewGeneratedManualContext(conversationId: Uuid,
-        draft: me.rerere.rikkahub.data.ai.compaction.ManualSummaryDraft): me.rerere.rikkahub.data.model.OrbisManualContextPreview {
+        draft: me.rerere.rikkahub.data.ai.compaction.ManualSummaryDraft): me.rerere.rikkahub.data.model.OrbisManualContextPreview = withContext(Dispatchers.Main.immediate) {
         draft.validate()
         require(draft.complete) { "还有未完成的摘要，原文未改变。" }
-        val baseline = previewManualContext(conversationId, draft.archiveThrough, "")
-        require(baseline.expectedFingerprint == draft.sourceFingerprint) { "原窗口已变化；摘要草稿保留，请重新核对。" }
-        val source = getDisplayedConversationFlow(conversationId).value
-        return withContext(Dispatchers.Default) {
-            require(me.rerere.rikkahub.data.model.manualContextFingerprint(source) == draft.sourceFingerprint)
-            me.rerere.rikkahub.data.model.prepareOrbisGeneratedContext(source, draft.archiveThrough, draft.summaries.map { checkNotNull(it) })
+        val session = getOrCreateSession(conversationId)
+        session.withRefSuspend {
+            initializeConversation(conversationId, selectAssistant = false)
+            session.orbisPromptEditMutex.withLock {
+                synchronized(session) {
+                    check(!session.hasUnfinishedJobs() && session.submittingMessage == null &&
+                        !session.manualContextWriteInProgress && session.humanContinuation.value?.job?.value == null) {
+                        "请等当前回复结束或停止生成，再预览分段摘要。"
+                    }
+                }
+                val snapshot = session.displayedSnapshot()
+                withContext(Dispatchers.Default) {
+                    require(me.rerere.rikkahub.data.model.manualContextFingerprint(snapshot) == draft.sourceFingerprint) {
+                        "原窗口已变化；摘要草稿保留，请重新核对。"
+                    }
+                    me.rerere.rikkahub.data.model.prepareOrbisGeneratedContext(snapshot, draft.archiveThrough, draft.summaries.map { checkNotNull(it) })
+                }
+            }
         }
     }
 
@@ -6779,6 +8253,19 @@ class ChatService(
         val session = getOrCreateSession(conversationId)
         session.orbisPromptEditMutex.withLock {
             check(compactionRepository.deleteHistory(session.state.value.assistantId, eventId)) { "记录已删除或不属于当前AI。" }
+        }
+    }
+
+    suspend fun deleteCompactionHistoryBatch(conversationId: Uuid, eventIds: List<Uuid>): Result<Int> = runCatching {
+        if (eventIds.isEmpty()) return@runCatching 0
+        initializeConversation(conversationId, selectAssistant = false)
+        val session = getOrCreateSession(conversationId)
+        session.orbisPromptEditMutex.withLock {
+            compactionRepository.deleteCleanableHistories(
+                assistantId = session.state.value.assistantId,
+                eventIds = eventIds,
+                preserveOriginalArchives = true,
+            )
         }
     }
 
@@ -7775,6 +9262,7 @@ class ChatService(
         messageId: Uuid,
         failIfMissing: Boolean = true,
     ) {
+        var deletedOwnerId: String? = null
         val changed = withWritableHistory(conversationId) { session ->
             val currentConversation = session.state.value
             val updatedConversation = buildConversationAfterMessageDelete(currentConversation, messageId)
@@ -7783,13 +9271,28 @@ class ChatService(
                 return@withWritableHistory false
             }
             saveConversationLocked(session, updatedConversation)
+            deletedOwnerId = currentConversation.assistantId.toString()
             if (settingsStore.settingsFlow.value.aiGlobalObservation && !currentConversation.isConsultation &&
                 currentConversation.messageNodes.flatMap { it.messages }.any {
                     it.id == messageId && it.role in setOf(MessageRole.USER, MessageRole.ASSISTANT)
                 }) runCatching { me.rerere.rikkahub.data.orbis.observation.ObservationMeter(context).delete(1) }
             true
         }
-        if (changed) dispatchNextQueuedMessage(conversationId)
+        if (changed) {
+            deletedOwnerId?.let { owner ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        me.rerere.rikkahub.data.orbis.theme.pruneOrphanedBubbleNotes(
+                            context = context,
+                            assistantId = owner,
+                            candidateMessageIds = listOf(messageId.toString()),
+                            isStillReferenced = { msgId -> conversationRepo.hasMessageIdReference(msgId) },
+                        )
+                    }
+                }
+            }
+            dispatchNextQueuedMessage(conversationId)
+        }
     }
 
     suspend fun recallHumanMessage(conversationId: Uuid, messageId: Uuid) {
@@ -7895,6 +9398,8 @@ class ChatService(
         includeAllHistory: Boolean = false,
         recentCount: Int = me.rerere.rikkahub.data.ai.reasoning.ORBIS_REASONING_OPTIMIZE_DEFAULT_RECENT,
         specificMessageIds: Collection<Uuid> = emptyList(),
+        targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS,
     ): me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan {
         val conv = sessions[conversationId]?.state?.value
             ?: withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) }
@@ -7910,6 +9415,15 @@ class ChatService(
         } else {
             scope
         }
+        val excludedArchived = if (
+            effectiveScope == me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES
+        ) {
+            emptySet()
+        } else {
+            withContext(Dispatchers.IO) {
+                reasoningOptimizationRunner.resolveArchivedExcludedMessageIds(conv)
+            }
+        }
         return me.rerere.rikkahub.data.ai.reasoning.planReasoningOptimizationTargets(
             conversation = conv,
             activeModelId = model.modelId,
@@ -7917,6 +9431,8 @@ class ChatService(
             scope = effectiveScope,
             recentCount = recentCount,
             specificMessageIds = specificMessageIds,
+            targetModelFilter = targetModelFilter,
+            excludedMessageIds = excludedArchived,
         )
     }
 
@@ -7928,142 +9444,434 @@ class ChatService(
         includeAllHistory: Boolean = false,
         recentCount: Int = me.rerere.rikkahub.data.ai.reasoning.ORBIS_REASONING_OPTIMIZE_DEFAULT_RECENT,
         specificMessageIds: List<Uuid> = emptyList(),
+        targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS,
+    ): Result<Unit> = launchReasoningOptimizationInternal(
+        conversationId = conversationId,
+        scope = scope,
+        includeAllHistory = includeAllHistory,
+        recentCount = recentCount,
+        specificMessageIds = specificMessageIds,
+        targetModelFilter = targetModelFilter,
+        resumingCheckpoint = null,
+        priorBatchToMerge = null,
+    )
+
+    /** Resumes an interrupted reasoning optimization run strictly within its original scope, part allowlist & revisions. */
+    fun resumeReasoningOptimization(conversationId: Uuid): Result<Unit> {
+        val currentState = reasoningOptimizationStates.value[conversationId]
+        val rawCheckpoint = currentState?.resumeCheckpoint
+            ?.takeIf { it.remainingCount > 0 }
+            ?: return Result.failure(IllegalStateException("当前没有可继续整理的思考链断点。"))
+        val session = sessions[conversationId]
+        val liveConv = session?.state?.value
+        val checkpoint = if (liveConv != null && !liveConv.isConsultation) {
+            val currentSettings = settingsStore.settingsFlow.value
+            val assistant = currentSettings.assistants.singleOrNull { it.id == liveConv.assistantId }
+            val activeModelId = assistant?.let {
+                currentSettings.findModelById(it.chatModelId ?: currentSettings.chatModelId)?.modelId
+            }
+            val modelIdMap = currentSettings.providers.flatMap { it.models }.associate { it.id to it.modelId }
+            val excludedArchived = if (rawCheckpoint.scope == me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES) {
+                emptySet()
+            } else {
+                reasoningOptimizationRunner.resolveArchivedExcludedMessageIds(liveConv)
+            }
+            val reconciled = me.rerere.rikkahub.data.ai.reasoning.reconcileReasoningResumeCheckpoint(
+                checkpoint = rawCheckpoint,
+                conversation = liveConv,
+                activeModelId = activeModelId,
+                modelIdLookup = modelIdMap::get,
+                excludedMessageIds = excludedArchived,
+            )
+            if (reconciled == null) {
+                discardReasoningResumeCheckpoint(conversationId)
+                reasoningOptimizationStates.update { map ->
+                    val existing = map[conversationId]
+                    map + (conversationId to (existing ?: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(conversationId = conversationId)).copy(
+                        isRunning = false,
+                        resumeCheckpoint = null,
+                        statusText = "剩余思考链均已被修改、归档或不在当前分支，无需继续整理。",
+                        errorMessage = null,
+                        bannerDismissed = false,
+                        checkpointPersistenceWarning = null,
+                        checkpointReadFailed = false,
+                    ))
+                }
+                return Result.failure(IllegalStateException("剩余待整理的思考链记录已失效，已清理旧断点。"))
+            }
+            reconciled
+        } else {
+            rawCheckpoint
+        }
+        val allowlist = checkpoint.toAllowlist()
+        if (allowlist.isEmpty()) {
+            discardReasoningResumeCheckpoint(conversationId)
+            return Result.failure(IllegalStateException("剩余待整理的思考链记录已失效，请重新发起优化。"))
+        }
+        return launchReasoningOptimizationInternal(
+            conversationId = conversationId,
+            scope = checkpoint.scope,
+            includeAllHistory = checkpoint.includeAllHistory,
+            recentCount = checkpoint.recentCount,
+            specificMessageIds = if (checkpoint.scope == me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES) {
+                allowlist.keys.toList()
+            } else {
+                emptyList()
+            },
+            targetModelFilter = checkpoint.targetModelFilter,
+            resumingCheckpoint = checkpoint,
+            priorBatchToMerge = currentState.lastBatch?.takeIf { !it.undone },
+            priorColdRestored = currentState.coldRestoredUndoUnavailable,
+            priorPersistenceWarning = currentState.checkpointPersistenceWarning,
+        )
+    }
+
+    private fun launchReasoningOptimizationInternal(
+        conversationId: Uuid,
+        scope: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope,
+        includeAllHistory: Boolean,
+        recentCount: Int,
+        specificMessageIds: List<Uuid>,
+        targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter,
+        resumingCheckpoint: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningResumeCheckpoint?,
+        priorBatchToMerge: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningUndoBatch?,
+        priorColdRestored: Boolean = false,
+        priorPersistenceWarning: String? = null,
     ): Result<Unit> {
         val session = getOrCreateSession(conversationId)
-        if (isReasoningOptimizationRunning(conversationId)) {
-            return Result.failure(IllegalStateException("当前窗口正在整理思考链，请稍候。"))
-        }
-        if (session.isGenerating || session.getJob() != null || session.manualContextWriteInProgress ||
-            session.humanContinuation.value != null
-        ) {
-            return Result.failure(IllegalStateException("请等本轮回复或上下文整理完成后再优化思考链。"))
-        }
-        val initialConv = session.state.value
-        if (initialConv.isConsultation) {
-            return Result.failure(IllegalStateException("请在普通聊天窗口中使用思考链优化。"))
-        }
-        reasoningOptimizationStates.update { map ->
-            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                isRunning = true,
+        val convIdStr = conversationId.toString()
+        val priorCompletedUuids = resumingCheckpoint?.completedMessageIds
+            ?.mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
+            .orEmpty()
+        val priorSkippedExternalUuids = resumingCheckpoint?.skippedExternalMessageIds
+            ?.mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
+            .orEmpty()
+        val resumeAllowlist = resumingCheckpoint?.toAllowlist()
+        val bodyPublished = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val launched = synchronized(session) {
+            if (reasoningOptimizationCoordinator.isActive(conversationId) ||
+                reasoningOptimizationStates.value[conversationId]?.isRunning == true
+            ) {
+                return Result.failure(IllegalStateException("当前窗口正在整理或撤回思考链，请稍候。"))
+            }
+            if (session.hasUnfinishedJobs() || session.submittingMessage != null ||
+                session.manualContextWriteInProgress || session.externalAssistantAppendInProgress ||
+                session.humanContinuation.value != null || queueControls.isResetting(conversationId) ||
+                gatewayStopInFlight.contains(conversationId)
+            ) {
+                return Result.failure(IllegalStateException("请等本轮回复或上下文整理完成后再优化思考链。"))
+            }
+            val convInitial = session.state.value
+            if (convInitial.isConsultation) {
+                return Result.failure(IllegalStateException("请在普通聊天窗口中使用思考链优化。"))
+            }
+            reasoningOptimizationCoordinator.launchBackgroundOptimization(
                 conversationId = conversationId,
-                statusText = "正在准备思考链整理…",
-                lastBatch = null,
-            ))
-        }
-        val job = appScope.launch(Dispatchers.IO) {
-            try {
-                val convNow = conversationRepo.getConversationById(conversationId) ?: initialConv
-                val result = reasoningOptimizationRunner.run(
-                    settings = settingsStore.settingsFlow.value,
-                    initialConversation = convNow,
-                    scope = scope,
-                    includeAllHistory = includeAllHistory,
-                    recentCount = recentCount,
-                    specificMessageIds = specificMessageIds,
-                    readLatestConversation = {
-                        sessions[conversationId]?.state?.value
-                            ?: conversationRepo.getConversationById(conversationId)
-                    },
-                    commitMessageTransform = { targetMsgId, transform ->
-                        editHistoricalReasoningFromTool(
-                            callerConversationId = conversationId,
-                            targetConversationId = conversationId,
-                            assistantId = convNow.assistantId,
-                            messageId = targetMsgId,
-                            transform = transform,
-                        )
-                    },
-                    onProgress = { progress ->
+                allocateGeneration = { reasoningResumeStore.bumpGeneration(convIdStr) },
+                scope = appScope,
+                context = Dispatchers.IO,
+                onRegisteredBeforeStart = { _ ->
+                    reasoningOptimizationStates.update { map ->
+                        map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                            isRunning = true,
+                            conversationId = conversationId,
+                            totalMessages = resumingCheckpoint?.originalTotalMessages ?: 0,
+                            completedMessages = resumingCheckpoint?.completedCount ?: 0,
+                            statusText = if (resumingCheckpoint != null) {
+                                "正在从断点继续整理思考链（剩余 ${resumingCheckpoint.remainingCount} 条）…"
+                            } else {
+                                "正在准备思考链整理…"
+                            },
+                            lastBatch = priorBatchToMerge,
+                            resumeCheckpoint = resumingCheckpoint,
+                            bannerDismissed = false,
+                            coldRestoredUndoUnavailable = priorColdRestored,
+                            checkpointPersistenceWarning = priorPersistenceWarning,
+                        ))
+                    }
+                },
+                onReleased = { runGen, cause ->
+                    if (bodyPublished.compareAndSet(false, true)) {
+                        if (reasoningResumeStore.currentGeneration(convIdStr) == runGen) {
+                            reasoningOptimizationStates.update { map ->
+                                val cur = map[conversationId]
+                                val cp = cur?.resumeCheckpoint ?: resumingCheckpoint
+                                val persistWarn = cur?.checkpointPersistenceWarning
+                                map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                    isRunning = false,
+                                    conversationId = conversationId,
+                                    totalMessages = cp?.originalTotalMessages ?: priorBatchToMerge?.optimizedMessageCount ?: 0,
+                                    completedMessages = cp?.completedCount ?: priorBatchToMerge?.optimizedMessageCount ?: 0,
+                                    statusText = if (cause == null || cause is CancellationException) {
+                                        if (cp != null && cp.completedCount > 0) {
+                                            if (persistWarn != null) "已暂停整理，仅保留内存进度（前 ${cp.completedCount}/${cp.originalTotalMessages} 条）"
+                                            else "已暂停整理，已保存前 ${cp.completedCount}/${cp.originalTotalMessages} 条进度"
+                                        } else "已取消思考链整理"
+                                    } else null,
+                                    errorMessage = if (cause != null && cause !is CancellationException) {
+                                        cause.message ?: "思考链整理失败，请稍后重试。"
+                                    } else null,
+                                    lastBatch = priorBatchToMerge,
+                                    resumeCheckpoint = cp,
+                                    bannerDismissed = false,
+                                    coldRestoredUndoUnavailable = priorColdRestored,
+                                    checkpointPersistenceWarning = persistWarn,
+                                ))
+                            }
+                        }
+                    } else {
                         reasoningOptimizationStates.update { map ->
+                            val cur = map[conversationId] ?: return@update map
+                            if (cur.isRunning && reasoningResumeStore.currentGeneration(convIdStr) == runGen) {
+                                map + (conversationId to cur.copy(isRunning = false))
+                            } else map
+                        }
+                    }
+                    pokeDeferredWakesAfterReasoningOptimization()
+                },
+            ) { runGen ->
+                try {
+                    if (resumingCheckpoint == null) {
+                        runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, runGen) }
+                    }
+                    val convNow = conversationRepo.getConversationById(conversationId) ?: convInitial
+                    val result = reasoningOptimizationRunner.run(
+                        settings = settingsStore.settingsFlow.value,
+                        initialConversation = convNow,
+                        scope = scope,
+                        includeAllHistory = includeAllHistory,
+                        recentCount = recentCount,
+                        specificMessageIds = specificMessageIds,
+                        targetModelFilter = targetModelFilter,
+                        readLatestConversation = {
+                            sessions[conversationId]?.state?.value
+                                ?: conversationRepo.getConversationById(conversationId)
+                        },
+                        commitMessageTransform = { targetMsgId, transform ->
+                            editHistoricalReasoningFromTool(
+                                callerConversationId = conversationId,
+                                targetConversationId = conversationId,
+                                assistantId = convNow.assistantId,
+                                messageId = targetMsgId,
+                                transform = transform,
+                            )
+                        },
+                        onPartsCommitted = { committedParts ->
+                            if (committedParts > 0) recordReasoningOptimizationCommit(conversationId)
+                        },
+                        onProgress = { progress ->
+                            if (reasoningResumeStore.currentGeneration(convIdStr) == runGen) {
+                                reasoningOptimizationStates.update { map ->
+                                    val cur = map[conversationId]
+                                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                        isRunning = true,
+                                        conversationId = conversationId,
+                                        totalMessages = progress.totalMessages,
+                                        completedMessages = progress.completedMessages,
+                                        currentBatch = progress.currentBatch,
+                                        totalBatches = progress.totalBatches,
+                                        statusText = progress.statusText,
+                                        lastBatch = priorBatchToMerge,
+                                        resumeCheckpoint = cur?.resumeCheckpoint,
+                                        bannerDismissed = false,
+                                        coldRestoredUndoUnavailable = priorColdRestored,
+                                        checkpointPersistenceWarning = cur?.checkpointPersistenceWarning,
+                                    ))
+                                }
+                            }
+                        },
+                        resumePriorCompletedIds = priorCompletedUuids,
+                        resumePriorSkippedExternalIds = priorSkippedExternalUuids,
+                        resumeOriginalTotalMessages = resumingCheckpoint?.originalTotalMessages,
+                        resumeOriginalScope = resumingCheckpoint?.scope,
+                        resumeOriginalIncludeAll = resumingCheckpoint?.includeAllHistory,
+                        resumeOriginalRecentCount = resumingCheckpoint?.recentCount,
+                        resumeAllowlist = resumeAllowlist,
+                        resumeRunId = resumingCheckpoint?.runId,
+                        onCheckpointUpdated = { cp ->
+                            val saved = reasoningResumeStore.saveIfGeneration(cp, runGen)
+                            reasoningOptimizationStates.update { map ->
+                                val cur = map[conversationId] ?: return@update map
+                                if (!cur.isRunning || reasoningResumeStore.currentGeneration(convIdStr) != runGen) map
+                                else map + (conversationId to cur.copy(
+                                    resumeCheckpoint = cp,
+                                    checkpointPersistenceWarning = if (saved) null else "断点写盘暂失败，当前仅保留内存进度",
+                                ))
+                            }
+                        },
+                        onCheckpointCleared = {
+                            runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, runGen) }
+                        },
+                    )
+                    val mergedBatch = when {
+                        result.batch != null -> me.rerere.rikkahub.data.ai.reasoning.mergeReasoningUndoBatches(priorBatchToMerge, result.batch)
+                        else -> priorBatchToMerge
+                    }
+                    val cp = result.resumeCheckpoint
+                    bodyPublished.set(true)
+                    if (reasoningResumeStore.currentGeneration(convIdStr) == runGen) {
+                        reasoningOptimizationStates.update { map ->
+                            val persistWarn = if (cp != null) map[conversationId]?.checkpointPersistenceWarning else null
+                            val summary = me.rerere.rikkahub.data.ai.reasoning.summarizeReasoningTerminalUiState(
+                                cp = cp,
+                                mergedBatch = mergedBatch,
+                                resultError = result.errorMessage,
+                                resultCancelled = result.cancelled,
+                                incompleteTargetCount = result.incompleteTargetCount,
+                                resultSkippedConflictParts = result.skippedConflictPartCount,
+                                persistWarn = persistWarn,
+                                resultTotalPlanned = result.totalPlannedMessages,
+                                resultTotalCompleted = result.totalCompletedMessages,
+                                resultSkippedExternalMessages = result.totalSkippedExternalMessages,
+                            )
                             map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                                isRunning = true,
+                                isRunning = false,
                                 conversationId = conversationId,
-                                totalMessages = progress.totalMessages,
-                                completedMessages = progress.completedMessages,
-                                currentBatch = progress.currentBatch,
-                                totalBatches = progress.totalBatches,
-                                statusText = progress.statusText,
+                                totalMessages = summary.totalMessages,
+                                completedMessages = summary.completedMessages,
+                                statusText = summary.statusText,
+                                errorMessage = result.errorMessage,
+                                lastBatch = mergedBatch,
+                                resumeCheckpoint = cp,
+                                bannerDismissed = false,
+                                coldRestoredUndoUnavailable = priorColdRestored && mergedBatch == null,
+                                checkpointPersistenceWarning = persistWarn,
                             ))
                         }
-                    },
-                )
-                val summaryStatus = if (result.partial) {
-                    "已取消，已保留前 ${result.batch.optimizedMessageCount} 条整理结果"
-                } else {
-                    "已完成思考链优化（整理了 ${result.batch.optimizedMessageCount} 条消息 / ${result.batch.optimizedPartCount} 段）"
+                    }
+                } catch (cancelled: CancellationException) {
+                    bodyPublished.set(true)
+                    if (reasoningResumeStore.currentGeneration(convIdStr) == runGen) {
+                        reasoningOptimizationStates.update { map ->
+                            val cur = map[conversationId]
+                            val cp = cur?.resumeCheckpoint ?: resumingCheckpoint
+                            val persistWarn = cur?.checkpointPersistenceWarning
+                            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                isRunning = false,
+                                conversationId = conversationId,
+                                totalMessages = cp?.originalTotalMessages ?: 0,
+                                completedMessages = cp?.completedCount ?: 0,
+                                statusText = if (cp != null && cp.completedCount > 0) {
+                                    if (persistWarn != null) "已暂停整理，仅保留内存进度（前 ${cp.completedCount}/${cp.originalTotalMessages} 条）"
+                                    else "已暂停整理，已保存前 ${cp.completedCount}/${cp.originalTotalMessages} 条进度"
+                                } else "已取消思考链整理",
+                                lastBatch = priorBatchToMerge,
+                                resumeCheckpoint = cp,
+                                bannerDismissed = false,
+                                coldRestoredUndoUnavailable = priorColdRestored,
+                                checkpointPersistenceWarning = persistWarn,
+                            ))
+                        }
+                    }
+                } catch (err: Throwable) {
+                    bodyPublished.set(true)
+                    if (reasoningResumeStore.currentGeneration(convIdStr) == runGen) {
+                        reasoningOptimizationStates.update { map ->
+                            val cur = map[conversationId]
+                            val cp = cur?.resumeCheckpoint ?: resumingCheckpoint
+                            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                isRunning = false,
+                                conversationId = conversationId,
+                                totalMessages = cp?.originalTotalMessages ?: 0,
+                                completedMessages = cp?.completedCount ?: 0,
+                                errorMessage = err.message ?: "思考链整理失败，请稍后重试。",
+                                lastBatch = priorBatchToMerge,
+                                resumeCheckpoint = cp,
+                                bannerDismissed = false,
+                                coldRestoredUndoUnavailable = priorColdRestored,
+                                checkpointPersistenceWarning = cur?.checkpointPersistenceWarning,
+                            ))
+                        }
+                    }
                 }
-                reasoningOptimizationStates.update { map ->
-                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                        isRunning = false,
-                        conversationId = conversationId,
-                        totalMessages = result.batch.optimizedMessageCount,
-                        completedMessages = result.batch.optimizedMessageCount,
-                        statusText = summaryStatus,
-                        lastBatch = result.batch,
-                    ))
-                }
-            } catch (cancelled: CancellationException) {
-                reasoningOptimizationStates.update { map ->
-                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                        isRunning = false,
-                        conversationId = conversationId,
-                        statusText = "已取消思考链整理",
-                    ))
-                }
-            } catch (err: Throwable) {
-                reasoningOptimizationStates.update { map ->
-                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                        isRunning = false,
-                        conversationId = conversationId,
-                        errorMessage = err.message ?: "思考链整理失败，请稍后重试。",
-                    ))
-                }
-            } finally {
-                reasoningOptimizationJobs.remove(conversationId)
             }
         }
-        reasoningOptimizationJobs[conversationId] = job
-        return Result.success(Unit)
+        return if (launched != null) Result.success(Unit)
+        else Result.failure(IllegalStateException("当前窗口正在整理或撤回思考链，请稍候。"))
     }
 
     fun cancelReasoningOptimization(conversationId: Uuid) {
-        reasoningOptimizationJobs.remove(conversationId)?.cancel()
+        reasoningOptimizationCoordinator.cancelActiveOptimization(conversationId)
     }
 
-    /** Atomically reverts the latest reasoning optimization batch before the user starts a new chat. */
+    /** Atomically reverts the latest reasoning optimization batch; mutually exclusive with optimization/resume. */
     suspend fun undoLastReasoningOptimization(conversationId: Uuid): Result<Int> = runCatching {
-        check(!isReasoningOptimizationRunning(conversationId)) { "正在整理思考链，请稍候再撤回。" }
-        val currentState = reasoningOptimizationStates.value[conversationId]
-        val batch = currentState?.lastBatch ?: error("当前没有可撤回的思考链优化记录。")
-        check(!batch.undone) { "本次思考链优化已撤回。" }
-        val session = getOrCreateSession(conversationId)
-        check(!session.isGenerating && session.getJob() == null && !session.manualContextWriteInProgress) {
-            "请等本轮回复完成后再撤回。"
+        val convIdStr = conversationId.toString()
+        val callerJob = checkNotNull(kotlin.coroutines.coroutineContext[Job]) { "缺少执行上下文。" }
+        val undoGen = reasoningOptimizationCoordinator.tryClaimInlineTask(
+            conversationId = conversationId,
+            job = callerJob,
+            kind = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTaskKind.UNDOING,
+            allocateGeneration = { reasoningResumeStore.bumpGeneration(convIdStr) },
+        ) ?: error("当前窗口正在整理或撤回思考链，请稍候。")
+        try {
+            val currentState = reasoningOptimizationStates.value[conversationId]
+            val batch = currentState?.lastBatch ?: error("当前没有可撤回的思考链优化记录。")
+            check(!batch.undone) { "本次思考链优化已撤回。" }
+            val session = getOrCreateSession(conversationId)
+            check(!session.isGenerating && session.getJob() == null && !session.manualContextWriteInProgress) {
+                "请等本轮回复完成后再撤回。"
+            }
+            val ownerAssistantId = session.state.value.assistantId
+            val entriesByMsg = batch.entries.groupBy { it.messageId }
+            var restoredMsgs = 0
+            var restoredParts = 0
+            var skippedConflictParts = 0
+            for ((msgId, msgEntries) in entriesByMsg) {
+                var lastUndoCas: me.rerere.rikkahub.data.ai.reasoning.ReasoningUndoCasResult? = null
+                editHistoricalReasoningFromTool(
+                    callerConversationId = conversationId,
+                    targetConversationId = conversationId,
+                    assistantId = ownerAssistantId,
+                    messageId = msgId,
+                    transform = { currentMsg ->
+                        val cas = me.rerere.rikkahub.data.ai.reasoning.applyReasoningUndoEntriesWithCas(currentMsg, msgEntries)
+                        lastUndoCas = cas
+                        cas.message
+                    },
+                )
+                val cas = lastUndoCas
+                if (cas != null) {
+                    if (cas.restoredPartIndices.isNotEmpty()) {
+                        restoredMsgs++
+                        restoredParts += cas.restoredPartIndices.size
+                        recordReasoningOptimizationCommit(conversationId)
+                    }
+                    skippedConflictParts += cas.skippedConflictPartIndices.size
+                }
+            }
+            val clearedDisk = withContext(Dispatchers.IO) {
+                runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, undoGen) }.getOrDefault(false)
+            }
+            val undoStatus = when {
+                restoredParts == 0 && skippedConflictParts > 0 ->
+                    "上次整理的 $skippedConflictParts 段思考链已被后续修改覆盖，已保留最新内容（未覆盖）"
+                skippedConflictParts > 0 ->
+                    "已撤回 $restoredMsgs 条（$restoredParts 段），另有 $skippedConflictParts 段因后续被修改已保留最新内容"
+                else ->
+                    "已撤回上次思考链优化（已恢复 $restoredMsgs 条）"
+            }
+            reasoningOptimizationStates.update { map ->
+                map + (conversationId to currentState.copy(
+                    isRunning = false,
+                    statusText = undoStatus,
+                    errorMessage = null,
+                    lastBatch = batch.copy(undone = true),
+                    resumeCheckpoint = null,
+                    bannerDismissed = false,
+                    coldRestoredUndoUnavailable = false,
+                    checkpointPersistenceWarning = if (clearedDisk) null else "旧断点文件清理失败，重新打开窗口可能再次出现旧断点，请点击重试清理",
+                    checkpointReadFailed = false,
+                    checkpointDiskCleanupFailed = !clearedDisk,
+                ))
+            }
+            restoredMsgs
+        } finally {
+            reasoningOptimizationCoordinator.releaseByIdentity(conversationId, undoGen, callerJob)
+            pokeDeferredWakesAfterReasoningOptimization()
         }
-        val ownerAssistantId = session.state.value.assistantId
-        val entriesByMsg = batch.entries.groupBy { it.messageId }
-        var restoredMsgs = 0
-        for ((msgId, msgEntries) in entriesByMsg) {
-            editHistoricalReasoningFromTool(
-                callerConversationId = conversationId,
-                targetConversationId = conversationId,
-                assistantId = ownerAssistantId,
-                messageId = msgId,
-                transform = { currentMsg ->
-                    me.rerere.rikkahub.data.ai.reasoning.applyReasoningUndoEntriesToMessage(currentMsg, msgEntries)
-                },
-            )
-            restoredMsgs++
-        }
-        reasoningOptimizationStates.update { map ->
-            map + (conversationId to currentState.copy(
-                isRunning = false,
-                statusText = "已撤回上次思考链优化（已恢复 $restoredMsgs 条）",
-                errorMessage = null,
-                lastBatch = batch.copy(undone = true),
-            ))
-        }
-        restoredMsgs
     }
 
     /** Re-runs the same scope/selection after undo or directly for a fresh polish pass. */
@@ -8084,13 +9892,78 @@ class ChatService(
             includeAllHistory = batch.includeAllHistory,
             recentCount = batch.recentCount,
             specificMessageIds = batch.requestedMessageIds,
+            targetModelFilter = batch.targetModelFilter,
         )
     }
 
+    /** Only hides the floating chat banner; preserves resumable checkpoint and undo entry in the context card. */
     fun dismissReasoningOptimizationBanner(conversationId: Uuid) {
         reasoningOptimizationStates.update { map ->
             val cur = map[conversationId] ?: return@update map
-            if (cur.isRunning) map else map - conversationId
+            if (cur.isRunning) map else map + (conversationId to cur.copy(bannerDismissed = true))
+        }
+    }
+
+    /** Explicitly discards a saved resume checkpoint (without touching already-committed thoughts). */
+    fun discardReasoningResumeCheckpoint(conversationId: Uuid) {
+        val convIdStr = conversationId.toString()
+        var previousState: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState? = null
+        val gen = reasoningOptimizationCoordinator.runIfIdle(conversationId) {
+            val nextGen = reasoningResumeStore.bumpGeneration(convIdStr)
+            reasoningOptimizationStates.update { map ->
+                val cur = map[conversationId] ?: return@update map
+                previousState = cur
+                if (cur.isRunning) map
+                else if (cur.lastBatch != null && !cur.lastBatch.undone) {
+                    map + (conversationId to cur.copy(
+                        resumeCheckpoint = null,
+                        errorMessage = null,
+                        coldRestoredUndoUnavailable = false,
+                        checkpointPersistenceWarning = null,
+                        checkpointReadFailed = false,
+                    ))
+                } else {
+                    map - conversationId
+                }
+            }
+            nextGen
+        } ?: return
+        appScope.launch(Dispatchers.IO) {
+            val cleared = runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, gen) }.getOrDefault(false)
+            if (!cleared) {
+                reasoningOptimizationStates.update { map ->
+                    me.rerere.rikkahub.data.ai.reasoning.applyReasoningDiscardDiskResult(
+                        currentMap = map,
+                        conversationId = conversationId,
+                        previousState = previousState,
+                        diskCleared = false,
+                        generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                        isRunning = isReasoningOptimizationRunning(conversationId),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Retries deleting a stale on-disk checkpoint after undo succeeded in DB but failed disk cleanup. */
+    fun retryClearReasoningCheckpointFile(conversationId: Uuid) {
+        val convIdStr = conversationId.toString()
+        val gen = reasoningOptimizationCoordinator.runIfIdle(conversationId) {
+            val cur = reasoningOptimizationStates.value[conversationId]
+            if (cur == null || cur.isRunning || !cur.checkpointDiskCleanupFailed) return@runIfIdle null
+            reasoningResumeStore.bumpGeneration(convIdStr)
+        } ?: return
+        appScope.launch(Dispatchers.IO) {
+            val cleared = runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, gen) }.getOrDefault(false)
+            reasoningOptimizationStates.update { map ->
+                me.rerere.rikkahub.data.ai.reasoning.applyReasoningDiskCleanupRetryResult(
+                    currentMap = map,
+                    conversationId = conversationId,
+                    diskCleared = cleared,
+                    generationMatches = reasoningResumeStore.currentGeneration(convIdStr) == gen,
+                    isRunning = isReasoningOptimizationRunning(conversationId),
+                )
+            }
         }
     }
 
@@ -8102,20 +9975,29 @@ class ChatService(
         recentCount: Int,
         specificMessageIds: List<Uuid>,
     ): me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningUndoBatch {
-        check(!isReasoningOptimizationRunning(conversationId)) { "当前窗口正在整理思考链，请稍候。" }
-        val convNow = sessions[conversationId]?.humanContinuation?.value?.state?.value
-            ?: sessions[conversationId]?.state?.value
-            ?: withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) }
-            ?: error("找不到当前对话。")
-        check(convNow.assistantId == assistantId && !convNow.isConsultation) { "只能整理当前普通窗口的思考链。" }
-        reasoningOptimizationStates.update { map ->
-            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                isRunning = true,
-                conversationId = conversationId,
-                statusText = "正在由当前助手整理历史思考链…",
-            ))
-        }
-        return try {
+        val convIdStr = conversationId.toString()
+        val callerJob = checkNotNull(kotlin.coroutines.coroutineContext[Job]) { "缺少执行上下文。" }
+        val toolGen = reasoningOptimizationCoordinator.tryClaimInlineTask(
+            conversationId = conversationId,
+            job = callerJob,
+            kind = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTaskKind.OPTIMIZING,
+            allocateGeneration = { reasoningResumeStore.bumpGeneration(convIdStr) },
+        ) ?: error("当前窗口正在整理或撤回思考链，请稍候。")
+        var statePublished = false
+        try {
+            val convNow = sessions[conversationId]?.humanContinuation?.value?.state?.value
+                ?: sessions[conversationId]?.state?.value
+                ?: withContext(Dispatchers.IO) { conversationRepo.getConversationById(conversationId) }
+                ?: error("找不到当前对话。")
+            check(convNow.assistantId == assistantId && !convNow.isConsultation) { "只能整理当前普通窗口的思考链。" }
+            reasoningOptimizationStates.update { map ->
+                map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                    isRunning = true,
+                    conversationId = conversationId,
+                    statusText = "正在由当前助手整理历史思考链…",
+                    bannerDismissed = false,
+                ))
+            }
             val result = withContext(Dispatchers.IO) {
                 reasoningOptimizationRunner.run(
                     settings = settingsStore.settingsFlow.value,
@@ -8138,41 +10020,161 @@ class ChatService(
                             transform = transform,
                         )
                     },
+                    onPartsCommitted = { committedParts ->
+                        if (committedParts > 0) recordReasoningOptimizationCommit(conversationId)
+                    },
                     onProgress = { progress ->
+                        if (reasoningResumeStore.currentGeneration(convIdStr) == toolGen) {
+                            reasoningOptimizationStates.update { map ->
+                                val cur = map[conversationId]
+                                map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                                    isRunning = true,
+                                    conversationId = conversationId,
+                                    totalMessages = progress.totalMessages,
+                                    completedMessages = progress.completedMessages,
+                                    currentBatch = progress.currentBatch,
+                                    totalBatches = progress.totalBatches,
+                                    statusText = progress.statusText,
+                                    resumeCheckpoint = cur?.resumeCheckpoint,
+                                    bannerDismissed = false,
+                                    checkpointPersistenceWarning = cur?.checkpointPersistenceWarning,
+                                ))
+                            }
+                        }
+                    },
+                    onCheckpointUpdated = { cp ->
+                        val saved = reasoningResumeStore.saveIfGeneration(cp, toolGen)
                         reasoningOptimizationStates.update { map ->
-                            map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                                isRunning = true,
-                                conversationId = conversationId,
-                                totalMessages = progress.totalMessages,
-                                completedMessages = progress.completedMessages,
-                                currentBatch = progress.currentBatch,
-                                totalBatches = progress.totalBatches,
-                                statusText = progress.statusText,
+                            val cur = map[conversationId] ?: return@update map
+                            if (!cur.isRunning || reasoningResumeStore.currentGeneration(convIdStr) != toolGen) map
+                            else map + (conversationId to cur.copy(
+                                resumeCheckpoint = cp,
+                                checkpointPersistenceWarning = if (saved) null else "断点写盘暂失败，当前仅保留内存进度",
                             ))
                         }
                     },
+                    onCheckpointCleared = {
+                        runCatching { reasoningResumeStore.clearIfGeneration(convIdStr, toolGen) }
+                    },
                 )
             }
+            if (result.cancelled) {
+                val cp = result.resumeCheckpoint
+                statePublished = true
+                reasoningOptimizationStates.update { map ->
+                    val persistWarn = map[conversationId]?.checkpointPersistenceWarning
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        totalMessages = cp?.originalTotalMessages ?: result.batch?.optimizedMessageCount ?: 0,
+                        completedMessages = cp?.completedCount ?: result.batch?.optimizedMessageCount ?: 0,
+                        statusText = if (cp != null && cp.completedCount > 0) {
+                            if (persistWarn != null) "已暂停整理，仅保留内存进度（前 ${cp.completedCount}/${cp.originalTotalMessages} 条）"
+                            else "已暂停整理，已保存前 ${cp.completedCount}/${cp.originalTotalMessages} 条进度"
+                        } else "已取消思考链整理",
+                        lastBatch = result.batch,
+                        resumeCheckpoint = cp,
+                        bannerDismissed = false,
+                        checkpointPersistenceWarning = persistWarn,
+                    ))
+                }
+                throw CancellationException("reasoning_optimization_cancelled")
+            }
+            val batch = result.batch
+            if (batch == null) {
+                val cp = result.resumeCheckpoint
+                val errMsg = result.errorMessage ?: "思考链整理未完成。"
+                statePublished = true
+                reasoningOptimizationStates.update { map ->
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        totalMessages = cp?.originalTotalMessages ?: 0,
+                        completedMessages = cp?.completedCount ?: 0,
+                        errorMessage = errMsg,
+                        lastBatch = null,
+                        resumeCheckpoint = cp,
+                        bannerDismissed = false,
+                        checkpointPersistenceWarning = map[conversationId]?.checkpointPersistenceWarning,
+                    ))
+                }
+                error(errMsg)
+            }
+            statePublished = true
+            val cp = result.resumeCheckpoint
             reasoningOptimizationStates.update { map ->
+                val persistWarn = if (cp != null) map[conversationId]?.checkpointPersistenceWarning else null
+                val summary = me.rerere.rikkahub.data.ai.reasoning.summarizeReasoningTerminalUiState(
+                    cp = cp,
+                    mergedBatch = batch,
+                    resultError = result.errorMessage,
+                    resultCancelled = false,
+                    incompleteTargetCount = result.incompleteTargetCount,
+                    resultSkippedConflictParts = result.skippedConflictPartCount,
+                    persistWarn = persistWarn,
+                    resultTotalPlanned = result.totalPlannedMessages,
+                    resultTotalCompleted = result.totalCompletedMessages,
+                    resultSkippedExternalMessages = result.totalSkippedExternalMessages,
+                )
                 map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
                     isRunning = false,
                     conversationId = conversationId,
-                    totalMessages = result.batch.optimizedMessageCount,
-                    completedMessages = result.batch.optimizedMessageCount,
-                    statusText = "已完成思考链优化（整理了 ${result.batch.optimizedMessageCount} 条消息 / ${result.batch.optimizedPartCount} 段）",
-                    lastBatch = result.batch,
+                    totalMessages = summary.totalMessages,
+                    completedMessages = summary.completedMessages,
+                    statusText = summary.statusText,
+                    errorMessage = result.errorMessage,
+                    lastBatch = batch,
+                    resumeCheckpoint = cp,
+                    bannerDismissed = false,
+                    checkpointPersistenceWarning = persistWarn,
                 ))
             }
-            result.batch
+            return batch
+        } catch (cancelled: CancellationException) {
+            if (!statePublished) {
+                reasoningOptimizationStates.update { map ->
+                    val cur = map[conversationId]
+                    val cp = cur?.resumeCheckpoint
+                    val persistWarn = cur?.checkpointPersistenceWarning
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        totalMessages = cp?.originalTotalMessages ?: cur?.lastBatch?.optimizedMessageCount ?: 0,
+                        completedMessages = cp?.completedCount ?: cur?.lastBatch?.optimizedMessageCount ?: 0,
+                        statusText = if (cp != null && cp.completedCount > 0) {
+                            if (persistWarn != null) "已暂停整理，仅保留内存进度（前 ${cp.completedCount}/${cp.originalTotalMessages} 条）"
+                            else "已暂停整理，已保存前 ${cp.completedCount}/${cp.originalTotalMessages} 条进度"
+                        } else "已取消思考链整理",
+                        lastBatch = cur?.lastBatch,
+                        resumeCheckpoint = cp,
+                        bannerDismissed = false,
+                        checkpointPersistenceWarning = persistWarn,
+                    ))
+                }
+            }
+            throw cancelled
         } catch (err: Throwable) {
-            reasoningOptimizationStates.update { map ->
-                map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
-                    isRunning = false,
-                    conversationId = conversationId,
-                    errorMessage = err.message ?: "思考链整理未完成。",
-                ))
+            if (!statePublished) {
+                reasoningOptimizationStates.update { map ->
+                    val cur = map[conversationId]
+                    val cp = cur?.resumeCheckpoint
+                    map + (conversationId to me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState(
+                        isRunning = false,
+                        conversationId = conversationId,
+                        totalMessages = cp?.originalTotalMessages ?: cur?.lastBatch?.optimizedMessageCount ?: 0,
+                        completedMessages = cp?.completedCount ?: cur?.lastBatch?.optimizedMessageCount ?: 0,
+                        errorMessage = err.message ?: "思考链整理未完成。",
+                        lastBatch = cur?.lastBatch,
+                        resumeCheckpoint = cp,
+                        bannerDismissed = false,
+                        checkpointPersistenceWarning = cur?.checkpointPersistenceWarning,
+                    ))
+                }
             }
             throw err
+        } finally {
+            reasoningOptimizationCoordinator.releaseByIdentity(conversationId, toolGen, callerJob)
+            pokeDeferredWakesAfterReasoningOptimization()
         }
     }
 
@@ -8221,18 +10223,36 @@ class ChatService(
     ): Int {
         if (nodeIds.isEmpty()) return 0
         var removedCount = 0
+        var removedOwnerId: String? = null
+        val removedMessageIds = mutableSetOf<String>()
         withWritableHistory(conversationId) { session ->
             val current = session.state.value
             val nextNodes = current.messageNodes.filterNot { node ->
                 val remove = node.id in nodeIds
-                if (remove) removedCount++
+                if (remove) {
+                    removedCount++
+                    node.messages.forEach { removedMessageIds += it.id.toString() }
+                }
                 remove
             }
             if (removedCount > 0) {
+                removedOwnerId = current.assistantId.toString()
                 val updated = current.copy(messageNodes = nextNodes)
                 withContext(kotlinx.coroutines.NonCancellable) {
                     conversationRepo.updateConversation(updated, requireExistingOwner = current.assistantId)
                     updateConversation(conversationId, updated)
+                }
+            }
+        }
+        if (removedCount > 0 && removedOwnerId != null && removedMessageIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    me.rerere.rikkahub.data.orbis.theme.pruneOrphanedBubbleNotes(
+                        context = context,
+                        assistantId = removedOwnerId!!,
+                        candidateMessageIds = removedMessageIds,
+                        isStillReferenced = { msgId -> conversationRepo.hasMessageIdReference(msgId) },
+                    )
                 }
             }
         }
@@ -8855,7 +10875,7 @@ class ChatService(
         val stillActive: () -> Unit = {
             check(mayRunBodyDriveDecision(conversationId, assistant.id, conv)) { "human_pat_context_changed" }
         }
-        val choice = withTimeout(90_000) { runner.decideChoice(adapter, conv, facts, stillActive) }
+        val choice = withTimeout(90_000) { runner.decideChoice(adapter, conv, facts, stillCurrent = stillActive) }
         val freshConv = bodyDriveDecisionConversation(conversationId, assistant.id) ?: return
         if (runner.fingerprint(adapter, freshConv) != fp) return
         when (choice) {

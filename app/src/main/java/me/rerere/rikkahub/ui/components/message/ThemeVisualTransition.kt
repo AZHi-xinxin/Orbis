@@ -102,17 +102,29 @@ private class TransitionLayers {
             }
         }
         if (!compatible || fraction >= 1f) memory.previous = null
+        val blending = memory.previous != null
+        if (!blending) {
+            frame.compositingStrategy = CompositingStrategy.Auto
+            frame.blendMode = BlendMode.SrcOver
+            frame.record(size = extent) {
+                translate(-origin.x, -origin.y) { this@drawWithContent.drawContent() }
+            }
+            translate(origin.x, origin.y) { drawLayer(frame) }
+            memory.size = extent
+            memory.origin = origin
+            memory.recorded = true
+            return@drawWithContent
+        }
         current.record(size = extent) {
             translate(-origin.x, -origin.y) { this@drawWithContent.drawContent() }
         }
-        val blending = memory.previous != null
         // Add the weighted premultiplied images inside an isolated transparent frame.
         // SrcOver between two fading images would darken the opaque midpoint, while
         // leaving the old image opaque would jump when the destination is transparent.
-        current.alpha = if (blending) fraction else 1f
-        current.blendMode = if (blending) BlendMode.Plus else BlendMode.SrcOver
-        current.compositingStrategy = if (blending) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-        frame.compositingStrategy = if (blending) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+        current.alpha = fraction
+        current.blendMode = BlendMode.Plus
+        current.compositingStrategy = CompositingStrategy.Offscreen
+        frame.compositingStrategy = CompositingStrategy.Offscreen
         frame.blendMode = BlendMode.SrcOver
         frame.record(size = extent) {
             memory.previous?.let { drawImage(it, alpha = 1f - fraction) }

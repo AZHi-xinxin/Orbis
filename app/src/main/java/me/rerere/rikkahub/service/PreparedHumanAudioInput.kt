@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.model.Conversation
 
 private const val OBSERVATION_KEY = "orbis_audio_observation_v1"
 private const val OBSERVATION_ONLY_KEY = "orbis_audio_observation_only"
+private const val CALL_NATIVE_AUDIO_KEY = "orbis_call_native_audio_v1"
 
 /** A narrow enrichment of one accepted human input, not a replacement of its text or history. */
 internal class PreparedHumanAudioInput(private val before: UIMessage, private val after: UIMessage) {
@@ -23,7 +24,10 @@ internal class PreparedHumanAudioInput(private val before: UIMessage, private va
                 else original == prepared)
         }
         require(after.parts.drop(before.parts.size).all {
-            it is UIMessagePart.Audio && it.metadata?.get(OBSERVATION_ONLY_KEY) == JsonPrimitive(true)
+            it is UIMessagePart.Audio && (
+                it.metadata?.get(OBSERVATION_ONLY_KEY) == JsonPrimitive(true) ||
+                    it.metadata?.get(CALL_NATIVE_AUDIO_KEY) == JsonPrimitive(true)
+                )
         })
     }
 

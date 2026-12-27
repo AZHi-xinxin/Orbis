@@ -164,8 +164,11 @@ private fun OrbisScheduleContent(onBack: () -> Unit, modifier: Modifier) {
                 onDelete = { data?.let { deleting = ScheduleDelete(entry, it.revision) } })
         }
         item {
-            Text("保存在这部手机，与 AI 共用同一份课表和日程。不会自动上传或创建系统闹铃；AI 读取时，仅所调用的内容交给当前聊天模型。每周课表的修改与删除作用于整条重复规则。",
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+            OrbisCollapsibleHint(
+                summary = "保存在本机，与 AI 共用同一份课表和日程。",
+                detail = "保存在这部手机，与 AI 共用同一份课表和日程。不会自动上传或创建系统闹铃；AI 读取时，仅所调用的内容交给当前聊天模型。每周课表的修改与删除作用于整条重复规则。",
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
         }
     }
     editor?.let { edit ->

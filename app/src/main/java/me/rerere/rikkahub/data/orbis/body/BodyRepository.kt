@@ -46,8 +46,14 @@ class BodyRepository(
         return true
     }
     private fun receipt(state: BodyState, key: String, payload: String): Map<String, String> {
-        require(state.receipts.size < 16000) { "body_receipt_limit" }
-        return state.receipts + (hash(key) to "${hash(payload)}:${state.revision}")
+        // duplicate() already checked the full ledger. Compact only on a new write, in the
+        // same atomic commit. Revision order survives JSON key reordering and clock changes.
+        val retained = if (state.receipts.size < BodyRules.MAX_RECEIPTS) state.receipts else {
+            state.receipts.entries.sortedBy { it.value.substringAfter(':').toLong() }
+                .takeLast(BodyRules.MAX_RECEIPTS * 3 / 4)
+                .associate { it.toPair() }
+        }
+        return retained + (hash(key) to "${hash(payload)}:${state.revision}")
     }
     @Synchronized fun receiptSeq(key: String): Long? = snapshot().receipts[hash(key)]?.substringAfter(':', "")?.toLongOrNull()
     @Synchronized fun injectionConfig(): BodyInjectionConfig = snapshot().injectionConfig()
@@ -317,6 +323,42 @@ class BodyRepository(
     }
 
     @Synchronized fun refresh() = commit(settle(snapshot(), now()))
+
+    /**
+     * Applies an external desktop-widget touch event (`widget_head`, `widget_hand`, `widget_poke_burst`)
+     * strictly when:
+     * 1) the body layer is running,
+     * 2) the assistant's own definition explicitly defines a matching rule with at least one
+     *    persistent dimension delta (session-only rules are a clean no-op without bumping revision or clearing undo),
+     * 3) the event is not currently blocked by an active cooling period (`auto.cooldownUntil` / `blockedEvents`).
+     */
+    @Synchronized fun applyExternalTouchEvent(eventName: String, nowMs: Long = now().wallMs): Boolean {
+        val old = snapshot()
+        val version = old.versions.lastOrNull() ?: return false
+        val def = version.definition
+        if (!old.running) return false
+        val rule = def.rules.firstOrNull { it.event == eventName } ?: return false
+        val persistentIds = def.dimensions.asSequence()
+            .filter { it.scope == "persistent" }
+            .map { it.id }
+            .toSet()
+        if (rule.deltas.keys.none { it in persistentIds }) return false
+        val clock = now()
+        val at = maxOf(old.clock.wallMs, maxOf(clock.wallMs, nowMs))
+        if (at < old.auto.cooldownUntil && rule.event in old.auto.blockedEvents) return false
+        val settled = settle(old, clock.copy(wallMs = at))
+        if (at < settled.auto.cooldownUntil && rule.event in settled.auto.blockedEvents) return false
+        val updatedSnapshot = BodyRules.applyPersistentOnly(settled.snapshot, def, rule.deltas)
+        val next = logged(
+            old = settled.copy(snapshot = updatedSnapshot, undo = null),
+            conversation = "widget",
+            event = rule.event,
+            strength = 1,
+            at = at,
+        )
+        commit(next)
+        return true
+    }
 
     /**
      * Evaluates author-defined [BodyDefinition.deviceEvents] against the current phone-state timeline.

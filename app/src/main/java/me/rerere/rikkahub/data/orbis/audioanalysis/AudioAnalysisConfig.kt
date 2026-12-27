@@ -111,4 +111,30 @@ object OrbisAudioAnalysis {
         )
         return coordinator.prepare(config, conversationId.toString(), message)
     }
+
+    /** Current-turn non-native video original-audio analysis using the same durable ledger as voice notes. */
+    internal suspend fun analyzeVideoAudio(
+        context: Context,
+        config: AudioAnalysisConfig?,
+        conversationId: Uuid,
+        messageId: Uuid,
+        partIndex: Int,
+        wavFile: File,
+        truncatedByDurationCap: Boolean = false,
+    ): me.rerere.rikkahub.data.orbis.video.ExtractedVideoAudioAnalysis? {
+        if (config == null) return null
+        val coordinator = AudioAnalysisCoordinator(
+            File(context.noBackupFilesDir, "audio-observation-tasks"),
+            context.filesDir,
+            HttpAudioAnalysisTransport(GlobalContext.get().get<OkHttpClient>()),
+        )
+        return coordinator.analyzeManagedVideoAudio(
+            capturedConfig = config,
+            conversationId = conversationId.toString(),
+            messageId = messageId.toString(),
+            partIndex = partIndex,
+            wavFile = wavFile,
+            truncatedByDurationCap = truncatedByDurationCap,
+        )
+    }
 }

@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** Stable capability identities only. Hiding a shortcut never disables a tool or deletes its data. */
 internal val themeLauncherCatalog = linkedMapOf(
-    "COMMUNITY" to "社区", "TABLETOP" to "剧本杀", "BOARDGAMES" to "星夜桌游",
+    "COMMUNITY" to "社区", "TABLETOP" to "剧本杀", "BOARDGAMES" to "星夜桌游", "ENCOUNTER" to "相遇",
     "WORKSPACE" to "工作区", "ATTACHMENTS" to "聊天附件", "LOCAL_CAPABILITIES" to "本地能力",
     "IMAGE_WORKSHOP" to "AI 生图工坊", "STUDY" to "学习机", "HUMAN_HEALTH" to "人类记录",
     "GAMES" to "游戏机", "STICKERS" to "表情库", "BLUETOOTH_TOY" to "蓝牙 Toy", "GALLERY" to "伙伴的格子",

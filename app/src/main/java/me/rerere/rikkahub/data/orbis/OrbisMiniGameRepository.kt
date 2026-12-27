@@ -22,6 +22,7 @@ data class OrbisMiniGameSession(
     val moveCount: Int? = null,
     val score: Long? = null, val maxTile: Int? = null, val scoringVersion: String? = null,
     val checkpoint: String? = null, val checkpointRevision: Long = 0,
+    val dmCallsUsed: Int = 0,
 )
 
 @Serializable
@@ -89,6 +90,7 @@ class OrbisMiniGameRepository(
             require(it.startedAt >= 0) { "invalid_game_time" }
             validateScore(it.score, it.maxTile, it.scoringVersion)
             require(it.checkpointRevision >= 0)
+            require(it.dmCallsUsed in 0..10_000) { "invalid_game_session" }
             it.checkpoint?.let(::validateCheckpoint)
             if (it.finishedAt == null) require(it.score == null && it.maxTile == null && it.scoringVersion == null)
             if (it.finishedAt == null) require(it.result == null && it.moveCount == null) { "unfinished_game_result" }
@@ -167,6 +169,21 @@ class OrbisMiniGameRepository(
         val next = old.copy(checkpoint = payload, checkpointRevision = old.checkpointRevision + 1)
         commit(before.copy(sessions = before.sessions.map { if (it.id == sessionId) next else it }))
         return next.checkpointRevision
+    }
+
+    /** Persistently reserves one independent DM call against [sessionId] so exiting & resuming cannot reset quota. */
+    @Synchronized fun reserveDmCall(sessionId: String, maxCalls: Int): Int {
+        require(maxCalls in 1..10_000) { "dm_budget_exhausted" }
+        val before = readSnapshot()
+        val old = before.sessions.find { it.id == sessionId } ?: error("game_session_not_found")
+        check(old.finishedAt == null && before.games.any { it.id == old.gameId && it.sha256 == old.gameSha256 }) {
+            "game_session_not_current"
+        }
+        check(old.dmCallsUsed < maxCalls) { "dm_budget_exhausted" }
+        val nextCount = old.dmCallsUsed + 1
+        val next = old.copy(dmCallsUsed = nextCount)
+        commit(before.copy(sessions = before.sessions.map { if (it.id == sessionId) next else it }))
+        return nextCount
     }
 
     /** Only the host-created frame's bound session reaches this API, never an arbitrary JS id. */

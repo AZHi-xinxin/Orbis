@@ -15,6 +15,7 @@ import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.safeRejectedParameter
 import me.rerere.rikkahub.data.ai.mcp.*
 import me.rerere.rikkahub.data.datastore.*
+import me.rerere.rikkahub.data.network.LoopbackBypassProxySelector
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.provider.TTSManager
 import okhttp3.OkHttpClient
@@ -36,7 +37,9 @@ internal object AiConfigurationChecks {
             runCatching { validateTarget(settings, proposal.owner, kind, id) == previous.identity }.getOrDefault(false)
     }
     private val receipts = ConcurrentHashMap<String, JsonObject>()
-    private val client by lazy { OkHttpClient.Builder().retryOnConnectionFailure(false)
+    private val client by lazy { OkHttpClient.Builder()
+        .proxySelector(LoopbackBypassProxySelector())
+        .retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).callTimeout(35, TimeUnit.SECONDS).build() }
 
     suspend fun request(context: Context, store: SettingsStore, mcp: McpManager?, owner: String,
@@ -136,8 +139,9 @@ internal object AiConfigurationChecks {
                             val manager = checkNotNull(mcp)
                             manager.addClient(server)
                             val status = manager.syncingStatus.value[server.id]
-                            check(status == McpStatus.Connected) {
-                                if (status == McpStatus.NeedsAuthorization) "mcp_authorization_required" else "mcp_not_connected"
+                            if (status != McpStatus.Connected) {
+                                val diag = classifyMcpStatus(status, server.commonOptions.enable)
+                                throw McpConnectionProbeFailure(diag.code, diag.httpStatus, diag.hint)
                             }
                             buildJsonObject { put("probe", "mcp_handshake"); put("tool_count",
                                 store.settingsFlow.value.mcpServers.firstOrNull { it.id == server.id }?.commonOptions?.tools?.size ?: 0) }
@@ -211,7 +215,12 @@ internal object AiConfigurationChecks {
     }
 
     internal fun failure(error: Exception): JsonObject = buildJsonObject {
-        if (error is ModelConnectionProbeFailure) {
+        if (error is McpConnectionProbeFailure) {
+            put("reason", error.code)
+            error.httpStatus?.let { put("http_status", it) }
+            put("message", error.hint)
+            put("troubleshooting_guide", "orbis_help(topic=guide,chapter=troubleshooting)")
+        } else if (error is ModelConnectionProbeFailure) {
             put("reason", error.code)
             put("message", when (error.code) {
                 "probe_auxiliary_alias_missing" -> "此服务没有为所选模型提供对应的独立辅助型号，未发送测试消息；请核对服务模型目录。"
@@ -241,3 +250,9 @@ internal object AiConfigurationChecks {
         })
     }
 }
+
+internal class McpConnectionProbeFailure(
+    val code: String,
+    val httpStatus: Int?,
+    val hint: String,
+) : IllegalStateException(code)

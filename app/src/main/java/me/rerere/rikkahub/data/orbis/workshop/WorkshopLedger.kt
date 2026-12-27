@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import java.util.UUID
 
 @Serializable enum class WorkshopStatus { QUEUED, RUNNING, COMPLETE, FAILED, INTERRUPTED, CANCELLED }
+@Serializable enum class WorkshopReferenceUploadCompression { ORIGINAL, BALANCED, COMPACT }
 @Serializable data class WorkshopAsset(val file: String, val label: String, val mime: String, val transparent: Boolean)
 @Serializable data class WorkshopReference(
     val id: String = UUID.randomUUID().toString(), val assistantId: String,
@@ -26,11 +27,16 @@ import java.util.UUID
     val referenceMode: String = "img2img", val referenceStrength: Double = 0.6,
     val deleted: Boolean = false,
     val namedReferences: List<WorkshopReference> = emptyList(),
+    // Optional subset of WIDGET_KIT_VARIANTS labels (empty = full 14-item kit when widgetKit=true).
+    val targetVariants: List<String> = emptyList(),
+    // Optional link to an earlier partial widgetKit job when resuming only missing sprites.
+    val resumeSourceJobId: String? = null,
 )
 @Serializable data class WorkshopState(val version: Int = 1, val allowAi: Boolean = true,
     val defaultModel: String? = null, val jobs: List<WorkshopJob> = emptyList(),
     val pendingFileDeletes: Set<String> = emptySet(), val sharedOriginals: Set<String> = emptySet(),
-    val referenceLibrary: List<WorkshopReference> = emptyList())
+    val referenceLibrary: List<WorkshopReference> = emptyList(),
+    val referenceUploadCompression: WorkshopReferenceUploadCompression = WorkshopReferenceUploadCompression.ORIGINAL)
 
 /** A deleted receipt reserves this request key, not the workshop or reference image. */
 class WorkshopRequestDeletedException(val requestId: String) : IllegalArgumentException("workshop_request_deleted")
@@ -57,8 +63,15 @@ class WorkshopLedger(private val read: () -> String?, private val write: (String
         json.decodeFromString<WorkshopState>(it).also { state -> require(state.version == 1) }
     } ?: WorkshopState())
     val state = mutable.asStateFlow()
-    @Synchronized fun preferences(allowAi: Boolean = state.value.allowAi, defaultModel: String? = state.value.defaultModel) =
-        commit(state.value.copy(allowAi = allowAi, defaultModel = defaultModel))
+    @Synchronized fun preferences(
+        allowAi: Boolean = state.value.allowAi,
+        defaultModel: String? = state.value.defaultModel,
+        referenceUploadCompression: WorkshopReferenceUploadCompression = state.value.referenceUploadCompression,
+    ) = commit(state.value.copy(
+        allowAi = allowAi,
+        defaultModel = defaultModel,
+        referenceUploadCompression = referenceUploadCompression,
+    ))
     /** Only the human UI writes this library; tools receive scoped, explicitly shared entries. */
     @Synchronized fun saveReference(reference: WorkshopReference, expectedRevision: Long? = null): WorkshopReference {
         UUID.fromString(reference.id); UUID.fromString(reference.assistantId)
@@ -101,12 +114,23 @@ class WorkshopLedger(private val read: () -> String?, private val write: (String
         require(!job.notifyConversation || job.conversationId != null) { "workshop_target_changed" }
         require(job.byAi || !job.notifyConversation) { "workshop_human_private" }
         require(!job.deleted) { "workshop_deleted" }
+        require(job.targetVariants.isEmpty() || (
+            job.widgetKit &&
+                job.targetVariants.size <= WIDGET_KIT_VARIANTS.size &&
+                job.targetVariants.distinct().size == job.targetVariants.size &&
+                job.targetVariants.all { label -> WIDGET_KIT_VARIANTS.any { it.first == label } }
+            )) { "workshop_target_variants" }
+        job.resumeSourceJobId?.let { sourceId ->
+            require(job.widgetKit) { "workshop_target_variants" }
+            runCatching { UUID.fromString(sourceId) }.getOrElse { throw IllegalArgumentException("workshop_target_variants") }
+        }
         state.value.jobs.firstOrNull { it.assistantId == job.assistantId && it.conversationId == job.conversationId &&
             it.byAi == job.byAi && it.requestId == job.requestId }?.let {
             if (it.deleted) throw WorkshopRequestDeletedException(job.requestId)
             require(it.modelId == job.modelId && it.prompt == job.prompt && it.references == job.references &&
                 it.widgetKit == job.widgetKit && it.byAi == job.byAi && it.referenceMode == job.referenceMode && it.referenceStrength == job.referenceStrength &&
-                it.notifyConversation == job.notifyConversation && it.namedReferences == job.namedReferences) { "workshop_request_conflict" }
+                it.notifyConversation == job.notifyConversation && it.namedReferences == job.namedReferences &&
+                it.targetVariants == job.targetVariants && it.resumeSourceJobId == job.resumeSourceJobId) { "workshop_request_conflict" }
             return it
         }
         require(job.status == WorkshopStatus.QUEUED && job.assets.isEmpty())
@@ -129,18 +153,29 @@ class WorkshopLedger(private val read: () -> String?, private val write: (String
     }
 
     /** Human-only removal. Keep a content-free receipt so a stale request cannot charge again. */
-    @Synchronized fun delete(id: String, assistant: String, file: String? = null) {
+    @Synchronized fun delete(id: String, assistant: String, file: String? = null, assetIndex: Int? = null) {
         val old = get(id) ?: error("workshop_missing")
         require(old.assistantId == assistant) { "workshop_owner_missing" }
         if (old.deleted) return
         require(old.status !in setOf(WorkshopStatus.QUEUED, WorkshopStatus.RUNNING)) { "workshop_delete_busy" }
-        require(file == null || old.assets.any { it.file == file }) { "workshop_asset_missing" }
+        if (assetIndex != null) {
+            require(file != null && assetIndex in old.assets.indices && old.assets[assetIndex].file == file) {
+                "workshop_asset_missing"
+            }
+        } else {
+            require(file == null || old.assets.any { it.file == file }) { "workshop_asset_missing" }
+        }
         val removed = if (file == null) old.assets.map { it.file }.toSet() + old.references else setOf(file)
         // Files already handed to a chat must remain usable there, including old human notices.
         val shared = state.value.sharedOriginals + state.value.jobs.filter { it.canNotifyConversation() || it.delivered && it.notifyConversation }
             .flatMap { it.assets.map(WorkshopAsset::file) }
         val next = if (file == null) old.copy(deleted = true, prompt = "", references = emptyList(),
-            assets = emptyList(), error = null, notifyConversation = false, delivered = true, namedReferences = emptyList())
+            assets = emptyList(), error = null, notifyConversation = false, delivered = true, namedReferences = emptyList(),
+            targetVariants = emptyList(), resumeSourceJobId = null)
+        else if (assetIndex != null) old.copy(
+            assets = old.assets.filterIndexed { idx, _ -> idx != assetIndex },
+            notifyConversation = false,
+        )
         else old.copy(assets = old.assets.filterNot { it.file == file }, notifyConversation = false)
         commit(state.value.copy(jobs = state.value.jobs.map { if (it.id == id) next else it },
             pendingFileDeletes = state.value.pendingFileDeletes + removed, sharedOriginals = shared))
@@ -241,3 +276,71 @@ fun widgetKitPrompt(appearance: String, variant: String): String = """
     完整表现头发、双手、全部手指、道具和上身到腰带；腰带下自然收束，不出现半截大腿或突兀裁断的手指。单人、单一动作，不拼图、不分格、不加文字、标识、边框、桌面卡片或背景。
     背景必须是真实 alpha 透明，不要用棋盘格、白色或渐变冒充透明，不要绘制地面或背景投影。输出原图 PNG。
 """.trimIndent()
+
+/** Resolves the ordered list of `(label, variantDescription)` targets for a workshop job. */
+fun resolveWorkshopJobVariants(job: WorkshopJob): List<Pair<String, String>> = when {
+    !job.widgetKit -> listOf("image" to job.prompt)
+    job.targetVariants.isEmpty() -> WIDGET_KIT_VARIANTS
+    else -> {
+        val wanted = job.targetVariants.toSet()
+        WIDGET_KIT_VARIANTS.filter { it.first in wanted }
+    }
+}
+
+/**
+ * Returns the subset of planned widget-kit variants that do not yet have a saved asset in [job].
+ * Supports multi-hop resume: if a resumed subset job also fails partway, only its own remaining
+ * unfinished variants are returned rather than all 14 items.
+ */
+fun missingWidgetKitVariantsForJob(job: WorkshopJob): List<Pair<String, String>> {
+    if (!job.widgetKit || job.deleted) return emptyList()
+    val planned = resolveWorkshopJobVariants(job)
+    val completed = job.assets.map { it.label }.toSet()
+    return planned.filter { it.first !in completed }
+}
+
+/**
+ * Computes the loose reference list (excluding [WorkshopJob.namedReferences]) to submit when
+ * resuming a failed/interrupted widget-kit job so character consistency stays anchored to the
+ * original job's first completed sprite without exceeding the 4-reference cap.
+ */
+fun widgetKitResumeLooseReferences(
+    old: WorkshopJob,
+    anchorFileIfAvailable: String?,
+): List<String> {
+    val namedFiles = old.namedReferences.map { it.asset.file }.toSet()
+    val baseLoose = old.references.filterNot { it in namedFiles }
+    // Multi-hop resume already carries the original anchor in old.references; do not stack a second anchor.
+    if (old.resumeSourceJobId != null && old.references.isNotEmpty()) return baseLoose
+    val totalExisting = (baseLoose + namedFiles).distinct().size
+    val anchor = anchorFileIfAvailable?.takeIf {
+        validWorkshopFile(it) && it !in baseLoose && it !in namedFiles && totalExisting < 4
+    }
+    return if (anchor != null) listOf(anchor) + baseLoose else baseLoose
+}
+
+/** Returns the exact full prompt for one widget-kit variant label, or null if unknown. */
+fun widgetKitVariantPrompt(appearance: String, label: String): String? {
+    val desc = WIDGET_KIT_VARIANTS.firstOrNull { it.first == label }?.second ?: return null
+    val effectiveAppearance = appearance.trim().ifEmpty { "【在此填写你的角色外貌描述】" }
+    return widgetKitPrompt(effectiveAppearance, desc)
+}
+
+/** Formats the complete 14-item widget-kit specification for viewing or copying to external generators. */
+fun formatWidgetKitSpecForCopy(appearance: String): String {
+    val effectiveAppearance = appearance.trim().ifEmpty { "【在此填写你的角色外貌描述】" }
+    val baseTemplate = widgetKitPrompt(effectiveAppearance, "【将此处替换为下方 14 项中的任意一项动作与表情】")
+    val itemsList = WIDGET_KIT_VARIANTS.mapIndexed { index, (label, desc) ->
+        val category = if (label.startsWith("pose-")) "动作" else "表情"
+        "${index + 1}. [$category] $label：$desc"
+    }.joinToString("\n")
+    return buildString {
+        appendLine("【Orbis 小部件 14 项套图通用提示词规范】")
+        appendLine("（7 个动作 + 7 种表情，建议先出第 1 张 pose-neutral 作为首图参考，其余 13 张附带首图保持同一角色与正面头身比例）")
+        appendLine()
+        appendLine(baseTemplate)
+        appendLine()
+        appendLine("【14 项动作与表情清单】")
+        append(itemsList)
+    }
+}

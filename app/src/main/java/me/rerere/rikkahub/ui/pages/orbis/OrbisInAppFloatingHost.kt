@@ -1387,6 +1387,9 @@ private fun HostedOrbisGameBody(
                 assistantId = session.assistantId,
                 originConversationId = session.originConversationId,
                 gameKind = session.gameKind,
+                roomId = session.roomId,
+                autoJoinInvite = session.autoJoinInvite,
+                inviteLaunchToken = session.launchToken,
                 close = onExitFullscreen,
                 useDialog = false,
                 floatingMode = floatingMode,
@@ -1399,6 +1402,10 @@ private fun HostedOrbisGameBody(
                 onDismiss = onExitFullscreen,
                 useDialog = false,
                 floatingMode = floatingMode,
+                originConversationId = session.originConversationId,
+                initialGameId = session.initialGameId,
+                autoEnableCoPlay = session.autoEnableCoPlay,
+                launchToken = session.launchToken,
             )
         }
         is OrbisActiveGameSession.LocalSoup -> {

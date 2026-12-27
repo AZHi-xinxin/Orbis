@@ -38,6 +38,8 @@ import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.appearanceForStyle
+import me.rerere.rikkahub.data.model.computeOrbisSideAvatarOuterSizeDp
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -68,7 +70,9 @@ internal fun OrbisChatMessageAvatar(
     loading: Boolean,
 ) {
     val display = LocalSettings.current.displaySetting
-    if (!shouldShowOrbisSideAvatar(message, model, assistant, display, LocalOrbisDeepSeekStyle.current)) return
+    val deepSeekStyle = LocalOrbisDeepSeekStyle.current
+    if (!shouldShowOrbisSideAvatar(message, model, assistant, display, deepSeekStyle)) return
+    val avatarSizeDp = display.appearanceForStyle(deepSeekStyle).normalized().chatAvatarSizeDp
     val user = message.role == MessageRole.USER
     val useAssistant = assistant?.useAssistantAvatar == true
     val name = if (user) display.userNickname.ifBlank { stringResource(R.string.user_default_name) }
@@ -91,7 +95,7 @@ internal fun OrbisChatMessageAvatar(
     }
     val resolvedFrames = LocalAvatarFrames.current
     val activeFrame = resolvedFrames.forRole(user)
-    val outerTouchSize = if (activeFrame != null) 34.dp else 32.dp
+    val outerTouchSize = computeOrbisSideAvatarOuterSizeDp(avatarSizeDp, activeFrame != null).dp
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -113,7 +117,7 @@ internal fun OrbisChatMessageAvatar(
             .clearAndSetSemantics { contentDescription = name },
     ) {
         OrbisAvatarWithFrame(
-            avatarSize = 27.dp,
+            avatarSize = avatarSizeDp.dp,
             frame = activeFrame,
             assets = resolvedFrames.assets,
             modifier = Modifier.graphicsLayer { rotationZ = wiggle.value },
@@ -123,11 +127,11 @@ internal fun OrbisChatMessageAvatar(
                     UIAvatar(
                         name = name,
                         value = if (user) (assistant?.effectiveUserAvatar(display.userAvatar) ?: display.userAvatar) else assistant!!.avatar,
-                        modifier = Modifier.size(27.dp),
+                        modifier = Modifier.size(avatarSizeDp.dp),
                         loading = !user && loading,
                     )
                 } else {
-                    AutoAIIcon(name = model!!.modelId, modifier = Modifier.size(27.dp), loading = loading)
+                    AutoAIIcon(name = model!!.modelId, modifier = Modifier.size(avatarSizeDp.dp), loading = loading)
                 }
             }
         }

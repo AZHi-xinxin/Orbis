@@ -24,7 +24,11 @@ import kotlin.uuid.Uuid
 
 /** A local settings editor. Opening, selecting and saving never calls a model. */
 @Composable
-internal fun OrbisSoupDmSettingsDialog(onDismiss: () -> Unit, repository: SoupRepository? = null) {
+internal fun OrbisSoupDmSettingsDialog(
+    onDismiss: () -> Unit,
+    repository: SoupRepository? = null,
+    forMiniGame: Boolean = false,
+) {
     val context = LocalContext.current.applicationContext
     val settingsStore = koinInject<SettingsStore>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
@@ -68,7 +72,13 @@ internal fun OrbisSoupDmSettingsDialog(onDismiss: () -> Unit, repository: SoupRe
     }
     AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, title = { Text("独立 DM API · 本机设置") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("你和自己的 AI 共同推理，DM 只主持本局。可复用已有提供商账号，也可单独填接口；不会更改主聊天模型、角色或私人记忆设置。")
+            Text(
+                if (forMiniGame) {
+                    "此设置与「海龟汤」共用独立 DM 线路。独立 DM 只负责本局小游戏的剧情旁白与规则裁定，可复用已有提供商账号，也可单独填接口；不会更改主聊天模型、角色或私人记忆设置。"
+                } else {
+                    "你和自己的 AI 共同推理，DM 只主持本局。可复用已有提供商账号，也可单独填接口；不会更改主聊天模型、角色或私人记忆设置。"
+                }
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = !custom, onClick = { custom = false }, label = { Text("复用已有模型") })
                 FilterChip(selected = custom, onClick = { custom = true }, label = { Text("单独填写 API") })
@@ -110,7 +120,14 @@ internal fun OrbisSoupDmSettingsDialog(onDismiss: () -> Unit, repository: SoupRe
                     TextButton(enabled = !saving, onClick = { confirmClear = true }) { Text("移除此设备的独立 API") }
                 }
             }
-            Text("每次判断或评分仍须在游戏页面逐次确认，可能计费；不开启自动重试。仅发送本局汤底、事实、公开问答与本次内容，不发送私聊、伙伴设定、记忆或工具。", style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (forMiniGame) {
+                    "小游戏每局需在游戏页确认开启一次；开启后游戏可在每局配额（20 次/局、间隔 ≥ 3 秒）内逐次请求独立 DM 主持，每次请求可能按所选线路计费，不开启自动重试；切换线路会自动暂停并要求重新确认。仅发送小游戏标题、规则说明、当前场景与玩家行动，不发送私聊、伙伴设定、记忆或工具。"
+                } else {
+                    "每次判断或评分仍须在游戏页面逐次确认，可能计费；不开启自动重试。仅发送本局汤底、事实、公开问答与本次内容，不发送私聊、伙伴设定、记忆或工具。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
             if (saving) Text("正在保存本机设置…")
             (error ?: dm.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (!dm.canEdit && dm.loaded) {

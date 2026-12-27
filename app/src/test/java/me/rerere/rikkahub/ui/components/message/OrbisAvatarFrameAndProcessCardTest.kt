@@ -284,4 +284,58 @@ class OrbisAvatarFrameAndProcessCardTest {
         assertEquals("avatar_frame_cleared", clearedReceipt["status"]?.jsonPrimitive?.content)
         assertNull(repo.snapshot().standaloneAvatarFrames)
     }
+
+    @Test
+    fun orphanThoughtTagSafePresentationMergesFracturedToolStripsAndDropsEmptyBubbles() {
+        val now = kotlin.time.Clock.System.now()
+        fun reasoning(text: String) = me.rerere.ai.ui.UIMessagePart.Reasoning(
+            reasoning = text,
+            createdAt = now,
+            finishedAt = now,
+        )
+        fun doneTool(id: String) = me.rerere.ai.ui.UIMessagePart.Tool(
+            toolCallId = id,
+            toolName = "orbis_tool_discover",
+            input = "{}",
+            output = listOf(me.rerere.ai.ui.UIMessagePart.Text("{\"ok\":true}")),
+        )
+        val fractured = me.rerere.ai.ui.UIMessage(
+            role = me.rerere.ai.core.MessageRole.ASSISTANT,
+            parts = listOf(
+                reasoning("<thought>**Step 1**"),
+                me.rerere.ai.ui.UIMessagePart.Text("</thought>"),
+                doneTool("t1"),
+                doneTool("t2"),
+                doneTool("t3"),
+                reasoning("<thought>**Step 2**"),
+                me.rerere.ai.ui.UIMessagePart.Text("</thought></thought>"),
+                doneTool("t4"),
+                doneTool("t5"),
+                reasoning("<thought>**Step 3**"),
+                me.rerere.ai.ui.UIMessagePart.Text("</thought></thought>"),
+                doneTool("t6"),
+                reasoning("<thought>**Step 4**"),
+                me.rerere.ai.ui.UIMessagePart.Text("</thought></thought>来，测！"),
+            ),
+        )
+
+        val cleaned = fractured.orphanThoughtTagSafePresentation()
+        val split = splitLeadingOrbisProcessParts(cleaned.parts)
+        assertEquals(10, split.leadingSteps.size) // 4 reasoning + 6 tools merged into one strip
+        val summary = buildOrbisCompactProcessSummary(split.leadingSteps, loading = false)
+        assertEquals("已思考，调用6个工具", summary.primaryText)
+        assertEquals(1, split.bodyParts.size)
+        assertEquals("来，测！", (split.bodyParts.single() as me.rerere.ai.ui.UIMessagePart.Text).text)
+        assertEquals("**Step 1**", (split.leadingSteps.first() as ThinkingStep.ReasoningStep).reasoning.reasoning)
+
+        // Unrelated message without <thought>-prefixed reasoning stays untouched
+        val literal = me.rerere.ai.ui.UIMessage(
+            role = me.rerere.ai.core.MessageRole.ASSISTANT,
+            parts = listOf(
+                reasoning("普通思考"),
+                me.rerere.ai.ui.UIMessagePart.Text("</thought>字面内容"),
+            ),
+        )
+        assertEquals(literal, literal.orphanThoughtTagSafePresentation())
+    }
 }

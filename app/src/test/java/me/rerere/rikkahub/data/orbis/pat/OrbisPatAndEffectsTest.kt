@@ -36,7 +36,8 @@ class OrbisPatAndEffectsTest {
 
     @Test
     fun effectMatchingEnforcesStrictPriorityAndSingleMatch() {
-        assertEquals(24, OrbisPatEffects.ALL.size)
+        assertEquals(30, OrbisPatEffects.ALL.size)
+        assertEquals(OrbisPatEffects.ALL.size, OrbisPatEffects.ALL.map { it.id }.distinct().size)
 
         // Symbol > keyword (even when keyword appears earlier!)
         val m1 = OrbisPatEffects.match("我想你了 💣 晚安")
@@ -61,6 +62,29 @@ class OrbisPatAndEffectsTest {
         assertEquals("sakura", OrbisPatEffects.match("小笨蛋快睡", custom)?.spec?.id)
         assertEquals("fireworks", OrbisPatEffects.match("晚安小橘", custom)?.spec?.id)
         assertEquals("lightning", OrbisPatEffects.match("小笨蛋 ⚡", custom)?.spec?.id)
+
+        // Spring Festival symbols & built-in keywords (including longest-match disambiguation)
+        assertEquals("firecracker", OrbisPatEffects.match("劈里啪啦 🧨")?.spec?.id)
+        assertEquals("firecracker", OrbisPatEffects.match("门外开始放鞭炮啦")?.spec?.id)
+        assertEquals("double_bang", OrbisPatEffects.match("给你点个二踢脚")?.spec?.id)
+        assertEquals("double_bang", OrbisPatEffects.match("来个双响炮 💥")?.spec?.id)
+        assertEquals("sky_rocket", OrbisPatEffects.match("送你一支窜天猴")?.spec?.id)
+        assertEquals("sky_rocket", OrbisPatEffects.match("咻的一声 🚀")?.spec?.id)
+        assertEquals("red_packet", OrbisPatEffects.match("恭喜发财，压岁钱来啦")?.spec?.id)
+        assertEquals("red_packet", OrbisPatEffects.match("拆个 🧧")?.spec?.id)
+        assertEquals("lantern_fest", OrbisPatEffects.match("过年好！新年快乐")?.spec?.id)
+        assertEquals("lantern_fest", OrbisPatEffects.match("挂起大红灯笼 🏮")?.spec?.id)
+        assertEquals("sparkler", OrbisPatEffects.match("除夕一起点仙女棒")?.spec?.id)
+        assertEquals("sparkler", OrbisPatEffects.match("给你点根烟花棒")?.spec?.id)
+        assertEquals("fireworks", OrbisPatEffects.match("今晚一起去放烟花")?.spec?.id)
+
+        // AI tool catalog includes all new Spring Festival effects
+        assertTrue(OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE.contains("firecracker"))
+        assertTrue(OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE.contains("double_bang"))
+        assertTrue(OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE.contains("sky_rocket"))
+        assertTrue(OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE.contains("red_packet"))
+        assertTrue(OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE.contains("lantern_fest"))
+        assertTrue(OrbisPatEffects.AI_EFFECT_CATALOG_GUIDE.contains("sparkler"))
     }
 
     @Test

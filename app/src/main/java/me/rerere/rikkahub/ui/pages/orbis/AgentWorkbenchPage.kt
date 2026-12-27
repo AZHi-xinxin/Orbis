@@ -76,29 +76,37 @@ import kotlin.uuid.Uuid
     LaunchedEffect(owner) { while (true) { connected = PhoneControlService.instance != null; delay(1000) } }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         OrbisFullScreenDialogBars()
-        Surface(Modifier.fillMaxSize()) {
+        OrbisInterfaceTheme {
+        val colors = OrbisTheme.colors
+        OrbisPageSurface {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(Modifier.weight(1f)) { Text("任务与能力", style = MaterialTheme.typography.titleLarge)
-                        Text(assistant?.name ?: "当前助手不可用", style = MaterialTheme.typography.labelMedium) }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("任务与能力", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                        Text(assistant?.name ?: "当前助手不可用", style = MaterialTheme.typography.labelMedium, color = colors.mutedInk)
+                    }
                     TextButton(onClick = close) { Text("返回") }
                 }
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("工具与诊断", "任务卡", "手机操作", "Shizuku", "Root").forEachIndexed { index, title ->
                         FilterChip(tab == index, { tab = index }, label = { Text(title) }, modifier = Modifier.testTag("agent-tab-$index"))
                     }
                 }
                 error?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error) }
-                notice?.let { Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall) }
-                LazyColumn(Modifier.fillMaxSize().testTag("agent-workbench"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                notice?.let { Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = colors.mutedInk) }
+                LazyColumn(Modifier.fillMaxSize().testTag("agent-workbench"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (tab == 0) {
-                        item { AgentSwitch("允许工具发现与任务卡", "开启后，AI可按用途查找真实工具、检查故障，并记录多步任务；不会因此打开其他工具权限。",
+                        item { AgentSwitch("允许工具发现与任务卡", "AI 可按用途查找工具、排查故障并建立多步任务卡，不会自动打开其他权限。",
                             agentEnabled, !busy && assistant != null) { toggle(LocalToolOption.AgentWork,it) } }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AgentSwitch(
-                                    "低频工具按需折叠（省 Token 模式）",
-                                    "支持按需勾选折叠单个工具、使用一键默认折叠，或开启「全部精简」（未折叠工具只发名称与一句话定义）；AI 也可通过 orbis_tool_folding 自主调整。",
+                                    "低频工具按需折叠（省 Token）",
+                                    "把不常用的工具先收进目录，需要时由 AI 按需展开，大幅降低每轮对话开销。",
                                     assistant?.orbisDeferredToolsEnabled == true,
                                     !busy && assistant != null,
                                 ) { enabled ->
@@ -124,23 +132,28 @@ import kotlin.uuid.Uuid
                             { toggle(LocalToolOption.SelfCheck,it) }) }
                         item {
                             Text("最近一次生成准备的工具目录", style = MaterialTheme.typography.titleMedium)
-                            Text(catalog?.let { "${it.names.size} 项 · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.at))}。${it.scope}。设置变化以后，以新一轮记录为准。" }
-                                ?: "尚无目录记录。开启工具发现后，在此助手的聊天发起一轮生成即可记录。", style = MaterialTheme.typography.bodySmall)
-                            if ((catalog?.names?.size ?: 0) > 128) Text("目录超过128项，部分服务商可能拒绝且输入 Token 开销高。建议开启上方「低频工具按需折叠（省 Token 模式）」，或在助手设置中收起暂不用的工具。", color = MaterialTheme.colorScheme.error)
+                            Text(catalog?.let { "${it.names.size} 项 · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.at))}。${it.scope}。" }
+                                ?: "尚无目录记录，聊一轮后会自动记在这里。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+                            if ((catalog?.names?.size ?: 0) > 128) Text("目录超过 128 项，部分服务商可能拒绝且消耗较多 Token，建议开启上方「低频工具按需折叠」。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                             OutlinedTextField(filter,{ filter = it.take(80) },label = { Text("筛选工具名") },modifier = Modifier.fillMaxWidth())
                         }
                         items(catalog?.names.orEmpty().filter { it.contains(filter,true) }.take(300)) { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                     if (tab == 1) {
-                        item { Text("多步任务由AI建卡；标题、步骤和完成声明由AI填写，实际工具回执由Orbis记录。关闭应用后卡片保留，不会自动重放任务。", style = MaterialTheme.typography.bodySmall) }
-                        if (!agentEnabled) item { Text("先在“工具与诊断”开启任务卡；已有记录仍可查看。") }
-                        if (entries.isEmpty()) item { Text("还没有任务卡。开启后可以在聊天里请AI：先建任务卡，再逐步执行并记录结果。") }
+                        item {
+                            OrbisCollapsibleHint(
+                                summary = "多步任务卡由 AI 维护进度，实际工具结果由 Orbis 如实记账。",
+                                detail = "多步任务由 AI 建卡；标题、步骤和完成声明由 AI 填写，实际工具回执由 Orbis 记录。关闭应用后卡片保留，不会自动重放任务。",
+                            )
+                        }
+                        if (!agentEnabled) item { Text("先在“工具与诊断”开启任务卡；已有记录仍可查看。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk) }
+                        if (entries.isEmpty()) item { Text("还没有任务卡。开启后可以在聊天里让 AI 先建卡再逐步推进。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk) }
                         items(entries.sortedByDescending { it.updatedAt }, key = { it.id }) { task ->
                             AgentTaskCard(task, busy) { action -> perform {
                                 withContext(Dispatchers.IO) { tasks.control(task.id,task.revision,action) }
                                 if (action != "resume") chat.stopGeneration(Uuid.parse(task.conversation), stopGatewayWait = true)
-                                notice = if (action == "resume") "已恢复任务记录。请回原聊天发送继续，AI会先核对现有记录；此按钮不会重放操作。"
-                                    else "已${if (action == "pause") "暂停" else "取消"}并请求停止该聊天。已提交的外部动作无法撤回，结果不明时请先核对。"
+                                notice = if (action == "resume") "已恢复任务记录，回原聊天发「继续」即可接着做。"
+                                    else "已${if (action == "pause") "暂停" else "取消"}并停止该聊天；已执行的外部动作无法撤回。"
                             } }
                         }
                     }
@@ -153,13 +166,13 @@ import kotlin.uuid.Uuid
                             !busy && assistant != null) { toggle(LocalToolOption.Shizuku, it) } }
                     }
                     if (tab == 2) {
-                        item { AgentSwitch("允许当前助手操作手机", "限你选择的应用；界面文字按需交给当前模型。随时关闭，不影响其他助手的设置。",
+                        item { AgentSwitch("允许当前助手操作手机", "仅限你勾选的应用，随时可关闭，不影响其他助手。",
                             phoneEnabled, !busy && assistant != null) { if (it) phoneConsent = true else toggle(LocalToolOption.PhoneControl,false) } }
-                        item { Text(if (connected) "系统通道：Orbis手机操作已连接" else "系统通道：尚未连接", style = MaterialTheme.typography.titleMedium)
-                            Text("系统无障碍开关、当前助手开关和应用范围需同时满足。不会替你开启系统权限。", style = MaterialTheme.typography.bodySmall)
+                        item { Text(if (connected) "系统通道：已连接" else "系统通道：尚未连接", style = MaterialTheme.typography.titleMedium)
+                            Text("需同时开启系统无障碍、当前助手开关并勾选允许的应用。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
                             OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("前往系统无障碍设置") } }
                         item { Text("允许的应用（${allowed.size}）", style = MaterialTheme.typography.titleMedium)
-                            Text("读取界面、点击、填写文字、滚动和返回均使用同一范围；只允许你愿意交给这位AI操作的应用。", style = MaterialTheme.typography.bodySmall)
+                            Text("只勾选你放心交给这位 AI 操作的应用。", style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
                             OutlinedButton(enabled = !busy, onClick = { perform {
                                 apps = withContext(Dispatchers.IO) { context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
                                     .map { it.activityInfo.packageName to it.loadLabel(context.packageManager).toString() }
@@ -171,10 +184,16 @@ import kotlin.uuid.Uuid
                             Text(pkg,Modifier.weight(1f),style = MaterialTheme.typography.bodySmall)
                             TextButton(enabled = !busy,onClick = { selectApps(setOf(pkg), false) }) { Text("移除") }
                         } }
-                        item { Text("先用计算器等简单应用验证。页面变化或票据过期时，AI需要重新读屏；系统接受点击不代表目标已完成。锁屏、密码、系统授权页面不支持。", style = MaterialTheme.typography.bodySmall) }
+                        item {
+                            OrbisCollapsibleHint(
+                                summary = "建议先用计算器等简单应用试用，锁屏与密码页不支持。",
+                                detail = "先用计算器等简单应用验证。页面变化或票据过期时，AI 需要重新读屏；系统接受点击不代表目标已完成。锁屏、密码、系统授权页面不支持。",
+                            )
+                        }
                     }
                 }
             }
+        }
         }
         OrbisGlobalDialogFloatingChatOverlay(ownerAssistantId = owner)
     }
@@ -204,10 +223,22 @@ import kotlin.uuid.Uuid
 }
 
 @Composable private fun AgentSwitch(title: String, hint: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
-    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp)) {
-        Row { Text(title,Modifier.weight(1f),style = MaterialTheme.typography.titleMedium); Switch(checked,change,enabled = enabled) }
-        Text(hint,style = MaterialTheme.typography.bodySmall)
-    } }
+    val colors = OrbisTheme.colors
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color = colors.panel,
+        contentColor = colors.ink,
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Switch(checked, change, enabled = enabled)
+            }
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.mutedInk)
+        }
+    }
 }
 @Composable internal fun AgentTaskCard(task: AgentTask, busy: Boolean, control: (String) -> Unit) {
     val labels = mapOf("active" to "待推进", "waiting" to "等待条件", "blocked" to "遇到阻碍", "paused" to "已暂停", "completed" to "AI报告完成", "cancelled" to "已取消")

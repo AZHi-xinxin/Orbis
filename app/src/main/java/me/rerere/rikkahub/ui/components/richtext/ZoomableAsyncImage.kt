@@ -38,6 +38,8 @@ fun ZoomableAsyncImage(
     contentScale: ContentScale = ContentScale.Fit,
     alpha: Float = DefaultAlpha,
     onLongClick: (() -> Unit)? = null,
+    previewImages: List<String>? = null,
+    previewIndex: Int = 0,
 ) {
     var loadImportedImage by remember(model) { mutableStateOf(false) }
     if (LocalImportedHistory.current && !loadImportedImage) {
@@ -90,8 +92,12 @@ fun ZoomableAsyncImage(
         },
     )
     if (showImageViewer) {
-        ImagePreviewDialog(images = listOf(model ?: "")) {
-            showImageViewer = false
-        }
+        val viewerImages = previewImages?.takeIf { it.isNotEmpty() } ?: listOf(model ?: "")
+        val safeIndex = previewIndex.coerceIn(0, viewerImages.lastIndex)
+        ImagePreviewDialog(
+            images = viewerImages,
+            initialPage = safeIndex,
+            onDismissRequest = { showImageViewer = false },
+        )
     }
 }

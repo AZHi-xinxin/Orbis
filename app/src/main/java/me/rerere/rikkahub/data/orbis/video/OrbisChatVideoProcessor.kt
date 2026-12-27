@@ -14,6 +14,7 @@ import me.rerere.ai.util.toCanonicalFileUriString
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.asr.providers.transcribeCapturedVoice
 import me.rerere.rikkahub.data.model.OrbisAttachmentMaterialFormat
+import me.rerere.rikkahub.data.model.pcm16MonoWav
 import okhttp3.OkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -59,6 +60,22 @@ internal data class ExtractedVideoKeyFrame(
 internal data class ExtractedVideoFrameSet(
     val frames: List<ExtractedVideoKeyFrame>,
     val durationMs: Long,
+)
+
+internal data class ExtractedVideoAudioWav(
+    val wavFile: File,
+    val durationMs: Long,
+    val truncatedByDurationCap: Boolean,
+)
+
+internal data class ExtractedVideoAudioAnalysis(
+    val status: String,
+    val modelName: String?,
+    val observation: String = "",
+    val transcript: String = "",
+    val errorCode: String? = null,
+    val truncatedByDurationCap: Boolean = false,
+    val origin: String = "model",
 )
 
 internal data class ExtractedVideoSubtitleResult(
@@ -809,6 +826,70 @@ internal object OrbisChatVideoProcessor {
         ExtractedVideoSubtitleResult(
             transcript = formatTranscriptWithTruncation(joined),
             asrLabel = asrLabel,
+            truncatedByDurationCap = truncated,
+        )
+    }
+
+    /**
+     * Extracts the bounded `[startMs, endMs)` audio track of a local video into a 16kHz mono PCM16
+     * WAV inside `filesDir/orbis-audio-analysis-input/` (the managed root accepted by
+     * `AudioAnalysisCoordinator`) so video clips reuse the exact same original-audio analysis
+     * pipeline, silent-PCM short-circuit, and durable non-double-billing ledger as voice notes.
+     */
+    suspend fun extractAudioTrackToAnalysisWav(
+        context: Context,
+        file: File,
+        startMs: Long,
+        endMs: Long,
+    ): ExtractedVideoAudioWav = withContext(Dispatchers.IO) {
+        val probe = probeVideoFile(file) ?: error("无法读取视频信息")
+        require(probe.hasAudio) { "该视频没有音轨" }
+
+        val resolvedRange = OrbisChatVideoSampling.resolveAudioTranscribeRangeMs(
+            probeDurationMs = probe.durationMs,
+            requestedStartMs = startMs,
+            requestedEndMs = endMs,
+        ) ?: error("视频音轨选区无效或超出范围")
+        val safeStart = resolvedRange.startMs
+        val cappedEnd = resolvedRange.endMs
+        val truncated = resolvedRange.truncatedByDurationCap
+        val spanMs = (cappedEnd - safeStart).coerceAtLeast(0L)
+
+        val digestKey = MessageDigest.getInstance("SHA-256")
+            .digest("${file.name}|${file.length()}|${file.lastModified()}|$safeStart|$cappedEnd".toByteArray(Charsets.UTF_8))
+            .take(12)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val managedDir = File(context.filesDir, "orbis-audio-analysis-input").apply { mkdirs() }
+        val targetWav = File(managedDir, "video_${digestKey}_${safeStart}_${cappedEnd}.wav")
+        if (targetWav.isFile && targetWav.length() > 44L) {
+            return@withContext ExtractedVideoAudioWav(
+                wavFile = targetWav,
+                durationMs = spanMs,
+                truncatedByDurationCap = truncated,
+            )
+        }
+
+        val pcm16k = decodeAudioTrackToPcm16kMono(file, safeStart, cappedEnd)
+        require(pcm16k.size >= 3200) { "视频音轨为空或无法解码声音" }
+        val wavBytes = pcm16MonoWav(pcm16k, 16_000)
+        require(wavBytes.size <= 12 * 1024 * 1024) { "提取的视频原声超出大小限制" }
+        val tmp = File(managedDir, "${targetWav.name}.tmp.${UUID.randomUUID()}")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(wavBytes)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(targetWav)) {
+                tmp.copyTo(targetWav, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
+        ExtractedVideoAudioWav(
+            wavFile = targetWav,
+            durationMs = spanMs,
             truncatedByDurationCap = truncated,
         )
     }

@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
@@ -16,9 +18,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,10 +52,11 @@ import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInterfaceTheme
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 
-/** In chat, an explicit tile tap sends one image. The management-only entry never sends. */
+/** In chat, an explicit tile tap sends one image; long-press opens preview to attach to draft or send. The management-only entry never sends. */
 @Composable
 internal fun OrbisStickerPanel(
     onSendImage: (suspend (String) -> Boolean)? = null,
+    onAttachToDraft: (suspend (String) -> Boolean)? = null,
     onSendText: ((String) -> Boolean)? = null,
     sendEnabled: Boolean = true,
     onSendTextAsync: (suspend (String) -> Boolean)? = null,
@@ -69,7 +76,7 @@ internal fun OrbisStickerPanel(
             loadFailed = true
         }
     }
-    repository?.let { StickerLibrary(it, onSendImage, onSendText, sendEnabled, onSendTextAsync, sendUnavailableReason) } ?: Column(
+    repository?.let { StickerLibrary(it, onSendImage, onAttachToDraft, onSendText, sendEnabled, onSendTextAsync, sendUnavailableReason) } ?: Column(
         Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -80,10 +87,12 @@ internal fun OrbisStickerPanel(
 
 @Composable
 private fun StickerLibrary(repository: AndroidStickerRepository,
-    onSendImage: (suspend (String) -> Boolean)?, onSendText: ((String) -> Boolean)?, sendEnabled: Boolean,
+    onSendImage: (suspend (String) -> Boolean)?, onAttachToDraft: (suspend (String) -> Boolean)?,
+    onSendText: ((String) -> Boolean)?, sendEnabled: Boolean,
     onSendTextAsync: (suspend (String) -> Boolean)?, sendUnavailableReason: String?) {
     val context = LocalContext.current.applicationContext
     val toaster = LocalToaster.current
+    val haptic = LocalHapticFeedback.current
     val currentSettings = me.rerere.rikkahub.ui.context.LocalSettings.current
     val diagnosticOwner = currentSettings.getCurrentAssistant().id.toString()
     val sendTagsWithImage = currentSettings.displaySetting.orbisStickerSendTagsWithImage
@@ -192,6 +201,44 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         }
     }
 
+    fun attachToDraft(id: String) {
+        if (busy) {
+            toaster.show("上一张表情正在处理，请稍后再点选。", type = ToastType.Warning)
+            return
+        }
+        if (repository.writeBlocked.value) {
+            val msg = "表情库需要重新核验，请先点“重新读取”。"
+            notice = msg
+            toaster.show(msg, type = ToastType.Warning)
+            return
+        }
+        val attach = onAttachToDraft ?: return
+        busy = true
+        notice = null
+        scope.launch {
+            try {
+                if (attach(id)) {
+                    notice = "已加入输入框，可继续输入文字后一起发送。"
+                    selectedId = null
+                } else {
+                    val msg = "本次未能加入输入框，请确认当前聊天模型后重试。"
+                    notice = msg
+                    toaster.show(msg, type = ToastType.Warning)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: OrbisStickerSendNotice) {
+                notice = error.userMessage
+                toaster.show(error.userMessage, type = ToastType.Warning)
+            }
+            catch (_: Exception) {
+                val msg = "表情未能加入输入框，请检查本机图片和模型设置后重试。"
+                notice = msg
+                toaster.show(msg, type = ToastType.Error)
+            }
+            finally { busy = false }
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             if (uri.scheme == "content") {
@@ -229,8 +276,14 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
         onSendImage != null, sendEnabled, sendUnavailableReason)) {
             item(key = "privacy", span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StickerNote(if (onSendImage != null) "点图片立即发送（视觉模型发原图，纯文本模型发代号）；草稿保留。"
-                        else "本机表情管理。导入与编辑不上传；回聊天点选图片才会发送。")
+                    StickerNote(when {
+                        onSendImage != null && onAttachToDraft != null ->
+                            "点图片立即发送（原草稿保留）；长按表情可预览或「加入输入框一起发」。"
+                        onSendImage != null ->
+                            "点图片立即发送（视觉模型发原图，纯文本模型发代号）；草稿保留。"
+                        else ->
+                            "本机表情管理。导入与编辑不上传；回聊天点选图片才会发送。"
+                    })
                     if (settingsStore != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -280,7 +333,12 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
             }
             item(key = "management", span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${snapshot.stickers.size} 张 · ${if (managing) "点图片编辑标签" else if (onSendImage != null) "点图片立即发送" else "点图片预览"}",
+                    Text("${snapshot.stickers.size} 张 · ${when {
+                        managing -> "点图片编辑标签或调序"
+                        onSendImage != null && onAttachToDraft != null -> "点选直发 · 长按加入输入框"
+                        onSendImage != null -> "点图片立即发送"
+                        else -> "点图片预览"
+                    }}",
                         modifier = Modifier.weight(1f), fontSize = 10.sp, lineHeight = 15.sp,
                         color = OrbisTheme.colors.mutedInk)
                     TextButton(onClick = { managing = !managing }, enabled = !busy && !writeBlocked) {
@@ -321,25 +379,51 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                 val image = rememberStickerImage(repository, sticker, writeBlocked)
                 val file = image.file
                 val canInteract = !busy && !writeBlocked && (managing || onSendImage == null || sendEnabled) && file != null
-                StickerTile(enabled = true, dimmed = !canInteract, onClick = {
-                    operationError = null
-                    when {
-                        writeBlocked -> {
-                            val msg = "表情库需要重新核验，请先点“重新读取”。"
-                            notice = msg
-                            toaster.show(msg, type = ToastType.Warning)
+                StickerTile(
+                    enabled = true,
+                    dimmed = !canInteract,
+                    onClick = {
+                        operationError = null
+                        when {
+                            writeBlocked -> {
+                                val msg = "表情库需要重新核验，请先点“重新读取”。"
+                                notice = msg
+                                toaster.show(msg, type = ToastType.Warning)
+                            }
+                            busy -> toaster.show("上一张表情正在处理，请稍后再点选。", type = ToastType.Warning)
+                            managing -> editingId = sticker.id
+                            file == null -> {
+                                val msg = if (image.loading) "表情图片正在读取中，请稍候再点。" else "本机图片缺失，请重新导入该表情。"
+                                notice = msg
+                                toaster.show(msg, type = ToastType.Warning)
+                            }
+                            onSendImage != null -> sendImage(sticker.id)
+                            else -> selectedId = sticker.id
                         }
-                        busy -> toaster.show("上一张表情正在处理，请稍后再点选。", type = ToastType.Warning)
-                        managing -> editingId = sticker.id
-                        file == null -> {
-                            val msg = if (image.loading) "表情图片正在读取中，请稍候再点。" else "本机图片缺失，请重新导入该表情。"
-                            notice = msg
-                            toaster.show(msg, type = ToastType.Warning)
+                    },
+                    onLongClick = if (!managing && onSendImage != null) {
+                        {
+                            operationError = null
+                            when {
+                                writeBlocked -> {
+                                    val msg = "表情库需要重新核验，请先点“重新读取”。"
+                                    notice = msg
+                                    toaster.show(msg, type = ToastType.Warning)
+                                }
+                                busy -> toaster.show("上一张表情正在处理，请稍后再点选。", type = ToastType.Warning)
+                                file == null -> {
+                                    val msg = if (image.loading) "表情图片正在读取中，请稍候再点。" else "本机图片缺失，请重新导入该表情。"
+                                    notice = msg
+                                    toaster.show(msg, type = ToastType.Warning)
+                                }
+                                else -> {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedId = sticker.id
+                                }
+                            }
                         }
-                        onSendImage != null -> sendImage(sticker.id)
-                        else -> selectedId = sticker.id
-                    }
-                }) {
+                    } else null,
+                ) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                         StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxSize())
                         if (sticker.aiNote.isNotBlank() || sticker.sendNoteWithImage) {
@@ -404,14 +488,86 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                 Text("给 AI 的形象/语境备注", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 Text(sticker.aiNote, fontSize = 13.sp, lineHeight = 19.sp, color = OrbisTheme.colors.ink)
             }
-            StickerNote("发送会将真实图片交给当前模型（附带的备注仅给 AI 看，聊天中保持干净图片），输入框里的文字与附件不会一起发出。")
+            StickerNote(if (onAttachToDraft != null)
+                "点「立即发送图片」会直接发出（草稿保持不变）；点「加入输入框一起发」会附到当前草稿里，与你打好的文字合并为同一条消息发送（视觉模型带图片，纯文本模型自动带表情代号）。"
+            else
+                "发送会将真实图片交给当前模型（附带的备注仅给 AI 看，聊天中保持干净图片），输入框里的文字与附件不会一起发出。")
             if (onSendImage != null) {
                 Button(enabled = !busy && sendEnabled && !writeBlocked && file != null, modifier = Modifier.fillMaxWidth(), onClick = insert@ {
                     if (repository.writeBlocked.value) return@insert
                     sendImage(sticker.id)
                     selectedId = null
                 }) { Text("立即发送图片") }
-            } else StickerNote("这是管理入口；回聊天中点表情可发送。")
+            }
+            if (onAttachToDraft != null) {
+                OutlinedButton(
+                    enabled = !busy && !writeBlocked && file != null,
+                    modifier = Modifier.fillMaxWidth().testTag("sticker-attach-to-draft"),
+                    onClick = attach@ {
+                        if (repository.writeBlocked.value) return@attach
+                        attachToDraft(sticker.id)
+                    },
+                ) { Text("加入输入框一起发") }
+            }
+            if (onSendImage == null && onAttachToDraft == null) {
+                StickerNote("这是管理入口；回聊天中点表情可发送，长按可加入输入框一起发。")
+            }
+            val currentIndex = snapshot.stickers.indexOfFirst { it.id == sticker.id }
+            if (currentIndex >= 0 && snapshot.stickers.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = !busy && !writeBlocked && currentIndex > 0,
+                        modifier = Modifier.weight(1.3f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    if (repository.moveToFront(sticker.id)) {
+                                        notice = "已将 ${sticker.id} 移到最前面。"
+                                        toaster.show("已移到最前面", type = ToastType.Success)
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { operationError = "本次未能调整顺序，原排序保持不变。" }
+                                finally { busy = false }
+                            }
+                        },
+                    ) { Text("移到最前面", fontSize = 11.sp, maxLines = 1) }
+                    OutlinedButton(
+                        enabled = !busy && !writeBlocked && currentIndex > 0,
+                        modifier = Modifier.weight(0.85f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    if (repository.moveBy(sticker.id, -1)) notice = "已向前移一位。"
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { operationError = "本次未能调整顺序，原排序保持不变。" }
+                                finally { busy = false }
+                            }
+                        },
+                    ) { Text("前移", fontSize = 11.sp, maxLines = 1) }
+                    OutlinedButton(
+                        enabled = !busy && !writeBlocked && currentIndex < snapshot.stickers.lastIndex,
+                        modifier = Modifier.weight(0.85f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    if (repository.moveBy(sticker.id, 1)) notice = "已向后移一位。"
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { operationError = "本次未能调整顺序，原排序保持不变。" }
+                                finally { busy = false }
+                            }
+                        },
+                    ) { Text("后移", fontSize = 11.sp, maxLines = 1) }
+                }
+            }
             TextButton(modifier = Modifier.fillMaxWidth(), enabled = !busy && !writeBlocked && file != null, onClick = {
                 shareStickerToMarket(sticker, file)
             }) { Text(if (busy) "正在上传到市场…" else "分享到表情包市场") }
@@ -525,6 +681,67 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                         finally { busy = false }
                     }
                 }) { Text(if (busy) "正在保存…" else "保存到本机表情库") }
+            if (existing != null) {
+                val editIndex = snapshot.stickers.indexOfFirst { it.id == existing.id }
+                if (editIndex >= 0 && snapshot.stickers.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            enabled = !busy && !writeBlocked && editIndex > 0,
+                            modifier = Modifier.weight(1.3f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            onClick = {
+                                busy = true
+                                operationError = null
+                                scope.launch {
+                                    try {
+                                        if (repository.moveToFront(existing.id)) {
+                                            notice = "已将 ${existing.id} 移到最前面。"
+                                            toaster.show("已移到最前面", type = ToastType.Success)
+                                        }
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { operationError = "本次未能调整顺序，原排序保持不变。" }
+                                    finally { busy = false }
+                                }
+                            },
+                        ) { Text("移到最前面", fontSize = 11.sp, maxLines = 1) }
+                        OutlinedButton(
+                            enabled = !busy && !writeBlocked && editIndex > 0,
+                            modifier = Modifier.weight(0.85f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            onClick = {
+                                busy = true
+                                operationError = null
+                                scope.launch {
+                                    try {
+                                        if (repository.moveBy(existing.id, -1)) notice = "已向前移一位。"
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { operationError = "本次未能调整顺序，原排序保持不变。" }
+                                    finally { busy = false }
+                                }
+                            },
+                        ) { Text("前移", fontSize = 11.sp, maxLines = 1) }
+                        OutlinedButton(
+                            enabled = !busy && !writeBlocked && editIndex < snapshot.stickers.lastIndex,
+                            modifier = Modifier.weight(0.85f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            onClick = {
+                                busy = true
+                                operationError = null
+                                scope.launch {
+                                    try {
+                                        if (repository.moveBy(existing.id, 1)) notice = "已向后移一位。"
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) { operationError = "本次未能调整顺序，原排序保持不变。" }
+                                    finally { busy = false }
+                                }
+                            },
+                        ) { Text("后移", fontSize = 11.sp, maxLines = 1) }
+                    }
+                }
+            }
             if (existing != null) OutlinedButton(
                 enabled = !busy && !writeBlocked && existingFile != null && validation == null,
                 modifier = Modifier.fillMaxWidth(),
@@ -568,17 +785,29 @@ private fun rememberStickerImage(repository: AndroidStickerRepository, sticker: 
     return image
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StickerTile(
     enabled: Boolean = true,
     dimmed: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(onClick = onClick, enabled = enabled,
-        modifier = Modifier.fillMaxWidth().alpha(if (dimmed) 0.58f else 1f),
-        shape = RoundedCornerShape(12.dp), color = OrbisTheme.colors.raisedPanel,
-        border = BorderStroke(1.dp, OrbisTheme.colors.border.copy(alpha = .6f))) {
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (dimmed) 0.58f else 1f)
+            .clip(shape)
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+        shape = shape, color = OrbisTheme.colors.raisedPanel,
+        border = BorderStroke(1.dp, OrbisTheme.colors.border.copy(alpha = .6f)),
+    ) {
         Column(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically), content = content)

@@ -35,4 +35,41 @@ class LocalPrefixDiagnosticsMergeTest {
         assertEquals(150,Json.decodeFromString<PrefixObservation>(lines.last()).sequence)
         assertEquals(List(8) { snapshot },Json.decodeFromString<PrefixObservation>(lines.last()).usageSnapshots)
     }
+    @Test fun `chatgpt plan section bytes and cache write snapshots round-trip cleanly`() {
+        val req = observation("plan", 1).copy(
+            protocol = "chatgpt_plan_responses",
+            instructionsBytes = 12000,
+            toolsBytes = 8400,
+            historyBytes = 3200,
+            tailBytes = 640,
+        )
+        val usage = req.copy(
+            phase = "usage",
+            promptTokens = 19626,
+            completionTokens = 5,
+            cachedTokens = 0,
+            usageSnapshots = listOf(
+                PrefixUsageSnapshot(
+                    fields = mapOf(
+                        "input_tokens" to 19626,
+                        "output_tokens" to 5,
+                        "input_tokens_details.cached_tokens" to 0,
+                        "input_tokens_details.cache_write_tokens" to 19000,
+                    ),
+                    cachedTokensSource = "input_tokens_details.cached_tokens",
+                ),
+            ),
+        )
+        val merged = mergePrefixDiagnosticLines(listOf(Json.encodeToString(req)), usage)
+            .map { Json.decodeFromString<PrefixObservation>(it) }
+        assertEquals(1, merged.size)
+        val saved = merged.single()
+        assertEquals("chatgpt_plan_responses", saved.protocol)
+        assertEquals("usage", saved.phase)
+        assertEquals(12000, saved.instructionsBytes)
+        assertEquals(8400, saved.toolsBytes)
+        assertEquals(3200, saved.historyBytes)
+        assertEquals(640, saved.tailBytes)
+        assertEquals(19000, saved.usageSnapshots.single().fields["input_tokens_details.cache_write_tokens"])
+    }
 }

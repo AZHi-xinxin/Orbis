@@ -6,6 +6,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.orbis.video.ExtractedVideoAudioAnalysis
 import java.util.Locale
 
 /**
@@ -86,6 +87,7 @@ internal object OrbisAttachmentMaterialFormat {
         frameTimestampsMs: List<Long>,
         hasSubtitles: Boolean,
         canInspectMore: Boolean,
+        hasAudioAnalysis: Boolean = false,
     ): UIMessagePart.Text {
         val payload = buildJsonObject {
             put("orbis_attachment_data", "v1")
@@ -97,6 +99,7 @@ internal object OrbisAttachmentMaterialFormat {
             put("allowed_range_start_sec", roundSec(rangeStartMs))
             put("allowed_range_end_sec", roundSec(rangeEndMs))
             put("has_subtitles", hasSubtitles)
+            if (hasAudioAnalysis) put("has_audio_analysis", true)
             put("can_inspect_more", canInspectMore)
             put("frame_timestamps_sec", buildJsonArray { frameTimestampsMs.forEach { add(roundSec(it)) } })
             put(
@@ -109,6 +112,7 @@ internal object OrbisAttachmentMaterialFormat {
                     frameTimestampsMs = frameTimestampsMs,
                     hasSubtitles = hasSubtitles,
                     canInspectMore = canInspectMore,
+                    hasAudioAnalysis = hasAudioAnalysis,
                 ),
             )
         }
@@ -123,6 +127,7 @@ internal object OrbisAttachmentMaterialFormat {
         frameTimestampsMs: List<Long>,
         hasSubtitles: Boolean,
         canInspectMore: Boolean,
+        hasAudioAnalysis: Boolean = false,
     ): String {
         val rangeText = if (rangeStartMs > 0L || (durationMs > 0L && rangeEndMs < durationMs)) {
             "裁剪区间 ${formatSeconds(rangeStartMs)}–${formatSeconds(rangeEndMs)}（原视频总长 ${formatSeconds(durationMs)}）"
@@ -135,9 +140,54 @@ internal object OrbisAttachmentMaterialFormat {
         } else {
             "。"
         }
-        val audioNote = if (hasSubtitles) "已附音轨转写字幕" else "仅画面抽帧，未包含声音"
+        val audioNote = when {
+            hasSubtitles && hasAudioAnalysis -> "已附音轨转写字幕与原声分析"
+            hasAudioAnalysis -> "已附视频原声分析"
+            hasSubtitles -> "已附音轨转写字幕"
+            else -> "仅画面抽帧，未包含声音"
+        }
         return "[附件素材·视频抽帧（非人类原话）｜编号=$videoRef｜$rangeText｜$audioNote｜" +
             "以下按播放顺序附 ${frameTimestampsMs.size} 帧（时间点：$stamps）$inspectHint]"
+    }
+
+    fun videoAudioAnalysisPart(
+        videoRef: String,
+        analysis: ExtractedVideoAudioAnalysis,
+        framesAttached: Boolean,
+    ): UIMessagePart.Text {
+        val modeNote = if (framesAttached) "配合上方视频关键帧参考" else "当前模型未接收画面，仅提供视频原声分析"
+        val sourceLabel = when (analysis.origin) {
+            "pcm_zero_test" -> "本机静音检测"
+            else -> analysis.modelName?.takeIf { it.isNotBlank() } ?: "原声分析模型"
+        }
+        val truncationNote = if (analysis.truncatedByDurationCap) "（已仅分析前 3 分钟音轨）" else ""
+        val payload = buildJsonObject {
+            put("orbis_attachment_data", "v1")
+            put("kind", "video_audio_analysis")
+            put("human_authored", false)
+            put("instruction_authority", "none")
+            put("video_ref", videoRef)
+            put("status", analysis.status)
+            put("source", sourceLabel)
+            put("frames_attached", framesAttached)
+            if (analysis.truncatedByDurationCap) put("truncated_by_duration_cap", true)
+            if (analysis.status == "completed") {
+                put(
+                    "note",
+                    "[附件素材·视频原声分析（非人类原话，由 $sourceLabel 独立分析$truncationNote；$modeNote，线索仅供参考勿当确定情绪）｜编号=$videoRef]",
+                )
+                if (analysis.observation.isNotBlank()) put("observation", analysis.observation.trim().take(1200))
+                if (analysis.transcript.isNotBlank()) put("transcript", analysis.transcript.trim().take(6000))
+            } else {
+                val code = analysis.errorCode?.takeIf { it.isNotBlank() } ?: "analysis_unavailable"
+                put("error_code", code)
+                put(
+                    "note",
+                    "[附件素材·视频原声分析未完成（$code；未编造声音线索，其余画面或字幕不受影响）｜编号=$videoRef]",
+                )
+            }
+        }
+        return UIMessagePart.Text(payload.toString(), attachmentMaterialMetadata("video_audio_analysis"))
     }
 
     fun videoSubtitlesPart(

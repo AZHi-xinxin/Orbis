@@ -24,7 +24,8 @@ class AiObservationRuntime(private val context: Context, private val db: AppData
 
     /** Timeline is independent of the optional 250 ms overview/statistics report. */
     internal suspend fun modelTimelineTurn(snapshot: Settings, assistant: Assistant, conversation: Uuid?,
-        receipt: me.rerere.ai.ui.ConfiguredModelReceipt?, scopeSupported: Boolean): ModelTimelineTurn? {
+        receipt: me.rerere.ai.ui.ConfiguredModelReceipt?, scopeSupported: Boolean,
+        currentModelRejectionReason: String? = null): ModelTimelineTurn? {
         if (snapshot.init || !snapshot.aiGlobalObservation || conversation == null) return null
         return try {
             withContext(Dispatchers.IO) {
@@ -41,14 +42,16 @@ class AiObservationRuntime(private val context: Context, private val db: AppData
                 ModelTimelineTurn(owner, conversation.toString(), receipt, snapshot.aiModelTimelineAwareness,
                     allowed = { allowed() && withContext(Dispatchers.IO) { queue.isCurrent(epoch) } },
                     aware = { settings.settingsFlow.value.aiModelTimelineAwareness },
-                    scopeSupported = scopeSupported)
+                    scopeSupported = scopeSupported,
+                    currentRequestRejectionReason = currentModelRejectionReason)
             }
         } catch (cancel: CancellationException) { throw cancel
         } catch (_: Exception) { null }
     }
 
     internal suspend fun begin(snapshot: Settings, assistant: Assistant, conversation: Uuid?,
-        messages: List<UIMessage>, model: String, modelChanged: Boolean?): AiObservationTurn? {
+        messages: List<UIMessage>, model: String, modelChanged: Boolean?,
+        modelIdRejectionReason: String? = null): AiObservationTurn? {
         if (snapshot.init || !snapshot.aiGlobalObservation || conversation == null) return null
         return try {
             withTimeoutOrNull(250) {
@@ -72,6 +75,7 @@ class AiObservationRuntime(private val context: Context, private val db: AppData
                         longest, dao.observationWindowCount(owner), snapshot.assistants.size,
                         lastActive?.let { Instant.ofEpochMilli(it).toString() }, observationTts(snapshot),
                         observationToolModels(snapshot),
+                        modelIdRejectionReason = modelIdRejectionReason,
                     )
                     if (!allowed()) return@withContext null
                     val queue = ThemeReturnObservationQueue.open(context)

@@ -70,6 +70,9 @@ import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.GoogleChatCompletionsThoughtMetadata
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.KeyRoulette
+import me.rerere.ai.util.embeddedHttp200ErrorOrNull
+import me.rerere.ai.util.executeWithOrderedKeyFailover
+import me.rerere.ai.util.streamWithOrderedKeyFailover
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.encodeWireAudio
@@ -108,11 +111,12 @@ class ChatCompletionsAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         stream: Boolean,
+        keyOverride: String? = null,
     ): PreparedOutboundRequest {
         val endpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
-        val selectedKey = params.gatewayImageTurn?.key(endpoint, providerSetting.id.toString()) {
+        val selectedKey = keyOverride ?: (params.gatewayImageTurn?.key(endpoint, providerSetting.id.toString()) {
             keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
-        } ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+        } ?: keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString()))
         val authorization = "Bearer $selectedKey"
         val callerOwnedMessages = params.customBody.any { it.key == "messages" }
         val hasAttachmentMaterial = !callerOwnedMessages && messages.any { msg ->
@@ -198,13 +202,89 @@ class ChatCompletionsAPI(
         return PreparedOutboundRequest(endpoint, authorization, requestBody, attachmentPolicy)
     }
 
+    private fun allowOrderedKeyFailover(
+        providerSetting: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+    ): Boolean {
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
+        if (me.rerere.ai.util.GatewayImagePeers.known(endpoint)) return false
+        if (params.gatewayImageTurn?.hasStGatewaySignal == true) return false
+        if (hasExplicitStHeaders(params)) return false
+        val keys = KeyRoulette.splitKeys(providerSetting.apiKey)
+        if (keys.any { StGatewayPeers.known(endpoint, "Bearer $it") }) return false
+        return true
+    }
+
+    /**
+     * On non-official/custom hosts (including loopback ST gateways), verify via the read-only
+     * `/v1/turns/thread-status` probe BEFORE failing over to a second API key so an ST gateway
+     * returning upstream 402/429 never has its valid gateway token swapped for an unrelated key.
+     */
+    private suspend fun isConfirmedStGatewayBeforeFailover(
+        providerSetting: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+        selectedKey: String,
+    ): Boolean {
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
+        if (isKnownDirectNonStProviderHost(endpoint.host)) return false
+        val auth = "Bearer $selectedKey"
+        if (StGatewayPeers.known(endpoint, auth)) return true
+        if (StGatewayPeers.knownNonSt(endpoint, auth)) return false
+        val effectiveModel = params.customBody.lastOrNull { it.key == "model" }?.value
+            ?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId
+        val probeBody = buildJsonObject { put("model", effectiveModel) }
+        return resolveStGatewayClassification(endpoint, auth, params, probeBody) == StGatewayClassification.CONFIRMED_ST
+    }
+
+    private fun resolvePinnedStGatewayKey(
+        providerSetting: ProviderSetting.OpenAI,
+    ): String {
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}".toHttpUrl()
+        val keys = KeyRoulette.splitKeys(providerSetting.apiKey)
+        return keys.firstOrNull { StGatewayPeers.known(endpoint, "Bearer $it") }
+            ?: keys.firstOrNull()
+            ?: providerSetting.apiKey.trim()
+    }
+
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
         me.rerere.ai.provider.requireModelAccess(params.model)
-        val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = false)
+        if (providerSetting.keyPoolMode != me.rerere.ai.provider.ApiKeyPoolMode.ORDERED_FAILOVER) {
+            return@withContext generateTextOnce(providerSetting, messages, params, keyOverride = null)
+        }
+        if (!allowOrderedKeyFailover(providerSetting, params)) {
+            return@withContext generateTextOnce(
+                providerSetting,
+                messages,
+                params,
+                keyOverride = resolvePinnedStGatewayKey(providerSetting),
+            )
+        }
+        executeWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+            allowFailover = true,
+            pinnedKey = resolvePinnedStGatewayKey(providerSetting),
+            shouldSuppressFailover = { selectedKey, _ ->
+                isConfirmedStGatewayBeforeFailover(providerSetting, params, selectedKey)
+            },
+        ) { selectedKey ->
+            generateTextOnce(providerSetting, messages, params, keyOverride = selectedKey)
+        }
+    }
+
+    private suspend fun generateTextOnce(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        keyOverride: String?,
+    ): TextGenerationResult {
+        val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = false, keyOverride = keyOverride)
         val requestBody = prepared.body
         val prefixObservation = observePrefix(providerSetting, params, requestBody, messages, prepared.attachmentMaterialPolicy)
         val request = Request.Builder()
@@ -222,13 +302,15 @@ class ChatCompletionsAPI(
 
         Log.i(TAG, "generateText: request prepared, messages=${messages.size}")
 
-        client.newCall(request).awaitAndUse { response ->
+        return client.newCall(request).awaitAndUse { response ->
             request.observeOrbisGatewayResponse(response)
             val stUsageId = me.rerere.ai.util.parseStUsageIdHeader(response.header("X-ST-Usage-ID"))
             if (!response.isSuccessful) throw openAIStreamFailure(null, response)
 
             val bodyStr = response.body.string()
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
+            val hasChoices = (bodyJson["choices"] as? JsonArray)?.isNotEmpty() == true
+            bodyJson.embeddedHttp200ErrorOrNull(response, hasValidOutput = hasChoices)?.let { throw it }
 
             // 从 JsonObject 中提取必要的信息
             val id = bodyJson["id"]?.jsonPrimitive?.contentOrNull ?: ""
@@ -262,9 +344,41 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> {
         me.rerere.ai.provider.requireModelAccess(params.model)
-        val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = true)
+        if (providerSetting.keyPoolMode != me.rerere.ai.provider.ApiKeyPoolMode.ORDERED_FAILOVER) {
+            return streamTextOnce(providerSetting, messages, params, keyOverride = null)
+        }
+        if (!allowOrderedKeyFailover(providerSetting, params)) {
+            return streamTextOnce(
+                providerSetting,
+                messages,
+                params,
+                keyOverride = resolvePinnedStGatewayKey(providerSetting),
+            )
+        }
+        return streamWithOrderedKeyFailover(
+            keyPoolMode = providerSetting.keyPoolMode,
+            apiKeys = providerSetting.apiKey,
+            providerId = providerSetting.id.toString(),
+            keyRoulette = keyRoulette,
+            allowFailover = true,
+            pinnedKey = resolvePinnedStGatewayKey(providerSetting),
+            shouldSuppressFailover = { selectedKey, _ ->
+                isConfirmedStGatewayBeforeFailover(providerSetting, params, selectedKey)
+            },
+        ) { selectedKey ->
+            streamTextOnce(providerSetting, messages, params, keyOverride = selectedKey)
+        }
+    }
+
+    private fun streamTextOnce(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        keyOverride: String?,
+    ): Flow<StreamChunk> = callbackFlow {
+        val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = true, keyOverride = keyOverride)
         val requestBody = prepared.body
         val prefixObservation = observePrefix(providerSetting, params, requestBody, messages, prepared.attachmentMaterialPolicy)
         val request = Request.Builder()
@@ -1428,8 +1542,9 @@ class ChatCompletionsAPI(
         )
 
         // 也许支持其他模态的输出content?
-        val content = jsonObject["content"]?.jsonPrimitiveOrNull?.contentOrNull ?: ""
-        val reasoning = jsonObject["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
+        val rawContent = jsonObject["content"]?.jsonPrimitiveOrNull?.contentOrNull ?: ""
+        val isGoogleThought = jsonObject.isGoogleChatCompletionsThought()
+        val explicitReasoning = jsonObject["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
             ?: jsonObject["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull
             ?: jsonObject["content"]?.takeIf { it is JsonArray }?.let { arr ->
                 // Mistral接口
@@ -1438,6 +1553,15 @@ class ChatCompletionsAPI(
                     "text"
                 )?.jsonPrimitiveOrNull?.contentOrNull
             }
+        val rawReasoning = when {
+            isGoogleThought && rawContent.isNotEmpty() ->
+                if (explicitReasoning.isNullOrEmpty()) rawContent else explicitReasoning + rawContent
+            else -> explicitReasoning
+        }
+        val (reasoning, content) = stripPairedThoughtWrapperTags(
+            reasoning = rawReasoning,
+            content = if (isGoogleThought) "" else rawContent,
+        )
         val reasoningMetadata = jsonObject["reasoning_details"]?.jsonArrayOrNull?.let {
             OpenRouterReasoningMetadata(reasoningDetails = it).toMetadata()
         }

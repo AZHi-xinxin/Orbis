@@ -5,6 +5,31 @@ const titles={uno:'UNO',mahjong:'月下麻将',doudizhu:'AI 斗地主',undercove
 const close=el('button','返回');close.onclick=()=>callNative('close');d.append(close,el('h2','当前助手的对局记录'));
 const content=el('div','正在读取…');d.append(content);d.showModal();d.addEventListener('cancel',()=>callNative('close'));
 window.tabletopNavigateBack=()=>callNative('close');
+function appendAbandonButton(box,statusEl,title,room){
+ if(!room)return;
+ const abandonBtn=el('button','放弃待归档');
+ abandonBtn.style.marginLeft='8px';
+ let armed=false,busy=false;
+ abandonBtn.onclick=async()=>{
+  if(busy)return;
+  if(!armed){
+   armed=true;
+   abandonBtn.textContent='确认放弃（不删原聊天）';
+   statusEl.textContent=title+'再次点击「确认放弃」将清除此待归档提醒，聊天原文不会被删除。';
+   return;
+  }
+  busy=true;abandonBtn.disabled=true;abandonBtn.textContent='正在清除提醒…';
+  try{
+   const res=await callNative('abandon_game_archive',{room});
+   if(res?.ok!==true)throw new Error(res?.message||'放弃待归档未完成，请稍后重试。');
+   await load();
+  }catch(e){
+   armed=false;busy=false;abandonBtn.disabled=false;abandonBtn.textContent='放弃待归档';
+   statusEl.textContent=title+(e?.message||'放弃待归档未完成，请稍后重试。');
+  }
+ };
+ box.append(abandonBtn);
+}
 async function load(){try{const data=await callNative('game_records',{});content.replaceChildren();
  if(data.note)content.append(el('p',data.note));
  const pending=data.pending||[], unavailable=data.unavailable||[];
@@ -29,13 +54,21 @@ async function load(){try{const data=await callNative('game_records',{});content
    };
    box.append(btn);
   }
+  if(p.status==='source_unavailable'){
+   box.append(el('p','路径指引：若只是切换了聊天分支，请先回原对话切回旧分支再重试；若原窗口已删除，可直接点「放弃待归档」清除此提示（不删任何现存消息）。'));
+  }
+  appendAbandonButton(box,statusEl,title,p.room);
   content.append(box);
  }
  if(unavailable.length){
   content.append(el('h3','原文不可读的对局'));
+  content.append(el('p','路径指引：原窗口已删除或切换了分支时，无法自动补写总结。如需找回，请回到原聊天切回含本局记录的分支；若不再需要，可点下方「放弃待归档」清理提醒（不会删除现存聊天）。'));
   for(const p of unavailable){
    const box=el('section','');
-   box.append(el('p',(titles[p.game]||p.game)+'：'+p.message));
+   const title=(titles[p.game]||p.game)+'：';
+   const statusEl=el('p',title+p.message);
+   box.append(statusEl);
+   appendAbandonButton(box,statusEl,title,p.room);
    content.append(box);
   }
  }

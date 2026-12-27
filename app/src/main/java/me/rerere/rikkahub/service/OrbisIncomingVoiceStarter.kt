@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.*
+import me.rerere.rikkahub.data.model.callNativeAudioEligible
 import me.rerere.rikkahub.data.orbis.contact.IncomingCallAttempt
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.ui.pages.chat.createVoiceAsr
@@ -80,6 +81,7 @@ internal suspend fun startIncomingVoice(context: Context, lifecycle: Lifecycle, 
             player = it; it.setProvider(ttsProvider); it.setSpeed(settings.defaultTTSPlaybackSpeed)
         }
         if (!runtime.start(callId = call.id, conversationId = conversationId, title = assistant.name,
+            assistantId = call.assistantId,
             createAsr = { createVoiceAsr(app, koin.get<OkHttpClient>(), provider) },
             enqueueMessage = { chat.enqueueVoiceCallUtterance(conversationId, call.id, it) },
             correctTranscript = { correctDeviceAsrTranscript(it, settings.asrCorrections) },
@@ -93,6 +95,10 @@ internal suspend fun startIncomingVoice(context: Context, lifecycle: Lifecycle, 
                     me.rerere.rikkahub.data.orbis.audioanalysis.OrbisAudioAnalysis.captureCallConfig(latest, it)
                 }
             },
+            callNativeAudioAssistantId = {
+                val latest = koin.get<SettingsStore>().settingsFlow.value
+                call.assistantId.takeIf { latest.callNativeAudioEligible(it) }
+            },
             enqueueObservedMessage = { transcript, audio ->
                 chat.enqueueVoiceCallUtterance(conversationId, call.id, transcript.corrected,
                     originalTranscript = transcript.original.takeIf { transcript.changed }, originalAudio = audio)
@@ -101,14 +107,19 @@ internal suspend fun startIncomingVoice(context: Context, lifecycle: Lifecycle, 
             checkReplyResume = { chat.canResumeVoiceCallReplies(conversationId, call.id) },
             speak = { text ->
                 val voiceSettings = koin.get<SettingsStore>().settingsFlow.value
-                val spoken = text.stripMarkdown()
+                val spoken = me.rerere.rikkahub.ui.pages.chat.prepareVoiceCallSpokenText(
+                    reply = text,
+                    onlyReadQuoted = voiceSettings.displaySetting.ttsOnlyReadQuoted,
+                    onlyReadOutsideBrackets = voiceSettings.displaySetting.ttsOnlyReadOutsideBrackets,
+                )
                 if (spoken.isNotBlank()) {
                     ownedPlayer.setProvider(voiceSettings.getSelectedTTSProvider())
                     ownedPlayer.setSpeed(voiceSettings.defaultTTSPlaybackSpeed)
-                    ownedPlayer.speak(spoken, mixerConfig = voiceSettings.voiceMixer)
-                    combine(ownedPlayer.isSpeaking, ownedPlayer.error) { speaking, error ->
-                        check(error == null) { "通话朗读失败" }; !speaking
-                    }.first { it }
+                    try {
+                        ownedPlayer.speakAndAwait(spoken, mixerConfig = voiceSettings.voiceMixer)
+                    } catch (e: IllegalStateException) {
+                        error("通话朗读失败")
+                    }
                 }
             }, stopSpeaking = ownedPlayer::stop,
             setOutputMuted = ownedPlayer::setOutputMuted,

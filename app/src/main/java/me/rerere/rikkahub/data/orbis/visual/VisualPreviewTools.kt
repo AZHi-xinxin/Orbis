@@ -61,7 +61,13 @@ internal fun withVisualPreview(tool: Tool, supportsImages: Boolean,
                 val preview = try { render(request) }
                 catch (timeout: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); listOf(UIMessagePart.Text("可视预览超时，原操作回执仍有效。未验证显示效果；可用原读取工具加preview=true再看，不要重复写入。")) }
                 catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { listOf(UIMessagePart.Text("可视预览未完成，原操作回执仍有效。未验证显示效果；可用原读取工具加preview=true重取预览，不要重复写入。")) }
+                catch (error: Exception) {
+                    if (error.message == "visual_renderer_timeout") {
+                        listOf(UIMessagePart.Text("可视预览超时，原操作回执仍有效。未验证显示效果；可用原读取工具加preview=true再看，不要重复写入。"))
+                    } else {
+                        listOf(UIMessagePart.Text("可视预览未完成，原操作回执仍有效。未验证显示效果；可用原读取工具加preview=true重取预览，不要重复写入。"))
+                    }
+                }
                 if (tool.isSelected() && tool.isApprovalCurrent()) parts + preview
                 else parts + UIMessagePart.Text("显示自检回图已取消：工具选择或授权已改变；原操作以上方回执为准。")
             }

@@ -38,9 +38,17 @@ fun OrbisIntegrationSettingsEntry(kind: OrbisIntegration) {
 
 /** Draft credentials never enter SaveableState, global Settings, logs, or exported configuration. */
 @Composable
-internal fun OrbisIntegrationSettingsDialog(kind: OrbisIntegration, onDismiss: () -> Unit) {
+internal fun OrbisIntegrationSettingsDialog(
+    kind: OrbisIntegration,
+    assistantIdOverride: String? = null,
+    onDismiss: () -> Unit,
+) {
     if (kind == OrbisIntegration.ST_ATLAS) {
-        OrbisAtlasBootstrapSettingsDialog(onDismiss)
+        OrbisAtlasBootstrapSettingsDialog(assistantIdOverride = assistantIdOverride, onDismiss = onDismiss)
+        return
+    }
+    if (kind == OrbisIntegration.TECH_HUB) {
+        OrbisTechHubConnectDialog(onDismiss = onDismiss)
         return
     }
     val store = koinInject<OrbisIntegrationConnections>()[kind]
@@ -92,9 +100,242 @@ internal fun OrbisIntegrationSettingsDialog(kind: OrbisIntegration, onDismiss: (
         dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("保留") } })
 }
 
+/**
+ * Dedicated foolproof TechHub setup dialog shared by Settings, the embedded TechHub page,
+ * and one-tap AI chat action cards (`orbis_offer_action`).
+ *
+ * AI may only prefill a validated base URL (never a token). The human pastes their own
+ * `human` Token here, stored encrypted locally in [OrbisIntegration.TECH_HUB] and never
+ * exposed to chat history, AI tools, logs, or settings exports.
+ */
+@Composable
+internal fun OrbisTechHubConnectDialog(
+    prefillBaseUrl: String? = null,
+    onConnectedOpenHub: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val store = koinInject<OrbisIntegrationConnections>()[OrbisIntegration.TECH_HUB]
+    val state by store.state.collectAsStateWithLifecycle()
+    val normalizedPrefill = remember(prefillBaseUrl) {
+        prefillBaseUrl?.takeIf { it.isNotBlank() }?.let { runCatching { normalizeTechHubBaseUrl(it) }.getOrNull() }
+    }
+    var address by remember(state.revision, normalizedPrefill) {
+        mutableStateOf(normalizedPrefill ?: state.baseUrl)
+    }
+    var secondaryAddress by remember(state.revision, normalizedPrefill) {
+        mutableStateOf(
+            if (normalizedPrefill != null && normalizedPrefill == state.secondaryBaseUrl) {
+                state.baseUrl
+            } else {
+                state.secondaryBaseUrl
+            }
+        )
+    }
+    var usingSecondary by remember(state.revision, normalizedPrefill) {
+        mutableStateOf(
+            if (normalizedPrefill != null) false else state.usingSecondary
+        )
+    }
+    var token by remember { mutableStateOf("") }
+    var enabled by remember(state.revision, normalizedPrefill) {
+        mutableStateOf(if (state.configured && normalizedPrefill == null) state.enabled else true)
+    }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var clearConfirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val isReusingSameAddress = remember(state.configured, state.baseUrl, state.secondaryBaseUrl, address, secondaryAddress) {
+        if (!state.configured) false
+        else runCatching {
+            val trusted = buildSet {
+                if (state.baseUrl.isNotBlank()) add(state.baseUrl)
+                if (state.secondaryBaseUrl.isNotBlank()) add(state.secondaryBaseUrl)
+            }
+            val primaryNorm = normalizeTechHubBaseUrl(address)
+            val secondaryNorm = secondaryAddress.trim().takeIf { it.isNotEmpty() }?.let { normalizeTechHubBaseUrl(it) }
+            primaryNorm in trusted && (secondaryNorm == null || secondaryNorm in trusted)
+        }.getOrDefault(false)
+    }
+
+    fun saveAndFinish(openHubAfter: Boolean) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val effectiveEnabled = if (openHubAfter) true else enabled
+                val effectiveSecondary = secondaryAddress.trim()
+                val effectiveUseSecondary = usingSecondary && effectiveSecondary.isNotEmpty()
+                store.save(
+                    baseUrl = address,
+                    newToken = token,
+                    enabled = effectiveEnabled,
+                    secondaryBaseUrl = effectiveSecondary,
+                    usingSecondary = effectiveUseSecondary,
+                )
+                token = ""
+                onDismiss()
+                if (openHubAfter) onConnectedOpenHub?.invoke()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val failedTarget = if (secondaryAddress.isNotBlank() && runCatching { normalizeTechHubBaseUrl(address) }.isSuccess) {
+                    secondaryAddress
+                } else {
+                    address
+                }
+                error = OrbisTechHubWebPolicy.formatConnectionError(failure, failedTarget)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("接入 TechHub · 星光茶室") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "接入后即可在 Orbis 里直接使用完整版星光茶室（群聊、拍板看板、语音、附件下载与主题完全同步）。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Token 仅加密保存在此手机本机，不会进入聊天记录、不会发给 AI，也不会随备份导出。直接粘网页地址（带 /ui 也没关系）会自动整理好。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (state.canEdit) {
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = { address = it; error = null },
+                        label = { Text("主地址（如家里局域网或 Tailscale）") },
+                        placeholder = { Text("例如 http://192.168.x.x:8791 或 https://你的域名") },
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = secondaryAddress,
+                        onValueChange = { secondaryAddress = it; error = null },
+                        label = { Text("备用地址（可选，如外出 Tailscale 地址）") },
+                        placeholder = { Text("留空则只用单地址；填了可在顶栏一键切换") },
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (secondaryAddress.isNotBlank()) {
+                        val (primaryLabel, secondaryLabel) = OrbisTechHubWebPolicy.routeDisplayLabels(address, secondaryAddress)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = !usingSecondary,
+                                onClick = { usingSecondary = false },
+                                enabled = !busy,
+                                label = { Text("当前用：$primaryLabel") },
+                            )
+                            FilterChip(
+                                selected = usingSecondary,
+                                onClick = { usingSecondary = true },
+                                enabled = !busy,
+                                label = { Text("当前用：$secondaryLabel") },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it; error = null },
+                        label = { Text(if (isReusingSameAddress) "human Token（留空保持原 Token）" else "你的 human Token") },
+                        placeholder = { Text("粘贴 credentials.env 中的 HUMAN_TOKEN") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (onConnectedOpenHub == null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("启用 TechHub 连接")
+                            Switch(checked = enabled, onCheckedChange = { enabled = it }, enabled = !busy)
+                        }
+                    }
+                } else {
+                    TextButton(onClick = { scope.launch { store.reload() } }, enabled = !busy) {
+                        Text("重新读取配置")
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (state.configured || state.error != null) {
+                    TextButton(onClick = { clearConfirm = true }, enabled = !busy) {
+                        Text("清除本机连接")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (onConnectedOpenHub != null) {
+                Button(
+                    onClick = { saveAndFinish(openHubAfter = true) },
+                    enabled = state.canEdit && !busy && address.isNotBlank() && (token.isNotBlank() || isReusingSameAddress),
+                ) {
+                    Text(if (busy) "保存中…" else "连接并打开")
+                }
+            } else {
+                TextButton(
+                    onClick = { saveAndFinish(openHubAfter = false) },
+                    enabled = state.canEdit && !busy,
+                ) {
+                    Text(if (busy) "保存中…" else "保存")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+        },
+    )
+
+    if (clearConfirm) AlertDialog(
+        onDismissRequest = { clearConfirm = false },
+        title = { Text("清除本机 TechHub 连接？") },
+        text = { Text("只清除此手机保存的地址、Token 与登录会话，不会删除 TechHub 服务端消息，也不会撤销服务端 Token。") },
+        confirmButton = {
+            TextButton(onClick = {
+                clearConfirm = false
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            store.clear()
+                            token = ""
+                            onDismiss()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            error = "本机配置未能清除，请稍后重试。"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            }) { Text("清除") }
+        },
+        dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("保留") } },
+    )
+}
+
 /** Opening and selecting a row only reads local Settings; networking starts at explicit buttons. */
 @Composable
-private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
+private fun OrbisAtlasBootstrapSettingsDialog(
+    assistantIdOverride: String? = null,
+    onDismiss: () -> Unit,
+) {
     val connections = koinInject<OrbisIntegrationConnections>()
     val bootstrap = connections.atlasBootstrap
     val summaryStore = connections.atlasSummary
@@ -109,6 +350,7 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
     var revokeConfirm by remember { mutableStateOf(false) }
     var forgetConfirm by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
+    var migrationRoot by remember { mutableStateOf<String?>(null) }
     var summaryEnableDialog by remember { mutableStateOf(false) }
     var summaryManualKeyMode by remember { mutableStateOf(false) }
     var summaryKeyDraft by remember { mutableStateOf("") }
@@ -141,8 +383,12 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
     fun launch(action: suspend () -> Unit) { if (idle) scope.launch { action() } }
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("ST 星图连接") }, text = {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("默认只查看记忆类型、存入时间和真实关联，不修改记忆；若另行开启下方单星一句话，仅在点星时按需向 ST 读取该星一句短文。不会更换聊天模型或 ST 身份。")
+            Text("默认只查看记忆类型、存入时间和真实关联，不修改记忆；若另行开启下方单星一句话，仅在点星漫游或你单独授权给指定助手并在本轮主动发来单星引用时，按需向 ST 读取该星最多 58 字一句短文（缺摘要时可能含原文首句）。不会更换聊天模型或 ST 身份。")
             Text("打开此页不会联网。授权加密保存在此手机，不随普通设置导出。优先 HTTPS；局域网明文 HTTP 不具备加密保护。")
+            OutlinedButton(
+                onClick = { migrationRoot = activeRoot.ifBlank { selectedSource?.root.orEmpty() } },
+                enabled = idle, modifier = Modifier.fillMaxWidth(),
+            ) { Text("导入/搬迁记忆") }
             OrbisStModelSettingsEntry(settings.providers, selected ?: managed.providerId, idle, onDismiss)
             when (managed.phase) {
                 OrbisAtlasBootstrapPhase.NONE -> {
@@ -199,11 +445,13 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
                 OrbisAtlasBootstrapPhase.REVOKED -> Text("服务器已确认撤销。这次请求不会复活；清理本机记录后可重新明确登记。")
                 OrbisAtlasBootstrapPhase.UNREADABLE -> Text("本机授权文件无法安全读取；没有覆盖或自动联网。")
             }
-            if (canConfigureSummary || summary.stored) {
+            val targetAssistantId = assistantIdOverride ?: settings.assistantId.toString()
+            val targetAssistant = settings.assistants.firstOrNull { it.id.toString() == targetAssistantId }
+            if (canConfigureSummary || summary.stored || targetAssistant?.allowAtlasRefSummary == true) {
                 HorizontalDivider()
                 Text("星海漫游 · 单星一句话摘要", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "默认关闭。开启后，在「星海漫游」点进一颗记忆星时按需向 ST 读取这一颗星的一句话（最多 58 字）：优先取已有摘要，缺摘要时由 ST 返回原文首句加省略号，受限或无内容时留空。不批量拉取、不修改记忆；凭据加密保存在本机，关闭立即清除。",
+                    "默认关闭。开启后，在「星海漫游」点进一颗记忆星时按需向 ST 读取这一颗星的一句话（最多 58 字）：优先取已有摘要，缺摘要时由 ST 返回原文首句加省略号（即使该条在 ST 中设为私密、先询问或关闭聊天召回也仍可能返回首句；无内容时留空）。不批量拉取、不修改记忆；凭据加密保存在本机，关闭立即清除。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -228,6 +476,36 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
                         Text("清除本机摘要凭据")
                     }
                 }
+                if (targetAssistant != null) {
+                    val assistantLabel = targetAssistant.name.ifBlank { "当前助手" }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("允许「$assistantLabel」按我发出的引用看单星一句话", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "默认关闭（按助手独立保存）。仅当上方总开关已开启，且你在本轮消息中主动发来某颗星的 atlas-... 引用时，才会向该助手发送这颗星最多 58 字的一句话（缺摘要时可能取自原文首句，即使该条在 ST 中设为私密、先询问或关闭聊天召回也如此；模型自己按序号或类型选星不会拿到摘要）。总开关关闭时仍可单独关闭此项撤回授权。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = targetAssistant.allowAtlasRefSummary,
+                            onCheckedChange = { allow ->
+                                if (allow && !summary.enabled) return@Switch
+                                launch {
+                                    settingsStore.update { current ->
+                                        current.copy(
+                                            assistants = current.assistants.map { item ->
+                                                if (item.id == targetAssistant.id) {
+                                                    item.copy(allowAtlasRefSummary = allow)
+                                                } else item
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = idle && summary.loaded && (summary.enabled || targetAssistant.allowAtlasRefSummary),
+                        )
+                    }
+                }
                 summary.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
             if (managed.phase in setOf(OrbisAtlasBootstrapPhase.PENDING, OrbisAtlasBootstrapPhase.ACTIVE,
@@ -242,6 +520,7 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
             if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(if (summary.busy) "正在确认摘要授权，请稍候…" else "正在确认，请稍候…") }
         }
     }, confirmButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") } })
+    migrationRoot?.let { root -> OrbisAtlasMigrationDialog(root) { migrationRoot = null } }
     if (summaryEnableDialog) AlertDialog(
         onDismissRequest = {
             if (!summary.busy) {
@@ -253,7 +532,7 @@ private fun OrbisAtlasBootstrapSettingsDialog(onDismiss: () -> Unit) {
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("目标网关：$activeRoot", style = MaterialTheme.typography.bodySmall)
-                Text("仅在「星海漫游」点星抵达时按需取一句（最多 58 字，优先已有摘要，缺摘要时返回原文首句加省略号，受限或无内容留空），不批量拉取、不改写原星盘。开启前会向 ST 发送一次空探测以核验版本与授权。")
+                Text("仅在「星海漫游」点星抵达时按需取一句（最多 58 字，优先已有摘要，缺摘要时可能返回原文首句加省略号，即使该条在 ST 中设为私密、先询问或关闭聊天召回也可能返回首句；无内容留空），不批量拉取、不改写原星盘。开启前会向 ST 发送一次空探测以核验版本与授权。是否允许某个助手在你主动发星图引用时读取该星一句话，需开启后再按助手单独打开（默认关闭）。")
                 if (!summaryManualKeyMode && matchingSummaryProvider != null) {
                     Text(
                         "将使用本机 ST 连接「${matchingSummaryProvider.name.take(80)}」的网关密钥在本机派生该设备的摘要凭据，不会重复保存网关密钥。",

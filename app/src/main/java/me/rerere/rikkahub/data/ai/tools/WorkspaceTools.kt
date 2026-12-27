@@ -29,6 +29,7 @@ private const val SHELL_TIMEOUT_MAX_SECONDS = 600L
 
 val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
     "workspace_read_file" to false,
+    "workspace_preview_html" to false,
     "workspace_write_file" to false,
     "workspace_edit_file" to false,
     "workspace_shell" to true,
@@ -38,12 +39,13 @@ val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
 fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
     overrides[name] ?: WorkspaceToolDefaultApprovals[name] ?: false
 
-suspend fun createWorkspaceTools(
+internal suspend fun createWorkspaceTools(
     workspaceId: String?,
     workspaceRepository: WorkspaceRepository,
     cwd: String? = null,
     consultationReferenceOnly: Boolean = false,
     address: HostUserAddress = HostUserAddress(),
+    htmlPreviewRenderer: (suspend (workspacePath: String, html: String, spec: me.rerere.rikkahub.data.orbis.visual.HtmlRenderPreviewSpec) -> List<UIMessagePart>)? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val approvalOverrides = workspaceRepository.getById(workspaceId)?.toolApprovalOverrides().orEmpty()
@@ -51,13 +53,16 @@ suspend fun createWorkspaceTools(
 
     val shellCwd = cwd?.removePrefix("/workspace/")?.removePrefix("/workspace")
 
-    return listOf(
-        createReadFileTool(workspaceId, ::needsApproval, workspaceRepository, consultationReferenceOnly),
-        createWriteFileTool(workspaceId, ::needsApproval, workspaceRepository),
-        createEditFileTool(workspaceId, ::needsApproval, workspaceRepository),
-        createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd, address),
-        createRequestedWriteTool(workspaceId, workspaceRepository),
-    ).map { tool ->
+    return buildList {
+        add(createReadFileTool(workspaceId, ::needsApproval, workspaceRepository, consultationReferenceOnly))
+        if (!consultationReferenceOnly && htmlPreviewRenderer != null) {
+            add(createWorkspacePreviewHtmlTool(workspaceId, ::needsApproval, workspaceRepository, htmlPreviewRenderer))
+        }
+        add(createWriteFileTool(workspaceId, ::needsApproval, workspaceRepository))
+        add(createEditFileTool(workspaceId, ::needsApproval, workspaceRepository))
+        add(createShellTool(workspaceId, ::needsApproval, workspaceRepository, shellCwd, address))
+        add(createRequestedWriteTool(workspaceId, workspaceRepository))
+    }.map { tool ->
         tool.copy(hostApproval = HostToolApproval(
             stableId = "workspace:$workspaceId:${tool.name}",
             revision = approvalFingerprint("workspace-v2-native\n$workspaceId\n${tool.parameters()}\n${approvalOverrides.toSortedMap()}"),
@@ -133,6 +138,84 @@ private fun createRequestedWriteTool(workspaceId: String, repository: WorkspaceR
 
 private fun String.isImagePath(): Boolean =
     substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
+
+private fun createWorkspacePreviewHtmlTool(
+    workspaceId: String,
+    needsApproval: (String) -> Boolean,
+    workspaceRepository: WorkspaceRepository,
+    renderer: suspend (workspacePath: String, html: String, spec: me.rerere.rikkahub.data.orbis.visual.HtmlRenderPreviewSpec) -> List<UIMessagePart>,
+) = Tool(
+    name = "workspace_preview_html",
+    concurrencySafe = true,
+    description = "离线沙盒渲染 /workspace 下的本地 .html/.htm 文件并截屏，同时返回页面宽高、横向溢出与 JS 控制台报错（只读禁网，支持同工作区内的相对路径 .ttf/.otf/.woff/.woff2 字体、CSS、JS 与图片，适合检验字形试打页与移动端排版）。支持 mode=viewport|full_page、scroll_y、page、viewport_width_dp(280..480) 与最多8步安全交互 actions（click/input/wait_ms）。",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                putPathProperty(required = true)
+                put("mode", buildJsonObject {
+                    put("type", "string")
+                    put("enum", kotlinx.serialization.json.JsonArray(listOf("viewport", "full_page").map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                    put("description", "viewport=单屏（默认），full_page=整页拼接（最多4屏）")
+                })
+                put("scroll_y", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 20000); put("description", "可选垂直滚动CSS像素") })
+                put("page", buildJsonObject { put("type", "integer"); put("minimum", 0); put("maximum", 20); put("description", "可选屏号(0..20)") })
+                put("viewport_width_dp", buildJsonObject { put("type", "integer"); put("minimum", 280); put("maximum", 480); put("description", "模拟手机宽度dp，默认360") })
+                put("viewport_height_dp", buildJsonObject { put("type", "integer"); put("minimum", 360); put("maximum", 800); put("description", "模拟视口高度dp，默认760") })
+                put("actions", buildJsonObject {
+                    put("type", "array")
+                    put("description", "可选最多8步安全交互步骤，按顺序执行后再截屏（每步严格按下列键名）：{\"type\":\"input\",\"selector\":\"#id\",\"value\":\"文字\"} / {\"type\":\"click\",\"selector\":\"#btn\"} / {\"type\":\"wait_ms\",\"ms\":200}（wait_ms单步0..1500、总计<=3000）")
+                    put("items", buildJsonObject { put("type", "object") })
+                })
+            },
+            required = listOf("path"),
+        )
+    },
+    needsApproval = { needsApproval("workspace_preview_html") },
+    execute = { raw ->
+        try {
+            val obj = raw.jsonObject
+            val allowedKeys = setOf("path", "mode", "scroll_y", "page", "viewport_width_dp", "viewport_height_dp", "actions")
+            require(obj.keys.all { it in allowedKeys }) { "preview_invalid_parameters" }
+            val rawPath = obj.absolutePath("path")
+            val path = me.rerere.rikkahub.data.orbis.visual.WorkspaceHtmlAssetPolicy.validateWorkspaceHtmlPath(rawPath)
+            val spec = me.rerere.rikkahub.data.orbis.visual.parseHtmlRenderPreviewSpec(obj)
+            val bytes = workspaceRepository.readNativeBytes(
+                workspaceId,
+                path,
+                maxBytes = me.rerere.rikkahub.data.orbis.visual.HTML_PREVIEW_MAX_WORKSPACE_HTML_BYTES,
+            )
+            require(bytes.size <= me.rerere.rikkahub.data.orbis.visual.HTML_PREVIEW_MAX_WORKSPACE_HTML_BYTES) {
+                "workspace_html_too_large"
+            }
+            renderer(path, bytes.toString(Charsets.UTF_8), spec)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            formatWorkspaceHtmlPreviewFailure(error)
+        }
+    },
+)
+
+internal fun formatWorkspaceHtmlPreviewFailure(error: Exception): List<UIMessagePart> {
+    val code = error.message?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{1,63}")) } ?: "workspace_html_preview_failed"
+    val msg = when (code) {
+        "visual_renderer_timeout" -> "离屏 HTML 渲染超时，未中断对话；可减少页面脚本耗时或改用 viewport 模式重试。"
+        "workspace_html_path_invalid" -> "路径必须位于 /workspace/ 内且不能包含 .. 或控制字符。"
+        "workspace_html_extension_invalid" -> "仅支持预览 .html 或 .htm 文件。"
+        "workspace_html_too_large" -> "HTML 文件超过 2 MiB 预览上限。"
+        "preview_invalid_parameters" -> "预览参数无效，请检查 mode、viewport 尺寸或 actions 格式。"
+        else -> "HTML 离线预览失败（$code），未中断对话。"
+    }
+    return listOf(
+        UIMessagePart.Text(
+            buildJsonObject {
+                put("ok", false)
+                put("code", code)
+                put("message", msg)
+            }.toString(),
+        ),
+    )
+}
 
 private fun createReadFileTool(
     workspaceId: String,

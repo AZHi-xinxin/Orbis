@@ -255,7 +255,7 @@ fun OrbisChatDock(
                 Column(Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             "北斗导航",
@@ -265,6 +265,9 @@ fun OrbisChatDock(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         OrbisNavigationSearchTrigger(onClick = { searchOpen = true })
+                        OrbisNavigationAtlasTrigger(
+                            onClick = { go(Screen.OrbisCapabilityAtlas(ownerAssistantId, conversationId)) },
+                        )
                     }
                     Text("在同一个家里，回到你想去的地方", style = MaterialTheme.typography.bodySmall,
                         color = OrbisTheme.colors.mutedInk)

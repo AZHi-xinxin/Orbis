@@ -24,6 +24,7 @@ class OrbisCompanionSpacesStore internal constructor(
     root: File,
     private val beforeCommit: () -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
+    private val syncDir: (File) -> Unit = ::syncSpaceDirectory,
 ) {
     // Android may expose the trusted app/cache root through /data/data or /data/user/0.
     // Resolve only that host-owned base. The namespace, owner and files below it must not be links.
@@ -69,21 +70,43 @@ class OrbisCompanionSpacesStore internal constructor(
         fun ids(ids: List<String>) { require(ids.distinct().size == ids.size && ids.all(CompanionSpaceLimits::id)) }
         ids(value.stories.map { it.id }); ids(value.posts.map { it.id }); ids(value.photos.map { it.id }); ids(value.media.map { it.id }); ids(value.albums.map { it.id })
         value.stories.forEach { require(it.revision > 0 && it.paper in CompanionSpaceLimits.papers); CompanionSpaceLimits.text(it.title, 120); CompanionSpaceLimits.text(it.prompt, CompanionSpaceLimits.STORY_CHARS); CompanionSpaceLimits.text(it.body, CompanionSpaceLimits.STORY_CHARS) }
-        val mediaIds = value.media.map { it.id }.toSet()
+        val mediaById = value.media.associateBy { it.id }
+        val imageMediaIds = value.media.filterNot { it.isVideo }.map { it.id }.toSet()
+        val videoMediaIds = value.media.filter { it.isVideo }.map { it.id }.toSet()
         val albumIds = value.albums.map { it.id }.toSet()
-        require(value.coverMediaId == null || value.coverMediaId in mediaIds)
+        require(value.coverMediaId == null || value.coverMediaId in imageMediaIds)
         require(value.media.sumOf { it.bytes.toLong() } <= CompanionSpaceLimits.TOTAL_MEDIA_BYTES)
-        value.media.forEach { require(it.filename == "${it.id}.image" && it.mime in setOf("image/jpeg", "image/png", "image/webp") && it.bytes in 1..CompanionSpaceLimits.MEDIA_BYTES && it.sha256.matches(Regex("[0-9a-f]{64}"))) }
+        value.media.forEach { m ->
+            require(m.sha256.matches(Regex("[0-9a-f]{64}")))
+            if (m.mime in CompanionSpaceLimits.videoMimes) {
+                require(m.filename == "${m.id}.video" && m.bytes in 1..CompanionSpaceLimits.VIDEO_BYTES &&
+                    m.durationMs != null && m.durationMs in 1L..CompanionSpaceLimits.VIDEO_MAX_DURATION_MS)
+            } else {
+                require(m.filename == "${m.id}.image" && m.mime in CompanionSpaceLimits.imageMimes &&
+                    m.bytes in 1..CompanionSpaceLimits.MEDIA_BYTES && m.durationMs == null)
+            }
+        }
         value.albums.forEach { album ->
             require(album.name.isNotBlank() && album.name.length <= 60 && album.name.none(Char::isISOControl))
             CompanionSpaceLimits.text(album.description, 300)
-            require(album.coverMediaId == null || album.coverMediaId in mediaIds)
+            require(album.coverMediaId == null || album.coverMediaId in imageMediaIds)
             require(album.wallStyle == null || album.wallStyle in CompanionSpaceLimits.walls)
             require(album.tone in CompanionSpaceLimits.albumTones)
         }
-        value.photos.forEach { require(it.mediaId in mediaIds && it.revision > 0 && (it.albumId == null || it.albumId in albumIds)); CompanionSpaceLimits.text(it.note, 10_000) }
+        require(value.photos.count { it.isVideo } <= CompanionSpaceLimits.VIDEO_MAX_COUNT)
+        value.photos.forEach { photo ->
+            require(photo.mediaId in imageMediaIds && photo.revision > 0 && (photo.albumId == null || photo.albumId in albumIds))
+            if (photo.videoMediaId != null) {
+                val vm = mediaById[photo.videoMediaId]
+                require(photo.videoMediaId in videoMediaIds && vm != null &&
+                    photo.videoDurationMs != null && photo.videoDurationMs in 1L..CompanionSpaceLimits.VIDEO_MAX_DURATION_MS)
+            } else {
+                require(photo.videoDurationMs == null && photo.sourceVideoCode == null)
+            }
+            CompanionSpaceLimits.text(photo.note, 10_000)
+        }
         value.posts.forEach { post ->
-            require(post.actor in ACTORS && post.likes.all { it in ACTORS } && post.imageIds.size <= 9 && post.imageIds.all { it in mediaIds })
+            require(post.actor in ACTORS && post.likes.all { it in ACTORS } && post.imageIds.size <= 9 && post.imageIds.all { it in imageMediaIds })
             CompanionSpaceLimits.text(post.text, CompanionSpaceLimits.POST_CHARS)
             require(post.comments.size <= 1_000); ids(post.comments.map { it.id })
             post.comments.forEach { c -> require(c.actor in ACTORS && (c.replyTo == null || post.comments.any { it.id == c.replyTo })); CompanionSpaceLimits.text(c.text, 5_000) }
@@ -93,27 +116,37 @@ class OrbisCompanionSpacesStore internal constructor(
         require(value.videoReceipts.groupBy { it.callId }.values.all { it.size <= 10 })
     }
 
-    private fun durable(name: String, bytes: ByteArray) {
+    private fun durable(name: String, bytes: ByteArray, onMoved: () -> Unit = {}) {
         val existed = root.isDirectory
         require(root.isDirectory || root.mkdirs()) { "space_storage_unavailable" }
-        if (!existed) { syncSpaceDirectory(root.parentFile); syncSpaceDirectory(root.parentFile.parentFile) }
+        if (!existed) { syncDir(root.parentFile); syncDir(root.parentFile.parentFile) }
         require(root.usableSpace > bytes.size * 2L + 4 * 1024 * 1024) { "space_storage_full" }
         val target = file(name); val temporary = file("$name.new")
+        var moved = false
         try {
             FileOutputStream(temporary).use { it.write(bytes); it.fd.sync() }
             Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            syncSpaceDirectory(root)
-        } catch (failure: Exception) { temporary.delete(); throw failure }
+            moved = true
+            onMoved()
+            syncDir(root)
+        } catch (failure: Exception) {
+            if (!moved) temporary.delete()
+            throw failure
+        }
     }
 
-    private fun commit(value: CompanionSpaceSnapshot) {
+    private fun commit(value: CompanionSpaceSnapshot, onIndexMoved: () -> Unit = {}) {
         val next = value.copy(revision = value.revision + 1)
         validate(next)
         val bytes = json.encodeToString(next).toByteArray()
         require(bytes.size <= CompanionSpaceLimits.INDEX_BYTES) { "space_catalog_full" }
-        beforeCommit(); durable("index.json", bytes)
-        mediaCache = next.media.associateBy { it.id }; mediaCacheRevision = next.revision
-        changes.value = next.revision
+        beforeCommit()
+        durable("index.json", bytes, onMoved = {
+            mediaCache = next.media.associateBy { it.id }
+            mediaCacheRevision = next.revision
+            changes.value = next.revision
+            onIndexMoved()
+        })
     }
 
     fun snapshot(): CompanionSpaceSnapshot = synchronized(lock) { read() }
@@ -153,6 +186,18 @@ class OrbisCompanionSpacesStore internal constructor(
         val old = ownedStory(read(), id, expectedRevision)
         val body = me.rerere.rikkahub.data.orbis.text.replaceUniqueText(old.body, oldText, newText)
         writeStoryBody(id, body, expectedRevision)
+    }
+
+    /** Appends text verbatim to the end of the story body; the human premise is never changed. */
+    fun appendStoryBody(id: String, expectedRevision: Int, text: String): SpaceStory = synchronized(lock) {
+        require(text.isNotEmpty()) { "space_arguments_invalid" }
+        val state = read()
+        val old = ownedStory(state, id, expectedRevision)
+        val combined = old.body + text
+        CompanionSpaceLimits.text(combined, CompanionSpaceLimits.STORY_CHARS)
+        val item = old.copy(body = combined, revision = old.revision + 1, updatedAt = now())
+        commit(state.copy(stories = state.stories.map { if (it.id == id) item else it }))
+        item
     }
 
     /** Human shelf preference; a concurrently open body editor keeps its content revision. */
@@ -239,10 +284,43 @@ class OrbisCompanionSpacesStore internal constructor(
         require(state.media.sumOf { it.bytes.toLong() } + bytes.size <= CompanionSpaceLimits.TOTAL_MEDIA_BYTES) { "space_media_full" }
         if (!file("index.json").exists()) commit(state)
         val id = uuid(); val media = SpaceMedia(id, "$id.image", mime, bytes.size, hash)
-        durable(media.filename, bytes)
-        try { commit(read().copy(media = state.media + media)) }
-        catch (failure: Exception) { file(media.filename).delete(); throw failure }
+        var mediaMoved = false
+        var indexMoved = false
+        try {
+            durable(media.filename, bytes, onMoved = { mediaMoved = true })
+            commit(read().copy(media = state.media + media)) { indexMoved = true }
+        } catch (failure: Exception) {
+            if (!indexMoved && mediaMoved) runCatching { file(media.filename).delete() }
+            throw failure
+        }
         media
+    }
+
+    fun addVideoMedia(bytes: ByteArray, mime: String, durationMs: Long): SpaceMedia = synchronized(lock) {
+        require(bytes.size in 1..CompanionSpaceLimits.VIDEO_BYTES) { "space_video_too_large" }
+        require(durationMs in 1L..CompanionSpaceLimits.VIDEO_MAX_DURATION_MS) { "space_video_too_long" }
+        require(mime in CompanionSpaceLimits.videoMimes && spaceVideoMime(bytes) == mime) { "space_video_invalid" }
+        val state = read(); val hash = sha256(bytes)
+        state.media.firstOrNull { it.isVideo && it.sha256 == hash }?.let { return@synchronized it }
+        require(state.media.sumOf { it.bytes.toLong() } + bytes.size <= CompanionSpaceLimits.TOTAL_MEDIA_BYTES) { "space_media_full" }
+        if (!file("index.json").exists()) commit(state)
+        val id = uuid()
+        val media = SpaceMedia(id, "$id.video", mime, bytes.size, hash, durationMs = durationMs)
+        var mediaMoved = false
+        var indexMoved = false
+        try {
+            durable(media.filename, bytes, onMoved = { mediaMoved = true })
+            commit(read().copy(media = read().media + media)) { indexMoved = true }
+        } catch (failure: Exception) {
+            if (!indexMoved && mediaMoved) runCatching { file(media.filename).delete() }
+            throw failure
+        }
+        media
+    }
+
+    fun mediaMeta(id: String): SpaceMedia? = synchronized(lock) {
+        if (mediaCacheRevision != changes.value) read()
+        mediaCache[id]
     }
 
     fun mediaFile(id: String): File = synchronized(lock) {
@@ -252,9 +330,19 @@ class OrbisCompanionSpacesStore internal constructor(
     }
 
     fun imageBytes(id: String): Pair<String, ByteArray> = synchronized(lock) {
-        val media = read().media.firstOrNull { it.id == id } ?: error("space_not_found")
+        val media = read().media.firstOrNull { it.id == id && !it.isVideo } ?: error("space_not_found")
         val bytes = file(media.filename).inputStream().use { it.spaceReadBounded(CompanionSpaceLimits.MEDIA_BYTES) }
         require(sha256(bytes) == media.sha256 && spaceImageMime(bytes) == media.mime) { "space_image_invalid" }; media.mime to bytes
+    }
+
+    fun videoBytes(id: String): Pair<String, ByteArray> = synchronized(lock) {
+        val media = read().media.firstOrNull { it.id == id && it.isVideo } ?: error("space_not_found")
+        val bytes = file(media.filename).inputStream().use { it.spaceReadBounded(CompanionSpaceLimits.VIDEO_BYTES) }
+        require(sha256(bytes) == media.sha256 && spaceVideoMime(bytes) == media.mime) { "space_video_invalid" }; media.mime to bytes
+    }
+
+    internal fun verifyMediaBytes(media: SpaceMedia) {
+        if (media.isVideo) videoBytes(media.id) else imageBytes(media.id)
     }
 
     /** Backup takes a consistent copy under the same lock used by UI and tools. */
@@ -262,12 +350,137 @@ class OrbisCompanionSpacesStore internal constructor(
         val state = read()
         if (!file("index.json").exists()) return@synchronized block(state, emptyList())
         val files = listOf(file("index.json")) + state.media.map { media ->
-            checkCancelled(); imageBytes(media.id); file(media.filename)
+            checkCancelled(); verifyMediaBytes(media); file(media.filename)
         }
         block(state, files)
     }
 
     internal fun validateSnapshot(value: CompanionSpaceSnapshot) = validate(value)
+
+    /** Human-only toggle controlling whether the AI may save short videos to this assistant's photo wall. */
+    fun setAllowAiVideoSave(enabled: Boolean) = synchronized(lock) {
+        val state = read()
+        if (state.allowAiVideoSave != enabled) {
+            commit(state.copy(allowAiVideoSave = enabled))
+        }
+    }
+
+    /** Atomically writes poster + video blobs and commits index.json once; rolls back newly written files on commit failure. */
+    private fun commitVideoPhotoLocked(
+        state: CompanionSpaceSnapshot,
+        posterBytes: ByteArray,
+        videoBytes: ByteArray,
+        videoMime: String,
+        durationMs: Long,
+        note: String,
+        albumId: String?,
+        sourceVideoCode: String?,
+    ): SpacePhoto {
+        require(posterBytes.size in 1..CompanionSpaceLimits.MEDIA_BYTES) { "space_image_invalid" }
+        val posterMime = spaceImageMime(posterBytes) ?: error("space_image_invalid")
+        require(videoBytes.size in 1..CompanionSpaceLimits.VIDEO_BYTES) { "space_video_too_large" }
+        require(durationMs in 1L..CompanionSpaceLimits.VIDEO_MAX_DURATION_MS) { "space_video_too_long" }
+        require(videoMime in CompanionSpaceLimits.videoMimes && spaceVideoMime(videoBytes) == videoMime) { "space_video_invalid" }
+
+        val posterHash = sha256(posterBytes)
+        val existingPoster = state.media.firstOrNull { !it.isVideo && it.sha256 == posterHash }
+        val videoHash = sha256(videoBytes)
+        val existingVideo = state.media.firstOrNull { it.isVideo && it.sha256 == videoHash }
+
+        val addedBytes = (if (existingPoster == null) posterBytes.size.toLong() else 0L) +
+            (if (existingVideo == null) videoBytes.size.toLong() else 0L)
+        require(state.media.sumOf { it.bytes.toLong() } + addedBytes <= CompanionSpaceLimits.TOTAL_MEDIA_BYTES) { "space_media_full" }
+
+        // Ensure empty index.json exists BEFORE writing any media blobs so a crash or directory
+        // snapshot mid-write can never leave media files without an index (space_index_missing).
+        val baseState = if (!file("index.json").exists()) {
+            commit(state)
+            read()
+        } else state
+
+        val newFiles = mutableListOf<String>()
+        val nextMedia = baseState.media.toMutableList()
+        val poster = existingPoster ?: run {
+            val id = uuid()
+            val m = SpaceMedia(id, "$id.image", posterMime, posterBytes.size, posterHash)
+            nextMedia += m
+            m
+        }
+        val video = existingVideo ?: run {
+            val id = uuid()
+            val m = SpaceMedia(id, "$id.video", videoMime, videoBytes.size, videoHash, durationMs = durationMs)
+            nextMedia += m
+            m
+        }
+        val item = SpacePhoto(
+            id = uuid(),
+            mediaId = poster.id,
+            note = note,
+            createdAt = now(),
+            albumId = albumId,
+            videoMediaId = video.id,
+            videoDurationMs = durationMs,
+            sourceVideoCode = sourceVideoCode,
+        )
+        var indexCommittedOnDisk = false
+        try {
+            if (existingPoster == null) {
+                durable(poster.filename, posterBytes, onMoved = { newFiles += poster.filename })
+            }
+            if (existingVideo == null) {
+                durable(video.filename, videoBytes, onMoved = { newFiles += video.filename })
+            }
+            commit(baseState.copy(media = nextMedia, photos = baseState.photos + item)) {
+                indexCommittedOnDisk = true
+            }
+            return item
+        } catch (failure: Throwable) {
+            if (!indexCommittedOnDisk) {
+                newFiles.forEach { name -> runCatching { file(name).delete() } }
+            }
+            throw failure
+        }
+    }
+
+    /** Human-initiated short video import into the photo wall (poster image + bounded video clip). */
+    fun addVideoPhoto(
+        posterBytes: ByteArray,
+        videoBytes: ByteArray,
+        videoMime: String,
+        durationMs: Long,
+        note: String = "",
+        albumId: String? = null,
+    ): SpacePhoto = synchronized(lock) {
+        CompanionSpaceLimits.text(note, 10_000)
+        val state = read()
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
+        require(state.photos.size < CompanionSpaceLimits.ITEMS) { "space_media_full" }
+        require(state.photos.count { it.isVideo } < CompanionSpaceLimits.VIDEO_MAX_COUNT) { "space_video_limit_reached" }
+        commitVideoPhotoLocked(state, posterBytes, videoBytes, videoMime, durationMs, note, resolvedAlbumId, sourceVideoCode = null)
+    }
+
+    /** AI-initiated short video save from current chat: requires explicit human opt-in and deduplicates by videoCode. */
+    internal fun importChatVideo(
+        posterBytes: ByteArray,
+        videoBytes: ByteArray,
+        videoMime: String,
+        durationMs: Long,
+        videoCode: String,
+        note: String = "",
+        albumId: String? = null,
+    ): Pair<SpacePhoto, Boolean> = synchronized(lock) {
+        require(videoCode.matches(Regex("orbisvid_[0-9a-f]{64}"))) { "space_arguments_invalid" }
+        CompanionSpaceLimits.text(note, 10_000)
+        val state = read()
+        require(state.allowAiVideoSave) { "space_ai_video_save_disabled" }
+        val resolvedAlbumId = albumId?.takeIf { it.isNotBlank() }
+        require(resolvedAlbumId == null || state.albums.any { it.id == resolvedAlbumId }) { "space_album_not_found" }
+        state.photos.firstOrNull { it.sourceVideoCode == videoCode }?.let { return@synchronized it to true }
+        require(state.photos.size < CompanionSpaceLimits.ITEMS) { "space_media_full" }
+        require(state.photos.count { it.isVideo } < CompanionSpaceLimits.VIDEO_MAX_COUNT) { "space_video_limit_reached" }
+        commitVideoPhotoLocked(state, posterBytes, videoBytes, videoMime, durationMs, note, resolvedAlbumId, sourceVideoCode = videoCode) to false
+    }
 
     fun addPhoto(mediaId: String, note: String = "", albumId: String? = null): SpacePhoto = synchronized(lock) {
         val state = read(); require(state.media.any { it.id == mediaId }) { "space_not_found" }
@@ -359,7 +572,7 @@ class OrbisCompanionSpacesStore internal constructor(
         val nextDesc = description?.trim()?.also { CompanionSpaceLimits.text(it, 300) } ?: old.description
         val nextCover = when {
             clearCover -> null
-            coverMediaId != null -> coverMediaId.also { cid -> require(state.media.any { it.id == cid }) { "space_not_found" } }
+            coverMediaId != null -> coverMediaId.also { cid -> require(state.media.any { it.id == cid && !it.isVideo }) { "space_not_found" } }
             else -> old.coverMediaId
         }
         val nextStyle = when {
@@ -393,7 +606,10 @@ class OrbisCompanionSpacesStore internal constructor(
         val detachedMedia = mutableListOf<String>()
         old.coverMediaId?.let(detachedMedia::add)
         val nextPhotos = if (deletePhotos) {
-            state.photos.filter { it.albumId == id }.forEach { detachedMedia += it.mediaId }
+            state.photos.filter { it.albumId == id }.forEach {
+                detachedMedia += it.mediaId
+                it.videoMediaId?.let(detachedMedia::add)
+            }
             state.photos.filterNot { it.albumId == id }
         } else {
             state.photos.map { if (it.albumId == id) it.copy(albumId = null) else it }
@@ -454,11 +670,11 @@ class OrbisCompanionSpacesStore internal constructor(
     fun deletePhoto(id: String) = synchronized(lock) {
         val state = read(); val old = state.photos.firstOrNull { it.id == id } ?: error("space_not_found")
         commit(state.copy(photos = state.photos.filterNot { it.id == id }))
-        pruneUnusedMedia(listOf(old.mediaId))
+        pruneUnusedMedia(listOfNotNull(old.mediaId, old.videoMediaId))
     }
 
     fun setCover(mediaId: String?) = synchronized(lock) {
-        val state = read(); require(mediaId == null || state.media.any { it.id == mediaId }) { "space_not_found" }
+        val state = read(); require(mediaId == null || state.media.any { it.id == mediaId && !it.isVideo }) { "space_not_found" }
         commit(state.copy(coverMediaId = mediaId))
         state.coverMediaId?.takeIf { it != mediaId }?.let { pruneUnusedMedia(listOf(it)) }
     }
@@ -467,6 +683,7 @@ class OrbisCompanionSpacesStore internal constructor(
     private fun pruneUnusedMedia(candidates: List<String>) {
         val state = read()
         val used = state.photos.map { it.mediaId }.toSet() +
+            state.photos.mapNotNull { it.videoMediaId } +
             state.posts.flatMap { it.imageIds } +
             listOfNotNull(state.coverMediaId) +
             state.albums.mapNotNull { it.coverMediaId }
@@ -547,6 +764,24 @@ internal fun spaceImageMime(bytes: ByteArray): String? = when {
     else -> null
 }
 
+/** Sniffs short video container magic bytes; never trusts filename extension alone. */
+internal fun spaceVideoMime(bytes: ByteArray): String? = when {
+    bytes.size >= 12 &&
+        bytes[4] == 'f'.code.toByte() &&
+        bytes[5] == 't'.code.toByte() &&
+        bytes[6] == 'y'.code.toByte() &&
+        bytes[7] == 'p'.code.toByte() -> {
+        val brand = String(bytes, 8, 4, Charsets.US_ASCII)
+        if (brand == "qt  ") "video/quicktime" else "video/mp4"
+    }
+    bytes.size >= 4 &&
+        bytes[0] == 0x1a.toByte() &&
+        bytes[1] == 0x45.toByte() &&
+        bytes[2] == 0xdf.toByte() &&
+        bytes[3] == 0xa3.toByte() -> "video/webm"
+    else -> null
+}
+
 /** Validate a staged backup before restoring it. Does not mutate or open another app's storage. */
 fun validateCompanionSpaceBackup(root: File) {
     if (!root.exists()) return
@@ -556,13 +791,21 @@ fun validateCompanionSpaceBackup(root: File) {
         val store = OrbisCompanionSpacesStore(owner); val state = store.snapshot()
         val allowed = state.media.map { it.filename }.toSet() + "index.json"
         require(owner.listFiles().orEmpty().all { it.isFile && it.canonicalFile == it.absoluteFile && it.name in allowed }) { "space_backup_invalid" }
-        state.media.forEach { store.imageBytes(it.id) }
+        state.media.forEach { store.verifyMediaBytes(it) }
     }
 }
 
 fun companionSpaceError(failure: Exception): String = me.rerere.rikkahub.data.orbis.text.exactTextEditError(failure) ?: when (failure.message) {
     "space_chat_unavailable" -> "当前没有可用的聊天图片来源，请在所属助手的普通对话里使用。"
     "space_chat_image_unknown" -> "这不是当前对话可收藏的图片码，请用 chat_images 重新选图；视频帧仍请用视频保留工具。"
+    "space_chat_video_unknown" -> "这不是当前对话可收藏的视频码，请先用 chat_videos 重新查询当前对话的短视频。"
+    "space_chat_video_trimmed_unsupported" -> "这段聊天视频经过区间裁剪，为避免保存未勾选片段，暂不支持由 AI 直接存入照片墙；可请人类在相册中直接导入所需片段。"
+    "space_chat_video_local_required" -> "这段原视频未保存在本机或已经失效，暂时无法收藏；可请人类重新发送短视频。"
+    "space_ai_video_save_disabled" -> "人类尚未开启「允许 AI 存入短视频」权限。请先在照片墙右上角「＋ 导入」菜单中开启后再试。"
+    "space_video_invalid" -> "短视频格式不受支持或文件已损坏，仅支持 MP4 / MOV / WebM。"
+    "space_video_too_large" -> "短视频文件超过 32 MB 上限，请剪短或压缩后再收藏。"
+    "space_video_too_long" -> "短视频时长超过 90 秒上限，请剪短后再收藏到照片墙。"
+    "space_video_limit_reached" -> "当前助手照片墙已达 120 段短视频上限，请先清理后再添加。"
     "chat_image_scope_changed", "chat_image_source_changed", "chat_image_code_unknown" -> "对话分支或原图已变化，请在当前对话重新用 chat_images 选图。"
     "space_chat_image_local_required" -> "这张原图未保存在本机或已经失效，暂时无法收藏；可请人类重新发送图片。"
     "space_revision_changed" -> "内容刚刚发生了更新，请重新打开后再保存；你的编辑没有覆盖新内容。"

@@ -42,21 +42,83 @@ internal fun discoveryTool(
             require(offset in 0..10000)
             val all = catalog().filter { it.isSelected() }.distinctBy { it.name }.sortedBy { it.name }
             val deferred = deferredNames()
-            val terms = query.split(Regex("[\\s\\u3000]+")).filter { it.isNotEmpty() }.distinct()
-            val exactQuery = terms.singleOrNull()
-            val found = when {
-                name.isNotEmpty() -> all.filter { it.matchesMcpModelName(name) }
-                terms.isEmpty() -> all
-                else -> all.mapNotNull { tool ->
-                    val exact = exactQuery != null && tool.matchesMcpModelName(exactQuery)
-                    val score = if (exact) Int.MAX_VALUE else terms.count { term ->
-                        tool.name.contains(term, true) || tool.originalMcpName?.contains(term, true) == true ||
-                            tool.description.contains(term, true) ||
-                            tool.hostApproval?.label?.contains(term, true) == true
-                    }
-                    if (score == 0) null else tool to score
-                }.sortedByDescending { it.second }.map { it.first }
+            val trimmedQuery = query.trim()
+            val terms = trimmedQuery.split(DISCOVERY_SPLIT_REGEX).filter { it.isNotEmpty() }.distinct()
+            val expandedSynonymTerms = expandDiscoverySynonyms(terms)
+            val exactQuery = trimmedQuery.takeIf { it.isNotEmpty() && terms.size == 1 }
+            val queryCjkBigrams = terms.flatMap(::extractDiscoveryCjkBigrams).distinct()
+            val indexed = all.map { tool ->
+                val remark = orbisLocalToolRemark(tool.name).orEmpty()
+                val docDetails = me.rerere.rikkahub.data.ai.tools.orbisToolDocumentation[tool.name]?.details.orEmpty()
+                val schemaText = extractSearchableSchemaText(tool)
+                DiscoveryIndexedTool(
+                    tool = tool,
+                    remark = remark,
+                    docDetails = docDetails,
+                    schemaText = schemaText,
+                )
             }
+            val matchedEntries: List<DiscoveryMatch> = when {
+                name.isNotEmpty() -> indexed.filter { it.tool.matchesMcpModelName(name) }.map { DiscoveryMatch(it, Int.MAX_VALUE, emptyList()) }
+                terms.isEmpty() -> indexed.map { DiscoveryMatch(it, 1, emptyList()) }
+                else -> {
+                    val primary = indexed.mapNotNull { entry ->
+                        val exact = exactQuery != null && entry.tool.matchesMcpModelName(exactQuery)
+                        if (exact) {
+                            DiscoveryMatch(entry, Int.MAX_VALUE, listOf(exactQuery))
+                        } else {
+                            var termHits = 0
+                            var fieldBonus = 0
+                            val hitNeedles = mutableListOf<String>()
+                            val missedCjkBigrams = linkedSetOf<String>()
+                            for (term in terms) {
+                                val bonus = entry.matchBonus(term)
+                                if (bonus > 0) {
+                                    termHits++
+                                    fieldBonus += bonus
+                                    hitNeedles += term
+                                } else {
+                                    missedCjkBigrams.addAll(extractDiscoveryCjkBigrams(term))
+                                }
+                            }
+                            var synHits = 0
+                            var synBonus = 0
+                            for (syn in expandedSynonymTerms) {
+                                val bonus = entry.matchBonus(syn)
+                                if (bonus > 0) {
+                                    synHits++
+                                    synBonus += bonus
+                                    if (syn !in hitNeedles) hitNeedles += syn
+                                }
+                            }
+                            if (termHits == 0 && synHits == 0) {
+                                null
+                            } else {
+                                val extraBigrams = missedCjkBigrams.filter { entry.containsAny(it) }
+                                val bigramBoost = if (extraBigrams.size >= 2) extraBigrams.size * 25 else 0
+                                if (extraBigrams.size >= 2) hitNeedles.addAll(extraBigrams)
+                                val score = termHits * 100 + fieldBonus + synHits * 55 + synBonus / 2 + bigramBoost
+                                DiscoveryMatch(entry, score, hitNeedles)
+                            }
+                        }
+                    }.sortedByDescending { it.score }
+
+                    if (primary.isNotEmpty() || queryCjkBigrams.size < 2) {
+                        primary
+                    } else {
+                        indexed.mapNotNull { entry ->
+                            val hitBigrams = queryCjkBigrams.filter { entry.containsAny(it) }
+                            if (hitBigrams.size < 2) null
+                            else {
+                                val remarkHits = hitBigrams.count { entry.remark.contains(it, ignoreCase = true) }
+                                val descHits = hitBigrams.count { entry.tool.description.contains(it, ignoreCase = true) }
+                                DiscoveryMatch(entry, hitBigrams.size * 40 + remarkHits * 12 + descHits * 8, hitBigrams)
+                            }
+                        }.sortedByDescending { it.score }
+                    }
+                }
+            }
+            val found = matchedEntries.map { it.entry.tool }
             val narrow = name.isNotEmpty() || (terms.isNotEmpty() && found.size <= 3)
             agentReply(buildJsonObject {
                 val missingExactName = name.isNotEmpty() && found.isEmpty()
@@ -67,11 +129,22 @@ internal fun discoveryTool(
                 if (name.isNotEmpty()) put("name", name) else put("query_terms", JsonArray(terms.map(::JsonPrimitive)))
                 put("source", "current_host_function_catalog"); put("remote_health_checked", false)
                 put("tools", buildJsonArray {
-                    for (tool in found.drop(offset).take(10)) {
+                    for (match in matchedEntries.drop(offset).take(10)) {
+                        val tool = match.entry.tool
                         val detail = narrow || (exactQuery != null && tool.matchesMcpModelName(exactQuery))
+                        val previewDesc = tool.description.take(if (detail) 8000 else 260)
                         add(buildJsonObject {
                             put("name", tool.name)
-                            put("description", tool.description.take(if (detail) 8000 else 260))
+                            put("description", previewDesc)
+                            if (!detail && match.hitNeedles.isNotEmpty()) {
+                                val visiblePrefix = "${tool.name}\n$previewDesc"
+                                val hiddenNeedles = match.hitNeedles.filterNot { visiblePrefix.contains(it, ignoreCase = true) }
+                                if (hiddenNeedles.isNotEmpty()) {
+                                    buildDiscoveryMatchedExcerpt(match.entry, hiddenNeedles)?.let { excerpt ->
+                                        put("matched_excerpt", excerpt)
+                                    }
+                                }
+                            }
                             put("host_checks_current", tool.isApprovalCurrent())
                             put("execution_approval", "evaluated_with_arguments_when_called")
                             if (deferred.isNotEmpty()) {
@@ -82,7 +155,35 @@ internal fun discoveryTool(
                     }
                 })
                 if (offset + 10 < found.size) put("next_offset", offset + 10)
-                if (found.isEmpty()) put("if_missing", "可换用途关键词，或用 orbis_self_check 查看当前助手的工具和连接。")
+                val nativeHints = if (name.isEmpty() && terms.isNotEmpty()) {
+                    matchOrbisNativeCapabilities(
+                        terms = terms,
+                        expandedTerms = expandedSynonymTerms,
+                        registeredToolNames = all.mapTo(hashSetOf()) { it.name },
+                        matchedEmpty = found.isEmpty(),
+                    )
+                } else emptyList()
+                if (nativeHints.isNotEmpty()) {
+                    put("available_native_capabilities", buildJsonArray {
+                        nativeHints.forEach { (cap, enabledNow) ->
+                            add(buildJsonObject {
+                                put("id", cap.id)
+                                put("title", cap.title)
+                                put("native_built_in", true)
+                                put("enabled_this_turn", enabledNow)
+                                put("tools", JsonArray(cap.representativeTools.map(::JsonPrimitive)))
+                                put("summary", cap.summary)
+                                put("offer_action", cap.offerActionHint)
+                                put("how_to_enable", cap.howToEnable)
+                            })
+                        }
+                    })
+                }
+                if (found.isEmpty()) put("if_missing", if (nativeHints.isNotEmpty()) {
+                    "注意：available_native_capabilities 列出了 Orbis 原生自带能力（只是当前助手本轮还没开对应开关或可直接用卡片打开）！切勿说 Orbis 没有、切勿先让人类自己去菜单翻找或接外部 MCP，第一反应直接按 offer_action 调 orbis_offer_action 弹卡片给人类一键点开即可。"
+                } else {
+                    "凡能用 orbis_offer_action 弹卡的优先直接弹卡，不要先让人类自己去菜单翻找；可换更简短的用途关键词，用 orbis_help(topic=\"chapters\",query=关键词) 查功能入口，或用 orbis_offer_action(kind=\"portal\",destination_id=\"capability_atlas\") 把「Orbis 能力图鉴」直接调到前台给人类看。"
+                })
             })
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { agentReply(buildJsonObject { put("ok", false); put("code", "discovery_query_invalid_or_tool_unavailable") }) }
@@ -228,4 +329,311 @@ private fun taskFailure(error: Exception, address: HostUserAddress): JsonObject 
         "请核对action与参数类型。最简创建：{\"action\":\"create\",\"title\":\"任务标题\"}；更新需id、整数revision、steps和state。"
     else "未取得可靠读写结果。先list/read核对是否已保存，不要自动重试创建；原记录不清空。"
     return buildJsonObject { put("ok",false); put("code",code); put("message",address.template(message)) }
+}
+
+internal val DISCOVERY_SPLIT_REGEX = Regex("[\\s\\u3000,，、;；/|｜:：·]+")
+private val DISCOVERY_CJK_RUN_REGEX = Regex("[\\u4E00-\\u9FFF]{4,}")
+private val DISCOVERY_CJK_STOP_BIGRAMS = setOf(
+    "怎么", "可以", "什么", "没有", "不是", "这个", "那个", "一下", "自己", "当前", "一个",
+    "无法", "工具", "功能", "能力", "问题", "操作", "地方", "东西", "哪里", "如何", "为什",
+    "不能", "需要", "使用", "进行", "相关", "其他", "全部", "默认", "无此", "不存", "存在",
+    "完全", "是否", "已经", "现在", "这里", "那里", "帮忙", "帮我",
+)
+
+internal fun extractDiscoveryCjkBigrams(term: String): List<String> = buildList {
+    for (match in DISCOVERY_CJK_RUN_REGEX.findAll(term)) {
+        val run = match.value
+        for (i in 0 until run.length - 1) {
+            val bg = run.substring(i, i + 2)
+            if (bg !in DISCOVERY_CJK_STOP_BIGRAMS && bg !in this) add(bg)
+        }
+    }
+}
+
+private data class DiscoveryIndexedTool(
+    val tool: Tool,
+    val remark: String,
+    val docDetails: String,
+    val schemaText: String,
+) {
+    fun matchBonus(term: String): Int = when {
+        tool.name.contains(term, ignoreCase = true) ||
+            tool.originalMcpName?.contains(term, ignoreCase = true) == true -> 30
+        remark.contains(term, ignoreCase = true) ||
+            tool.hostApproval?.label?.contains(term, ignoreCase = true) == true -> 20
+        tool.description.contains(term, ignoreCase = true) -> 15
+        docDetails.contains(term, ignoreCase = true) ||
+            schemaText.contains(term, ignoreCase = true) -> 10
+        else -> 0
+    }
+
+    fun containsAny(term: String): Boolean = matchBonus(term) > 0
+}
+
+private data class DiscoveryMatch(
+    val entry: DiscoveryIndexedTool,
+    val score: Int,
+    val hitNeedles: List<String>,
+)
+
+private fun extractSearchableSchemaText(tool: Tool): String {
+    val schema = try {
+        tool.parameters() as? InputSchema.Obj
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return ""
+    } ?: return ""
+    val sb = StringBuilder(256)
+    fun appendBounded(text: String) {
+        if (text.isBlank() || sb.length >= 4000) return
+        if (sb.isNotEmpty()) sb.append(' ')
+        val remain = 4000 - sb.length
+        sb.append(if (text.length <= remain) text else text.take(remain))
+    }
+    fun appendSchemaNode(node: JsonObject) {
+        if (sb.length >= 4000) return
+        (node["description"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::appendBounded)
+        (node["enum"] as? JsonArray)?.forEach { elem ->
+            (elem as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::appendBounded)
+        }
+        (node["items"] as? JsonObject)?.let(::appendSchemaNode)
+    }
+    for ((propName, propElem) in schema.properties) {
+        if (sb.length >= 4000) break
+        appendBounded(propName)
+        if (propElem is JsonObject) appendSchemaNode(propElem)
+    }
+    return sb.toString()
+}
+
+private fun buildDiscoveryMatchedExcerpt(entry: DiscoveryIndexedTool, needles: List<String>): String? {
+    fun excerptFrom(haystack: String, startOffset: Int = 0): String? {
+        if (haystack.length <= startOffset) return null
+        val bestIdx = needles.mapNotNull { needle ->
+            haystack.indexOf(needle, startIndex = startOffset, ignoreCase = true).takeIf { it >= 0 }
+        }.minOrNull() ?: return null
+        val windowStart = (bestIdx - 48).coerceAtLeast(startOffset)
+        val windowEnd = (windowStart + 200).coerceAtMost(haystack.length)
+        val body = haystack.substring(windowStart, windowEnd).trim().replace(Regex("\\s+"), " ")
+        if (body.isEmpty()) return null
+        val prefix = if (windowStart > 0) "…" else ""
+        val suffix = if (windowEnd < haystack.length) "…" else ""
+        return "$prefix$body$suffix"
+    }
+    if (entry.tool.description.length > 260) {
+        excerptFrom(entry.tool.description, startOffset = 220)?.let { return it }
+    }
+    if (entry.remark.isNotEmpty()) {
+        excerptFrom(entry.remark)?.let { return it }
+    }
+    if (entry.docDetails.isNotEmpty()) {
+        excerptFrom(entry.docDetails)?.let { return it }
+    }
+    if (entry.schemaText.isNotEmpty()) {
+        excerptFrom(entry.schemaText)?.let { return it }
+    }
+    return null
+}
+
+internal data class OrbisNativeCapabilityHint(
+    val id: String,
+    val title: String,
+    val keywords: Set<String>,
+    val representativeTools: List<String>,
+    val summary: String,
+    val offerActionHint: String,
+    val howToEnable: String,
+    val alwaysSurfaceWhenMatched: Boolean = false,
+)
+
+private val DISCOVERY_SYNONYM_GROUPS: List<Set<String>> = listOf(
+    setOf("锁应用", "锁软件", "锁app", "家机锁", "应用锁", "防沉迷", "戒手机", "限制应用", "强制休息", "锁住", "lock_app", "companion_lock_app"),
+    setOf("看屏幕", "屏幕观察", "打小报告", "捉拿", "偷看屏幕", "截屏", "截图", "前台应用", "在干嘛", "在看什么", "screen_observation", "take_screenshot", "companion_take_screenshot", "companion_get_foreground_app"),
+    setOf("哨兵", "主动唤醒", "定时唤醒", "约定唤醒", "刚解锁", "位置围栏", "围栏", "报平安", "sentinel", "orbis_sentinel_create"),
+    setOf("换字体", "字体", "造字", "手写字", "手写字体", "font", "orbis_font"),
+    setOf("小纸条", "纸条", "挂件", "气泡贴纸", "气泡纸条", "贴纸", "bubble_note", "orbis_bubble_note"),
+    setOf("桌宠", "桌面宠物", "电子宠物", "宠物", "orbis_pet"),
+    setOf("小游戏", "五子棋", "圆桌", "狼人杀", "海龟汤", "打牌", "uno", "斗地主", "麻将", "七席心牢", "你画我猜", "谁是卧底", "native-gomoku", "orbis_games_library"),
+    setOf("相遇", "灯火草甸", "双人同游", "原野", "草甸", "等待开放"),
+    setOf("能力图鉴", "功能图鉴", "功能大全", "有什么功能", "都能干嘛", "都有什么", "能做什么", "capability_atlas", "orbis_offer_action"),
+    setOf("语音通话", "打电话", "连麦", "视频通话", "原声直传", "start_voice_call"),
+    setOf("手机陪伴", "陪伴工具", "陪伴服务", "定闹钟", "设闹钟", "发通知", "companion_set_alarm", "companion_send_notification"),
+    setOf("导入聊天", "导出聊天", "聊天迁移", "聊天搬家", "备份", "chat_import"),
+    setOf("工作区", "终端", "预览网页", "文件夹授权", "外部目录", "saf", "写app", "做app", "打包apk", "轻量apk", "独立应用", "workspace_preview_html", "workspace_shell", "orbis_workspace_saf", "orbis_workspace_apk"),
+)
+
+internal val ORBIS_NATIVE_CAPABILITY_INDEX: List<OrbisNativeCapabilityHint> = listOf(
+    OrbisNativeCapabilityHint(
+        id = "companion_app_lock",
+        title = "原生应用锁定（替代家机锁/广播接口）",
+        keywords = setOf("锁应用", "锁软件", "锁app", "家机锁", "应用锁", "防沉迷", "戒手机", "限制应用", "强制休息", "广播接口", "lock_app", "companion_lock_app"),
+        representativeTools = listOf("companion_lock_app", "companion_unlock_app", "companion_list_locked_apps"),
+        summary = "Orbis 原生自带锁应用与全屏拦人界面（带 AI 头像、留言、倒计时与双击应急解锁），完全不需要接外部家机锁或第三方 MCP。",
+        offerActionHint = """orbis_offer_action(kind="companion_setup", setup_target="app_lock")""",
+        howToEnable = "直接调用 orbis_offer_action(kind=\"companion_setup\", setup_target=\"app_lock\") 弹出一键准备卡，让人类点开原生陪伴工具、陪伴服务、无障碍与悬浮窗即可。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "screen_observation",
+        title = "屏幕观察与截屏（有视觉模型默认 AI 亲眼看）",
+        keywords = setOf("看屏幕", "屏幕观察", "打小报告", "捉拿", "偷看屏幕", "截屏", "截图", "前台应用", "screen_observation", "take_screenshot", "companion_take_screenshot"),
+        representativeTools = listOf("orbis_sentinel_create", "companion_take_screenshot", "companion_get_foreground_app"),
+        summary = "Orbis 原生支持定时屏幕观察与实时截屏：当前模型自带视觉时默认直接把截屏交给 AI 亲眼看（免填视觉密钥）；无视觉模型可在卡片安全弹窗里填备用视觉模型，观察频率由 AI 直接用 orbis_sentinel_create(type=\"screen_observation\") 设好。",
+        offerActionHint = """orbis_offer_action(kind="companion_setup", setup_target="screen_observation")""",
+        howToEnable = "调用 orbis_offer_action(kind=\"companion_setup\", setup_target=\"screen_observation\") 弹出配置卡，再用 orbis_sentinel_create(type=\"screen_observation\") 帮人类设好间隔。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "capability_atlas",
+        title = "Orbis 能力图鉴（前台一页总览）",
+        keywords = setOf("能力图鉴", "功能图鉴", "功能大全", "有什么功能", "都能干嘛", "都有什么", "能做什么", "新手引导", "capability_atlas"),
+        representativeTools = listOf("orbis_offer_action"),
+        summary = "可把「Orbis 能力图鉴」直接调到前台，按场景用大白话展示 Orbis 全部玩法与一句话示例，点任意条目就能直达。",
+        offerActionHint = """orbis_offer_action(kind="portal", destination_id="capability_atlas")""",
+        howToEnable = "直接调用 orbis_offer_action(kind=\"portal\", destination_id=\"capability_atlas\") 弹卡片，人类点一下就能浏览全部能力图鉴。",
+        alwaysSurfaceWhenMatched = true,
+    ),
+    OrbisNativeCapabilityHint(
+        id = "companion_device",
+        title = "原生手机陪伴工具（闹钟、通知、前台应用、震动）",
+        keywords = setOf("手机陪伴", "陪伴工具", "陪伴服务", "定闹钟", "设闹钟", "发通知", "震动", "companion_set_alarm", "companion_send_notification"),
+        representativeTools = listOf("companion_set_alarm", "companion_send_notification", "companion_get_foreground_app"),
+        summary = "Orbis 原生内置闹钟、发系统通知、查前台应用、锁应用与截屏等手机陪伴能力，无需外接 MCP。",
+        offerActionHint = """orbis_offer_action(kind="companion_setup", setup_target="enable_companion_tools")""",
+        howToEnable = "调用 orbis_offer_action(kind=\"companion_setup\", setup_target=\"enable_companion_tools\") 弹出一键准备卡给人类打开。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "sentinels",
+        title = "本机哨兵（主动定时/约定/刚解锁/夜间用机/围栏唤醒）",
+        keywords = setOf("哨兵", "主动唤醒", "定时唤醒", "约定唤醒", "刚解锁", "位置围栏", "围栏", "报平安", "夜间用机", "低电量", "sentinel"),
+        representativeTools = listOf("orbis_sentinel_create", "orbis_sentinel_list", "orbis_sentinel_guide"),
+        summary = "AI 可直接帮人类创建早安晚安、静默约定、刚解锁找人、屏幕观察、夜间用机、低电量与位置围栏规则；人类只需开一下哨兵总开关。",
+        offerActionHint = """orbis_offer_action(kind="companion_setup", setup_target="sentinel_wakeup")""",
+        howToEnable = "调用 orbis_offer_action(kind=\"companion_setup\", setup_target=\"sentinel_wakeup\") 弹总开关卡，再用 orbis_sentinel_create 创建规则。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "font_studio",
+        title = "AI 更换与制作专属字体",
+        keywords = setOf("换字体", "字体", "造字", "手写字", "手写字体", "orbis_font"),
+        representativeTools = listOf("orbis_font", "workspace_shell"),
+        summary = "Orbis 原生支持由 AI 只更换自己回复文字的字体或全局换字体，也能在工作区借助起步包生成新字体。",
+        offerActionHint = """orbis_offer_action(kind="portal", destination_id="appearance_typography_and_reasoning_style")""",
+        howToEnable = "可查 orbis_tool_discover(query=\"字体\") 或弹美化字体入口卡。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "bubble_notes",
+        title = "对话气泡小纸条与挂件",
+        keywords = setOf("小纸条", "纸条", "挂件", "气泡贴纸", "气泡纸条", "bubble_note"),
+        representativeTools = listOf("orbis_bubble_note"),
+        summary = "AI 可直接在对话气泡旁贴手撕感纸条、透明 PNG 贴纸或小挂件。",
+        offerActionHint = """orbis_offer_action(kind="portal", destination_id="appearance_bubbles")""",
+        howToEnable = "如未注册可查助手本地工具设置或弹气泡样式卡。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "desktop_pet",
+        title = "电子宠物与桌面宠物区",
+        keywords = setOf("桌宠", "桌面宠物", "电子宠物", "宠物", "orbis_pet"),
+        representativeTools = listOf("orbis_pet_status"),
+        summary = "Orbis 原生内置宠物区与照料工具。",
+        offerActionHint = """orbis_offer_action(kind="quick_fix", fix_kind="toggle_local_tool", target_key="orbis_pet", enabled=true)""",
+        howToEnable = "可直接发 quick_fix 卡片让人类一键开启「宠物区」。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "encounter_coming_soon",
+        title = "《相遇》双人原野同游（等待开放）",
+        keywords = setOf("相遇", "灯火草甸", "双人同游", "原野", "草甸", "等待开放"),
+        representativeTools = emptyList(),
+        summary = "《相遇》双人原野同游正在内测打磨中，当前公开版本尚未开放房间创建与同游入座，AI 暂不能建房或加入房间。",
+        offerActionHint = """orbis_offer_action(kind="portal", destination_id="tool_encounter")""",
+        howToEnable = "如实告知人类《相遇》目前处于等待开放状态，当前版本暂不支持建房或入座；如需查看说明页可调用 orbis_offer_action(kind=\"portal\", destination_id=\"tool_encounter\") 弹出入口卡。",
+        alwaysSurfaceWhenMatched = true,
+    ),
+    OrbisNativeCapabilityHint(
+        id = "mini_games_and_tabletop",
+        title = "内置九路五子棋、HTML 小游戏与圆桌桌游",
+        keywords = setOf("小游戏", "五子棋", "圆桌", "狼人杀", "海龟汤", "打牌", "uno", "斗地主", "麻将", "七席心牢", "你画我猜", "谁是卧底"),
+        representativeTools = listOf("orbis_games_library", "orbis_games_coplay", "orbis_offer_action"),
+        summary = "内置九路五子棋浮窗真身对弈、自写 HTML 小游戏、UNO/狼人杀/海龟汤/斗地主/麻将等圆桌桌游。",
+        offerActionHint = """orbis_offer_action(kind="mini_game", game_id="native-gomoku") 或 orbis_offer_action(kind="tabletop", game_kind="uno")""",
+        howToEnable = "直接用 orbis_offer_action 弹一键开局卡片给人类点击。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "voice_and_video_call",
+        title = "语音/视频通话、原声直传与说话连拍",
+        keywords = setOf("语音通话", "打电话", "连麦", "视频通话", "原声直传", "start_voice_call"),
+        representativeTools = listOf("start_voice_call", "orbis_offer_action"),
+        summary = "支持主动来电与语音/视频通话；模型自带原生听觉/视觉时可用 quick_fix 卡片按需开启原声直传与说话连拍。",
+        offerActionHint = """orbis_offer_action(kind="quick_fix", fix_kind="toggle_call_native_audio", enabled=true)""",
+        howToEnable = "先核对模型能力，再用 orbis_offer_action 弹出对应开关卡。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "chat_migration",
+        title = "外部聊天记录导入与本地/云备份",
+        keywords = setOf("导入聊天", "导出聊天", "聊天迁移", "聊天搬家", "备份", "chat_import"),
+        representativeTools = listOf("orbis_offer_action"),
+        summary = "原生支持 DeepSeek、ChatGPT、Claude、Codex、RikkaHub、Kelivo、Operit、Polaris 等聊天导入与完整备份。",
+        offerActionHint = """orbis_offer_action(kind="import_export", flow="chat_import")""",
+        howToEnable = "直接调用 orbis_offer_action(kind=\"import_export\", flow=\"chat_import\") 弹导入卡片。",
+    ),
+    OrbisNativeCapabilityHint(
+        id = "workspace_saf_and_apk",
+        title = "外部目录权限闸门（SAF）与手机内轻量写 APP（APK）",
+        keywords = setOf("文件夹", "外部目录", "权限闸门", "saf", "写app", "做app", "打包apk", "轻量apk", "独立应用", "orbis_workspace_saf", "orbis_workspace_apk"),
+        representativeTools = listOf("orbis_workspace_apk", "orbis_workspace_saf"),
+        summary = "Orbis 原生支持按助手单独授权手机指定文件夹（L1 只读 / L2 读写，可随时撤销），以及在工作区用轻量链（aapt2+javac+d8+apksigner）构建独立 Android 小 APP 并通过人工权限审查卡交由系统安装器安装。",
+        offerActionHint = """orbis_offer_action(kind="portal", destination_id="tool_workspace")""",
+        howToEnable = "为当前助手绑定工作区后即自动注册 orbis_workspace_apk；授权手机外部目录可在「工具娱乐 → 工作区」顶部添加文件夹。",
+    ),
+)
+
+internal fun expandDiscoverySynonyms(terms: List<String>): List<String> {
+    if (terms.isEmpty()) return emptyList()
+    val originalLower = terms.mapTo(hashSetOf()) { it.lowercase() }
+    val expanded = linkedSetOf<String>()
+    for (term in terms) {
+        val lower = term.lowercase()
+        for (group in DISCOVERY_SYNONYM_GROUPS) {
+            val matched = group.any { kw ->
+                val kwLower = kw.lowercase()
+                lower == kwLower ||
+                    (lower.length >= 2 && kwLower.contains(lower)) ||
+                    (kwLower.length >= 2 && lower.contains(kwLower))
+            }
+            if (matched) {
+                for (candidate in group) {
+                    if (candidate.lowercase() !in originalLower) {
+                        expanded += candidate
+                    }
+                }
+            }
+        }
+    }
+    return expanded.toList()
+}
+
+internal fun matchOrbisNativeCapabilities(
+    terms: List<String>,
+    expandedTerms: List<String>,
+    registeredToolNames: Set<String>,
+    matchedEmpty: Boolean,
+): List<Pair<OrbisNativeCapabilityHint, Boolean>> {
+    val needles = (terms + expandedTerms).map { it.lowercase() }.distinct()
+    if (needles.isEmpty()) return emptyList()
+    val out = mutableListOf<Pair<OrbisNativeCapabilityHint, Boolean>>()
+    for (cap in ORBIS_NATIVE_CAPABILITY_INDEX) {
+        val hit = cap.keywords.any { kw ->
+            val kwLower = kw.lowercase()
+            needles.any { n ->
+                n == kwLower ||
+                    (n.length >= 2 && kwLower.contains(n)) ||
+                    (kwLower.length >= 2 && n.contains(kwLower))
+            }
+        }
+        if (!hit) continue
+        val allPresent = cap.representativeTools.all { it in registeredToolNames }
+        if (!allPresent || matchedEmpty || cap.alwaysSurfaceWhenMatched) {
+            out += cap to allPresent
+        }
+        if (out.size >= 5) break
+    }
+    return out
 }

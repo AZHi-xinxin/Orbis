@@ -148,4 +148,89 @@ class DeferredDiscoveryClarityTest {
         val unfolded = partitionDeferredTools(source, enabled = false).advertised
         assertEquals(source.map { it.description }, unfolded.map { it.description })
     }
+
+    @Test
+    fun chinesePhrasesParameterEnumsAndLongTailDescriptionsRemainDiscoverableAcrossFoldedTools() = runTest {
+        val actionCardDesc = "在当前回复气泡下方递出一张可一键点击的「直达行动卡」。".repeat(12) +
+            "quick_fix（toggle_voice_call_no_thinking语音通话免思考与语音通话关闭思考开关）、import_export（chat_import聊天记录导入/chat_export聊天记录导出）。"
+        val actionCard = Tool(
+            name = "orbis_offer_action",
+            description = actionCardDesc,
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("kind", buildJsonObject {
+                            put("type", "string")
+                            put("enum", kotlinx.serialization.json.JsonArray(listOf("quick_fix", "import_export", "portal").map(::JsonPrimitive)))
+                        })
+                        put("fix_kind", buildJsonObject {
+                            put("type", "string")
+                            put("enum", kotlinx.serialization.json.JsonArray(listOf("toggle_voice_call_no_thinking", "enable_ds_reasoning_preset").map(::JsonPrimitive)))
+                            put("description", "安全白名单一键补齐类型")
+                        })
+                    },
+                    required = listOf("kind"),
+                )
+            },
+            execute = { error("Discovery must not execute") },
+        )
+        val alarm = Tool(
+            name = "companion_set_alarm",
+            description = "设定一次性手机闹钟，支持指定时间与标题。",
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("time", agentProperty("string", "HH:mm 闹钟时间"))
+                    },
+                    required = listOf("time"),
+                )
+            },
+            execute = { error("Discovery must not execute") },
+        )
+        val convSettings = Tool(
+            name = "orbis_conversation_settings",
+            description = "读写当前聊天对话设置中的补充提示词与世界书。",
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("world_book_text", agentProperty("string", "本会话世界书正文"))
+                    },
+                    required = listOf("action"),
+                )
+            },
+            execute = { error("Discovery must not execute") },
+        )
+        val voiceDecoys = List(4) { tool("voice_decoy_$it", "语音通话与语音条辅助能力 $it") }
+        val folded = partitionDeferredTools(listOf(actionCard, alarm, convSettings) + voiceDecoys, enabled = true)
+        val discover = folded.advertised.single { it.name == DISCOVERY_TOOL }
+
+        // 1. Continuous Chinese phrase without spaces (different word order from literal text)
+        val phraseHit = discover.search("关闭语音思考").getValue("tools").jsonArray.first().jsonObject
+        assertEquals(JsonPrimitive("orbis_offer_action"), phraseHit["name"])
+
+        // 2. Continuous Chinese phrase for another folded tool (alarm & world book)
+        val alarmHit = discover.search("设置手机闹钟").getValue("tools").jsonArray.first().jsonObject
+        assertEquals(JsonPrimitive("companion_set_alarm"), alarmHit["name"])
+        val wbHit = discover.search("修改世界书").getValue("tools").jsonArray.first().jsonObject
+        assertEquals(JsonPrimitive("orbis_conversation_settings"), wbHit["name"])
+
+        // 3. Parameter key / enum value discovery
+        val paramHit = discover.search("world_book_text").getValue("tools").jsonArray.first().jsonObject
+        assertEquals(JsonPrimitive("orbis_conversation_settings"), paramHit["name"])
+        val enumHit = discover.search("enable_ds_reasoning_preset").getValue("tools").jsonArray.first().jsonObject
+        assertEquals(JsonPrimitive("orbis_offer_action"), enumHit["name"])
+
+        // 4. Wide search (>3 hits) surfaces matched_excerpt when match lies past the 260-char preview
+        val wideVoice = discover.search("语音 思考").getValue("tools").jsonArray
+        assertTrue(wideVoice.size >= 4)
+        val topVoice = wideVoice.first().jsonObject
+        assertEquals(JsonPrimitive("orbis_offer_action"), topVoice["name"])
+        val excerpt = topVoice["matched_excerpt"]?.jsonPrimitive?.content.orEmpty()
+        assertTrue("Expected matched_excerpt to reveal tail capability, got: $excerpt", excerpt.contains("toggle_voice_call_no_thinking"))
+
+        // 5. Nonsense Chinese phrase must still return 0 matches (no stop-bigram false positives)
+        val miss = discover.search("完全不存在的功能")
+        assertTrue(miss.getValue("tools").jsonArray.isEmpty())
+        assertTrue("if_missing" in miss)
+    }
 }

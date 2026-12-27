@@ -9,6 +9,7 @@ import me.rerere.ai.ui.projectHumanThoughts
 import me.rerere.ai.ui.recallModelInput
 
 import me.rerere.rikkahub.data.model.ChatAudioRoute
+import me.rerere.rikkahub.data.model.callNativeAudioActive
 import me.rerere.rikkahub.data.model.chatAudioRoute
 import me.rerere.rikkahub.data.model.projectDeletedToolBriefReceipts
 import me.rerere.rikkahub.data.model.withVoiceNoteTranscripts
@@ -42,6 +43,7 @@ import me.rerere.rikkahub.data.ai.approval.awaitHostApproval
 import me.rerere.rikkahub.data.ai.approval.approvalInputFingerprint
 import me.rerere.rikkahub.data.ai.approval.matchesHostApproval
 import me.rerere.ai.provider.Model
+import me.rerere.rikkahub.data.orbis.body.withBodyDriveHistory
 import me.rerere.rikkahub.data.orbis.boundary.selectModelTools
 import me.rerere.ai.provider.Provider
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -163,6 +165,7 @@ sealed interface GenerationChunk {
     data class Messages(
         val messages: List<UIMessage>,
         val contextEpoch: Long? = null,
+        val isStreamingProgress: Boolean = false,
     ) : GenerationChunk
     data class DurableBoundary(
         val messages: List<UIMessage>,
@@ -289,6 +292,7 @@ class GenerationLoop(
             settings = settings,
             assistant = assistant,
             canInspectMore = inspectVideoAvailable,
+            conversationId = conversationId,
         )
         val orbisAnimatedGifTurn = me.rerere.rikkahub.data.model.OrbisAnimatedGifTurn(
             modelSupportsImages = !readOnlyLocalMemory && model.inputModalities.contains(me.rerere.ai.provider.Modality.IMAGE),
@@ -418,10 +422,11 @@ class GenerationLoop(
                         requireBoundedWorkingMessage(candidate.lastOrNull())
                         // Persisted UI publication is bounded to 10Hz. The working stream still
                         // merges every token; final/provider and tool boundaries are never skipped.
+                        // Stamp lastVisualEmissionNanos AFTER admit+emit so a slow disk/UI boundary
+                        // never degrades into a 1-token-per-publish feedback loop.
                         val nowNanos = System.nanoTime()
                         if (pluginChecks==null && (!durableCheckpoints || lastVisualEmissionNanos == 0L ||
                             nowNanos - lastVisualEmissionNanos >= 100_000_000L)) {
-                        lastVisualEmissionNanos = nowNanos
                         val visible = transformOutput(candidate) { active -> active.visualTransforms(
                                     transformers = outputTransformers,
                                     context = context,
@@ -430,7 +435,8 @@ class GenerationLoop(
                                     settings = settings
                                 ) }
                         admit(visible)
-                        emit(GenerationChunk.Messages(visible, contextEpoch))
+                        emit(GenerationChunk.Messages(visible, contextEpoch, isStreamingProgress = true))
+                        lastVisualEmissionNanos = System.nanoTime()
                         }
                         messages = candidate
                     },
@@ -1053,8 +1059,17 @@ class GenerationLoop(
         if (communityCompleted && conversationId != null && allowObservation && !readOnlyLocalMemory &&
             tools.any { it.name == "orbis_community" && it.isSelected() })
             me.rerere.rikkahub.data.orbis.community.CommunityRuntime.afterTurn(context,assistant.id.toString(),conversationId.toString(),this@GenerationLoop)
-    }.orderedGenerationFlow(Dispatchers.IO + (me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.getIfInitialized()
-        ?.requestContext(assistant.id.toString(), conversationId?.toString(), boundaryRecoveryRevision, boundaryWakePermit) ?: kotlin.coroutines.EmptyCoroutineContext))
+    }.orderedGenerationFlow(
+        context = Dispatchers.IO + (me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.getIfInitialized()
+            ?.requestContext(assistant.id.toString(), conversationId?.toString(), boundaryRecoveryRevision, boundaryWakePermit) ?: kotlin.coroutines.EmptyCoroutineContext),
+        canReplacePending = { pending, incoming ->
+            pending is GenerationChunk.Messages &&
+                pending.isStreamingProgress &&
+                incoming is GenerationChunk.Messages &&
+                incoming.isStreamingProgress &&
+                pending.contextEpoch == incoming.contextEpoch
+        },
+    )
 
     private suspend fun prepareGenerationRun(
         settings: Settings,
@@ -1076,8 +1091,10 @@ class GenerationLoop(
             GenerationToolTiming(ToolTiming(android.os.SystemClock::elapsedRealtimeNanos)) else null
         val timelineScopeSupported = me.rerere.rikkahub.data.orbis.observation.modelTimelineScopeSupported(
             assistant.customBodies + model.customBodies)
-        val modelReceipt = if (timelineScopeSupported && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && (assistant.orbisModelContinuityEnabled || settings.aiGlobalObservation) &&
-            conversationId != null && allowObservation && !readOnlyLocalMemory) {
+        val modelReceiptEligible = timelineScopeSupported && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED &&
+            (assistant.orbisModelContinuityEnabled || settings.aiGlobalObservation) &&
+            conversationId != null && allowObservation && !readOnlyLocalMemory
+        val modelReceipt = if (modelReceiptEligible) {
             ModelContinuity.safeModelId(model.modelId)?.let { nativeId ->
                 me.rerere.ai.ui.ConfiguredModelReceipt(assistant.id.toString(), conversationId.toString(),
                     provider.id.toString(), nativeId, when(provider) {
@@ -1086,37 +1103,40 @@ class GenerationLoop(
                     })
             }
         } else null
+        val modelIdRejectionReason = if (modelReceiptEligible && modelReceipt == null) {
+            ModelContinuity.rejectionReason(model.modelId)
+        } else null
         val previousModel = modelReceipt?.let { ModelContinuity.previous(messages, it) }
         val observationTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
             observation?.begin(settings, assistant, conversationId, messages, model.modelId,
-                previousModel?.let { it.modelId != model.modelId || it.providerId != provider.id.toString() })
+                previousModel?.let { it.modelId != modelReceipt.modelId || it.providerId != provider.id.toString() },
+                modelIdRejectionReason = modelIdRejectionReason)
             else null
         val modelTimelineTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
-            observation?.modelTimelineTurn(settings, assistant, conversationId, modelReceipt, timelineScopeSupported)
+            observation?.modelTimelineTurn(settings, assistant, conversationId, modelReceipt, timelineScopeSupported,
+                currentModelRejectionReason = modelIdRejectionReason)
             else null
         var bodyStatusTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation &&
             !readOnlyLocalMemory && conversationId != null)
             bodyStatus?.begin(assistant.id.toString(), conversationId.toString(), messages, hostAddress, assistant.name) else null
-        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && assistant.orbisBodyEnabled && conversationId != null) {
-            val privateReport = withContext(Dispatchers.IO) {
-                runCatching { me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
-                    .report(assistant.id.toString(), conversationId.toString(), hostAddress) }.getOrNull()
-            }
-            if (privateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(privateReport)
-                ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(privateReport) {
-                    runCatching { org.koin.core.context.GlobalContext.get()
-                        .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
-                        .assistants.any { it.id == assistant.id && it.orbisBodyEnabled } }.getOrDefault(false)
-                }
-        }
         if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null) {
+            bodyStatusTurn = bodyStatusTurn.withBodyDriveHistory(assistant, currentOwner = {
+                runCatching { org.koin.core.context.GlobalContext.get()
+                    .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
+                    .assistants.firstOrNull { it.id == assistant.id } }.getOrNull()
+            }) {
+                withContext(Dispatchers.IO) {
+                    runCatching { me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
+                        .report(assistant.id.toString(), conversationId.toString(), hostAddress) }.getOrNull()
+                }
+            }
             val wakeupPrivateReport = withContext(Dispatchers.IO) {
                 runCatching {
                     me.rerere.rikkahub.data.orbis.pat.OrbisWakeupDecisionStore.open(context)
                         .privateReport(assistant.id.toString(), conversationId.toString())
                 }.getOrNull()
             }
-            if (wakeupPrivateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(wakeupPrivateReport)
+            if (wakeupPrivateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(wakeupPrivateReport) { true }
                 ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(wakeupPrivateReport) { true }
         }
         val communityTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory &&
@@ -1340,8 +1360,17 @@ class GenerationLoop(
             provider = provider,
             messages = prepared.messages,
         )
+        val isStAudioRoute = me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient
+            .isEligibleStOpenAiRoute(provider = provider, model = model)
         val nativeAudioActive = !readOnlyPreflight &&
             assistant.chatAudioRoute(model, provider, stAudioEnabled = resolvedStAudioEnabled) == ChatAudioRoute.NATIVE
+        val callNativeAudioActive = !readOnlyPreflight &&
+            assistant.callNativeAudioActive(
+                model = model,
+                provider = provider,
+                stAudioEnabled = resolvedStAudioEnabled,
+                isStRoute = isStAudioRoute,
+            )
         var activeOrbisChatVideoTurn = orbisChatVideoTurn
         val internalMessages = prepared.messages.map { message ->
             val current = recalled[message.id]
@@ -1353,6 +1382,18 @@ class GenerationLoop(
                 nativeAudioEnabled = nativeAudioActive,
                 degradeOrdinaryAudioWhenDisabled = provider !is ProviderSetting.Google,
                 address = hostAddress,
+                callNativeAudioEnabled = callNativeAudioActive,
+                isCallNativeAudioPermitted = { _, partCallId ->
+                    me.rerere.rikkahub.service.OrbisVoiceCallRuntime.getIfInitialized()
+                        ?.permitsLiveCallNativeAudio(
+                            assistantId = assistant.id.toString(),
+                            conversationId = conversationId?.toString(),
+                            callId = partCallId,
+                        ) == true
+                },
+                prepareCombinedWireAudio = { audios ->
+                    me.rerere.rikkahub.data.model.prepareAndroidCombinedNativeWireAudio(context, audios)
+                },
                 prepareWireAudio = { audio ->
                     me.rerere.rikkahub.data.model.prepareAndroidNativeWireAudio(context, audio)
                 },
@@ -1369,6 +1410,7 @@ class GenerationLoop(
                     settings = settings,
                     assistant = assistant,
                     canInspectMore = inspectAvailable,
+                    conversationId = conversationId,
                 )
             }
             activeOrbisChatVideoTurn = videoTurn
@@ -1446,7 +1488,11 @@ class GenerationLoop(
             topP = assistant.topP,
             maxTokens = assistant.maxTokens,
             tools = tools,
-            reasoningLevel = assistant.reasoningLevel,
+            reasoningLevel = resolveEffectiveTurnReasoningLevel(
+                assistant = assistant,
+                voiceCallActive = inputSnapshot.hasVoiceCallPrompt,
+                messages = messages,
+            ),
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(model.customHeaders)
@@ -1470,7 +1516,7 @@ class GenerationLoop(
                 LocalPrefixDiagnostics.record(context, evidence)
             }) else null,
             deepSeekReasoningFilter = assistant.deepSeekReasoningFilter,
-            enableNativeAudioInput = nativeAudioActive,
+            enableNativeAudioInput = nativeAudioActive || callNativeAudioActive,
             attachmentMaterialTurn = attachmentMaterialTurn,
             preserveGoogleToolSignaturesForEffectiveRoute = activeOrbisChatVideoTurn?.hasConfirmedStGoogleInlineVideo == true,
         )
@@ -1736,7 +1782,9 @@ class GenerationLoop(
         messages: List<UIMessage>,
     ): Boolean? {
         if (readOnlyPreflight) return null
-        if (assistant.chatAudioRoute(model, provider) != ChatAudioRoute.NATIVE) return null
+        val wantsChatNative = assistant.chatAudioRoute(model, provider) == ChatAudioRoute.NATIVE
+        val wantsCallNative = assistant.callNativeAudioActive(model, provider, stAudioEnabled = true, isStRoute = false)
+        if (!wantsChatNative && !wantsCallNative) return null
         if (me.rerere.rikkahub.data.model.findCurrentNativeAudioUserTurnIndices(messages).isEmpty()) return null
         if (!me.rerere.rikkahub.data.orbis.video.OrbisStVideoCapabilityClient.isEligibleStOpenAiRoute(
                 provider = provider,
@@ -1766,6 +1814,7 @@ class GenerationLoop(
         settings: Settings,
         assistant: Assistant,
         canInspectMore: Boolean,
+        conversationId: Uuid? = null,
     ): me.rerere.rikkahub.data.model.OrbisChatVideoTurn {
         val hasAnyChatVideo = messages.any { msg -> msg.parts.any { it is UIMessagePart.Video } }
         val openAiVideoRoute = me.rerere.rikkahub.data.model.resolveEffectiveOpenAiVideoRoute(model, assistant)
@@ -1791,27 +1840,31 @@ class GenerationLoop(
         } else null
         return me.rerere.rikkahub.data.model.OrbisChatVideoTurn(
             useStVideoUniformText = stVideoCapability != null,
-        ) { video, meta ->
-            if (readOnlyPreflight) {
-                me.rerere.rikkahub.data.model.PreparedChatVideoTurnResult.Skipped("预检阶段未展开视频内容")
-            } else {
-                val httpClient = runCatching {
-                    org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>()
-                }.getOrElse { okhttp3.OkHttpClient() }
-                me.rerere.rikkahub.data.model.prepareAndroidChatVideoTurn(
-                    context = context,
-                    httpClient = httpClient,
-                    model = model,
-                    provider = provider,
-                    settings = settings,
-                    assistant = assistant,
-                    canInspectMore = canInspectMore,
-                    part = video,
-                    meta = meta,
-                    stVideoCapability = stVideoCapability,
-                )
-            }
-        }
+            prepareVideoWithSlot = { messageId, partIndex, video, meta ->
+                if (readOnlyPreflight) {
+                    me.rerere.rikkahub.data.model.PreparedChatVideoTurnResult.Skipped("预检阶段未展开视频内容")
+                } else {
+                    val httpClient = runCatching {
+                        org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>()
+                    }.getOrElse { okhttp3.OkHttpClient() }
+                    me.rerere.rikkahub.data.model.prepareAndroidChatVideoTurn(
+                        context = context,
+                        httpClient = httpClient,
+                        model = model,
+                        provider = provider,
+                        settings = settings,
+                        assistant = assistant,
+                        canInspectMore = canInspectMore,
+                        part = video,
+                        meta = meta,
+                        stVideoCapability = stVideoCapability,
+                        conversationId = conversationId,
+                        messageId = messageId,
+                        partIndex = partIndex,
+                    )
+                }
+            },
+        )
     }
 
     private suspend fun hydrateResumeVideoTurnIfNeeded(
@@ -2079,4 +2132,25 @@ internal fun resolveOrbisWakeSource(
         }
     }
     return "human"
+}
+
+/**
+ * Resolves the effective [me.rerere.ai.core.ReasoningLevel] for a generation turn.
+ * When the assistant opts into `disableThinkingInVoiceCall` (default false), live voice-call
+ * turns (`begin` / `turn`, or an active captured voiceCallPrompt) request `ReasoningLevel.OFF`
+ * for faster spoken replies while leaving normal text chat and post-call summaries unchanged.
+ */
+internal fun resolveEffectiveTurnReasoningLevel(
+    assistant: Assistant,
+    voiceCallActive: Boolean,
+    messages: List<UIMessage>,
+): me.rerere.ai.core.ReasoningLevel {
+    if (!assistant.disableThinkingInVoiceCall) return assistant.reasoningLevel
+    val latestUser = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }
+        ?: messages.lastOrNull { it.role == MessageRole.USER }
+    val isLiveVoiceTurn = voiceCallActive || (
+        latestUser?.orbisVoiceCallId != null &&
+            (latestUser.orbisVoiceCallKind == "begin" || latestUser.orbisVoiceCallKind == "turn")
+        )
+    return if (isLiveVoiceTurn) me.rerere.ai.core.ReasoningLevel.OFF else assistant.reasoningLevel
 }
