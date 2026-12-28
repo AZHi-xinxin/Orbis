@@ -1,8 +1,8 @@
 # Orbis
 
-当前源码：**3.0.6（code321）**。[查看本次功能与修正](docs/RELEASE-3.0.6.md)。
+正式版：[下载最新正式版（APK）](https://github.com/AZHi-xinxin/Orbis/releases/latest)
 
-正式版：[3.0.6](https://github.com/AZHi-xinxin/Orbis/releases/tag/v3.0.6)（code321）。[上一公开正式版 3.0.4](docs/RELEASE-3.0.4.md)。
+主分支源码：**3.0.10（code 333）**。[查看 3.0.10 发布说明](docs/RELEASE-3.0.10.md) · [上一公开正式版 3.0.8](docs/RELEASE-3.0.8.md)。
 
 Orbis 是一个原生 Android AI 客户端。除了聊天，它把本地后花园、藏书阁、海龟汤、宠物与学习陪伴、语音台和可选的手机工具放在同一个应用里。
 
