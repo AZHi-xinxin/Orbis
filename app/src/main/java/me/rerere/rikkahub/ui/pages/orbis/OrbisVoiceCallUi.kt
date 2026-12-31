@@ -189,7 +189,7 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                         }, color = cream.copy(alpha = .65f), fontSize = 12.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             OrbisStopPlaybackControl(voice.playbackToken, cream) {
@@ -198,11 +198,40 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                             if (callAssistant != null) {
                                 val settings = me.rerere.rikkahub.ui.context.LocalSettings.current
                                 val liveAssistant = settings.assistants.firstOrNull { it.id == callAssistant.id } ?: callAssistant
+                                val fastMode = liveAssistant.fastVoiceCallMode
                                 val disableThinking = liveAssistant.disableThinkingInVoiceCall
                                 val toggleScope = rememberCoroutineScope()
                                 val settingsStore = remember {
                                     org.koin.core.context.GlobalContext.getOrNull()
                                         ?.getOrNull<me.rerere.rikkahub.data.datastore.SettingsStore>()
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val nextFast = !fastMode
+                                        toggleScope.launch {
+                                            settingsStore?.update { latest ->
+                                                latest.copy(
+                                                    assistants = latest.assistants.map { item ->
+                                                        if (item.id == liveAssistant.id) {
+                                                            item.copy(fastVoiceCallMode = nextFast)
+                                                        } else item
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    },
+                                    enabled = settingsStore != null,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("orbis-call-fast-mode").semantics {
+                                        contentDescription = "极速轻量语音通话模式"
+                                        stateDescription = if (fastMode) "已开启极速模式" else "未开启极速模式"
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (fastMode) cream.copy(alpha = .22f) else Color.Transparent,
+                                        contentColor = cream,
+                                    ),
+                                ) {
+                                    Text(if (fastMode) "极速：开" else "极速：关", fontSize = 13.sp)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -219,17 +248,69 @@ fun OrbisVoiceCallOverlay(runtime: OrbisVoiceCallRuntime, assistant: Assistant?,
                                             }
                                         }
                                     },
-                                    enabled = settingsStore != null,
+                                    enabled = settingsStore != null && !fastMode,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.testTag("orbis-call-disable-thinking").semantics {
                                         contentDescription = "语音通话时关闭思考"
-                                        stateDescription = if (disableThinking) "已开启免思考" else "未开启免思考"
+                                        stateDescription = if (disableThinking || fastMode) "已开启免思考" else "未开启免思考"
                                     },
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (disableThinking) cream.copy(alpha = .16f) else Color.Transparent,
+                                        containerColor = if (disableThinking || fastMode) cream.copy(alpha = .16f) else Color.Transparent,
                                         contentColor = cream,
+                                        disabledContentColor = cream.copy(alpha = .75f),
+                                        disabledContainerColor = if (fastMode) cream.copy(alpha = .12f) else Color.Transparent,
                                     ),
                                 ) {
-                                    Text(if (disableThinking) "免思考：开" else "免思考：关")
+                                    Text(if (disableThinking || fastMode) "免思考：开" else "免思考：关", fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        if (call.connectedAtMillis != null && !voice.replyBlocked && !voice.audioFocusSuspended) {
+                            var typedText by rememberSaveable(call.callId) { mutableStateOf("") }
+                            val sendTyped: () -> Unit = {
+                                val content = typedText.trim()
+                                if (content.isNotEmpty() && runtime.sendTypedUtterance(callId, content)) {
+                                    typedText = ""
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().imePadding(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = typedText,
+                                    onValueChange = { typedText = it },
+                                    modifier = Modifier.weight(1f).testTag("orbis-call-typed-input"),
+                                    singleLine = true,
+                                    placeholder = {
+                                        Text("不想说话就打字…", color = cream.copy(alpha = .5f), fontSize = 13.sp)
+                                    },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = cream,
+                                        unfocusedTextColor = cream,
+                                        cursorColor = cream,
+                                        focusedBorderColor = cream.copy(alpha = .5f),
+                                        unfocusedBorderColor = cream.copy(alpha = .24f),
+                                        focusedContainerColor = cream.copy(alpha = .08f),
+                                        unfocusedContainerColor = cream.copy(alpha = .05f),
+                                    ),
+                                )
+                                FilledTonalButton(
+                                    onClick = sendTyped,
+                                    enabled = typedText.isNotBlank(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.testTag("orbis-call-typed-send"),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = cream.copy(alpha = .22f),
+                                        contentColor = cream,
+                                        disabledContainerColor = cream.copy(alpha = .08f),
+                                        disabledContentColor = cream.copy(alpha = .35f),
+                                    ),
+                                ) {
+                                    Text("发送", fontSize = 13.sp)
                                 }
                             }
                         }

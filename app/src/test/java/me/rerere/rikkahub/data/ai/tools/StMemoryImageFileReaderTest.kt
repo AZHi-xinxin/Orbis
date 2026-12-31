@@ -26,6 +26,23 @@ class StMemoryImageFileReaderTest {
         } finally { temp.deleteRecursively() }
     }
 
+    @Test fun `pixel caps are inclusive and distinct from decode errors`() {
+        fun checkBounds(width: Int, height: Int, mime: String? = "image/jpeg") =
+            requireStImageBounds(width, height, mime, "image/jpeg")
+        checkBounds(5000, 4000)
+        checkBounds(16384, 1)
+        for ((w, h) in listOf(5001 to 4000, 16385 to 1, 1 to 16385)) {
+            assertEquals("st_image_pixel_limit", assertThrows(IllegalArgumentException::class.java) {
+                checkBounds(w, h)
+            }.message)
+        }
+        for (mime in listOf(null, "image/png")) {
+            assertEquals("st_image_invalid_dimensions_or_format", assertThrows(IllegalArgumentException::class.java) {
+                checkBounds(1, 1, mime)
+            }.message)
+        }
+    }
+
     @Test fun `oversize and disguised non-image input never reach staging`() {
         val temp = Files.createTempDirectory("st-image-bounds-test").toFile()
         try {

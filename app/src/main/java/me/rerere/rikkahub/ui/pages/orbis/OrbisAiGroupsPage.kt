@@ -23,9 +23,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.UserGroup
@@ -34,6 +40,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.appearanceForStyle
+import me.rerere.rikkahub.data.orbis.OrbisDraftStore
 import me.rerere.rikkahub.data.orbis.group.*
 import me.rerere.rikkahub.ui.components.ai.ModelSelector
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -66,6 +73,9 @@ fun OrbisAiGroupsPage(hostVisible: Boolean = true) {
     var removeTarget by remember { mutableStateOf<Pair<String, OrbisGroupMember>?>(null) }
     var retryTarget by remember { mutableStateOf<OrbisGroupMessage?>(null) }
     // Drafts may be large across many rooms: never serialize this map into saved-instance state.
+    val draftContext = LocalContext.current.applicationContext
+    val draftStore = remember(draftContext) { OrbisDraftStore.get(draftContext) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var drafts by remember { mutableStateOf(mapOf<String, String>()) }
     var attachmentDrafts by remember { mutableStateOf(mapOf<String, List<OrbisGroupAttachment>>()) }
     val room = state.rooms.find { it.id == state.selectedRoomId }
@@ -126,10 +136,31 @@ fun OrbisAiGroupsPage(hostVisible: Boolean = true) {
                     room == null -> GroupRoomList(state.rooms, state.runningRoomIds, !actionBusy && hostVisible,
                         onOpen = { id -> act { groups.selectRoom(id) } }, onCreate = { actionError = null; creating = true })
                     else -> key(room.id) {
+                        val roomDraftKey = remember(room.id) { OrbisDraftStore.aiGroupKey(room.id) }
+                        val initialRoomDraft = remember(room.id) { draftStore.read(roomDraftKey)?.text.orEmpty() }
+                        val currentDraft = drafts[room.id] ?: initialRoomDraft
+                        val roomDraftHolder = remember(room.id) { object { var text = currentDraft } }
+                        SideEffect { roomDraftHolder.text = currentDraft }
+                        LaunchedEffect(room.id, currentDraft) {
+                            delay(350)
+                            withContext(Dispatchers.IO) { draftStore.save(roomDraftKey, currentDraft) }
+                        }
+                        DisposableEffect(lifecycleOwner, room.id, roomDraftHolder) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_STOP) {
+                                    draftStore.save(roomDraftKey, roomDraftHolder.text)
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose {
+                                lifecycleOwner.lifecycle.removeObserver(observer)
+                                draftStore.save(roomDraftKey, roomDraftHolder.text)
+                            }
+                        }
                         GroupRoomContent(
                             room = room, state = state, settings = settings,
                             enabled = !actionBusy && hostVisible, hostVisible = hostVisible,
-                            draft = drafts[room.id].orEmpty(), onDraft = { drafts = drafts + (room.id to it) },
+                            draft = currentDraft, onDraft = { drafts = drafts + (room.id to it) },
                             attachments = attachmentDrafts[room.id].orEmpty(),
                             onAttachments = { attachmentDrafts = attachmentDrafts + (room.id to it) },
                             onAdd = { actionError = null; addingRoom = room.id }, onManage = { actionError = null; managingRoom = room.id },
@@ -141,7 +172,11 @@ fun OrbisAiGroupsPage(hostVisible: Boolean = true) {
                                     try {
                                         groups.send(room.id, text, target, selectedAttachments)
                                         // Acknowledged only after the human row and round were committed.
-                                        if (!preserveDraft && drafts[room.id] == text) drafts = drafts - room.id
+                                        if (!preserveDraft && (drafts[room.id] ?: initialRoomDraft) == text) {
+                                            drafts = drafts + (room.id to "")
+                                            roomDraftHolder.text = ""
+                                            draftStore.clear(roomDraftKey)
+                                        }
                                         if (!preserveDraft && attachmentDrafts[room.id] == selectedAttachments) attachmentDrafts = attachmentDrafts - room.id
                                         true
                                     } catch (cancelled: CancellationException) { throw cancelled }

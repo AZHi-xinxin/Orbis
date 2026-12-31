@@ -681,51 +681,93 @@ fun OrbisBottomDock(
     val starSurface = if (LocalChatTheme.current != null) starTheme?.body?.chrome?.surfaceFor("star")
         else starTheme?.body?.interfaceTheme?.let { it.star ?: starTheme.body.chrome.surfaceFor("star") ?: it.surface }
     val starColor = if (themedDock) colors.star else Color(0xFFFFE3A7)
+    val smallWindow = rememberOrbisSmallWindowMetrics()
     Box(modifier.fillMaxWidth().windowInsetsPadding(windowInsets)
-        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
-        // Reserve the protruding star inside layout bounds, so all 66 dp remain tappable.
-        Box(Modifier.fillMaxWidth().height(72.dp)) {
-            ThemeChromeSurface(role = "dock", radius = 22, modifier = Modifier.fillMaxWidth().height(58.dp).align(Alignment.BottomCenter),
-                shape = RoundedCornerShape(22.dp),
+        .padding(
+            start = smallWindow.dockOuterHorizontalPaddingDp.dp,
+            end = smallWindow.dockOuterHorizontalPaddingDp.dp,
+            bottom = smallWindow.dockOuterBottomPaddingDp.dp,
+        )) {
+        // Reserve the protruding star inside layout bounds, so the whole star remains tappable.
+        Box(Modifier.fillMaxWidth().height(smallWindow.dockTotalHeightDp.dp)) {
+            val barRadius = smallWindow.dockBarRadiusDp
+            ThemeChromeSurface(
+                role = "dock",
+                radius = barRadius.toInt(),
+                modifier = Modifier.fillMaxWidth().height(smallWindow.dockBarHeightDp.dp).align(Alignment.BottomCenter),
+                shape = RoundedCornerShape(barRadius.dp),
                 color = if (themedDock || LocalDarkMode.current) colors.dock else Color(0xE81F283D),
                 contentColor = if (themedDock) colors.onDock else Color.White.copy(alpha = .76f),
-                shadowElevation = if (deepSeekStyle) 0.dp else 10.dp) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                shadowElevation = if (deepSeekStyle) 0.dp else 10.dp,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = smallWindow.dockRowHorizontalPaddingDp.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center) {
+                    horizontalArrangement = Arrangement.Center,
+                ) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Text(currentLabel, style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 10.sp, lineHeight = 14.sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(vertical = 12.dp))
+                        Text(
+                            currentLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = smallWindow.dockLabelFontSizeSp.sp,
+                                lineHeight = smallWindow.dockLabelLineHeightSp.sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = smallWindow.dockLabelVerticalPaddingDp.dp),
+                        )
                     }
-                    Spacer(Modifier.width(80.dp))
+                    Spacer(Modifier.width(smallWindow.dockCenterSpacerWidthDp.dp))
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                        IconButton(onClick = onOpenNavigation,
-                            modifier = Modifier.size(68.dp, 48.dp)
-                                .semantics { contentDescription = navigationDescription }) {
-                            OrbisConstellation(Modifier.size(62.dp, 42.dp),
-                                color = if (themedDock) colors.star else Color(0xFFFFE0A0))
+                        IconButton(
+                            onClick = onOpenNavigation,
+                            modifier = Modifier.size(
+                                smallWindow.dockNavButtonWidthDp.dp,
+                                smallWindow.dockNavButtonHeightDp.dp,
+                            ).semantics { contentDescription = navigationDescription },
+                        ) {
+                            OrbisConstellation(
+                                Modifier.size(
+                                    smallWindow.dockConstellationWidthDp.dp,
+                                    smallWindow.dockConstellationHeightDp.dp,
+                                ),
+                                color = if (themedDock) colors.star else Color(0xFFFFE0A0),
+                            )
                         }
                     }
                 }
             }
-            Surface(onClick = onHome, shape = CircleShape,
-                color = Color.Transparent, contentColor = starColor,
-                border = if (starSurface == null) BorderStroke(5.dp, colors.page) else BorderStroke(1.dp, colors.star.copy(alpha=.35f)),
+            val starSize = smallWindow.dockStarSizeDp
+            val starIconSize = smallWindow.dockStarIconSizeDp
+            Surface(
+                onClick = onHome,
+                shape = CircleShape,
+                color = Color.Transparent,
+                contentColor = starColor,
+                border = if (starSurface == null) BorderStroke(smallWindow.dockStarBorderDp.dp, colors.page)
+                    else BorderStroke(1.dp, colors.star.copy(alpha = .35f)),
                 shadowElevation = if (deepSeekStyle) 0.dp else 10.dp,
-                modifier = Modifier.align(Alignment.TopCenter).size(66.dp)
-                    .semantics { contentDescription = homeDescription }) {
-                if (starSurface != null) ThemeChromeSurface(role="star",modifier=Modifier.fillMaxSize(),
-                    shape=CircleShape,radius=33,color=colors.homeButton,contentColor=starColor) {
-                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-                        OrbisStar(Modifier.size(36.dp),color=starColor,faceted=starSurface.imageFrame != null)
+                modifier = Modifier.align(Alignment.TopCenter).size(starSize.dp)
+                    .semantics { contentDescription = homeDescription },
+            ) {
+                if (starSurface != null) ThemeChromeSurface(
+                    role = "star",
+                    modifier = Modifier.fillMaxSize(),
+                    shape = CircleShape,
+                    radius = (starSize / 2f).toInt(),
+                    color = colors.homeButton,
+                    contentColor = starColor,
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        OrbisStar(Modifier.size(starIconSize.dp), color = starColor, faceted = starSurface.imageFrame != null)
                     }
-                } else Box(Modifier.fillMaxSize().background(Brush.linearGradient(
-                    if (themedDock) listOf(colors.homeButton, colors.homeButton)
-                    else listOf(Color(0xFF6982BA), Color(0xFF344B7C)))),
-                    contentAlignment = Alignment.Center) {
-                    OrbisStar(Modifier.size(36.dp), color = starColor)
+                } else Box(
+                    Modifier.fillMaxSize().background(Brush.linearGradient(
+                        if (themedDock) listOf(colors.homeButton, colors.homeButton)
+                        else listOf(Color(0xFF6982BA), Color(0xFF344B7C)))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OrbisStar(Modifier.size(starIconSize.dp), color = starColor)
                 }
             }
         }

@@ -112,6 +112,12 @@ private val CORE_DIRECT_TOOL_NAMES = setOf(
     "orbis_pdf_read",
     "orbis_atlas_snapshot",
     "orbis_model_timeline",
+    // Active Encounter co-play tools (only registered while an Encounter window is bound to this chat)
+    "encounter_join",
+    "encounter_look",
+    "encounter_act",
+    "encounter_wait",
+    "encounter_leave",
 )
 
 internal fun isSystemRequiredDirectToolName(toolName: String): Boolean =
@@ -128,8 +134,14 @@ internal fun hasStExecutionBinding(schema: InputSchema?, remoteName: String): Bo
 
 internal fun Tool.requiresStDirectCall(): Boolean {
     val id = hostApproval?.stableId ?: return false
-    if (!id.startsWith("mcp:")) return false
-    val remoteName = id.removePrefix("mcp:").substringAfter(':', "")
+    // bindToolApproval scopes MCP identities to the owning assistant.
+    val mcpId = when {
+        id.startsWith("mcp:") -> id
+        kotlin.uuid.Uuid.parseOrNull(id.substringBefore(':')) != null -> id.substringAfter(':')
+        else -> return false
+    }
+    if (!mcpId.startsWith("mcp:")) return false
+    val remoteName = mcpId.removePrefix("mcp:").substringAfter(':', "")
     return hasStExecutionBinding(parameters(), remoteName)
 }
 

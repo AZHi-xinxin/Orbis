@@ -72,7 +72,8 @@ internal fun OrbisChatMessageAvatar(
     val display = LocalSettings.current.displaySetting
     val deepSeekStyle = LocalOrbisDeepSeekStyle.current
     if (!shouldShowOrbisSideAvatar(message, model, assistant, display, deepSeekStyle)) return
-    val avatarSizeDp = display.appearanceForStyle(deepSeekStyle).normalized().chatAvatarSizeDp
+    val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics()
+    val avatarSizeDp = kotlin.math.round(display.appearanceForStyle(deepSeekStyle).normalized().chatAvatarSizeDp * smallWindow.chatAvatarScale).toInt().coerceAtLeast(22)
     val user = message.role == MessageRole.USER
     val useAssistant = assistant?.useAssistantAvatar == true
     val name = if (user) display.userNickname.ifBlank { stringResource(R.string.user_default_name) }

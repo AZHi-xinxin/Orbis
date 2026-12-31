@@ -42,7 +42,7 @@ class CharacterWidgetSettingsDeviceTest {
         val oldMode=preferences.getString("colorMode",null)
         assertEquals(Application::class.java, context.applicationContext.javaClass)
         check(GlobalContext.getOrNull() == null)
-        val owner = Assistant(name = "阿止 · 界面验收")
+        val owner = Assistant(name = "伙伴 · 界面验收")
         val store = openCharacterStore(context, owner.id.toString())
         // This test exercises the public starter, never an operator's private art fixture.
         val fixture = File(context.getExternalFilesDir(null), "no-fixture-${owner.id}.zip")

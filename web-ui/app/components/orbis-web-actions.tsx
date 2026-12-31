@@ -1,5 +1,5 @@
 import * as React from "react";
-import { FileArchive, MessageSquare, Palette, Telescope, Smartphone } from "lucide-react";
+import { ExternalLink, FileArchive, Gamepad2, MessageSquare, Palette, Telescope, Smartphone } from "lucide-react";
 import api from "~/services/api";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { Button } from "~/components/ui/button";
@@ -46,6 +46,21 @@ export function OrbisWebActions({ conversationId, appearanceOpen: appearance, on
         <DropdownMenuItem disabled={!conversationId || !protectedAccess} onSelect={() => setContext(true)}><Telescope />上下文 · 手动整理</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => setAppearance(true)}><Palette />外观与昵称</DropdownMenuItem>
         <DropdownMenuSeparator />
+        <DropdownMenuItem asChild className="cursor-pointer items-start">
+          <a href="https://consult.azhi-xinxin.cn/encounter/" target="_blank" rel="noopener noreferrer">
+            <Gamepad2 className="mt-0.5 text-primary" />
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex items-center justify-between">
+                相遇直通车
+                <ExternalLink className="size-3.5" />
+                <span className="sr-only">在新标签页打开</span>
+              </span>
+              <span className="text-xs leading-relaxed text-muted-foreground">
+                电脑建房。在手机 Orbis 的《相遇》打开双人房，输入六位门牌，点『电脑玩，手机陪』，再告诉助手门牌。
+              </span>
+            </span>
+          </a>
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => setPhoneInfo(true)}><Smartphone />手机专属能力 · 说明</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

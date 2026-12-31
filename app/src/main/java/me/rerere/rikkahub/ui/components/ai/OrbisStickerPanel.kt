@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
@@ -365,7 +366,7 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                 }
             }
             item(key = "add") {
-                StickerTile(enabled = !busy && !writeBlocked, onClick = {
+                StickerTile(itemKey = "add", enabled = !busy && !writeBlocked, onClick = {
                     operationError = null
                     notice = null
                     try { picker.launch(arrayOf("image/*")) }
@@ -378,10 +379,19 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
             items(visible, key = { it.id }) { sticker ->
                 val image = rememberStickerImage(repository, sticker, writeBlocked)
                 val file = image.file
-                val canInteract = !busy && !writeBlocked && (managing || onSendImage == null || sendEnabled) && file != null
+                val tileDimmed = shouldDimStickerTile(
+                    busy = busy,
+                    writeBlocked = writeBlocked,
+                    managing = managing,
+                    hasSendCallback = onSendImage != null,
+                    sendEnabled = sendEnabled,
+                    fileResolved = file != null,
+                    fileLoading = image.loading,
+                )
                 StickerTile(
+                    itemKey = sticker.id,
                     enabled = true,
-                    dimmed = !canInteract,
+                    dimmed = tileDimmed,
                     onClick = {
                         operationError = null
                         when {
@@ -425,7 +435,7 @@ private fun StickerLibrary(repository: AndroidStickerRepository,
                     } else null,
                 ) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                        StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxSize())
+                        StickerImage(file, sticker.tags.joinToString("、"), Modifier.fillMaxSize(), loading = image.loading)
                         if (sticker.aiNote.isNotBlank() || sticker.sendNoteWithImage) {
                             Surface(
                                 modifier = Modifier.align(Alignment.TopStart).padding(3.dp),
@@ -774,12 +784,33 @@ private data class StickerImageState(val file: File? = null, val loading: Boolea
 
 @Composable
 private fun rememberStickerImage(repository: AndroidStickerRepository, sticker: OrbisSticker, blocked: Boolean): StickerImageState {
-    val image by produceState(StickerImageState(), repository, sticker, blocked) {
-        value = StickerImageState(loading = !blocked)
-        if (!blocked) {
-            try { value = StickerImageState(withContext(Dispatchers.IO) { repository.fileForId(sticker.id) }, loading = false) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { value = StickerImageState(loading = false) }
+    val cached = remember(repository, sticker.id, blocked) {
+        if (blocked) null else repository.cachedFileForId(sticker.id)
+    }
+    val initial = remember(cached, blocked) {
+        when {
+            blocked -> StickerImageState(file = null, loading = false)
+            cached != null -> StickerImageState(file = cached, loading = false)
+            else -> StickerImageState(file = null, loading = true)
+        }
+    }
+    val image by produceState(initial, repository, sticker.id, blocked) {
+        if (blocked) {
+            value = StickerImageState(file = null, loading = false)
+            return@produceState
+        }
+        val fast = cached ?: repository.cachedFileForId(sticker.id)
+        if (fast != null) {
+            value = StickerImageState(file = fast, loading = false)
+            return@produceState
+        }
+        value = StickerImageState(file = null, loading = true)
+        try {
+            value = StickerImageState(withContext(Dispatchers.IO) { repository.fileForId(sticker.id) }, loading = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            value = StickerImageState(file = null, loading = false)
         }
     }
     return image
@@ -788,6 +819,7 @@ private fun rememberStickerImage(repository: AndroidStickerRepository, sticker: 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StickerTile(
+    itemKey: Any,
     enabled: Boolean = true,
     dimmed: Boolean = false,
     onClick: () -> Unit,
@@ -795,12 +827,18 @@ private fun StickerTile(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val interactionSource = remember(itemKey) { MutableInteractionSource() }
+    // Omit Material ripple indication inside LazyVerticalGrid: combinedClickable waits for long-press
+    // slop, so drag-to-scroll gesture cancellation can otherwise strand a dark pressed overlay on the
+    // touched tile. Tap sends immediately and long-press gives explicit haptic + preview dialog feedback.
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (dimmed) 0.58f else 1f)
+            .then(if (dimmed) Modifier.alpha(0.58f) else Modifier)
             .clip(shape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 enabled = enabled,
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -815,13 +853,13 @@ private fun StickerTile(
 }
 
 @Composable
-private fun StickerImage(model: Any?, description: String, modifier: Modifier) {
+private fun StickerImage(model: Any?, description: String, modifier: Modifier, loading: Boolean = false) {
     var failed by remember(model) { mutableStateOf(false) }
     Box(modifier, contentAlignment = Alignment.Center) {
         if (model != null && !failed) AsyncImage(model = model, contentDescription = description,
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
             onError = { failed = true })
-        else Text("图片不可用", fontSize = 10.sp, lineHeight = 14.sp, color = OrbisTheme.colors.mutedInk)
+        else if (!loading) Text("图片不可用", fontSize = 10.sp, lineHeight = 14.sp, color = OrbisTheme.colors.mutedInk)
     }
 }
 

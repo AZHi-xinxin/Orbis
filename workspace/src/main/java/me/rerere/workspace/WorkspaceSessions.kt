@@ -33,6 +33,7 @@ class WorkspaceSessions(
     private val changed: () -> Unit = {},
     private val outputLimit: Int = 128 * 1024,
     private val inputTimeoutMs: Long = 2_000,
+    private val shellHealth: WorkspaceShellHealth? = null,
 ) : Closeable {
     private val workers = Executors.newCachedThreadPool { Thread(it, "workspace-session").apply { isDaemon = true } }
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "workspace-session-watch").apply { isDaemon = true } }
@@ -119,7 +120,14 @@ class WorkspaceSessions(
         try {
             // This worker remains alive until waitFor completes. Native parent-death is tied
             // to the spawning Linux thread as well as to the Android process.
-            process = starter(run.scope,run.command,run.cwd)
+            val observe = shellHealth?.begin(run.scope.root)
+            process = try {
+                starter(run.scope,run.command,run.cwd)
+            } catch (failure: Exception) {
+                if (failure.message == "workspace_proot_missing" || failure.message == "workspace_proot_start_failed")
+                    observe?.invoke(WorkspaceCommandResult(127, "", "", capabilityError = failure.message))
+                throw failure
+            }
             synchronized(this) {
                 run.process = process
                 if (states[id]?.phase == "stopping" || !allowed(run.scope)) process.destroyForcibly()
@@ -127,10 +135,21 @@ class WorkspaceSessions(
                 updateStartReceipt(run.scope,id,"started")
             }
             val out = drain(id,run,process.inputStream)
-            val err = drain(id,run,process.errorStream)
+            val startupError = if (observe != null) java.io.ByteArrayOutputStream() else null
+            val err = drain(id,run,process.errorStream,startupError)
             val exit = process.waitFor()
             out.join(1000); err.join(1000)
-            synchronized(this) { finish(id,run,if(states[id]?.phase == "stopping") "stopped" else "exited",states[id]?.code,exit) }
+            synchronized(this) {
+                val state = states.getValue(id)
+                val stopped = state.phase == "stopping"
+                var code = state.code
+                if (!stopped && observe != null && (exit == 0 || exit == 1)) {
+                    val startup = if (exit == 1 && !err.isAlive) startupError?.toString("UTF-8").orEmpty() else ""
+                    if (isStartupCwdFailure(startup)) code = WorkspaceShellHealth.Status.CWD_UNSUPPORTED.error
+                    observe(WorkspaceCommandResult(exit, "", startup, capabilityError = code))
+                }
+                finish(id,run,if (stopped) "stopped" else "exited",code,exit)
+            }
         } catch (failure: Exception) {
             process?.destroyForcibly()
             // Never release a live process's destructive-operation lease.
@@ -232,10 +251,12 @@ class WorkspaceSessions(
             states[id]=states.getValue(id).copy(phase=phase,code="workspace_session_storage_failed",exitCode=exit)
         } finally { runs.remove(id); run.lease.close(); changed() }
     }
-    private fun drain(id: String,run: Run,stream: java.io.InputStream) = Thread({
+    private fun drain(id: String,run: Run,stream: java.io.InputStream,
+                      prefix: java.io.ByteArrayOutputStream? = null) = Thread({
         try { stream.use { input ->
             val bytes=ByteArray(8192)
             while(true) { val count=input.read(bytes); if(count<0) break
+                if (prefix != null && prefix.size() < 4096) prefix.write(bytes,0,minOf(count,4096-prefix.size()))
                 synchronized(this) { if(runs[id] === run) { run.buffer.append(bytes,count); run.dirty=true } }
             }
         } } catch (_: Exception) { /* Shutdown closes pipes; never escape a daemon thread. */ }

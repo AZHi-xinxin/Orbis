@@ -3,11 +3,15 @@ package me.rerere.rikkahub.ui.pages.extensions.workspace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -35,6 +39,7 @@ class WorkspaceDetailVM(
 
     private val _installError = MutableStateFlow<String?>(null)
     val installError = _installError.asStateFlow()
+    private var searchJob: Job? = null
 
     init {
         loadWorkspace()
@@ -42,11 +47,16 @@ class WorkspaceDetailVM(
     }
 
     fun selectArea(area: WorkspaceStorageArea) {
+        searchJob?.cancel()
         _state.update {
             it.copy(
                 area = area,
                 path = "",
                 entries = emptyList(),
+                searchQuery = "",
+                searchResults = emptyList(),
+                searching = false,
+                searchTruncated = false,
                 error = null,
             )
         }
@@ -55,21 +65,94 @@ class WorkspaceDetailVM(
 
     fun open(entry: WorkspaceFileEntry) {
         if (!entry.isDirectory) return
-        _state.update { it.copy(path = entry.path, entries = emptyList(), error = null) }
+        searchJob?.cancel()
+        _state.update {
+            it.copy(
+                path = entry.path,
+                entries = emptyList(),
+                searchQuery = "",
+                searchResults = emptyList(),
+                searching = false,
+                searchTruncated = false,
+                error = null,
+            )
+        }
         refresh()
     }
 
     fun goUp() {
         val path = state.value.path
         if (path.isBlank()) return
+        searchJob?.cancel()
         _state.update {
             it.copy(
                 path = path.substringBeforeLast('/', missingDelimiterValue = ""),
                 entries = emptyList(),
+                searchQuery = "",
+                searchResults = emptyList(),
+                searching = false,
+                searchTruncated = false,
                 error = null,
             )
         }
         refresh()
+    }
+
+    fun updateSearchQuery(query: String) {
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _state.update {
+                it.copy(
+                    searchQuery = query,
+                    searchResults = emptyList(),
+                    searching = false,
+                    searchTruncated = false,
+                )
+            }
+            return
+        }
+        val areaSnapshot = state.value.area
+        val pathSnapshot = state.value.path
+        _state.update { it.copy(searchQuery = query, searching = true, error = null) }
+        searchJob = viewModelScope.launch {
+            delay(220)
+            runCatching {
+                searchWorkspaceFiles(
+                    startPath = pathSnapshot,
+                    query = trimmed,
+                    listDir = { dir ->
+                        repository.listFiles(id = id, area = areaSnapshot, path = dir)
+                    },
+                )
+            }.onSuccess { result ->
+                _state.update { current ->
+                    if (current.area == areaSnapshot && current.path == pathSnapshot && current.searchQuery == query) {
+                        current.copy(
+                            searchResults = result.entries,
+                            searching = false,
+                            searchTruncated = result.truncated,
+                        )
+                    } else current
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                _state.update {
+                    it.copy(
+                        searching = false,
+                        error = error.message ?: "搜索工作区文件失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearSearch() {
+        updateSearchQuery("")
+    }
+
+    fun dismissImportStatus() {
+        _state.update { it.copy(importStatus = null) }
     }
 
     fun refresh() {
@@ -106,6 +189,10 @@ class WorkspaceDetailVM(
                 )
             }.onSuccess {
                 refresh()
+                val activeQuery = state.value.searchQuery
+                if (activeQuery.isNotBlank()) {
+                    updateSearchQuery(activeQuery)
+                }
             }.onFailure { error ->
                 _state.update { it.copy(error = error.message ?: "删除失败") }
             }
@@ -113,19 +200,65 @@ class WorkspaceDetailVM(
     }
 
     fun importFile(inputStream: InputStream, fileName: String) {
+        importFiles(listOf(WorkspaceImportRequest(fileName = fileName, openStream = { inputStream })))
+    }
+
+    fun importFiles(items: List<WorkspaceImportRequest>) {
+        if (items.isEmpty()) return
+        val areaSnapshot = state.value.area
+        val destinationSnapshot = state.value.path
         viewModelScope.launch {
-            runCatching {
-                repository.importFile(
-                    id = id,
-                    area = state.value.area,
-                    destinationPath = state.value.path,
-                    fileName = fileName,
-                    inputStream = inputStream,
+            _state.update {
+                it.copy(
+                    importing = true,
+                    error = null,
+                    importStatus = "准备导入 ${items.size} 个文件…",
                 )
-            }.onSuccess {
-                refresh()
-            }.onFailure { error ->
-                _state.update { it.copy(error = error.message ?: "导入文件失败") }
+            }
+            var succeeded = 0
+            val failedNames = mutableListOf<String>()
+            items.forEachIndexed { index, item ->
+                val safeName = sanitizeImportFileName(item.fileName, index + 1)
+                _state.update {
+                    it.copy(importStatus = "正在导入 ${index + 1}/${items.size}：$safeName…")
+                }
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val stream = item.openStream()
+                            ?: throw java.io.IOException("无法读取文件流")
+                        repository.importFile(
+                            id = id,
+                            area = areaSnapshot,
+                            destinationPath = destinationSnapshot,
+                            fileName = safeName,
+                            inputStream = stream,
+                        )
+                    }
+                }
+                if (result.isSuccess) {
+                    succeeded++
+                } else {
+                    val err = result.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    failedNames.add(safeName)
+                }
+            }
+            val summary = when {
+                failedNames.isEmpty() -> "已成功导入 $succeeded 个文件"
+                succeeded == 0 -> "导入失败（${failedNames.size} 个文件未能读取）"
+                else -> "已导入 $succeeded/${items.size} 个文件（失败：${failedNames.take(2).joinToString("、")}${if (failedNames.size > 2) " 等" else ""}）"
+            }
+            _state.update {
+                it.copy(
+                    importing = false,
+                    importStatus = summary,
+                    error = if (succeeded == 0 && failedNames.isNotEmpty()) summary else it.error,
+                )
+            }
+            refresh()
+            val activeQuery = state.value.searchQuery
+            if (activeQuery.isNotBlank()) {
+                updateSearchQuery(activeQuery)
             }
         }
     }
@@ -261,6 +394,11 @@ class WorkspaceDetailVM(
     }
 }
 
+data class WorkspaceImportRequest(
+    val fileName: String,
+    val openStream: () -> InputStream?,
+)
+
 data class WorkspaceDetailState(
     val workspace: WorkspaceEntity? = null,
     val area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
@@ -268,6 +406,12 @@ data class WorkspaceDetailState(
     val entries: List<WorkspaceFileEntry> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
+    val searchQuery: String = "",
+    val searchResults: List<WorkspaceFileEntry> = emptyList(),
+    val searching: Boolean = false,
+    val searchTruncated: Boolean = false,
+    val importing: Boolean = false,
+    val importStatus: String? = null,
 )
 
 data class WorkspaceTerminalState(

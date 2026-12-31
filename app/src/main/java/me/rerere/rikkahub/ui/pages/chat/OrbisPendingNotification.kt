@@ -28,9 +28,23 @@ import me.rerere.rikkahub.data.orbis.isConversationNotification
  * Only unmaterialized cards are projected: compaction/deletion of committed history stays final.
  */
 internal fun orbisPendingConversationNotifications(events: List<OrbisInboxEvent>, conversation: Conversation): List<OrbisInboxEvent> {
-    val materialized = conversation.messageNodes.flatMap { it.messages }.map { it.id.toString() }.toSet()
-    return events.filter { it.isConversationNotification(conversation.assistantId.toString(), conversation.id.toString()) &&
-        it.id !in materialized }.sortedBy { it.receivedAt }
+    if (events.isEmpty()) return emptyList()
+    val assistantId = conversation.assistantId.toString()
+    val conversationId = conversation.id.toString()
+    val relevant = events.filter { it.isConversationNotification(assistantId, conversationId) }
+    if (relevant.isEmpty()) return emptyList()
+    val relevantIds = relevant.mapTo(HashSet(relevant.size)) { it.id }
+    val materialized = HashSet<String>(relevant.size)
+    for (node in conversation.messageNodes) {
+        for (msg in node.messages) {
+            val idStr = msg.id.toString()
+            if (idStr in relevantIds) {
+                materialized.add(idStr)
+                if (materialized.size == relevantIds.size) return emptyList()
+            }
+        }
+    }
+    return relevant.filter { it.id !in materialized }.sortedBy { it.receivedAt }
 }
 
 internal fun independentNotificationLabel(event: OrbisInboxEvent): String = when (event.state) {

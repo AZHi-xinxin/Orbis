@@ -22,7 +22,11 @@ import me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone
 import me.rerere.rikkahub.utils.fileSizeToString
 
 @Composable
-internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChanged: (Boolean) -> Unit = {}) {
+internal fun TemporaryFilesPanel(
+    cleanup: TemporaryFileCleanup,
+    onCleaningChanged: (Boolean) -> Unit = {},
+    onCleaned: () -> Unit = {},
+) {
     var preview by remember(cleanup) { mutableStateOf<TemporaryFilePreview?>(null) }
     var scanning by remember { mutableStateOf(true) }
     var cleaning by remember { mutableStateOf(false) }
@@ -49,10 +53,10 @@ internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChange
     }
     Column(Modifier.fillMaxWidth().testTag("temporary-files-panel").padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("临时文件清理", style = MaterialTheme.typography.titleLarge)
-        Text("检查超过 24 小时的备份、导入和上传临时文件。重复旧备份会核对内容，每组至少保留一份。",
+        Text("安全自清理（临时与中断残留）", style = MaterialTheme.typography.titleLarge)
+        Text("只清理超过 24 小时的备份/导入临时文件、中断打包目录、无完成标记的孤立未完成本机存档，以及内容完全重复的旧修复备份（每组至少留一份）。",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("当前聊天、头像壁纸、正式自动存档和 AI 工作区不会在这里删除。",
+        Text("当前聊天、头像壁纸、完整正式自动存档和 AI 工作区绝对不会在这里删除。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (scanning) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -68,10 +72,19 @@ internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChange
                     Column(Modifier.weight(1f)) {
                         Text(when (kind) {
                             TemporaryFileKind.BACKUP_TRANSFER -> "备份与导入临时文件"
+                            TemporaryFileKind.STAGING_DIRECTORY -> "中断残留的打包临时目录"
+                            TemporaryFileKind.ORPHAN_LOCAL_BACKUP -> "未完成的孤立本机存档"
                             TemporaryFileKind.DUPLICATE_REPAIR -> "重复的旧修复备份"
                         })
-                        Text("${result.count(kinds)} 个 · ${result.bytes(kinds).fileSizeToString()}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            when (kind) {
+                                TemporaryFileKind.STAGING_DIRECTORY -> "${result.count(kinds)} 个目录 · ${result.bytes(kinds).fileSizeToString()}"
+                                TemporaryFileKind.ORPHAN_LOCAL_BACKUP -> "${result.count(kinds)} 个残留 · ${result.bytes(kinds).fileSizeToString()}（无完成标记，不删正式存档）"
+                                else -> "${result.count(kinds)} 个 · ${result.bytes(kinds).fileSizeToString()}"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
@@ -113,6 +126,7 @@ internal fun TemporaryFilesPanel(cleanup: TemporaryFileCleanup, onCleaningChange
                             notice = "已清理 ${receipt.deleted} 个，约 ${receipt.bytes.fileSizeToString()}。" +
                                 if (receipt.backupBusy) "正在备份，剩余文件保留，请完成后重试。"
                                 else if (receipt.skipped > 0) "${receipt.skipped} 个文件已变化或未能删除，已跳过。" else "其余文件保持原样。"
+                            if (receipt.deleted > 0) onCleaned()
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { noticeError = true; notice = "清理已停止，剩余文件保留；重新扫描可查看当前占用。" }
                         finally { cleaning = false; onCleaningChanged(false); revision++ }

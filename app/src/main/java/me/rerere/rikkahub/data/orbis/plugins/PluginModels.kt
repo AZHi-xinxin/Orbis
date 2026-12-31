@@ -7,6 +7,7 @@ import java.security.MessageDigest
 
 internal val pluginJson = Json { encodeDefaults = true; ignoreUnknownKeys = false }
 internal const val PLUGIN_CODE_BYTES = 96 * 1024
+internal const val PLUGIN_PAGE_HTML_BYTES = 256 * 1024
 internal const val PLUGIN_OUTPUT_BYTES = 128 * 1024
 // Recent diagnostic history only; this is not an execution-call quota.
 internal const val PLUGIN_CALL_LIMIT = 128
@@ -113,7 +114,15 @@ internal val pluginPermissions = linkedMapOf(
         require(events.map {it.event}.distinct().size==events.size &&
             (events.isEmpty() || "events" in permissions || "all" in permissions)) {"plugin_event_invalid"}
         events.forEach {it.validate()}
-        require(pageHtml==null || pageHtml.toByteArray().size<=256*1024) {"plugin_page_invalid"}
+        val pageHtmlBytes = pageHtml?.toByteArray(Charsets.UTF_8)?.size ?: 0
+        if (pageHtmlBytes > PLUGIN_PAGE_HTML_BYTES) {
+            throw PluginSizeLimitException(
+                code = "plugin_page_html_size",
+                field = "manifest.pageHtml",
+                actualBytes = pageHtmlBytes,
+                limitBytes = PLUGIN_PAGE_HTML_BYTES,
+            )
+        }
     }
     fun hash(): String = MessageDigest.getInstance("SHA-256").digest(pluginJson.encodeToString(this).toByteArray())
         .joinToString("") { "%02x".format(it) }
@@ -176,6 +185,14 @@ internal data class PluginRecordedCallOutcome(
     val method: String,
     val outcome: String,
 )
+
+internal class PluginSizeLimitException(
+    val code: String,
+    val field: String,
+    val actualBytes: Int,
+    val limitBytes: Int,
+    val atLeast: Boolean = false,
+) : IllegalArgumentException(code)
 
 internal fun pluginError(error: Throwable): String = when (error) {
     is kotlinx.coroutines.TimeoutCancellationException -> "plugin_timeout"
@@ -404,10 +421,34 @@ internal class PluginLocalDiagnostics(private val file: java.io.File) {
     }
 }
 
+internal fun pluginErrorText(error: Throwable): String = when (error) {
+    is PluginSizeLimitException -> pluginSizeLimitErrorText(error)
+    else -> pluginErrorText(pluginError(error))
+}
+
+private fun pluginSizeLimitErrorText(error: PluginSizeLimitException): String = when (error.code) {
+    "plugin_page_html_size" ->
+        "${error.field} 的 UTF-8 体积为 ${error.actualBytes} 字节，已超过上限 ${error.limitBytes / 1024} KiB（${error.limitBytes} 字节），请精简页面代码或资源后重试。"
+    "plugin_package_size" -> when {
+        error.field == "manifest" ->
+            "传入的 manifest JSON（UTF-8）体积为 ${error.actualBytes} 字节，已超过上限 ${error.limitBytes / 1024} KiB（${error.limitBytes} 字节；其中 manifest.pageHtml 单独上限为 ${PLUGIN_PAGE_HTML_BYTES / 1024} KiB / $PLUGIN_PAGE_HTML_BYTES 字节），请精简页面、脚本或模块后重试。"
+        error.atLeast ->
+            "插件包文件（含 format/version 外壳）体积已超过上限 ${error.limitBytes / 1024} KiB（${error.limitBytes} 字节，已读取超过限制并停止；其中 manifest.pageHtml 单独上限为 ${PLUGIN_PAGE_HTML_BYTES / 1024} KiB / $PLUGIN_PAGE_HTML_BYTES 字节），请精简页面、脚本或模块后重试。"
+        else ->
+            "插件整包（含 format/version 外壳）的 UTF-8 体积为 ${error.actualBytes} 字节，已超过上限 ${error.limitBytes / 1024} KiB（${error.limitBytes} 字节；其中 manifest.pageHtml 单独上限为 ${PLUGIN_PAGE_HTML_BYTES / 1024} KiB / $PLUGIN_PAGE_HTML_BYTES 字节），请精简页面、脚本或模块后重试。"
+    }
+    else -> pluginErrorText(error.code)
+}
+
 internal fun pluginErrorText(code: String): String = when (code) {
     "plugin_timeout" -> "运行已达到这个插件的时间上限，本次已停止。"
     "plugin_runtime_invalid" -> "运行时间需为 1–3600 秒，无需额外长任务授权。"
     "plugin_page_invalid" -> "插件页面定义有误，请检查输入字段和按钮。"
+    "plugin_page_html_size" -> "manifest.pageHtml 超出体积上限（UTF-8 最多 256 KiB / 262144 字节），请精简页面代码或资源后重试。"
+    "plugin_package_size" -> "插件整包或传入的 manifest JSON 体积超出上限（UTF-8 最多 384 KiB / 393216 字节；其中 manifest.pageHtml 单独上限为 256 KiB / 262144 字节），请精简页面、脚本或模块后重试。"
+    "plugin_package_invalid" -> "插件包格式无效，请确认文件为有效的 .orbis-plugin.json（format 为 \"orbis-plugin\"、version 为 1）。"
+    "plugin_name_exists" -> "已存在同 name 的插件。直接导入文件不会覆盖已有同名插件，请修改 manifest.name 后作为新插件导入；若要更新已有插件，请先 read 获取原 id 与 revision，再调用 propose 提交新版本。"
+    "plugin_name_immutable" -> "更新已有插件时不能修改 manifest.name；请保持原 name，或新建一个插件。"
     "plugin_module_disabled" -> "请先在当前助手设置中开启对应的朗读或音乐功能。"
     "plugin_disabled" -> "插件或个人插件功能已关闭。"
     "plugin_not_approved" -> "这个版本还没有获准使用，请在插件详情查看。"

@@ -31,7 +31,9 @@ import me.rerere.ai.core.TokenUsage
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val historyBytes:Int? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val tailBytes:Int? = null)
+    val tailBytes:Int? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val plan62Wire:Plan62WireCounts? = null)
 
 /** Only allowlisted numeric usage fields leave the process; no response body or provider IDs. */
 @Serializable data class PrefixUsageSnapshot(
@@ -93,6 +95,7 @@ internal fun PrefixObservation.withUsage(usage: TokenUsage,
 )
 
 internal class DeepSeekPrefixProbe {
+    internal val plan62 = Plan62WireProbe()
     private data class Part(val role:String,val bytes:Int,val blocks:List<String>,val sources:List<String>)
     private data class Stamp(val slot:String,val sequence:Int,val tools:String,val options:String,val messages:List<Part>)
     private val previous=linkedMapOf<String,Stamp>()

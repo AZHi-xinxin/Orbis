@@ -171,6 +171,8 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         callNativeAudioAssistantId: () -> String? = { null },
         enqueueObservedMessage: ((ASRCorrectionResult, VoiceUtteranceAudio?) -> Deferred<String?>)? = null,
         assistantId: String? = null,
+        streamForReply: ((Deferred<String?>) -> me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel?)? = null,
+        speakStream: (suspend (kotlinx.coroutines.channels.ReceiveChannel<String>) -> Unit)? = null,
     ): Boolean {
         if (current != null) return false
         val session = Session(callId, conversationId, enqueueMessage, onEnded, checkReplyResume)
@@ -329,6 +331,15 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
                         canResumeOwnedVoiceReplies(stillOwned = { current === session && !session.ending },
                             checkReady = session.checkReplyResume)
                     },
+                    streamForReply = streamForReply,
+                    speakStream = speakStream?.let { original -> { chunks ->
+                        val capture = session.audioCapture
+                        capture?.playbackStarted()
+                        try { original(chunks) } finally { capture?.playbackEnded() }
+                    } },
+                    allowHardwareAecDuplex = {
+                        runCatching { android.media.audiofx.AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+                    },
                 )
                 if (session.focusState != VoiceAudioFocusState.AVAILABLE) voiceSession.setAudioFocusSuspended(true)
             } catch (e: CancellationException) {
@@ -364,6 +375,13 @@ class OrbisVoiceCallRuntime private constructor(private val context: Context) {
         val settings = org.koin.core.context.GlobalContext.get()
             .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
         return settings.callNativeAudioEligible(assistantId)
+    }
+
+    @MainThread
+    fun sendTypedUtterance(callId: String, text: String): Boolean {
+        val session = current?.takeIf { it.callId == callId && !it.ending && it.connectedAtMillis != null }
+            ?: return false
+        return voiceSession.submitTypedUtterance(text)
     }
 
     @MainThread

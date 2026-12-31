@@ -35,4 +35,27 @@ class OrbisCharacterToolTest {
     @Test fun missingExpressionCannotLockBlankSprite() { assertThrows(IllegalArgumentException::class.java) { call(store(), """{"action":"set_expression_policy","expected_revision":1,"allowed":["angry"],"duration_seconds":60}""") } }
     @Test fun infinitePolicyRejects() { assertThrows(IllegalArgumentException::class.java) { call(store(), """{"action":"set_expression_policy","expected_revision":1,"allowed":["calm"],"duration_seconds":86401}""") } }
     @Test fun unknownSpriteRejects() { assertThrows(IllegalArgumentException::class.java) { call(store(), """{"action":"set_sprite","expected_revision":1,"asset_id":"outside"}""") } }
+
+    @Test fun gesturesOnlyAppearInStorageWhenACompleteDesktopSetIsPresent() {
+        val s = store()
+        val current = s.read()
+        val expression = current.presentation.assets.single()
+        fun sprite(tag: String) = expression.copy(id = tag, kind = CharacterAssetKind.POSE, tag = tag)
+        fun listed() = call(s, """{"action":"get"}""").getValue("sprites").jsonArray.map {
+            it.jsonObject.getValue("id").jsonPrimitive.content
+        }.toSet()
+        val common = listOf(sprite("pose-neutral"), expression)
+        val lone = s.save(current.copy(presentation = current.presentation.copy(
+            assets = common + sprite("pose-stand"), widgetAssetId = "pose-neutral",
+        )), current.revision)
+        assertEquals(setOf("pose-neutral", "calm", "pose-stand"), listed())
+        val full = common + DragPose.entries.map { sprite(it.tag) }
+        val saved = s.save(lone.copy(presentation = lone.presentation.copy(assets = full)), lone.revision)
+        assertEquals(setOf("pose-neutral", "calm"), listed())
+        assertEquals(full, s.read().presentation.assets)
+        val stream = java.io.ByteArrayOutputStream()
+        s.export(stream, includeLines = false)
+        assertEquals(full, CharacterArchive.read(stream.toByteArray().inputStream()).presentation?.assets)
+        assertTrue(s.removeAsset("pose-stand-blink", saved.revision).presentation.assets.none { it.id == "pose-stand-blink" })
+    }
 }

@@ -46,3 +46,22 @@ internal fun stickerPanelFeedback(notice: String?, busy: Boolean, writeBlocked: 
             else -> null
         },
     ).filter(String::isNotBlank).distinct()
+
+/**
+ * Only dim a sticker tile when interaction is genuinely unavailable (busy, write-blocked,
+ * send disabled in send mode, or confirmed missing image). Transient initial file lookup while
+ * scrolling a lazy grid must not flash or dim tiles to 0.58 alpha.
+ */
+internal fun shouldDimStickerTile(
+    busy: Boolean,
+    writeBlocked: Boolean,
+    managing: Boolean,
+    hasSendCallback: Boolean,
+    sendEnabled: Boolean,
+    fileResolved: Boolean,
+    fileLoading: Boolean,
+): Boolean {
+    if (busy || writeBlocked) return true
+    if (!managing && hasSendCallback && !sendEnabled) return true
+    return !fileLoading && !fileResolved
+}

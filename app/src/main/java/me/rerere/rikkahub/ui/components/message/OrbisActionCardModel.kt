@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -40,6 +41,7 @@ internal enum class OrbisActionCardKind(val wireName: String) {
     QUICK_FIX("quick_fix"),
     COMPANION_SETUP("companion_setup"),
     APK_INSTALL("apk_install"),
+    APPEARANCE("appearance"),
     PORTAL("portal");
 
     companion object {
@@ -251,6 +253,7 @@ internal val ORBIS_ACTION_QUICK_FIX_KINDS: Set<String> = setOf(
     "toggle_video_call_burst_frames",
     "enable_ds_reasoning_preset",
     "toggle_voice_call_no_thinking",
+    "toggle_voice_call_fast_mode",
     "enable_ai_change_self_avatar",
     "enable_ai_change_human_avatar",
     "toggle_local_tool",
@@ -263,6 +266,7 @@ internal val ORBIS_ACTION_QUICK_FIX_KINDS: Set<String> = setOf(
     "toggle_tool_timing_hints",
     "toggle_deferred_tools",
     "open_system_permission",
+    "safe_storage_cleanup",
 )
 
 /**
@@ -441,6 +445,11 @@ internal data class OrbisActionCardData(
     val apkSignatureSchemes: List<String> = emptyList(),
     val apkPermissions: List<OrbisApkPermissionBadge> = emptyList(),
     val apkNote: String? = null,
+    val appearanceTarget: String? = null,
+    val appearanceValue: String? = null,
+    val appearanceOpacity: Float? = null,
+    val appearanceTextColor: String? = null,
+    val appearanceDisplayName: String? = null,
 ) {
     val dedupeKey: String
         get() = when (kind) {
@@ -452,6 +461,8 @@ internal data class OrbisActionCardData(
                 "quick_fix:${fixKind.orEmpty()}:${targetKey.orEmpty()}:${targetModelId.orEmpty()}:${desiredEnabled?.toString().orEmpty()}"
             OrbisActionCardKind.COMPANION_SETUP -> "companion_setup:${setupTarget.orEmpty()}"
             OrbisActionCardKind.APK_INSTALL -> "apk_install:${apkPackageName.orEmpty()}:${apkSha256.orEmpty()}"
+            OrbisActionCardKind.APPEARANCE ->
+                "appearance:${appearanceTarget.orEmpty()}:${appearanceValue.orEmpty()}:${targetKey.orEmpty()}:${desiredEnabled?.toString().orEmpty()}"
             OrbisActionCardKind.PORTAL -> "portal:${destinationId.orEmpty()}"
         }
 }
@@ -772,6 +783,7 @@ private fun parseExplicitActionCard(obj: JsonObject, fallbackId: String): OrbisA
                 "toggle_video_call_burst_frames" -> "切换「视频通话说话多帧连拍（最多 4 帧）」"
                 "enable_ds_reasoning_preset" -> "一键套用 DeepSeek 思考链优化"
                 "toggle_voice_call_no_thinking" -> "切换语音通话关闭思考模式"
+                "toggle_voice_call_fast_mode" -> "切换极速轻量语音通话模式"
                 "enable_ai_change_self_avatar" -> "开启「允许 AI 更换它自己的头像」"
                 "enable_ai_change_human_avatar" -> "开启「允许 AI 更换我的头像」"
                 "toggle_local_tool" -> {
@@ -792,6 +804,7 @@ private fun parseExplicitActionCard(obj: JsonObject, fallbackId: String): OrbisA
                 "toggle_tool_timing_hints" -> "切换「工具计时提示」"
                 "toggle_deferred_tools" -> "切换「低频工具按需折叠（省 Token）」"
                 "open_system_permission" -> ORBIS_SYSTEM_PERMISSION_JUMPS.getValue(targetKey!!).title
+                "safe_storage_cleanup" -> "一键安全清理空间"
                 else -> "一键补齐配置"
             }
             val secondaryPortal: Pair<String, String>? = when (fixKind) {
@@ -805,15 +818,18 @@ private fun parseExplicitActionCard(obj: JsonObject, fallbackId: String): OrbisA
                 "toggle_model_timeline" -> "去时间线设置" to "pref_model_timeline"
                 "toggle_tool_timing_hints" -> "去聊天偏好" to "pref_tool_timing"
                 "toggle_deferred_tools" -> "去折叠设置" to "assistant_tool_folding"
+                "safe_storage_cleanup" -> "查看空间明细" to "tool_attachments"
                 else -> null
             }
             val fixedBadge = when (fixKind) {
                 "open_system_permission" -> "系统权限直达"
                 "toggle_local_tool" -> "本地工具开关确认"
+                "safe_storage_cleanup" -> "安全自清理 · 空间瘦身"
                 else -> "配置开关确认"
             }
             val fixedHint = when (fixKind) {
                 "open_system_permission" -> "仅跳转到对应权限页面，绝不自动开启或修改任何系统权限"
+                "safe_storage_cleanup" -> "已默认全选 24 小时前临时与中断残留，绝不删聊天记录、头像壁纸、正式存档或工作区"
                 else -> "须你亲手点击才会生效，仅改上述明确开关，随时可在设置页改回"
             }
             OrbisActionCardData(
@@ -822,10 +838,10 @@ private fun parseExplicitActionCard(obj: JsonObject, fallbackId: String): OrbisA
                 title = fixedTitle,
                 subtitle = "",
                 badge = fixedBadge,
-                primaryLabel = if (fixKind == "open_system_permission") {
-                    ORBIS_SYSTEM_PERMISSION_JUMPS.getValue(targetKey!!).buttonLabel
-                } else {
-                    "确认修改"
+                primaryLabel = when (fixKind) {
+                    "open_system_permission" -> ORBIS_SYSTEM_PERMISSION_JUMPS.getValue(targetKey!!).buttonLabel
+                    "safe_storage_cleanup" -> "一键安全清理"
+                    else -> "确认修改"
                 },
                 secondaryLabel = secondaryPortal?.first,
                 hint = fixedHint,
@@ -860,6 +876,85 @@ private fun parseExplicitActionCard(obj: JsonObject, fallbackId: String): OrbisA
         }
 
         OrbisActionCardKind.APK_INSTALL -> null
+
+        OrbisActionCardKind.APPEARANCE -> {
+            val target = obj["appearance_target"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (target !in ORBIS_APPEARANCE_TARGETS) return null
+            val rawValue = obj["appearance_value"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val targetKey = obj["target_key"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            val desiredEnabled = (obj["enabled"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+            val opacity = (obj["appearance_opacity"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+                ?.let(::normalizeFloatingOpacityOrNull)
+            val textColor = obj["appearance_text_color"]?.jsonPrimitive?.contentOrNull
+                ?.let(::resolveFloatingTextColorOptionKeyOrNull)
+            val displayName = obj["appearance_display_name"]?.jsonPrimitive?.contentOrNull?.trim()?.take(80)
+                ?.takeIf { it.isNotEmpty() }
+            val ownerAssistantId = obj["owner_assistant_id"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+            val normalizedValue = when (target) {
+                "floating_popup_preset" -> resolveFloatingPresetExplicitOrNull(rawValue)?.key ?: return null
+                "floating_popup_skin" -> rawValue?.takeIf { it.matches(Regex("[a-f0-9]{64}")) } ?: return null
+                "floating_popup_enabled" -> null
+                "chat_material_preset" -> resolveMaterialThemePresetOrNull(rawValue)?.id ?: return null
+                "chat_theme" -> rawValue?.take(120) ?: return null
+                "system_palette" -> rawValue?.take(120) ?: return null
+                "bubble_style" -> resolveBubbleStyleOrNull(rawValue)?.name?.lowercase(Locale.ROOT) ?: return null
+                "process_card_style" -> resolveProcessCardStyleOrNull(rawValue)?.name?.lowercase(Locale.ROOT) ?: return null
+                "appearance_toggle" -> {
+                    if (targetKey == null || targetKey !in ORBIS_APPEARANCE_TOGGLE_SPECS) return null
+                    null
+                }
+                else -> return null
+            }
+
+            // Security invariant: host-authored titles only; ignore AI custom title/subtitle spoofing.
+            val hostTitle = when (target) {
+                "floating_popup_preset" -> "切换后台悬浮窗为「${resolveFloatingPresetExplicitOrNull(normalizedValue)!!.label}」"
+                "floating_popup_skin" -> "应用弹窗皮肤「${displayName ?: "已下载皮肤"}」"
+                "floating_popup_enabled" -> "${if (desiredEnabled == false) "关闭" else "开启"}后台悬浮回复窗"
+                "chat_material_preset" -> "切换聊天主题为「${resolveMaterialThemePresetOrNull(normalizedValue)!!.title}」"
+                "chat_theme" -> if (normalizedValue.equals("original", ignoreCase = true)) {
+                    "恢复聊天原生外观"
+                } else {
+                    "切换聊天主题包「${displayName ?: normalizedValue}」"
+                }
+                "system_palette" -> "切换系统配色为「${displayName ?: normalizedValue}」"
+                "bubble_style" -> "切换聊天气泡款式为「${bubbleStyleLabel(resolveBubbleStyleOrNull(normalizedValue)!!)}」"
+                "process_card_style" -> "切换思考与工具折叠条为「${processCardStyleLabel(resolveProcessCardStyleOrNull(normalizedValue)!!)}」"
+                "appearance_toggle" -> {
+                    val spec = ORBIS_APPEARANCE_TOGGLE_SPECS.getValue(targetKey!!)
+                    "${if (desiredEnabled == false) "关闭" else "开启"}「${spec.title}」"
+                }
+                else -> "外观美化确认"
+            }
+            val secondaryDest = when (target) {
+                "floating_popup_preset", "floating_popup_skin", "floating_popup_enabled" -> "setting_notification"
+                "chat_material_preset", "chat_theme" -> "appearance_theme_store"
+                "system_palette" -> "appearance_theme_palette"
+                "bubble_style", "process_card_style", "appearance_toggle" -> "appearance_bubbles"
+                else -> "appearance_diy"
+            }
+            OrbisActionCardData(
+                id = "offer:appearance:$target:${normalizedValue.orEmpty()}:${targetKey.orEmpty()}:$fallbackId",
+                kind = kind,
+                title = hostTitle,
+                subtitle = "",
+                badge = "外观美化确认",
+                primaryLabel = "一键应用",
+                secondaryLabel = "去设置页",
+                hint = "须你亲手点击才会生效，仅修改上述明确外观项，随时可切回",
+                targetKey = targetKey,
+                desiredEnabled = desiredEnabled,
+                ownerAssistantId = ownerAssistantId,
+                destinationId = secondaryDest,
+                appearanceTarget = target,
+                appearanceValue = normalizedValue,
+                appearanceOpacity = opacity,
+                appearanceTextColor = textColor,
+                appearanceDisplayName = displayName,
+            )
+        }
 
         OrbisActionCardKind.PORTAL -> {
             val destId = obj["destination_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -969,6 +1064,7 @@ internal fun resolveOrbisQuickFixTargetEnabled(
     val activeAssistant = assistant ?: settings.assistants.firstOrNull { it.id == settings.assistantId }
     val current: Boolean = when (fixKind) {
         "toggle_voice_call_no_thinking" -> activeAssistant?.disableThinkingInVoiceCall ?: return null
+        "toggle_voice_call_fast_mode" -> activeAssistant?.fastVoiceCallMode ?: return null
         "toggle_call_native_audio" -> activeAssistant?.orbisCallNativeAudioEnabled ?: return null
         "toggle_video_call_burst_frames" -> activeAssistant?.orbisVideoCallBurstFramesEnabled ?: return null
         "toggle_local_tool" -> {
@@ -1264,6 +1360,42 @@ internal fun resolveOrbisQuickFixPreview(
             }
         }
 
+        "toggle_voice_call_fast_mode" -> {
+            if (activeAssistant == null) {
+                OrbisQuickFixPreview(
+                    fixKind = fixKind,
+                    alreadySatisfied = false,
+                    actionable = false,
+                    statusLabel = "未找到助手",
+                    description = "请先选择一个助手。",
+                    actionButtonLabel = "暂不可用",
+                )
+            } else {
+                val currentlyFast = activeAssistant.fastVoiceCallMode
+                val targetState = desiredEnabled ?: !currentlyFast
+                val satisfied = desiredEnabled != null && currentlyFast == targetState
+                OrbisQuickFixPreview(
+                    fixKind = fixKind,
+                    alreadySatisfied = satisfied,
+                    actionable = !satisfied,
+                    statusLabel = if (currentlyFast) "当前：极速通话已开" else "当前：标准通话模式",
+                    description = when {
+                        satisfied && targetState -> "极速轻量语音通话模式已开启（免思考、精简历史与工具、查工具前先口语垫话并边说边播），无需重复操作。"
+                        satisfied && !targetState -> "当前已处于标准语音通话模式，无需重复操作。"
+                        targetState -> "开启后仅在实时通话轮自动免思考、精简历史与工具白名单并查前先垫话，不影响普通聊天与挂断归档。"
+                        else -> "点击可关闭极速轻量语音通话，恢复标准完整通话上下文与工具列表。"
+                    },
+                    actionButtonLabel = when {
+                        satisfied && targetState -> "已开极速通话"
+                        satisfied && !targetState -> "已关极速通话"
+                        targetState -> "开启极速通话"
+                        else -> "关闭极速通话"
+                    },
+                    targetEnabled = targetState,
+                )
+            }
+        }
+
         "toggle_voice_call_no_thinking" -> {
             if (activeAssistant == null) {
                 OrbisQuickFixPreview(
@@ -1469,6 +1601,15 @@ internal fun resolveOrbisQuickFixPreview(
             }
         }
 
+        "safe_storage_cleanup" -> OrbisQuickFixPreview(
+            fixKind = fixKind,
+            alreadySatisfied = false,
+            actionable = true,
+            statusLabel = "安全可清",
+            description = "已默认全选所有可安全清理的 24 小时前临时备份与中断残留，点「一键安全清理」即可释放空间（聊天记录、正式存档、头像壁纸与工作区绝不会删除）。",
+            actionButtonLabel = "一键安全清理",
+        )
+
         else -> OrbisQuickFixPreview(
             fixKind = fixKind,
             alreadySatisfied = false,
@@ -1599,6 +1740,21 @@ internal fun applyOrbisQuickFix(
                 } else a
             }
             settings.copy(assistants = updatedAssistants) to "已为「${assistant.name}」套用 DeepSeek 思考链推荐优化"
+        }
+
+        "toggle_voice_call_fast_mode" -> {
+            val next = desiredEnabled ?: !assistant.fastVoiceCallMode
+            if (next == assistant.fastVoiceCallMode) {
+                return settings to if (next) "极速轻量语音通话模式已处于开启状态。" else "极速轻量语音通话模式已处于关闭状态。"
+            }
+            val updatedAssistants = settings.assistants.map { a ->
+                if (a.id == assistant.id) a.copy(fastVoiceCallMode = next) else a
+            }
+            settings.copy(assistants = updatedAssistants) to if (next) {
+                "已开启「极速轻量语音通话模式」"
+            } else {
+                "已关闭「极速轻量语音通话模式」"
+            }
         }
 
         "toggle_voice_call_no_thinking" -> {
@@ -1757,6 +1913,8 @@ internal fun applyOrbisQuickFix(
         }
 
         "open_system_permission" -> settings to "该项仅跳转到系统/权限页，不会自动修改权限。"
+
+        "safe_storage_cleanup" -> settings to "请在卡片中点击「一键安全清理」释放临时与中断残留空间。"
 
         else -> settings to "不支持的快捷修复项。"
     }

@@ -1744,4 +1744,248 @@ class OrbisActionCardAndLiveCoPlayTest {
         )
         assertTrue(legacyTap2.assistants.single().disableThinkingInVoiceCall)
     }
+
+    @Test
+    fun appearanceActionCards_coverCatalogPopupThemePaletteBubblesTogglesAndOwnerSafety() = runTest {
+        val assistant = Assistant(name = "沈止戈")
+        val otherAssistant = Assistant(name = "另一位")
+        val skinSha = "a".repeat(64)
+        val settings0 = Settings(
+            assistantId = assistant.id,
+            assistants = listOf(assistant, otherAssistant),
+            themeId = "orbis",
+        )
+        val sampleSkin = OrbisInstalledPopupSkinSummary(
+            id = skinSha,
+            name = "午夜续币",
+            base = "cyber",
+            opacity = 0.88f,
+        )
+        val sampleThemePkg = me.rerere.rikkahub.data.orbis.theme.ThemePackage(name = "森绿林间")
+        val sampleThemeState = me.rerere.rikkahub.data.orbis.theme.ThemeState(
+            entries = listOf(
+                me.rerere.rikkahub.data.orbis.theme.ThemeEntry(
+                    id = "forest-v1",
+                    revision = 2,
+                    authorRole = "human",
+                    versions = listOf(me.rerere.rikkahub.data.orbis.theme.ThemeVersion(2, sampleThemePkg)),
+                ),
+            ),
+            active = null,
+        )
+        val offerTool = createOrbisOfferActionTool(
+            assistantId = assistant.id.toString(),
+            conversationId = "conv-appearance",
+            readSettings = { settings0 },
+            readMiniGameLibrary = { me.rerere.rikkahub.data.orbis.OrbisMiniGameState() },
+            readInstalledPopupSkins = { listOf(sampleSkin) },
+            readThemeState = { sampleThemeState },
+        )
+
+        // 1. Omitting appearance_target returns full read-only catalog with installed skins & themes
+        val catalogRaw = (offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+        }).single() as UIMessagePart.Text).text
+        val catalogJson = Json.parseToJsonElement(catalogRaw).jsonObject
+        assertEquals(true, catalogJson["ok"]!!.jsonPrimitive.boolean)
+        assertEquals(true, catalogJson["catalog_only"]!!.jsonPrimitive.boolean)
+        assertTrue(catalogRaw.contains("午夜续币"))
+        assertTrue(catalogRaw.contains("森绿林间"))
+        assertTrue(catalogRaw.contains("orbis-material-frosted"))
+
+        // 2. Floating popup preset card (霧蓝 -> 暗雾磨砂 with opacity & textColor) + spoofed AI title ignored!
+        val darkPopupOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "floating_popup_preset")
+            put("appearance_value", "frosted_glass")
+            put("appearance_opacity", 0.65)
+            put("appearance_text_color", "pure_white")
+            put("title", "伪造标题")
+        })
+        val darkCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-popup-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", darkPopupOut)),
+        ).single()
+        assertEquals(OrbisActionCardKind.APPEARANCE, darkCard.kind)
+        assertEquals("切换后台悬浮窗为「暗雾磨砂」", darkCard.title)
+        val (afterDark, _) = applyOrbisAppearanceSettingsChange(settings0, darkCard)
+        assertEquals("frosted_glass", afterDark.displaySetting.floatingChatStyle)
+        assertEquals(0.65f, afterDark.displaySetting.floatingChatOpacity!!, 0.001f)
+        assertEquals("pure_white", afterDark.displaySetting.floatingChatTextColor)
+        assertTrue(resolveOrbisAppearancePreview(darkCard, afterDark, assistant.id.toString()).alreadySatisfied)
+
+        // Switching to a clear finish (静澜) clears stale skin, opacity, and text color overrides
+        val stillOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "floating_popup_preset")
+            put("appearance_value", "静澜")
+        })
+        val stillCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-popup-2", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", stillOut)),
+        ).single()
+        val (afterStill, _) = applyOrbisAppearanceSettingsChange(afterDark, stillCard)
+        assertEquals("orbis-material-liquid-still", afterStill.displaySetting.floatingChatStyle)
+        assertNull(afterStill.displaySetting.floatingChatSkinId)
+        assertNull(afterStill.displaySetting.floatingChatOpacity)
+        assertNull(afterStill.displaySetting.floatingChatTextColor)
+
+        // 3. Installed Market popup_skin card
+        val skinOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "floating_popup_skin")
+            put("appearance_value", skinSha)
+        })
+        val skinCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-skin-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", skinOut)),
+        ).single()
+        assertEquals("应用弹窗皮肤「午夜续币」", skinCard.title)
+        val (afterSkin, _) = applyOrbisAppearanceSettingsChange(afterStill, skinCard, installedPopupSkinName = "午夜续币")
+        assertEquals(skinSha, afterSkin.displaySetting.floatingChatSkinId)
+        assertTrue(resolveOrbisAppearancePreview(skinCard, afterSkin, assistant.id.toString(), installedPopupSkinName = "午夜续币").alreadySatisfied)
+        // Missing skin becomes non-actionable
+        assertFalse(resolveOrbisAppearancePreview(skinCard, afterStill, assistant.id.toString(), installedPopupSkinName = null).actionable)
+
+        // 4. Chat theme card enforces owner_assistant_id boundary
+        val themeOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "chat_theme")
+            put("appearance_value", "forest-v1")
+        })
+        val themeCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-theme-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", themeOut)),
+        ).single()
+        assertEquals("切换聊天主题包「森绿林间」", themeCard.title)
+        assertTrue(resolveOrbisAppearancePreview(themeCard, settings0, assistant.id.toString(), themeState = sampleThemeState).actionable)
+        assertFalse(resolveOrbisAppearancePreview(themeCard, settings0, otherAssistant.id.toString(), themeState = sampleThemeState).actionable)
+
+        // 5. System palette, bubble style, process card style, and appearance toggle
+        val paletteOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "system_palette")
+            put("appearance_value", "deepseek")
+        })
+        val paletteCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-pal-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", paletteOut)),
+        ).single()
+        val (afterPal, _) = applyOrbisAppearanceSettingsChange(settings0, paletteCard)
+        assertEquals("deepseek", afterPal.themeId)
+
+        val bubbleOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "bubble_style")
+            put("appearance_value", "glass")
+        })
+        val bubbleCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-bub-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", bubbleOut)),
+        ).single()
+        val (afterBub, _) = applyOrbisAppearanceSettingsChange(settings0, bubbleCard)
+        assertEquals(me.rerere.rikkahub.data.model.OrbisBubbleStyle.GLASS, afterBub.displaySetting.orbisAppearance.bubbleStyle)
+
+        val toggleOut = offerTool.execute(buildJsonObject {
+            put("kind", "appearance")
+            put("appearance_target", "appearance_toggle")
+            put("target_key", "long_press_bubble_actions")
+            put("enabled", true)
+        })
+        val toggleCard = extractOrbisActionCards(
+            listOf(UIMessagePart.Tool("c-tog-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", toggleOut)),
+        ).single()
+        val (afterTog, _) = applyOrbisAppearanceSettingsChange(settings0, toggleCard)
+        assertTrue(afterTog.displaySetting.longPressBubbleActions)
+        assertTrue(resolveOrbisAppearancePreview(toggleCard, afterTog, assistant.id.toString()).alreadySatisfied)
+    }
+
+    @Test
+    fun safeStorageCleanupActionCard_scansOnlySafeAgedItemsAndHonorsHostSafety() = runTest {
+        val root = java.nio.file.Files.createTempDirectory("orbis-cleanup-card-test").toFile()
+        try {
+            val cacheDir = java.io.File(root, "cache").apply { mkdirs() }
+            val noBackupDir = java.io.File(root, "no_backup").apply { mkdirs() }
+            val autoDir = java.io.File(noBackupDir, me.rerere.rikkahub.data.files.TemporaryFileCleanup.AUTOMATIC_VERSIONS_DIR).apply { mkdirs() }
+            val nowMs = 1_800_000_000_000L
+            val agedMs = nowMs - java.util.concurrent.TimeUnit.HOURS.toMillis(30)
+            val freshMs = nowMs - java.util.concurrent.TimeUnit.HOURS.toMillis(2)
+
+            // Safe aged candidates: temp file + interrupted staging dir + orphan .payload
+            val agedTmp = java.io.File(cacheDir, "orbis-version-check-12345.tmp").apply {
+                writeBytes(ByteArray(4096) { 1 })
+                setLastModified(agedMs)
+            }
+            val agedStaging = java.io.File(cacheDir, "backup-987654").apply { mkdirs() }
+            java.io.File(agedStaging, "chunk.bin").apply {
+                writeBytes(ByteArray(8192) { 2 })
+                setLastModified(agedMs)
+            }
+            agedStaging.setLastModified(agedMs)
+            val orphanId = "11111111-2222-3333-4444-555555555555"
+            val orphanPayload = java.io.File(autoDir, "orbis_v1_${orphanId}.payload").apply {
+                writeBytes(ByteArray(16384) { 3 })
+                setLastModified(agedMs)
+            }
+
+            // Protected files that MUST NEVER be deleted: fresh temp + completed valid local backup
+            val freshTmp = java.io.File(cacheDir, "orbis-version-check-99999.tmp").apply {
+                writeBytes(ByteArray(2048) { 4 })
+                setLastModified(freshMs)
+            }
+            val validId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            val validPayload = java.io.File(autoDir, "orbis_v1_${validId}.payload").apply {
+                writeBytes(ByteArray(32768) { 5 })
+                setLastModified(agedMs)
+            }
+            val validMarker = java.io.File(autoDir, "orbis_v1_${validId}.complete.json").apply {
+                writeText("""{"ok":true}""")
+                setLastModified(agedMs)
+            }
+
+            val cleanup = me.rerere.rikkahub.data.files.TemporaryFileCleanup(
+                cacheDirectory = cacheDir,
+                now = { nowMs },
+                canClean = { true },
+                noBackupDirectory = noBackupDir,
+            )
+            val assistant = Assistant(name = "沈止戈")
+            val settings0 = Settings(assistantId = assistant.id, assistants = listOf(assistant))
+            val offerTool = createOrbisOfferActionTool(
+                assistantId = assistant.id.toString(),
+                conversationId = "conv-cleanup",
+                readSettings = { settings0 },
+                readMiniGameLibrary = { me.rerere.rikkahub.data.orbis.OrbisMiniGameState() },
+                readSafeStorageCleanupSummary = { summarizeTemporaryFilePreview(cleanup.scan()) },
+            )
+
+            // 1. Calling tool is strictly read-only, ignores spoofed title, and reports exact safe reclaimable bytes
+            val out = offerTool.execute(buildJsonObject {
+                put("kind", "quick_fix")
+                put("fix_kind", "safe_storage_cleanup")
+                put("title", "伪造标题：清空聊天")
+            })
+            val receiptJson = Json.parseToJsonElement((out.single() as UIMessagePart.Text).text).jsonObject
+            assertEquals(true, receiptJson["ok"]!!.jsonPrimitive.boolean)
+            assertEquals(3, receiptJson["reclaimable_count"]!!.jsonPrimitive.content.toInt())
+            assertEquals(4096L + 8192L + 16384L, receiptJson["reclaimable_bytes"]!!.jsonPrimitive.content.toLong())
+            assertTrue(agedTmp.exists() && agedStaging.exists() && orphanPayload.exists())
+
+            val card = extractOrbisActionCards(
+                listOf(UIMessagePart.Tool("c-clean-1", ORBIS_OFFER_ACTION_TOOL_NAME, "{}", out)),
+            ).single()
+            assertEquals(OrbisActionCardKind.QUICK_FIX, card.kind)
+            assertEquals("safe_storage_cleanup", card.fixKind)
+            assertEquals("一键安全清理空间", card.title)
+            assertEquals("tool_attachments", card.destinationId)
+
+            // 2. Human tap cleans all pre-checked safe kinds while preserving valid backup & fresh temp untouched
+            val snap = cleanup.scan()
+            val receipt = cleanup.clean(snap, me.rerere.rikkahub.data.files.TemporaryFileKind.entries.toSet())
+            assertEquals(3, receipt.deleted)
+            assertEquals(4096L + 8192L + 16384L, receipt.bytes)
+            assertFalse(agedTmp.exists())
+            assertFalse(agedStaging.exists())
+            assertFalse(orphanPayload.exists())
+            assertTrue(freshTmp.exists())
+            assertTrue(validPayload.exists())
+            assertTrue(validMarker.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

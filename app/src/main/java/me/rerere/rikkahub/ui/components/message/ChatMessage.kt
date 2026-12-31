@@ -524,6 +524,7 @@ fun ChatMessage(
                 messageExtras()
             }
         } else if (BuildConfig.ORBIS_ENABLED && processOnlySteps.isNotEmpty()) {
+            val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics()
             @OptIn(ExperimentalFoundationApi::class)
             Row(
                 modifier = Modifier
@@ -541,7 +542,7 @@ fun ChatMessage(
                             )
                         } else Modifier,
                     ),
-                horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.Start),
+                horizontalArrangement = Arrangement.spacedBy(smallWindow.chatAvatarBubbleGapDp.dp, Alignment.Start),
                 verticalAlignment = Alignment.Top,
             ) {
                 OrbisChatMessageAvatar(message, model, assistant, loading)
@@ -593,7 +594,8 @@ fun ChatMessage(
         }
         me.rerere.rikkahub.ui.pages.orbis.OrbisCallFileAttachments(toolDocuments, title = "生成的文件")
 
-        val sideAvatarSizeDp = settings.appearanceForStyle(LocalOrbisDeepSeekStyle.current).normalized().chatAvatarSizeDp
+        val smallWindowForGutter = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics()
+        val sideAvatarSizeDp = kotlin.math.round(settings.appearanceForStyle(LocalOrbisDeepSeekStyle.current).normalized().chatAvatarSizeDp * smallWindowForGutter.chatAvatarScale).toInt().coerceAtLeast(22)
         val sideAvatarGutterDp = me.rerere.rikkahub.data.model.computeOrbisSideAvatarGutterDp(
             sideAvatarSizeDp,
             LocalAvatarFrames.current.forRole(message.role == MessageRole.USER) != null,

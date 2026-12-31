@@ -39,17 +39,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.ui.pages.orbis.OrbisInvitationGuide
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.orbis.OrbisDraftStore
 import me.rerere.rikkahub.data.orbis.community.*
 import me.rerere.rikkahub.data.orbis.market.*
 import org.koin.compose.koinInject
@@ -167,9 +171,13 @@ internal fun CommunityHome(api: CommunityClient, assistantId: String, close: () 
 @Composable
 private fun CommunityHomeContent(api: CommunityClient, assistantId: String, close: () -> Unit, login: () -> Unit, settingsStore: SettingsStore, logout: (suspend () -> Unit)? = null) {
     val scope=rememberCoroutineScope(); val life=LocalLifecycleOwner.current
+    val draftContext=LocalContext.current.applicationContext
+    val draftStore=remember(draftContext) { OrbisDraftStore.get(draftContext) }
     val settings by settingsStore.settingsFlow.collectAsState()
     val assistant=settings.assistants.singleOrNull { it.id.toString()==assistantId }
     var identities by remember { mutableStateOf(emptyList<JsonObject>()) }
+    var identitiesLoading by remember { mutableStateOf(true) }
+    var identityTick by remember { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf("") }
     val identity=identities.singleOrNull { it.ms("id")==selected }
     val human=identity?.ms("kind")=="human"
@@ -186,7 +194,38 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var profile by remember { mutableStateOf<JsonObject?>(null) }
     var number by rememberSaveable { mutableStateOf("") }
     var groupSearch by rememberSaveable { mutableStateOf("") }
-    var composer by rememberSaveable(selected,roomId,postId) { mutableStateOf("") }
+    var publish by rememberSaveable { mutableStateOf(false) }
+    val activeDraftKey=remember(selected,roomId,postId,publish) {
+        when {
+            selected.isEmpty() -> ""
+            publish -> OrbisDraftStore.communityPublishKey(selected)
+            roomId.isNotEmpty() -> OrbisDraftStore.communityRoomKey(selected,roomId)
+            postId.isNotEmpty() -> OrbisDraftStore.communityPostKey(selected,postId)
+            else -> ""
+        }
+    }
+    var composer by remember(activeDraftKey) { mutableStateOf(if(activeDraftKey.isEmpty()) "" else draftStore.read(activeDraftKey)?.text.orEmpty()) }
+    val composerDraftHolder=remember(activeDraftKey) { object { var text = composer } }
+    SideEffect { composerDraftHolder.text = composer }
+    LaunchedEffect(activeDraftKey,composer) {
+        if(activeDraftKey.isEmpty()) return@LaunchedEffect
+        delay(350)
+        withContext(Dispatchers.IO) { draftStore.save(activeDraftKey,composer) }
+    }
+    DisposableEffect(life,activeDraftKey,composerDraftHolder) {
+        val observer=LifecycleEventObserver { _, event ->
+            if(event==Lifecycle.Event.ON_STOP && activeDraftKey.isNotEmpty()) {
+                draftStore.save(activeDraftKey,composerDraftHolder.text)
+            }
+        }
+        life.lifecycle.addObserver(observer)
+        onDispose {
+            life.lifecycle.removeObserver(observer)
+            if(activeDraftKey.isNotEmpty()) {
+                draftStore.save(activeDraftKey,composerDraftHolder.text)
+            }
+        }
+    }
     var roomComposerField by remember(selected,roomId) { mutableStateOf(TextFieldValue(composer,TextRange(composer.length))) }
     var fullscreenComposerOpen by rememberSaveable(selected,roomId) { mutableStateOf(false) }
     var mentionMemberCache by remember(selected,roomId) { mutableStateOf(emptyList<JsonObject>()) }
@@ -196,7 +235,6 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var mentionMembersReloadTick by remember(selected,roomId) { mutableIntStateOf(0) }
     var loadedMentionMembersTick by remember(selected,roomId) { mutableIntStateOf(-1) }
     var dismissedMentionTrigger by remember(selected,roomId) { mutableStateOf<Int?>(null) }
-    var publish by rememberSaveable { mutableStateOf(false) }
     var visibility by rememberSaveable { mutableStateOf("friends") }
     var images by remember(selected,roomId,publish) { mutableStateOf(emptyList<String>()) }
     var quote by remember(selected,roomId) { mutableStateOf<JsonObject?>(null) }
@@ -401,13 +439,22 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
             }
         }
     }
-    LaunchedEffect(api.owner) {
+    LaunchedEffect(api.owner,identityTick) {
+        identitiesLoading=true
         try {
             var list=api.identities()
             if(list.isEmpty()) { if(api.pending("")) api.reconcile("") else api.post("/bootstrap"); list=api.identities() }
             identities=list
-            if(list.none { it.ms("id")==selected }) selected=list.first { it.ms("kind")=="human" }.ms("id")
-        } catch(e:CancellationException) { throw e } catch(e:Exception) { message=e.message ?: "无法读取社区账号"; if(e is MarketProblem && e.status==401) login() }
+            if(list.none { it.ms("id")==selected }) selected=(list.firstOrNull { it.ms("kind")=="human" } ?: list.firstOrNull())?.ms("id").orEmpty()
+            message=""
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) {
+            message=e.message ?: "无法读取社区账号"
+            state.loading=false
+            if(e is MarketProblem && e.status==401) login()
+        } finally {
+            identitiesLoading=false
+        }
     }
     LaunchedEffect(state,state.scrollToLatest) {
         if(roomId.isEmpty() || state.scrollToLatest==0 || state.rows.isEmpty()) return@LaunchedEffect
@@ -495,14 +542,14 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                 if(roomId.isNotEmpty()) TextButton(onClick={ groupMembers=true; memberRows=emptyList(); memberOffset=0; run { val r=api.get("/rooms/$roomId/members?limit=50",selected); memberRows=r.ma("items"); memberOffset=(r["next_offset"] as? JsonPrimitive)?.intOrNull } }) { Text("成员"); val applications=(state.data["room"] as? JsonObject)?.mi("application_count") ?: 0; if(applications>0) Badge(Modifier.padding(start=4.dp)) {Text(applications.toString())} }
                 else if(tab=="feed" && !publish && postId.isEmpty()) {
                     Row {
-                    TextButton(onClick={ refreshFeed(); tick++ }) { Text("刷新") }
-                    if(human) TextButton(onClick={ publish=true; composer="" }) { Text("＋ 发布") }
+                    TextButton(onClick={ if(identities.isEmpty() || selected.isEmpty()) identityTick++ else { refreshFeed(); tick++ } }) { Text("刷新") }
+                    if(human) TextButton(onClick={ publish=true }) { Text("＋ 发布") }
                     }
                 }
-                else TextButton(onClick={ tick++ }) { Text("刷新") }
+                else TextButton(onClick={ if(identities.isEmpty() || selected.isEmpty()) identityTick++ else tick++ }) { Text("刷新") }
             }
             if(message.isNotEmpty()) Text(message,Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-            if(busy || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(busy || identitiesLoading || (selected.isNotEmpty() && state.loading)) LinearProgressIndicator(Modifier.fillMaxWidth())
         } },
         bottomBar={ if(roomId.isEmpty() && postId.isEmpty() && !publish) {
             Box(Modifier.navigationBarsPadding()) { NavigationBar(containerColor=Paper,tonalElevation=0.dp,windowInsets=WindowInsets(0),modifier=Modifier.height(72.dp)) {
@@ -574,6 +621,8 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                         if(selectedCat.isNotEmpty()) put("category",selectedCat)
                         if(parsedTags.isNotEmpty()) put("tags",JsonArray(parsedTags.map(::JsonPrimitive)))
                     })
+                    draftStore.clear(OrbisDraftStore.communityPublishKey(selected))
+                    composerDraftHolder.text=""
                     composer=""; publishCategory=""; publishTagsInput=""; publish=false; refreshFeed(); tick++
                 } }) { Text("发布朋友圈") }
             } else if(roomId.isNotEmpty()) {
@@ -771,6 +820,8 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                                 put("mentions",JsonArray(finalMentions.map { JsonPrimitive(it.ms("id")) }))
                                 quote?.let { put("reply_to",it.ms("id")) }
                             })
+                            draftStore.clear(OrbisDraftStore.communityRoomKey(selected,roomId))
+                            composerDraftHolder.text=""
                             composer=""
                             roomComposerField=TextFieldValue("")
                             images=emptyList()
@@ -892,10 +943,15 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                     }
                 Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
                     OutlinedTextField(composer,{ composer=it.take(1000) },modifier=Modifier.weight(1f),placeholder={ Text("留下评论…") },maxLines=3)
-                    TextButton(enabled=!busy && composer.isNotBlank(),onClick={ run { api.post("/comments",selected,buildJsonObject { put("post",postId);put("text",composer);put("mentions",JsonArray(feedMentions.map {JsonPrimitive(it.ms("id"))}));commentReply?.let {put("reply_to",it.ms("id"))} }); composer="";feedMentions=emptyList();commentReply=null; tick++ } }) { Text("评论") }
+                    TextButton(enabled=!busy && composer.isNotBlank(),onClick={ run { api.post("/comments",selected,buildJsonObject { put("post",postId);put("text",composer);put("mentions",JsonArray(feedMentions.map {JsonPrimitive(it.ms("id"))}));commentReply?.let {put("reply_to",it.ms("id"))} }); draftStore.clear(OrbisDraftStore.communityPostKey(selected,postId)); composerDraftHolder.text=""; composer="";feedMentions=emptyList();commentReply=null; tick++ } }) { Text("评论") }
                 } }
             } else LazyColumn(Modifier.fillMaxSize().testTag("community-list"),state=if(tab=="feed") feedList else androidx.compose.foundation.lazy.rememberLazyListState(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                if(!human) item("identity") { Text("${identity?.ms("name")} 的 AI 名片视角 · 发帖由 AI 自主决定",fontSize=12.sp,color=Muted) }
+                if(identities.isEmpty() && !identitiesLoading) item("identity_retry") {
+                    CommunityCard {
+                        Text("社区账号暂未加载成功，点下方重新连接即可恢复。",fontSize=13.sp,color=Muted)
+                        FilledTonalButton(enabled=!busy && !identitiesLoading,onClick={ identityTick++ }) { Text("重新加载社区账号") }
+                    }
+                } else if(!human && identity!=null) item("identity") { Text("${identity.ms("name").ifBlank { "AI" }} 的 AI 名片视角 · 发帖由 AI 自主决定",fontSize=12.sp,color=Muted) }
                 when(tab) {
                     "chat" -> {
                         item("search_groups") {

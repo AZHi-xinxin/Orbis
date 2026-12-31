@@ -387,8 +387,12 @@ private fun ChatListNormal(
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { segmentArchiveState = null }
     }
-    val activeSegmentEndByMessageId = remember(conversation.messageNodes, segmentArchiveState) {
+    val activeSegmentEndByMessageId = remember(
+        segmentArchiveState,
+        if (loading) conversation.messageNodes.size else conversation.messageNodes,
+    ) {
         val state = segmentArchiveState ?: return@remember emptyMap()
+        if (state.archives.none { !it.restored }) return@remember emptyMap()
         val liveMessages = conversation.currentMessages
         buildMap {
             for (archive in state.archives) {
@@ -558,16 +562,20 @@ private fun ChatListNormal(
             }
         }
 
+        val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics()
         ChatFontProvider(displaySetting = settings.displaySetting) {
             LazyColumn(
                 state = state,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp) +
+                contentPadding = PaddingValues(
+                    horizontal = if (BuildConfig.ORBIS_ENABLED) smallWindow.chatListHorizontalPaddingDp.dp else 12.dp,
+                    vertical = if (BuildConfig.ORBIS_ENABLED && smallWindow.isCompact) 4.dp else 8.dp,
+                ) +
                     PaddingValues(
                         top = if (BuildConfig.ORBIS_ENABLED) innerPadding.calculateTopPadding() else 0.dp,
-                        bottom = (if (BuildConfig.ORBIS_ENABLED) 12.dp else 32.dp) + innerPadding.calculateBottomPadding(),
+                        bottom = (if (BuildConfig.ORBIS_ENABLED) (if (smallWindow.isCompact) 6.dp else 12.dp) else 32.dp) + innerPadding.calculateBottomPadding(),
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (BuildConfig.ORBIS_ENABLED) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (BuildConfig.ORBIS_ENABLED) smallWindow.chatListVerticalSpacingDp.dp else 12.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(state = hazeState)

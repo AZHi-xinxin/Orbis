@@ -20,11 +20,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.orbis.market.*
 import me.rerere.rikkahub.data.orbis.theme.ThemeAvatarFrame
 import me.rerere.rikkahub.ui.components.message.OrbisAvatarWithFrame
+import me.rerere.rikkahub.ui.floating.OrbisPopupSkinPreviewCard
+import me.rerere.rikkahub.ui.floating.resolveOrbisFloatingCardStyle
 import me.rerere.rikkahub.ui.pages.orbis.ThemePackageManager
 import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
+import me.rerere.rikkahub.ui.widget.OrbisCharacterWidget
+import org.koin.core.context.GlobalContext
 
 /** Device-local library, deliberately usable without a market account or network request. */
 @Composable internal fun CreationDownloadsPage(owner: String, close: () -> Unit) {
@@ -103,7 +108,7 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
                 val item = row.installation
                 LetterSheet(modifier = Modifier.testTag("creation-local-item-${item.id}")) {
                     Text(item.metadata.title, fontWeight = FontWeight.Bold)
-                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; "avatar_frame" -> "头像框"; "font" -> "自定义字体"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
+                    Text("${when(item.kind) { "image" -> "图片素材"; "vector" -> "矢量贴纸"; "avatar_frame" -> "头像框"; "popup_skin" -> "弹窗美化"; "character_pet" -> "桌宠形象包"; "font" -> "自定义字体"; else -> creationKindLabel(item.kind) }} · ${item.itemId} · ${item.metadata.license}")
                     item.source?.let { Text("${it.displayNumber ?: "市场作品"} · v${it.version}") }
                     if (item.kind == "image" && row.present) AsyncImage(library.themes.asset(item.localId), "本机素材预览",
                         Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 180.dp), contentScale = ContentScale.Fit)
@@ -170,9 +175,61 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
                             )
                         }
                     }
+                    if (item.kind == "popup_skin" && row.present) {
+                        val loadedSkin = remember(item.localId, row.expectedSnapshot) {
+                            runCatching { management.popupSkinDefinition(item.id, row.expectedSnapshot) }.getOrNull()
+                        }
+                        if (loadedSkin != null) {
+                            val resolved = remember(loadedSkin) {
+                                resolveOrbisFloatingCardStyle(presetKey = loadedSkin.definition.base, activeSkin = loadedSkin)
+                            }
+                            val settingsStore = remember { runCatching { GlobalContext.getOrNull()?.getOrNull<SettingsStore>() }.getOrNull() }
+                            OrbisPopupSkinPreviewCard(
+                                style = resolved,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                            if (settingsStore != null) {
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        run {
+                                            settingsStore.update { cur ->
+                                                cur.copy(
+                                                    displaySetting = cur.displaySetting.copy(
+                                                        floatingChatSkinId = loadedSkin.id,
+                                                        floatingChatOpacity = null,
+                                                        floatingChatTextColor = null,
+                                                    )
+                                                )
+                                            }
+                                            notice = "已启用弹窗美化「${loadedSkin.definition.name}」"
+                                        }
+                                    },
+                                ) { Text("设为当前后台悬浮窗") }
+                            }
+                        }
+                    }
+                    if (item.kind == "character_pet" && row.present) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                run {
+                                    val batch = withContext(Dispatchers.IO) {
+                                        val bytes = management.characterPetBytes(item.id, row.expectedSnapshot)
+                                        equipMarketCharacterPet(context, owner, bytes, item.metadata.title)
+                                    }
+                                    OrbisCharacterWidget.refresh(context)
+                                    val savedNote = if (batch.autoSavedOriginal) "（原形象已自动存入衣柜）" else ""
+                                    notice = "已将「${batch.activatedName ?: item.metadata.title}」存入形象衣柜并换装$savedNote。"
+                                }
+                            },
+                        ) { Text("存入衣柜并换装") }
+                    }
                     if (!row.present) Text("本机原件已移除，可清理此记录。")
                     else if (item.kind in setOf("image", "vector")) Text("当前 AI 可查看此素材，并在制作主题时使用。")
                     else if (item.kind == "avatar_frame") Text("当前 AI 可查看此头像框，并在设计或装扮时使用。")
+                    else if (item.kind == "popup_skin") Text("仅用于后台展开后的悬浮回复窗，不改动侧边圆形头像与聊天主题。")
+                    else if (item.kind == "character_pet") Text("官方桌宠与小部件形象包；点上方按钮即可一键存入衣柜并换装，保留立绘、台词与卡片背景。")
                     else if (item.kind == "font") Text("已保存到当前 AI 字体库；想切换（仅 AI 回复或全局）或恢复默认时告诉你的 AI 即可。")
                     if (row.localChanged) Text("本机副本已有修改。")
                     if (row.sharedRecordCount > 0) Text("另有下载来源共用这份素材，移除此记录会保留共用文件。")
@@ -197,8 +254,18 @@ import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
     deleteItem?.let { row -> AlertDialog(onDismissRequest = { deleteItem = null }, title = { Text(if (row.present) "删除这项本机素材？" else "清理已移除记录？") },
         text = { Text(if (row.present) "删除这条素材记录；其他来源或主题仍在使用的文件会保留。市场原件和下载包保持。" else "只清理这条下载来源记录。") },
         confirmButton = { TextButton(enabled = !busy, onClick = { run {
-            withContext(Dispatchers.IO) { management.deleteInstallation(row.installation.id, row.expectedSnapshot) }
-            deleteItem = null; notice = "本机素材记录已更新。"; tick++
+            val result = withContext(Dispatchers.IO) { management.deleteInstallation(row.installation.id, row.expectedSnapshot) }
+            if (row.installation.kind == "popup_skin" && result.importedContentDeleted) {
+                val settingsStore = runCatching { GlobalContext.getOrNull()?.getOrNull<SettingsStore>() }.getOrNull()
+                if (settingsStore != null) {
+                    settingsStore.update { cur ->
+                        if (cur.displaySetting.floatingChatSkinId == row.installation.localId) {
+                            cur.copy(displaySetting = cur.displaySetting.copy(floatingChatSkinId = null))
+                        } else cur
+                    }
+                }
+            }
+            deleteItem = null; notice = if (row.installation.kind == "popup_skin" && result.importedContentDeleted) "弹窗皮肤已删除，若正在使用已自动回落默认款式。" else "本机素材记录已更新。"; tick++
         } }) { Text("确认删除") } }, dismissButton = { TextButton({ deleteItem = null }) { Text("保留") } }) }
     if (plugins) PluginLibraryPage(owner, "当前 AI", null, close = { plugins = false; tick++ })
     if (themes) CreationDialog("管理本机主题", close = { themes = false; tick++ }) { ThemePackageManager(owner) }

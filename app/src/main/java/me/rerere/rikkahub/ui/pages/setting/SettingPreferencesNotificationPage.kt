@@ -10,15 +10,21 @@ import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,14 +36,17 @@ import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsScaffold as Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import com.lover.connect.ui.components.StarSwitch as Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -48,6 +57,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -73,16 +85,28 @@ import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionManager
 import me.rerere.rikkahub.ui.components.ui.permission.PermissionNotification
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
+import me.rerere.rikkahub.ui.floating.FLOATING_CARD_MAX_OPACITY
+import me.rerere.rikkahub.ui.floating.FLOATING_CARD_MIN_OPACITY
+import me.rerere.rikkahub.ui.floating.LoadedPopupSkin
+import me.rerere.rikkahub.ui.floating.OrbisFloatingCardPreset
+import me.rerere.rikkahub.ui.floating.OrbisFloatingTextColorOption
+import me.rerere.rikkahub.ui.floating.OrbisPopupSkinPreviewCard
+import me.rerere.rikkahub.ui.floating.PopupSkinStore
+import me.rerere.rikkahub.ui.floating.resetOrbisFloatingPanelBoundsPrefs
+import me.rerere.rikkahub.ui.floating.resolveOrbisFloatingCardStyle
 import me.rerere.rikkahub.ui.theme.CustomColors
+import kotlinx.coroutines.Dispatchers
 import me.rerere.rikkahub.utils.plus
 import me.rerere.rikkahub.utils.toLocalDateTime
 import org.koin.androidx.compose.koinViewModel
 import java.io.File
 import java.time.Instant
+import kotlin.math.roundToInt
 
 private val UPDATE_PAUSE_DAY_OPTIONS = listOf(7, 14, 21)
 private const val MILLIS_PER_DAY = 24 * 60 * 60 * 1_000L
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -93,6 +117,7 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     val filesManager = koinInject<FilesManager>()
     val context = LocalContext.current
     var bubbleAvatarTempFile by remember { mutableStateOf<File?>(null) }
+    var floatingBoundsResetNotice by remember { mutableStateOf(false) }
     var canDrawOverlays by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         canDrawOverlays = Settings.canDrawOverlays(context)
@@ -346,6 +371,305 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
                                         modifier = Modifier.size(20.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                }
+                            }
+                        },
+                    )
+                    item(
+                        headlineContent = { Text("后台悬浮回复窗外观与手势") },
+                        supportingContent = {
+                            val popupSkinStore = remember(context) { PopupSkinStore(context) }
+                            val skinRevision by popupSkinStore.changes.collectAsState()
+                            val installedSkins by produceState(initialValue = emptyList<LoadedPopupSkin>(), skinRevision) {
+                                value = withContext(Dispatchers.IO) { runCatching { popupSkinStore.list() }.getOrDefault(emptyList()) }
+                            }
+                            val activeSkin = remember(displaySetting.floatingChatSkinId, installedSkins) {
+                                val wantedId = displaySetting.floatingChatSkinId
+                                if (wantedId.isNullOrBlank()) null else installedSkins.firstOrNull { it.id == wantedId }
+                            }
+                            val selectedPreset = OrbisFloatingCardPreset.fromKey(displaySetting.floatingChatStyle)
+                            var previewBrightBackdrop by remember { mutableStateOf(false) }
+                            val blurAvailable by produceState(false, context) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    val wm = context.getSystemService(android.view.WindowManager::class.java)
+                                        ?: return@produceState
+                                    val listener = java.util.function.Consumer<Boolean> { value = it }
+                                    value = runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
+                                    if (runCatching { wm.addCrossWindowBlurEnabledListener(context.mainExecutor, listener) }.isSuccess) {
+                                        awaitDispose { runCatching { wm.removeCrossWindowBlurEnabledListener(listener) } }
+                                    }
+                                }
+                            }
+                            val previewStyle = resolveOrbisFloatingCardStyle(
+                                presetKey = selectedPreset.key,
+                                userOpacityOverride = displaySetting.floatingChatOpacity,
+                                userTextColorOverride = displaySetting.floatingChatTextColor,
+                                hardwareBlurAvailable = blurAvailable,
+                                activeSkin = activeSkin,
+                            )
+                            val opacityPercent = (previewStyle.effectiveOpacity * 100f).roundToInt()
+                            val activeTextKey = OrbisFloatingTextColorOption.fromKey(displaySetting.floatingChatTextColor).key
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    "仅美化展开后的后台回复窗。拖动顶部移动，双击切换尺寸，拖动右下角缩放。",
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (activeSkin != null) "当前：${activeSkin.definition.name}（市场皮肤）" else "当前：${selectedPreset.label}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    TextButton(
+                                        onClick = { previewBrightBackdrop = !previewBrightBackdrop },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text(
+                                            text = if (previewBrightBackdrop) "切夜色底预览" else "切白底图预览",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                                OrbisPopupSkinPreviewCard(
+                                    style = previewStyle,
+                                    brightBackdrop = previewBrightBackdrop,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    OrbisFloatingCardPreset.entries.forEach { preset ->
+                                        val selected = activeSkin == null && preset == selectedPreset
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                                            },
+                                            border = BorderStroke(
+                                                width = if (selected) 1.2.dp else 0.8.dp,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                },
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    updateDisplaySetting(
+                                                        displaySetting.copy(
+                                                            floatingChatStyle = preset.key,
+                                                            floatingChatSkinId = null,
+                                                            floatingChatOpacity = null,
+                                                            floatingChatTextColor = null,
+                                                        )
+                                                    )
+                                                },
+                                        ) {
+                                            Text(
+                                                text = preset.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                    installedSkins.forEach { skin ->
+                                        val selected = activeSkin?.id == skin.id
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                                            },
+                                            border = BorderStroke(
+                                                width = if (selected) 1.2.dp else 0.8.dp,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                },
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    updateDisplaySetting(
+                                                        displaySetting.copy(
+                                                            floatingChatSkinId = skin.id,
+                                                            floatingChatOpacity = null,
+                                                            floatingChatTextColor = null,
+                                                        )
+                                                    )
+                                                },
+                                        ) {
+                                            Text(
+                                                text = skin.definition.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = activeSkin?.let { "官方配色 · 底色不透明度 ${(it.definition.opacity * 100).roundToInt()}%" }
+                                        ?: if (previewStyle.finish != null) {
+                                            val optical = if (blurAvailable) "实景柔焦" else "透色模式"
+                                            "${selectedPreset.subtitle} · $optical · 底色不透明度 $opacityPercent%"
+                                        } else selectedPreset.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (previewStyle.adjustable) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "文字颜色（自动保底清晰可读）",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            OrbisFloatingTextColorOption.entries.forEach { option ->
+                                                val selected = activeTextKey == option.key
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                                                    },
+                                                    border = BorderStroke(
+                                                        width = if (selected) 1.2.dp else 0.8.dp,
+                                                        color = if (selected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.outlineVariant
+                                                        },
+                                                    ),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .semantics { contentDescription = "悬浮窗文字颜色 ${option.label}" }
+                                                        .clickable {
+                                                            updateDisplaySetting(
+                                                                displaySetting.copy(
+                                                                    floatingChatTextColor = if (option == OrbisFloatingTextColorOption.AUTO) null else option.key,
+                                                                )
+                                                            )
+                                                        },
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        if (option != OrbisFloatingTextColorOption.AUTO) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(12.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(option.swatchColor)
+                                                                    .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = option.label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (selected) {
+                                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = "底材不透明度 $opacityPercent%",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            if (displaySetting.floatingChatOpacity != null) {
+                                                TextButton(
+                                                    onClick = {
+                                                        updateDisplaySetting(displaySetting.copy(floatingChatOpacity = null))
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                ) {
+                                                    Text("恢复默认", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        Slider(
+                                            value = previewStyle.effectiveOpacity,
+                                            onValueChange = { next ->
+                                                val snapped = (next * 20f).roundToInt() / 20f
+                                                updateDisplaySetting(
+                                                    displaySetting.copy(
+                                                        floatingChatOpacity = snapped.coerceIn(
+                                                            FLOATING_CARD_MIN_OPACITY,
+                                                            FLOATING_CARD_MAX_OPACITY,
+                                                        )
+                                                    )
+                                                )
+                                            },
+                                            valueRange = FLOATING_CARD_MIN_OPACITY..FLOATING_CARD_MAX_OPACITY,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            resetOrbisFloatingPanelBoundsPrefs(context)
+                                            floatingBoundsResetNotice = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("重置浮窗位置与大小")
+                                    }
+                                    if (floatingBoundsResetNotice) {
+                                        Text(
+                                            text = "已恢复默认位置与中窗尺寸",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
                             }
                         },

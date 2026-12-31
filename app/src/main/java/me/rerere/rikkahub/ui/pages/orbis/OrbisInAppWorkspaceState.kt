@@ -87,9 +87,21 @@ sealed interface OrbisActiveGameSession {
         }
     }
 
+    data class Encounter(
+        override val sessionId: String,
+        override val assistantId: String,
+        val originConversationId: String?,
+        val entryUrl: String = me.rerere.rikkahub.data.orbis.encounter.ENCOUNTER_DEFAULT_ENTRY_URL,
+        override val title: String = "相遇",
+        override val subtitle: String = "双人原野 · 与当前助手同游",
+    ) : OrbisActiveGameSession
+
     companion object {
         fun tabletopSessionId(assistantId: String, gameKind: String): String =
             "tabletop:$assistantId:$gameKind"
+
+        fun encounterSessionId(assistantId: String): String =
+            "encounter:$assistantId"
     }
 }
 
@@ -266,6 +278,16 @@ class OrbisInAppWorkspaceController {
             floatingTarget = null
         }
         pickerMode = null
+    }
+
+    /**
+     * Silently mounts a game session in BACKGROUND mode without disturbing the user's
+     * current chat screen, fullscreen view, or floating window state.
+     */
+    fun mountGameInBackgroundIfAbsent(session: OrbisActiveGameSession) {
+        if (mountedGames.none { it.sessionId == session.sessionId }) {
+            mountedGames.add(session)
+        }
     }
 
     fun floatGame(session: OrbisActiveGameSession) {

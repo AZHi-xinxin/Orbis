@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 
 internal val AVATAR_FRAME_SHAPES = setOf("inherit", "circle", "rounded")
 internal val PROCESS_CARD_STYLES = setOf("match_bubble", "frosted", "solid", "minimal", "borderless")
+internal val FLOATING_CARD_STYLES = setOf("match_bubble", "frosted", "solid", "deepseek", "paper", "night")
 
 /**
  * Pure declarative static or animated avatar frame.
@@ -94,6 +95,54 @@ internal data class ThemeProcessCard(
             require(radius in 6..28) { "theme_process_card_invalid" }
         }
         require(style in PROCESS_CARD_STYLES) { "theme_process_card_invalid" }
+    }
+}
+
+/**
+ * Optional theme-level styling for the system background floating reply popup.
+ * Pure declarative data; absent fields inherit the assistant bubble and theme palette with contrast guards.
+ */
+@Serializable
+internal data class ThemeFloatingCard(
+    val bg: String? = null,
+    val text: String? = null,
+    val secondaryText: String? = null,
+    val border: String? = null,
+    val accent: String? = null,
+    val replyBg: String? = null,
+    val replyText: String? = null,
+    val thinkingBg: String? = null,
+    val thinkingText: String? = null,
+    val inputBg: String? = null,
+    val inputText: String? = null,
+    val opacity: Float? = null,
+    val radius: Int? = null,
+    val style: String = "match_bubble",
+) {
+    fun validate() {
+        listOfNotNull(
+            bg, text, secondaryText, border, accent,
+            replyBg, replyText, thinkingBg, thinkingText, inputBg, inputText,
+        ).forEach(::themeArgb)
+        if (bg != null && text != null) {
+            require(themeColorContrast(text, bg) >= 4.5) { "theme_floating_card_invalid" }
+        }
+        if (replyBg != null && replyText != null) {
+            require(themeColorContrast(replyText, replyBg) >= 4.5) { "theme_floating_card_invalid" }
+        }
+        if (thinkingBg != null && thinkingText != null) {
+            require(themeColorContrast(thinkingText, thinkingBg) >= 4.5) { "theme_floating_card_invalid" }
+        }
+        if (inputBg != null && inputText != null) {
+            require(themeColorContrast(inputText, inputBg) >= 4.5) { "theme_floating_card_invalid" }
+        }
+        if (opacity != null) {
+            require(opacity.isFinite() && opacity in 0.35f..1f) { "theme_floating_card_invalid" }
+        }
+        if (radius != null) {
+            require(radius in 12..32) { "theme_floating_card_invalid" }
+        }
+        require(style in FLOATING_CARD_STYLES) { "theme_floating_card_invalid" }
     }
 }
 

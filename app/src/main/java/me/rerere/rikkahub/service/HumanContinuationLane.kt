@@ -534,7 +534,7 @@ internal class HumanContinuationLane(
             node.copy(messages = node.messages.map { it.finishInterruptedHostTools().finishReasoning() })
         })
         val next = if (input == null || settled.currentMessages.any { it.id == input.id }) settled else
-            settled.copy(messageNodes = settled.messageNodes + input.toMessageNode())
+            advanceConversationUpdateAt(settled.copy(messageNodes = settled.messageNodes + input.toMessageNode()))
         publish(owner, next)
         notice.value = "独立续聊中；尚未确认保存。请勿清除数据，重要内容可先复制。"
         val nextJob = scope.launch(start = CoroutineStart.LAZY) {
@@ -565,6 +565,15 @@ internal class HumanContinuationLane(
                     onGenerationFailure?.invoke(failureSnapshot ?: turnSnapshot, input, failure) ?: onFailure(failure)
                 }
             } finally {
+                synchronized(this@HumanContinuationLane) {
+                    if (isCurrent(owner) && state.value.messageNodes != current.messageNodes) {
+                        val advanced = advanceConversationUpdateAt(state.value)
+                        if (advanced !== state.value) {
+                            state.value = advanced
+                            revision++
+                        }
+                    }
+                }
                 if (isCurrent(owner)) {
                     requestSave()
                 }
@@ -604,6 +613,11 @@ internal class HumanContinuationLane(
             null
         }
     }
+
+    private fun advanceConversationUpdateAt(
+        conversation: Conversation,
+        at: java.time.Instant = java.time.Instant.now(),
+    ): Conversation = if (at.isAfter(conversation.updateAt)) conversation.copy(updateAt = at) else conversation
 
     @Synchronized fun stop() {
         if (retired) return

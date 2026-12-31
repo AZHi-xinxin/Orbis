@@ -23,6 +23,57 @@ data class EncodedImage(
     val mimeType: String
 )
 
+internal data class EncodedImageCacheKey(
+    val path: String,
+    val lastModified: Long,
+    val fileLength: Long,
+    val maxDimension: Int,
+    val maxPixels: Long,
+    val quality: Int,
+)
+
+/**
+ * Bounded process-local LRU cache for encoded local image files.
+ * Prevents multi-step tool loops (e.g. 50–100 Encounter steps in one turn) from re-decoding and
+ * re-JPEG-encoding the same historical chat photo from disk on every single step.
+ */
+internal object EncodedImageFileCache {
+    private const val MAX_TOTAL_CHARS = 20 * 1024 * 1024
+    private const val MAX_ENTRY_CHARS = 6 * 1024 * 1024
+
+    private val entries = LinkedHashMap<EncodedImageCacheKey, Pair<String, String>>(16, 0.75f, true)
+    private var totalChars: Int = 0
+
+    @Synchronized
+    fun get(key: EncodedImageCacheKey): Pair<String, String>? = entries[key]
+
+    @Synchronized
+    fun put(key: EncodedImageCacheKey, value: Pair<String, String>) {
+        val entrySize = value.first.length
+        if (entrySize <= 0 || entrySize > MAX_ENTRY_CHARS) return
+        val previous = entries.put(key, value)
+        if (previous != null) {
+            totalChars -= previous.first.length
+        }
+        totalChars += entrySize
+        val iterator = entries.entries.iterator()
+        while (totalChars > MAX_TOTAL_CHARS && iterator.hasNext()) {
+            val eldest = iterator.next()
+            totalChars -= eldest.value.first.length
+            iterator.remove()
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        totalChars = 0
+    }
+
+    @Synchronized
+    fun size(): Int = entries.size
+}
+
 internal enum class ExifTransformType {
     NONE,
     FLIP_HORIZONTAL,
@@ -69,6 +120,10 @@ fun resolveLocalFileFromUri(url: String): File? {
 fun File.toCanonicalFileUriString(): String =
     java.net.URI("file", "", absoluteFile.path, null).toASCIIString()
 
+internal const val DEFAULT_IMAGE_MAX_DIMENSION = 10_000
+internal const val DEFAULT_IMAGE_MAX_PIXELS = 5_000_000L
+internal const val DEFAULT_IMAGE_JPEG_QUALITY = 85
+
 fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<EncodedImage> = runCatching {
     when {
         this.url.startsWith("file:", ignoreCase = true) -> {
@@ -77,9 +132,27 @@ fun UIMessagePart.Image.encodeBase64(withPrefix: Boolean = true): Result<Encoded
             if (!file.exists()) {
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
-            val mimeType = file.guessMimeType().getOrThrow()
-            // 统一进行压缩处理
-            val (encoded, outputMimeType) = file.compressAndEncode(mimeType)
+            val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            val cacheKey = EncodedImageCacheKey(
+                path = canonicalPath,
+                lastModified = file.lastModified(),
+                fileLength = file.length(),
+                maxDimension = DEFAULT_IMAGE_MAX_DIMENSION,
+                maxPixels = DEFAULT_IMAGE_MAX_PIXELS,
+                quality = DEFAULT_IMAGE_JPEG_QUALITY,
+            )
+            val (encoded, outputMimeType) = EncodedImageFileCache.get(cacheKey) ?: run {
+                val mimeType = file.guessMimeType().getOrThrow()
+                // 统一进行压缩处理（按文件指纹缓存，避免多步工具循环重复解码压缩）
+                file.compressAndEncode(
+                    mimeType = mimeType,
+                    maxDimension = DEFAULT_IMAGE_MAX_DIMENSION,
+                    maxPixels = DEFAULT_IMAGE_MAX_PIXELS,
+                    quality = DEFAULT_IMAGE_JPEG_QUALITY,
+                ).also { encodedPair ->
+                    EncodedImageFileCache.put(cacheKey, encodedPair)
+                }
+            }
             EncodedImage(
                 base64 = if (withPrefix) "data:$outputMimeType;base64,$encoded" else encoded,
                 mimeType = outputMimeType

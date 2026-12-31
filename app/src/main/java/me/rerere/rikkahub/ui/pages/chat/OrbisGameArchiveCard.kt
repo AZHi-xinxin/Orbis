@@ -16,11 +16,12 @@ import me.rerere.rikkahub.data.orbis.tabletop.sanitizeTabletopSummaryText
 @Composable
 internal fun OrbisGameArchiveCard(archive:TabletopArchiveIndex, sourceDetails:@Composable ()->Unit) {
     var expanded by rememberSaveable(archive.id){mutableStateOf(false)}
-    val title=when(archive.game){"uno"->"UNO";"mahjong"->"月下麻将";"doudizhu"->"斗地主";"undercover"->"谁是卧底";"werewolf"->"狼人杀";"drawguess"->"你画我猜";"heartprison"->"七席心牢";"tabletop"->"剧本杀";else->archive.game}
+    val title=when(archive.game){"uno"->"UNO";"mahjong"->"月下麻将";"doudizhu"->"斗地主";"undercover"->"谁是卧底";"werewolf"->"狼人杀";"drawguess"->"你画我猜";"heartprison"->"七席心牢";"tabletop"->"剧本杀";"encounter"->"《相遇》";else->archive.game}
+    val baseLabel = if (archive.game == "encounter") "同游总结" else "本局总结"
     val headingSuffix=when(archive.effectiveArchiveKind) {
-        TABLETOP_ARCHIVE_KIND_ASSISTANT_SUBMIT -> "本局总结（助手补写归档）"
+        TABLETOP_ARCHIVE_KIND_ASSISTANT_SUBMIT -> "$baseLabel（助手补写归档）"
         TABLETOP_ARCHIVE_KIND_EXPIRED_NO_SUMMARY -> "已到期无总结归档"
-        else -> if(archive.anchorId!=null) "本局总结（已恢复归档）" else "本局总结"
+        else -> if(archive.anchorId!=null) "$baseLabel（已恢复归档）" else baseLabel
     }
     Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.65f)) {
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {

@@ -42,15 +42,15 @@ internal object RikkaChatArchive {
                 checkCancelled()
                 require(++count <= MAX_ENTRIES) { "备份文件数量过多" }
                 val name = entry.name
-                ArchiveCapacity.requireSafePath(name, entry.isDirectory)
-                require(seen.add(name)) { "备份包含重复路径" }
-                if (entry.isDirectory) continue
-                val targetName = when {
+                val targetName = if (entry.isDirectory) null else when {
                     name == "rikka_hub.db" -> "rikka_hub.db"
                     name == "rikka_hub-wal" || name == "rikka_hub.db-wal" -> "rikka_hub.db-wal"
-                    name.startsWith("upload/") && name.count { it == '/' } == 1 -> name
-                    else -> continue
+                    name.startsWith("upload/") && name.count { it == '/' } == 1 && ':' !in name -> name
+                    else -> null
                 }
+                ArchiveCapacity.requireSafePath(name, entry.isDirectory, allowNonDriveColon = targetName == null)
+                require(seen.add(name)) { "备份包含重复路径" }
+                if (targetName == null) continue
                 val target = File(destination, targetName)
                 requireExtractionSpace(usableSpace(destination), 0)
                 require(!target.exists()) { "备份数据库边车文件冲突" }

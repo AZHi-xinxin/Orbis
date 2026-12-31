@@ -95,6 +95,30 @@ private val allowedThumbUrlRegex = Regex(
 )
 private val itemClauseRegex = Regex("""^([^\s×xX*][^×xX*]{0,40}?)\s*[×xX*]\s*(\d{1,3})(?:\s+[¥￥]?\s*(\d+(?:\.\d{1,2})?)\s*元?)?$""")
 private val hhMmDeadlineRegex = Regex("""(\d{1,2}:\d{2})\s*前(?:要付|支付|付款|截止)""")
+private val wrappedOrderIdQueryRegex = Regex("""\?\s*orderId\s*\r?\n\s*=""")
+private val whitespaceRegex = Regex("""\s+""")
+private val markdownLinkArrayPrefixRegex = Regex("""^\[[^\]]+\]\(""")
+private val jsonArrayPrefixRegex = Regex("""^\[\s*(?:\{|"|-?\d|true|false|null|\])""")
+private val proseClauseSplitRegex = Regex("""[\r\n，,；;。]+""")
+private val deliveryFeeRegex = Regex("""配送费[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""")
+private val packingFeeRegex = Regex("""(?:打包费|餐盒费)[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""")
+private val deliveryAddressRegex = Regex("""(?:送到|配送至|送至|收货地址)[：:\s]*([^，,\r\n。；;]+)""")
+private val trailingOrderIdClauseRegex = Regex("""(?:的)?订单(?:号)?\s*[：:\s]*[0-9A-Za-z_-]*$""")
+private val strictHhMmRegex = Regex("""^\d{1,2}:\d{2}$""")
+
+/**
+ * Fast O(N) pre-filter before running JSON parsing or regexes on chat/tool payloads.
+ * Every supported order card requires either a known platform keyword (`mcd`/`meituan`/`luckin`)
+ * or an explicit `platform` field (e.g. `"platform": "mt"`). Skipping non-matching payloads
+ * prevents UI-thread stalls when a message contains dozens of unrelated tool JSON receipts.
+ */
+internal fun mayContainOrbisOrderCardCandidate(raw: String): Boolean {
+    if (raw.length < 12) return false
+    return raw.contains("mcd", ignoreCase = true) ||
+        raw.contains("meituan", ignoreCase = true) ||
+        raw.contains("luckin", ignoreCase = true) ||
+        raw.contains("platform", ignoreCase = true)
+}
 
 /**
  * Extracts delivery order cards from executed tool receipts and assistant prose parts.
@@ -115,7 +139,7 @@ internal fun extractOrbisOrderCards(
                 if (!part.isExecuted) return@forEach
                 part.output.filterIsInstance<UIMessagePart.Text>().forEach { textPart ->
                     val text = textPart.text.trim()
-                    if (text.isEmpty()) return@forEach
+                    if (text.isEmpty() || !mayContainOrbisOrderCardCandidate(text)) return@forEach
                     val structured = extractStructuredCards(text, referenceTimeMs, zone)
                     candidates += structured
                     if (structured.isEmpty()) {
@@ -132,7 +156,7 @@ internal fun extractOrbisOrderCards(
             }
             is UIMessagePart.Text -> {
                 val text = part.text.trim()
-                if (text.isEmpty()) return@forEach
+                if (text.isEmpty() || !mayContainOrbisOrderCardCandidate(text)) return@forEach
                 candidates += extractStructuredCards(text, referenceTimeMs, zone)
                 candidates += extractProsePaymentCardsFromPart(text, referenceTimeMs, zone)
             }
@@ -370,12 +394,17 @@ private fun parseOrderObject(
 }
 
 private fun findFirstPaymentUrl(raw: String): PaymentUrlMatch? {
-    val normalized = raw.replace(Regex("""\?\s*orderId\s*\r?\n\s*="""), "?orderId=")
+    if (!raw.contains("://")) return null
+    val normalized = if (raw.contains("orderId", ignoreCase = true) && raw.contains('\n')) {
+        raw.replace(wrappedOrderIdQueryRegex, "?orderId=")
+    } else {
+        raw
+    }
     mcdScanToPayRegex.find(normalized)?.let { m ->
         return PaymentUrlMatch(
             platform = OrderPlatform.MCD,
             orderId = m.groupValues[1],
-            payUrl = m.value.replace(Regex("""\s+"""), ""),
+            payUrl = m.value.replace(whitespaceRegex, ""),
             startIndex = m.range.first,
             endIndex = m.range.last + 1,
         )
@@ -396,14 +425,19 @@ private fun extractProsePaymentCardsFromPart(
     referenceTimeMs: Long?,
     zone: ZoneId,
 ): List<OrbisOrderCardData> {
+    if (!text.contains("://")) return emptyList()
     // Strip JSON code blocks first so inline structured snippets aren't re-scraped as prose
-    val proseOnly = codeBlockRegex.replace(text, "\n")
+    val proseOnly = if (text.contains("```")) codeBlockRegex.replace(text, "\n") else text
     // Collapse soft line breaks directly around query '=' inside wrapped Markdown URLs.
-    val normalizedForUrl = proseOnly.replace(Regex("""\?\s*orderId\s*\r?\n\s*="""), "?orderId=")
+    val normalizedForUrl = if (proseOnly.contains("orderId", ignoreCase = true) && proseOnly.contains('\n')) {
+        proseOnly.replace(wrappedOrderIdQueryRegex, "?orderId=")
+    } else {
+        proseOnly
+    }
     val trimmedProse = normalizedForUrl.trim()
     val looksLikeJsonArray = trimmedProse.startsWith("[") &&
-        !Regex("""^\[[^\]]+\]\(""").containsMatchIn(trimmedProse) &&
-        Regex("""^\[\s*(?:\{|"|-?\d|true|false|null|\])""").containsMatchIn(trimmedProse)
+        !markdownLinkArrayPrefixRegex.containsMatchIn(trimmedProse) &&
+        jsonArrayPrefixRegex.containsMatchIn(trimmedProse)
     if (trimmedProse.startsWith("{") || looksLikeJsonArray) {
         return emptyList()
     }
@@ -413,7 +447,7 @@ private fun extractProsePaymentCardsFromPart(
         urlMatches += PaymentUrlMatch(
             platform = OrderPlatform.MCD,
             orderId = m.groupValues[1],
-            payUrl = m.value.replace(Regex("""\s+"""), ""),
+            payUrl = m.value.replace(whitespaceRegex, ""),
             startIndex = m.range.first,
             endIndex = m.range.last + 1,
         )
@@ -576,7 +610,7 @@ private fun buildCardFromSegment(
     referenceTimeMs: Long?,
     zone: ZoneId,
 ): OrbisOrderCardData {
-    val clauses = segment.split(Regex("""[\r\n，,；;。]+"""))
+    val clauses = segment.split(proseClauseSplitRegex)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
@@ -630,8 +664,8 @@ private fun buildCardFromSegment(
         }
     }
 
-    val deliveryFee = Regex("""配送费[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""").find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
-    val packingFee = Regex("""(?:打包费|餐盒费)[：:\s¥￥]*(\d+(?:\.\d{1,2})?)""").find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
+    val deliveryFee = deliveryFeeRegex.find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
+    val packingFee = packingFeeRegex.find(segment)?.groupValues?.get(1)?.toDoubleOrNull()
     val explicitTotal = explicitTotalRegex.find(segment)?.let { m ->
         (m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }).toDoubleOrNull()
     }
@@ -645,7 +679,7 @@ private fun buildCardFromSegment(
         }.distinct()
     } else emptyList()
     val total = explicitTotal ?: standaloneCurrencyAmounts.singleOrNull()
-    val address = Regex("""(?:送到|配送至|送至|收货地址)[：:\s]*([^，,\r\n。；;]+)""").find(segment)?.groupValues?.get(1)?.trim().orEmpty()
+    val address = deliveryAddressRegex.find(segment)?.groupValues?.get(1)?.trim().orEmpty()
 
     var expireMs: Long? = null
     var expireText = ""
@@ -673,7 +707,7 @@ private fun buildCardFromSegment(
 private fun cleanProseStoreClause(clause: String): String =
     clause
         .replace(leadingStoreNoiseRegex, "")
-        .replace(Regex("""(?:的)?订单(?:号)?\s*[：:\s]*[0-9A-Za-z_-]*$"""), "")
+        .replace(trailingOrderIdClauseRegex, "")
         .trim('*', '`', '~', ' ')
 
 private fun mergeCards(primary: OrbisOrderCardData, secondary: OrbisOrderCardData): OrbisOrderCardData {
@@ -779,7 +813,7 @@ private fun parseExpireTime(
         val dt = LocalDateTime.parse(text.replace(' ', 'T'), DateTimeFormatter.ISO_LOCAL_DATE_TIME)
         return dt.atZone(zone).toInstant().toEpochMilli() to text
     }
-    if (Regex("""^\d{1,2}:\d{2}$""").matches(text)) {
+    if (strictHhMmRegex.matches(text)) {
         return resolveHhMmToEpochMs(text, referenceTimeMs, zone) to text
     }
     return null to text

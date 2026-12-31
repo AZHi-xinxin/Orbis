@@ -5,11 +5,11 @@ import java.nio.file.Files
 import java.util.PriorityQueue
 
 internal enum class StorageSafetyTier {
-    /** Aged app-generated temporary/repair files verified by [TemporaryFileCleanup]: directly cleanable now. */
+    /** Aged app-generated temporary/staging/orphan/repair files verified by [TemporaryFileCleanup]: directly cleanable now. */
     SAFE_CACHE,
     /** User media/attachments & general runtime caches: manageable individually or via existing attachment clean. */
     MANAGED_MEDIA,
-    /** Chat databases, memories, stickers, character packs, themes & config: display-only here, never bulk-deleted. */
+    /** Chat databases, memories, stickers, character packs, themes, valid auto-backups & workspaces: display-only here, never bulk-deleted. */
     CORE_PROTECTED,
 }
 
@@ -43,8 +43,12 @@ private fun File.isLikelyAudioFile(): Boolean = extension.lowercase() in AUDIO_F
 /**
  * Pure read-only storage usage breakdown across app-private directories.
  * - Never modifies files, never follows symlinks, and enforces a strict [maxVisitedEntries] cap.
- * - Green `SAFE_CACHE` counts ONLY files actually eligible in [TemporaryFileCleanup.scan] (24h+ recognized
- *   temp/duplicate repair files); remaining cacheDir bytes are shown separately as runtime cache.
+ * - Green `SAFE_CACHE` counts ONLY files & staging dirs actually eligible in [TemporaryFileCleanup.scan]
+ *   (24h+ recognized backup/import temp files, interrupted staging dirs, orphaned incomplete local payloads,
+ *   and duplicate repair tars); remaining cacheDir bytes are shown separately as runtime cache.
+ * - Valid completed local auto-backups (`no_backup/automatic-versions`) and AI workspaces (`files/workspaces`)
+ *   are reported as dedicated categories when present, with workspaces scanned last under a separate cap so
+ *   Linux rootfs files never truncate core directory accounting.
  * - Voice notes stored inside `filesDir/upload/` (identified by [audioUploadRelativePaths] or audio extension)
  *   are counted once under `voice_audio` rather than double-counted under chat attachments; non-audio `.json`
  *   settings inside `orbis-voice*` directories stay in `chat_db_core`.
@@ -65,9 +69,10 @@ internal fun scanOrbisStorageBreakdown(
     var truncated = false
     val seenRoots = mutableSetOf<String>()
 
-    fun walkFiles(dir: File?, onFile: (File) -> Unit) {
+    fun walkFiles(dir: File?, excludedCanonicalPaths: Set<String> = emptySet(), onFile: (File) -> Unit) {
         if (dir == null || !dir.exists() || Files.isSymbolicLink(dir.toPath())) return
         val canonical = runCatching { dir.canonicalFile }.getOrNull() ?: return
+        if (canonical.path in excludedCanonicalPaths) return
         if (!seenRoots.add(canonical.path)) return
         val stack = ArrayDeque<File>()
         stack.add(canonical)
@@ -77,7 +82,7 @@ internal fun scanOrbisStorageBreakdown(
             if (Files.isSymbolicLink(path)) continue
             if (current.isDirectory && current != canonical) {
                 val childCanonical = runCatching { current.canonicalPath }.getOrNull()
-                if (childCanonical == null || childCanonical in seenRoots) continue
+                if (childCanonical == null || childCanonical in seenRoots || childCanonical in excludedCanonicalPaths) continue
             }
             if (++visited > maxVisitedEntries) {
                 truncated = true
@@ -94,34 +99,82 @@ internal fun scanOrbisStorageBreakdown(
         }
     }
 
-    fun walkStats(dir: File?): Pair<Long, Int> {
+    fun walkStats(dir: File?, excludedCanonicalPaths: Set<String> = emptySet()): Pair<Long, Int> {
         var bytes = 0L
         var count = 0
-        walkFiles(dir) { file ->
+        walkFiles(dir, excludedCanonicalPaths) { file ->
             bytes += file.length().coerceAtLeast(0L)
             count++
         }
         return bytes to count
     }
 
-    // 1. Safe cleanable temp files (exact TemporaryFileCleanup preview) vs other cacheDir runtime cache
+    // 1. Safe cleanable temp/staging/orphan/repair items (exact TemporaryFileCleanup preview)
     val cleanablePreview = if (cacheDir.isDirectory && !Files.isSymbolicLink(cacheDir.toPath())) {
-        runCatching { TemporaryFileCleanup(cacheDir, now = { nowMs }).scan() }.getOrNull()
+        runCatching {
+            TemporaryFileCleanup(
+                cacheDirectory = cacheDir,
+                now = { nowMs },
+                noBackupDirectory = noBackupFilesDir,
+            ).scan()
+        }.getOrNull()
     } else null
-    val cleanableNames = cleanablePreview?.candidates?.map { it.stamp.name }?.toSet().orEmpty()
+    val cleanableCacheFileNames = cleanablePreview?.candidates
+        ?.filter { it.kind == TemporaryFileKind.BACKUP_TRANSFER || it.kind == TemporaryFileKind.DUPLICATE_REPAIR }
+        ?.map { it.stamp.name }?.toSet().orEmpty()
+    val cleanableStagingDirNames = cleanablePreview?.candidates
+        ?.filter { it.kind == TemporaryFileKind.STAGING_DIRECTORY }
+        ?.map { it.stamp.name }?.toSet().orEmpty()
+    val cleanableOrphanAutoNames = cleanablePreview?.candidates
+        ?.filter { it.kind == TemporaryFileKind.ORPHAN_LOCAL_BACKUP }
+        ?.map { it.stamp.name }?.toSet().orEmpty()
+
     val cacheCanonical = runCatching { cacheDir.canonicalFile }.getOrNull()
+    val cleanableStagingPaths = if (cacheCanonical != null) {
+        cleanableStagingDirNames.mapNotNull { runCatching { File(cacheCanonical, it).canonicalPath }.getOrNull() }.toSet()
+    } else emptySet()
+
     var safeCleanableBytes = 0L
     var safeCleanableCount = 0
     var otherCacheBytes = 0L
     var otherCacheCount = 0
     walkFiles(cacheDir) { file ->
         val size = file.length().coerceAtLeast(0L)
-        if (cacheCanonical != null && file.parentFile?.canonicalFile == cacheCanonical && file.name in cleanableNames) {
+        val fileCanonicalPath = runCatching { file.canonicalPath }.getOrNull()
+        val isDirectSafeFile = cacheCanonical != null &&
+            file.parentFile?.canonicalFile == cacheCanonical &&
+            file.name in cleanableCacheFileNames
+        val isInsideSafeStagingDir = fileCanonicalPath != null &&
+            cleanableStagingPaths.any { stagingPath -> fileCanonicalPath.startsWith("$stagingPath${File.separator}") }
+        if (isDirectSafeFile || isInsideSafeStagingDir) {
             safeCleanableBytes += size
             safeCleanableCount++
         } else {
             otherCacheBytes += size
             otherCacheCount++
+        }
+    }
+
+    // 1b. Local auto-backup directory (no_backup/automatic-versions): separate orphaned payloads into safeCleanable
+    // and valid completed checkpoints into local_auto_backups (zero double counting).
+    val autoVersionsDir = noBackupFilesDir?.let { File(it, TemporaryFileCleanup.AUTOMATIC_VERSIONS_DIR) }
+        ?.takeIf { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+    val autoVersionsCanonical = autoVersionsDir?.let { runCatching { it.canonicalFile }.getOrNull() }
+    var localAutoBackupBytes = 0L
+    var localAutoBackupCount = 0
+    if (autoVersionsDir != null) {
+        walkFiles(autoVersionsDir) { file ->
+            val size = file.length().coerceAtLeast(0L)
+            val isSafeOrphan = autoVersionsCanonical != null &&
+                file.parentFile?.canonicalFile == autoVersionsCanonical &&
+                file.name in cleanableOrphanAutoNames
+            if (isSafeOrphan) {
+                safeCleanableBytes += size
+                safeCleanableCount++
+            } else {
+                localAutoBackupBytes += size
+                localAutoBackupCount++
+            }
         }
     }
 
@@ -199,6 +252,7 @@ internal fun scanOrbisStorageBreakdown(
     val assetPrefixes = listOf(
         "orbis-sticker", "orbis-character", "orbis-theme", "orbis-pet",
         "orbis-garden", "orbis-gallery", "orbis-music", "orbis-workshop",
+        "orbis-image-workshop", "orbis-companion-spaces", "orbis-creations",
         "orbis-spaces", FileFolders.FONTS, FileFolders.SKILLS, FileFolders.TOOL_OUTPUTS,
     )
     listOfNotNull(filesDir, noBackupFilesDir).forEach { root ->
@@ -215,19 +269,49 @@ internal fun scanOrbisStorageBreakdown(
         }
     }
 
-    // 5. Chat database, datastore & remaining core app data (strictly protected read-only)
+    // 5. Chat database, datastore & remaining core app data (exclude files/workspaces so Linux rootfs doesn't starve core)
+    val workspacesDir = File(filesDir, "workspaces").takeIf { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+    val excludedWorkspacePaths = workspacesDir?.let { runCatching { setOf(it.canonicalPath) }.getOrNull() }.orEmpty()
+
     val (dbBytes, dbCount) = walkStats(databasesDir)
-    val (remainingFilesBytes, remainingFilesCount) = walkStats(filesDir)
+    val (remainingFilesBytes, remainingFilesCount) = walkStats(filesDir, excludedWorkspacePaths)
     val (remainingNoBackupBytes, remainingNoBackupCount) = walkStats(noBackupFilesDir)
     val coreBytes = dbBytes + remainingFilesBytes + remainingNoBackupBytes + voiceConfigBytes
     val coreCount = dbCount + remainingFilesCount + remainingNoBackupCount + voiceConfigCount
+
+    // 6. AI workspaces (walked last under its own generous visit cap so core stats are never starved)
+    var workspaceBytes = 0L
+    var workspaceCount = 0
+    if (workspacesDir != null) {
+        val wsCanonical = runCatching { workspacesDir.canonicalFile }.getOrNull()
+        if (wsCanonical != null && seenRoots.add(wsCanonical.path)) {
+            val wsStack = ArrayDeque<File>()
+            wsStack.add(wsCanonical)
+            var wsVisited = 0
+            val wsLimit = maxVisitedEntries * 4
+            while (wsStack.isNotEmpty()) {
+                val current = wsStack.removeLast()
+                if (Files.isSymbolicLink(current.toPath())) continue
+                if (++wsVisited > wsLimit) {
+                    truncated = true
+                    break
+                }
+                if (current.isFile) {
+                    workspaceBytes += current.length().coerceAtLeast(0L)
+                    workspaceCount++
+                } else if (current.isDirectory) {
+                    current.listFiles()?.forEach(wsStack::add)
+                }
+            }
+        }
+    }
 
     val categories = buildList {
         add(
             StorageCategoryUsage(
                 id = "safe_cache",
-                title = "可安全清理临时文件",
-                description = "命中「清理空间 → 临时文件」（超过 24 小时的备份临时包与重复修复副本），不影响聊天与记忆",
+                title = "可安全一键清理",
+                description = "超过 24 小时的备份/导入临时文件、中断打包目录、未完成孤立存档与重复修复副本，不影响聊天、记忆与正式存档",
                 tier = StorageSafetyTier.SAFE_CACHE,
                 bytes = safeCleanableBytes,
                 fileCount = safeCleanableCount,
@@ -238,7 +322,7 @@ internal fun scanOrbisStorageBreakdown(
                 StorageCategoryUsage(
                     id = "runtime_cache",
                     title = "其他运行缓存",
-                    description = "图片解码、近期备份或网络缓存（暂不在自动临时清理范围内，系统会按需回收）",
+                    description = "图片解码、24 小时内近期备份或网络缓存（暂不在安全自清理范围内，系统会按需回收）",
                     tier = StorageSafetyTier.MANAGED_MEDIA,
                     bytes = otherCacheBytes,
                     fileCount = otherCacheCount,
@@ -265,11 +349,35 @@ internal fun scanOrbisStorageBreakdown(
                 fileCount = voiceCount,
             )
         )
+        if (localAutoBackupBytes > 0L || localAutoBackupCount > 0) {
+            add(
+                StorageCategoryUsage(
+                    id = "local_auto_backups",
+                    title = "本机正式自动存档",
+                    description = "完整可恢复的本机应急存档（中断残留已归入上方可安全清理），仅展示占用",
+                    tier = StorageSafetyTier.CORE_PROTECTED,
+                    bytes = localAutoBackupBytes,
+                    fileCount = localAutoBackupCount,
+                )
+            )
+        }
+        if (workspaceBytes > 0L || workspaceCount > 0) {
+            add(
+                StorageCategoryUsage(
+                    id = "ai_workspaces",
+                    title = "AI 工作区与运行环境",
+                    description = "助手工作区文件与 Linux 环境，仅展示占用，不在此批量删除",
+                    tier = StorageSafetyTier.CORE_PROTECTED,
+                    bytes = workspaceBytes,
+                    fileCount = workspaceCount,
+                )
+            )
+        }
         add(
             StorageCategoryUsage(
                 id = "creative_assets",
                 title = "表情库、角色素材与主题包",
-                description = "本机自建/导入素材与字体技能，仅展示占用，不在此页批量删除",
+                description = "本机自建/导入素材、音乐与字体技能，仅展示占用，不在此页批量删除",
                 tier = StorageSafetyTier.CORE_PROTECTED,
                 bytes = assetBytes,
                 fileCount = assetCount,

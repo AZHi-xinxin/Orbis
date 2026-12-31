@@ -23,6 +23,8 @@ internal fun OrbisChatHeaderLayout(
     leadingActions: List<OrbisChatHeaderAction>,
     trailingActions: List<OrbisChatHeaderAction>,
     navigationActions: List<OrbisChatHeaderAction>,
+    maxActionScale: Float = 1f,
+    minimumRowHeightDp: Float = 52f,
 ) {
     Layout(modifier = modifier, content = {
         Box(contentAlignment = Alignment.CenterStart) { title() }
@@ -56,13 +58,16 @@ internal fun OrbisChatHeaderLayout(
             maxWidth = if (actions.isEmpty()) width else width / 2,
             maxHeight = constraints.maxHeight,
         ))
-        val actionScale = orbisChatHeaderActionScale(width - titlePlaceable.width, actions.map { it.width })
+        val actionScale = minOf(
+            orbisChatHeaderActionScale(width - titlePlaceable.width, actions.map { it.width }),
+            maxActionScale.coerceIn(0.5f, 1f),
+        )
         val actionSizes = actions.map {
             OrbisChatHeaderSize(ceil(it.width * actionScale).toInt(), ceil(it.height * actionScale).toInt())
         }
         val arrangement = arrangeOrbisChatHeader(width,
             OrbisChatHeaderSize(titlePlaceable.width, titlePlaceable.height),
-            actionSizes, 52.dp.roundToPx())
+            actionSizes, minimumRowHeightDp.dp.roundToPx())
         layout(width, constraints.constrainHeight(arrangement.height)) {
             titlePlaceable.placeRelative(arrangement.title.x, arrangement.title.y)
             actions.forEachIndexed { index, item ->

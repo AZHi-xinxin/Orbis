@@ -90,13 +90,13 @@ fun estimateActiveContextBreakdown(messages: List<UIMessage>): OrbisContextBreak
     var tools = 0L
     var archiveCards = 0L
     for (message in messages) {
-        val clean = message.withoutDeletedToolRecordData()
+        val normalized = message.withoutDeletedToolRecordData()
             .withVoiceNoteTranscripts()
-            .copy(
-                parts = message.parts.filterNot { it is UIMessagePart.Reasoning },
-                usage = null,
-                orbisPreparedContextUsage = null,
-            )
+        val clean = normalized.copy(
+            parts = normalized.parts.filterNot { it is UIMessagePart.Reasoning },
+            usage = null,
+            orbisPreparedContextUsage = null,
+        )
         if (clean.isCompactionSummary()) {
             summary += estimateCompactionTokens(listOf(clean))
             continue

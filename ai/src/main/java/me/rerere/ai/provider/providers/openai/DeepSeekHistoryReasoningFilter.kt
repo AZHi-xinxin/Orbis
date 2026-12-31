@@ -187,17 +187,16 @@ fun evaluateDeepSeekRequestGate(
     callerOwnedMessages: Boolean,
 ): DeepSeekRequestGateDecision {
     val finalModel = (mergedRequest["model"] as? JsonPrimitive)?.content.orEmpty()
-    val normalizedModel = finalModel.substringAfterLast('/').lowercase()
     val hasTools = !(mergedRequest["tools"] as? JsonArray).isNullOrEmpty()
     val toolChoice = (mergedRequest["tool_choice"] as? JsonPrimitive)?.contentOrNull
     val thinking = mergedRequest["thinking"]
     val reasoningEffort = mergedRequest["reasoning_effort"]
     val enableThinking = mergedRequest["enable_thinking"]
     val isOpenRouter = host.equals("openrouter.ai", ignoreCase = true)
-    val isDeepSeekFilterTarget = host.equals("api.deepseek.com", ignoreCase = true) ||
-        normalizedModel.startsWith("deepseek")
-    val isDeepSeekCompactionTarget = host.equals("api.deepseek.com", ignoreCase = true) ||
-        normalizedModel.startsWith("deepseek-")
+    val isDeepSeekFamily = host.equals("api.deepseek.com", ignoreCase = true) ||
+        me.rerere.ai.util.classifyModelReasoningFamily(finalModel) == me.rerere.ai.util.ModelReasoningFamily.DEEPSEEK
+    val isDeepSeekFilterTarget = isDeepSeekFamily
+    val isDeepSeekCompactionTarget = isDeepSeekFamily
 
     val filterEligible = !callerOwnedMessages && isDeepSeekToolHistoryFilterEligible(
         host = host,
@@ -280,7 +279,19 @@ fun evaluateOpenAIRequestGateForPreview(
                 "api.mistral.ai", "chat.intern-ai.org.cn", "api.siliconflow.cn" -> Unit
                 else -> {
                     if (reasoningLevel != ReasoningLevel.AUTO) {
-                        put("reasoning_effort", reasoningLevel.effort)
+                        val family = me.rerere.ai.util.classifyModelReasoningFamily(model.modelId)
+                        val effort = if (
+                            reasoningLevel == ReasoningLevel.MAX && (
+                                host.equals("api.openai.com", ignoreCase = true) ||
+                                    family == me.rerere.ai.util.ModelReasoningFamily.OPENAI_GPT ||
+                                    family == me.rerere.ai.util.ModelReasoningFamily.GEMINI
+                                )
+                        ) {
+                            "xhigh"
+                        } else {
+                            reasoningLevel.effort
+                        }
+                        put("reasoning_effort", effort)
                     }
                 }
             }
@@ -486,9 +497,8 @@ fun isDeepSeekToolHistoryFilterEligible(
 ): Boolean {
     if (!includeHistoryReasoning) return false
     if (host.equals("openrouter.ai", ignoreCase = true)) return false
-    val normalizedModel = modelId.substringAfterLast('/').lowercase()
     val isDeepSeekTarget = host.equals("api.deepseek.com", ignoreCase = true) ||
-        normalizedModel.startsWith("deepseek")
+        me.rerere.ai.util.classifyModelReasoningFamily(modelId) == me.rerere.ai.util.ModelReasoningFamily.DEEPSEEK
     if (!isDeepSeekTarget) return false
     if (!hasTools) return false
     if (toolChoice == "none") return false

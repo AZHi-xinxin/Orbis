@@ -83,6 +83,10 @@ data class TextGenerationParams(
     val orbisStepIndex: Int? = null,
     @kotlinx.serialization.Transient
     val orbisWakeSource: String? = null,
+    // Opt-in for active fast voice call turns only: asks ST gateway to skip per-turn auto-memory
+    // injection (`X-ST-Auto-Memory: off`) while preserving thread identity and on-demand tools.
+    @kotlinx.serialization.Transient
+    val skipStAutoMemory: Boolean = false,
     // Normal chat retains the existing server pause-turn continuation budget;
     // isolated metered tasks can explicitly require exactly one provider request.
     val maxAutomaticContinuations: Int = 5,

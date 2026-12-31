@@ -127,6 +127,21 @@ internal class StMemoryImageAttachmentRegistry(
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 255) }
 
+private fun unavailableStImage(number: Int, failure: Exception): JsonObject = buildJsonObject {
+    put("image_number", number)
+    put("state", "original_unavailable")
+    // Only fixed diagnostics go to the model. File and decoder exceptions can include private paths.
+    val (reason, hint) = when (failure.message) {
+        "st_image_size_limit" -> "size_limit" to "请另存一份不超过 ${ST_IMAGE_MAX_BYTES / 1024 / 1024} MiB 的图片再发送。"
+        "st_image_pixel_limit" -> "pixel_limit" to "请将副本缩至宽高各不超过 ${ST_IMAGE_MAX_SIDE}、总像素不超过 ${ST_IMAGE_MAX_PIXELS} 后再发送。"
+        "st_image_format_unsupported" -> "format_unsupported" to "请另存为静态 JPEG、PNG 或 WebP 再发送。"
+        "st_image_invalid_dimensions_or_format" -> "decode_failed" to "请重新导出一份静态 JPEG、PNG 或 WebP 再发送。"
+        else -> "read_failed" to "请从相册重新选择图片发送。"
+    }
+    put("reason", reason)
+    put("hint", hint)
+}
+
 /** Bounded pages from this generation's selected branch; no compressed or other-chat history. */
 internal fun createStImageListTool(
     scope: StImageAttachmentScope,
@@ -154,10 +169,12 @@ internal fun createStImageListTool(
         val images = scope.images(readConversation())
         val items = buildJsonArray {
             images.drop(offset).take(IMAGE_PAGE_SIZE).forEachIndexed { number, image ->
-                val original = try { readOriginal(image.url) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { null }
-                if (original == null) {
-                    add(buildJsonObject { put("image_number", offset + number + 1); put("state", "original_unavailable") })
+                val original = try {
+                    readOriginal(image.url)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    add(unavailableStImage(offset + number + 1, e))
                     return@forEachIndexed
                 }
                 destinations.forEach { destination ->

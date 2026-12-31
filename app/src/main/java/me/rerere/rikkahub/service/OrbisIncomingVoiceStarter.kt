@@ -121,7 +121,19 @@ internal suspend fun startIncomingVoice(context: Context, lifecycle: Lifecycle, 
                         error("通话朗读失败")
                     }
                 }
-            }, stopSpeaking = ownedPlayer::stop,
+            },
+            streamForReply = { chat.voiceReplyStream(it) },
+            speakStream = { chunks ->
+                val voiceSettings = koin.get<SettingsStore>().settingsFlow.value
+                ownedPlayer.setProvider(voiceSettings.getSelectedTTSProvider())
+                ownedPlayer.setSpeed(voiceSettings.defaultTTSPlaybackSpeed)
+                try {
+                    ownedPlayer.speakStreamAndAwait(chunks, mixerConfig = voiceSettings.voiceMixer)
+                } catch (e: IllegalStateException) {
+                    error("通话朗读失败")
+                }
+            },
+            stopSpeaking = ownedPlayer::stop,
             setOutputMuted = ownedPlayer::setOutputMuted,
             initialMicrophoneEnabled = !attempt.mutedAnswer, initialSpeakerEnabled = true,
             requestOpening = { chat.enqueueIncomingOpening(conversationId, call.id, attempt.reason) },

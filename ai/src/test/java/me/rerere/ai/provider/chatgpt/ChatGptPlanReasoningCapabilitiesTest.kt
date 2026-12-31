@@ -11,10 +11,10 @@ import org.junit.Test
 class ChatGptPlanReasoningCapabilitiesTest {
     private val plan = ProviderSetting.OpenAI(chatGptAccountId = "local-test-account")
     private val api = ProviderSetting.OpenAI()
-    private val restricted = setOf("gpt-6.1-sol", "gpt-6-astra")
-    private val known = restricted + setOf("gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
+    private val restricted = setOf("gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra")
+    private val known = restricted + setOf("gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
 
-    @Test fun exactSevenModelMatrixIncludesAutoButNeverUnsupportedOff() {
+    @Test fun exactPlanModelMatrixIncludesAutoButNeverUnsupportedOff() {
         for (slug in known) {
             val expected = ReasoningLevel.entries.filter { it != ReasoningLevel.OFF || slug !in restricted }
             assertEquals(slug, expected, ChatGptPlanCapabilities.reasoningLevels(slug))

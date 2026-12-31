@@ -11,6 +11,8 @@ import me.rerere.ai.ui.recallModelInput
 import me.rerere.rikkahub.data.model.ChatAudioRoute
 import me.rerere.rikkahub.data.model.callNativeAudioActive
 import me.rerere.rikkahub.data.model.chatAudioRoute
+import me.rerere.rikkahub.data.model.appendMimickedToolSummaryWarning
+import me.rerere.rikkahub.data.model.detectMimickedClearedToolSummary
 import me.rerere.rikkahub.data.model.projectDeletedToolBriefReceipts
 import me.rerere.rikkahub.data.model.withVoiceNoteTranscripts
 
@@ -263,8 +265,16 @@ class GenerationLoop(
         val screenRuntime = me.rerere.rikkahub.service.OrbisScreenShareRuntime.getIfInitialized()
         val screenLease = screenShareTurn?.let { screenRuntime?.retainTurn(it.frameId) }
         var communityCompleted = false
+        var encounterTurn: me.rerere.rikkahub.data.orbis.encounter.EncounterLiveBriefTurn? = null
         try {
-        val localMemoryTurn = if (allowLocalMemory && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
+        encounterTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
+            me.rerere.rikkahub.data.orbis.encounter.EncounterLiveBriefTurn.begin(
+                host = me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost.get(context),
+                assistantId = assistant.id.toString(),
+                conversationId = conversationId.toString(),
+                messages = messages,
+            ) else null
+        val localMemoryTurn = if (allowLocalMemory && !runPrep.fastVoiceCallActive && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
             localMemory?.begin(assistant, conversationId, messages, readOnly = readOnlyLocalMemory, address = runPrep.hostAddress) else null
         val approvalCatalog = ApprovalCatalogScope(assistant.id.toString(), conversationId?.toString(),
             runPrep.provider.id.toString(), model.id.toString(), model.modelId)
@@ -272,13 +282,26 @@ class GenerationLoop(
             tools + listOfNotNull(runPrep.modelTimelineTurn?.tool())))
         val allPreparedTools = me.rerere.rikkahub.data.ai.tools.refreshOrbisHelpForTools(
             restoredTools.map { me.rerere.rikkahub.data.ai.tools.projectBuiltinToolAddress(it, runPrep.hostAddress) }, runPrep.hostAddress)
-        val toolPartition = me.rerere.rikkahub.data.orbis.agentwork.partitionDeferredTools(
-            allTools = allPreparedTools,
-            enabled = assistant.orbisDeferredToolsEnabled,
-            pendingToolNames = me.rerere.rikkahub.data.orbis.agentwork.pendingDirectToolNames(messages),
-            forceIncludeProxy = me.rerere.rikkahub.data.orbis.agentwork.hasPendingDeferredProxyCall(messages),
-            foldingConfig = assistant.orbisToolFolding,
-        )
+        val toolPartition = if (runPrep.fastVoiceCallActive) {
+            val fastTools = me.rerere.rikkahub.data.orbis.voice.filterFastVoiceCallTools(
+                allPreparedTools = allPreparedTools,
+                videoCall = runPrep.fastVoiceCallVideo,
+            )
+            me.rerere.rikkahub.data.orbis.agentwork.DeferredToolPartition(
+                advertised = fastTools,
+                deferred = emptyList(),
+                fullCatalog = fastTools,
+            )
+        } else {
+            val pendingToolNames = me.rerere.rikkahub.data.orbis.agentwork.pendingDirectToolNames(messages)
+            me.rerere.rikkahub.data.orbis.agentwork.partitionDeferredTools(
+                allTools = me.rerere.rikkahub.data.orbis.agentwork.bindToolFoldingCatalog(allPreparedTools),
+                enabled = assistant.orbisDeferredToolsEnabled,
+                pendingToolNames = pendingToolNames,
+                forceIncludeProxy = me.rerere.rikkahub.data.orbis.agentwork.hasPendingDeferredProxyCall(messages),
+                foldingConfig = assistant.orbisToolFolding,
+            )
+        }
         val tools = toolPartition.advertised
         val fullToolCatalog = toolPartition.fullCatalog
         val inspectVideoAvailable = fullToolCatalog.any {
@@ -463,11 +486,14 @@ class GenerationLoop(
                     toolTiming = runPrep.toolTiming?.clock,
                     bodyStatusTurn = runPrep.bodyStatusTurn,
                     communityTurn = runPrep.communityTurn,
+                    encounterTurn = encounterTurn,
                     maxAutomaticContinuations = maxAutomaticContinuations,
                     validateProviderCompletion = validateProviderCompletion,
                     orbisTurnId = runPrep.turnTracker.turnId,
                     orbisStepIndex = stepIndex,
                     orbisWakeSource = runPrep.turnTracker.wakeSource,
+                    fastVoiceCallActive = runPrep.fastVoiceCallActive,
+                    fastVoiceCallId = runPrep.fastVoiceCallId,
                     resumedApprovalTail = resumedApprovalTailForSnapshot,
                     consultationBusyWaitUntilMillis = consultationBusyWaitUntilMillis.takeIf {
                         stepIndex == 0 && messages.lastOrNull()?.role == MessageRole.USER
@@ -508,6 +534,7 @@ class GenerationLoop(
 
                 val toolCalls = messages.last().getTools().filter { !it.isExecuted }
                 if (toolCalls.isEmpty()) {
+                    var terminalMessageChanged = false
                     if (messages.last().orbisApprovalToolCatalog != null ||
                         messages.last().orbisPendingApprovalBatchToolCallIds != null
                     ) {
@@ -515,10 +542,27 @@ class GenerationLoop(
                             orbisApprovalToolCatalog = null,
                             orbisPendingApprovalBatchToolCallIds = null,
                         )
+                        terminalMessageChanged = true
+                    }
+                    val rawTerminalResponse = responseForContinuation
+                    if (tools.isNotEmpty() &&
+                        rawTerminalResponse != null &&
+                        !generationResponseHasToolParts(rawTerminalResponse) &&
+                        detectMimickedClearedToolSummary(rawTerminalResponse)
+                    ) {
+                        val warned = appendMimickedToolSummaryWarning(
+                            message = messages.last(),
+                            hadRealToolsEarlierInTurn = messages.last().getTools().isNotEmpty(),
+                        )
+                        if (warned !== messages.last()) {
+                            messages = messages.dropLast(1) + warned
+                            terminalMessageChanged = true
+                        }
+                    }
+                    if (terminalMessageChanged) {
                         admit(messages)
                         emit(GenerationChunk.Messages(messages, contextEpoch))
                     }
-                    val rawTerminalResponse = responseForContinuation
                     val topicGame = if (conversationId != null && allowObservation && !readOnlyLocalMemory)
                         me.rerere.rikkahub.data.orbis.market.TopicGames(context,assistant.id.toString(),conversationId.toString())
                             .takeIf {runCatching {it.awaitingSummary(messages)}.getOrDefault(false)} else null
@@ -1055,6 +1099,7 @@ class GenerationLoop(
         } finally {
             if (screenLease != null) screenRuntime?.releaseTurn(screenLease)
             runPrep.communityTurn?.finish(communityCompleted)
+            encounterTurn?.finish()
         }
         if (communityCompleted && conversationId != null && allowObservation && !readOnlyLocalMemory &&
             tools.any { it.name == "orbis_community" && it.isSelected() })
@@ -1091,9 +1136,22 @@ class GenerationLoop(
             GenerationToolTiming(ToolTiming(android.os.SystemClock::elapsedRealtimeNanos)) else null
         val timelineScopeSupported = me.rerere.rikkahub.data.orbis.observation.modelTimelineScopeSupported(
             assistant.customBodies + model.customBodies)
+        val voiceCallPrompt = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
+            me.rerere.rikkahub.data.orbis.voice.captureVoiceCallPromptTurn(messages, assistant.id.toString(),
+                conversationId.toString(), hostAddress, fastMode = assistant.fastVoiceCallMode) { callId ->
+                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
+            } else null
+        val fastVoiceCallActive = me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory &&
+            me.rerere.rikkahub.data.orbis.voice.isFastVoiceCallActive(
+                assistant = assistant,
+                verifiedVoiceCallTurn = voiceCallPrompt,
+            )
+        val fastVoiceCallId = if (fastVoiceCallActive) voiceCallPrompt?.callId else null
+        val fastVoiceCallVideo = if (fastVoiceCallActive) voiceCallPrompt?.video == true else false
+        val effectiveAllowObservation = allowObservation && !fastVoiceCallActive
         val modelReceiptEligible = timelineScopeSupported && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED &&
             (assistant.orbisModelContinuityEnabled || settings.aiGlobalObservation) &&
-            conversationId != null && allowObservation && !readOnlyLocalMemory
+            conversationId != null && effectiveAllowObservation && !readOnlyLocalMemory
         val modelReceipt = if (modelReceiptEligible) {
             ModelContinuity.safeModelId(model.modelId)?.let { nativeId ->
                 me.rerere.ai.ui.ConfiguredModelReceipt(assistant.id.toString(), conversationId.toString(),
@@ -1107,19 +1165,19 @@ class GenerationLoop(
             ModelContinuity.rejectionReason(model.modelId)
         } else null
         val previousModel = modelReceipt?.let { ModelContinuity.previous(messages, it) }
-        val observationTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
+        val observationTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && effectiveAllowObservation && !readOnlyLocalMemory)
             observation?.begin(settings, assistant, conversationId, messages, model.modelId,
                 previousModel?.let { it.modelId != modelReceipt.modelId || it.providerId != provider.id.toString() },
                 modelIdRejectionReason = modelIdRejectionReason)
             else null
-        val modelTimelineTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory)
+        val modelTimelineTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && effectiveAllowObservation && !readOnlyLocalMemory)
             observation?.modelTimelineTurn(settings, assistant, conversationId, modelReceipt, timelineScopeSupported,
                 currentModelRejectionReason = modelIdRejectionReason)
             else null
-        var bodyStatusTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation &&
+        var bodyStatusTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && effectiveAllowObservation &&
             !readOnlyLocalMemory && conversationId != null)
             bodyStatus?.begin(assistant.id.toString(), conversationId.toString(), messages, hostAddress, assistant.name) else null
-        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null) {
+        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && effectiveAllowObservation && conversationId != null) {
             bodyStatusTurn = bodyStatusTurn.withBodyDriveHistory(assistant, currentOwner = {
                 runCatching { org.koin.core.context.GlobalContext.get()
                     .get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
@@ -1139,7 +1197,7 @@ class GenerationLoop(
             if (wakeupPrivateReport != null) bodyStatusTurn = bodyStatusTurn?.withPrivateReport(wakeupPrivateReport) { true }
                 ?: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn(wakeupPrivateReport) { true }
         }
-        val communityTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && !readOnlyLocalMemory &&
+        val communityTurn = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && effectiveAllowObservation && !readOnlyLocalMemory &&
             conversationId != null && tools.any { it.name == "orbis_community" && it.isSelected() })
             me.rerere.rikkahub.data.orbis.community.CommunityRuntime.begin(context,assistant.id.toString()) else null
         val gatewayImageTurn = me.rerere.ai.util.GatewayImageTurn()
@@ -1151,17 +1209,12 @@ class GenerationLoop(
         val attachmentMaterialTurn = me.rerere.ai.util.AttachmentMaterialTurn { notice ->
             processingStatus.value = notice
         }
-        val voiceCallPrompt = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && conversationId != null)
-            me.rerere.rikkahub.data.orbis.voice.captureVoiceCallPromptTurn(messages, assistant.id.toString(),
-                conversationId.toString(), hostAddress) { callId ->
-                me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
-            } else null
         val voiceHostAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && conversationId != null)
             me.rerere.rikkahub.data.orbis.voice.captureVoiceHostAddressProjection(messages, assistant.id.toString(),
                 conversationId.toString(), hostAddress) { callId ->
                 me.rerere.rikkahub.data.orbis.voice.OrbisVoiceCallRepository(context).get(callId)
             } else null
-        val bodyDriveAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && allowObservation && conversationId != null)
+        val bodyDriveAddress = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && effectiveAllowObservation && conversationId != null)
             me.rerere.rikkahub.data.orbis.body.captureBodyDriveAddressProjection(messages, assistant.id.toString(),
                 conversationId.toString(), hostAddress) { eventId, occurredAt ->
                 me.rerere.rikkahub.data.orbis.body.BodyDriveDecisionHistory.open(context)
@@ -1175,9 +1228,9 @@ class GenerationLoop(
                 }
             } else null
         val inputSnapshot = GenerationInputSnapshot(enableUserMessageTime = assistant.enableUserMessageTime,
-            modelNotice = if (settings.aiGlobalObservation) null else ModelContinuity.notice(modelReceipt, previousModel, hostAddress),
+            modelNotice = if (settings.aiGlobalObservation || fastVoiceCallActive) null else ModelContinuity.notice(modelReceipt, previousModel, hostAddress),
             observation = observationTurn?.report, bodyStatus = bodyStatusTurn?.report, communityHint = communityTurn?.report, modelTimeline = modelTimelineTurn,
-            toolInitiative = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory)
+            toolInitiative = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory && !fastVoiceCallActive)
                 settings.toolInitiative.prompt else null,
             initialToolNoticeProjection = { toolTiming?.projectInitial(it) ?: it }, voiceCallPrompt = voiceCallPrompt, address = hostAddress,
             hostAddressProjection = { source ->
@@ -1207,6 +1260,9 @@ class GenerationLoop(
             attachmentMaterialTurn = attachmentMaterialTurn,
             inputSnapshot = inputSnapshot,
             turnTracker = turnTracker,
+            fastVoiceCallActive = fastVoiceCallActive,
+            fastVoiceCallId = fastVoiceCallId,
+            fastVoiceCallVideo = fastVoiceCallVideo,
         )
     }
 
@@ -1243,6 +1299,7 @@ class GenerationLoop(
         toolTiming: ToolTiming? = null,
         bodyStatusTurn: me.rerere.rikkahub.data.orbis.body.BodyStatusTurn? = null,
         communityTurn: me.rerere.rikkahub.data.orbis.community.CommunityRuntime.CommunityHintTurn? = null,
+        encounterTurn: me.rerere.rikkahub.data.orbis.encounter.EncounterLiveBriefTurn? = null,
         screenShareTurn: me.rerere.rikkahub.data.ai.transformers.ScreenShareTurn? = null,
         maxAutomaticContinuations: Int = 5,
         consultationBusyWaitUntilMillis: Long? = null,
@@ -1254,6 +1311,8 @@ class GenerationLoop(
         orbisTurnId: String? = null,
         orbisStepIndex: Int? = null,
         orbisWakeSource: String? = null,
+        fastVoiceCallActive: Boolean = false,
+        fastVoiceCallId: String? = null,
         resumedApprovalTail: Pair<Uuid, Set<String>>? = null,
     ): UIMessage {
         val hostAddress = HostUserAddress(settings.displaySetting.hostUserAddress)
@@ -1274,16 +1333,21 @@ class GenerationLoop(
                 val calls = me.rerere.rikkahub.data.orbis.voice.voiceArchiveProjection(context,assistant.id.toString(),conversationId.toString(),games)
                 me.rerere.rikkahub.data.ai.segmentarchive.segmentArchiveProjection(context,assistant.id.toString(),conversationId.toString(),calls)
             } else messages
-            val selection = GenerationContextSelection(archivedProjection.map(::recallProjection), assistant.contextMessageLimit,
+            val voiceScopedProjection = if (fastVoiceCallActive) {
+                me.rerere.rikkahub.data.orbis.voice.projectFastVoiceCallContext(archivedProjection, fastVoiceCallId)
+            } else {
+                archivedProjection
+            }
+            val selection = GenerationContextSelection(voiceScopedProjection.map(::recallProjection), assistant.contextMessageLimit,
                 reasoningExperimentProjection = provider is ProviderSetting.OpenAI && !provider.useResponseApi &&
                     provider.chatGptAccountId == null && provider.includeHistoryReasoning)
             initialSelection = selection
-            val readReceipts = if (conversationId != null && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
+            val readReceipts = if (conversationId != null && !fastVoiceCallActive && me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED)
                 me.rerere.rikkahub.data.orbis.readreceipt.humanReadReceiptSnapshot(
                     context, assistant.id, conversationId, orbisPrompt.humanReadReceipts)
                 else emptyMap()
             // A changed message-count projection cannot inherit the previous full request's usage.
-            if (selection.includesWholeBranch && archivedProjection == messages) {
+            if (selection.includesWholeBranch && voiceScopedProjection == messages) {
                 initialEstimate = estimateCurrentContext(messages, model.id).tokens
             }
             buildList {
@@ -1342,11 +1406,16 @@ class GenerationLoop(
         }
         // This runs outside the one-time transform block: tools can cross the threshold mid-wake.
         // Regenerating a historical slice may remind without granting whole-conversation compact.
+        val includeHistoryReasoningInEstimate =
+            assistant.injectHistoryReasoningIntoContext ||
+                (provider is ProviderSetting.OpenAI && !provider.useResponseApi &&
+                    provider.chatGptAccountId == null && provider.includeHistoryReasoning)
         val prepared = inputSnapshot.prepareRequest(
             schemaText = schemaText,
             thresholdTokens = compactionControl?.thresholdTokens ?: assistant.compactionThresholdTokens,
             includeCompactionReminder = includeCompactionReminder,
             initialEstimate = initialEstimate,
+            includeHistoryReasoningInEstimate = includeHistoryReasoningInEstimate,
         )
         compactionControl?.observeRequestEstimate(prepared.estimatedTokens)
         onPreparedUsage(prepared.estimatedTokens)
@@ -1427,6 +1496,8 @@ class GenerationLoop(
                     },
                 )
             }
+        }.let { projected ->
+            me.rerere.rikkahub.data.orbis.encounter.projectEncounterToolFramesForRequest(projected)
         }.map { projected ->
             projected.withoutDeletedToolRecordData()
         }.withVoiceNoteTranscripts(hostAddress).let { projected ->
@@ -1457,7 +1528,9 @@ class GenerationLoop(
             val withObservation = observationTurn?.project(internalMessages) ?: internalMessages
             val withTimeline = modelTimelineTurn?.project(withObservation) ?: withObservation
             val withMemory = localMemoryTurn?.project(withTimeline) ?: withTimeline
-            val withBody = (bodyStatusTurn?.project(withMemory) ?: withMemory).let { communityTurn?.project(it) ?: it }
+            val withBody = (bodyStatusTurn?.project(withMemory) ?: withMemory)
+                .let { communityTurn?.project(it) ?: it }
+                .let { encounterTurn?.project(it) ?: it }
             val modelSupportsImages = model.inputModalities.contains(me.rerere.ai.provider.Modality.IMAGE)
             return me.rerere.rikkahub.data.ai.transformers.projectOrbisVideoRequestImages(
                 context, assistant.id.toString(), withBody,
@@ -1506,6 +1579,7 @@ class GenerationLoop(
             orbisTurnId = orbisTurnId,
             orbisStepIndex = orbisStepIndex,
             orbisWakeSource = orbisWakeSource,
+            skipStAutoMemory = fastVoiceCallActive,
             modelIdByUuid = settings.providers.flatMap { it.models }.associate { it.id to it.modelId },
             maxAutomaticContinuations = maxAutomaticContinuations,
             onGatewayRequest = onGatewayRequest,
@@ -2049,6 +2123,9 @@ private class GenerationRunPrep(
     val attachmentMaterialTurn: me.rerere.ai.util.AttachmentMaterialTurn,
     val inputSnapshot: GenerationInputSnapshot,
     val turnTracker: GenerationTurnTracker,
+    val fastVoiceCallActive: Boolean = false,
+    val fastVoiceCallId: String? = null,
+    val fastVoiceCallVideo: Boolean = false,
 )
 
 private class GenerationTurnTracker(
@@ -2145,12 +2222,7 @@ internal fun resolveEffectiveTurnReasoningLevel(
     voiceCallActive: Boolean,
     messages: List<UIMessage>,
 ): me.rerere.ai.core.ReasoningLevel {
-    if (!assistant.disableThinkingInVoiceCall) return assistant.reasoningLevel
-    val latestUser = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }
-        ?: messages.lastOrNull { it.role == MessageRole.USER }
-    val isLiveVoiceTurn = voiceCallActive || (
-        latestUser?.orbisVoiceCallId != null &&
-            (latestUser.orbisVoiceCallKind == "begin" || latestUser.orbisVoiceCallKind == "turn")
-        )
+    if (!assistant.disableThinkingInVoiceCall && !assistant.fastVoiceCallMode) return assistant.reasoningLevel
+    val isLiveVoiceTurn = me.rerere.rikkahub.data.orbis.voice.isLiveVoiceCallTurn(voiceCallActive, messages)
     return if (isLiveVoiceTurn) me.rerere.ai.core.ReasoningLevel.OFF else assistant.reasoningLevel
 }

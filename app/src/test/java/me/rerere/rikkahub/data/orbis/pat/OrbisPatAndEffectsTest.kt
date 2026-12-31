@@ -237,4 +237,60 @@ class OrbisPatAndEffectsTest {
         val selecting = me.rerere.rikkahub.ui.pages.chat.orbisCallTimeline(nodes, enabled = false)
         assertEquals(3, selecting.size)
     }
+
+    @Test
+    fun effectWatermarkEvaluationSkipsHistoricalTextScansAndHandlesAsciiCaseInsensitiveCustomKeywords() {
+        // ASCII custom keywords remain case-insensitive while pure CJK matching works fast & exact.
+        val custom = mapOf("GoodNight" to "moon", "小橘子" to "sparkles")
+        assertEquals("moon", OrbisPatEffects.match("say goodnight soon", custom)?.spec?.id)
+        assertEquals("sparkles", OrbisPatEffects.match("吃个小橘子", custom)?.spec?.id)
+
+        // First open (savedWatermark == null): seeds watermark to max timestamp, NEVER invokes readText.
+        var readCalls = 0
+        val firstItems = listOf(
+            OrbisPatEffects.EffectScanItem(timestampMs = 100L, needsTextMatch = true, readText = { readCalls++; "晚安" }),
+            OrbisPatEffects.EffectScanItem(timestampMs = 300L, needsTextMatch = true, readText = { readCalls++; "我爱你" }),
+        )
+        val seeded = OrbisPatEffects.evaluatePendingWatermarkEffect(
+            items = firstItems,
+            savedWatermark = null,
+            effectsEnabled = true,
+            reducedMotion = false,
+            customKeywords = custom,
+            nowMs = 999L,
+        )
+        assertEquals(300L, seeded.newWatermarkMs)
+        assertNull(seeded.effectIdToPlay)
+        assertEquals(0, readCalls)
+
+        // Subsequent open / message completion: skips all historical items <= savedWatermark.
+        val incrementalItems = listOf(
+            OrbisPatEffects.EffectScanItem(timestampMs = 100L, needsTextMatch = true, readText = { readCalls++; "晚安" }),
+            OrbisPatEffects.EffectScanItem(timestampMs = 300L, needsTextMatch = true, readText = { readCalls++; "我爱你" }),
+            OrbisPatEffects.EffectScanItem(timestampMs = 450L, needsTextMatch = true, readText = { readCalls++; "放烟花啦" }),
+        )
+        val next = OrbisPatEffects.evaluatePendingWatermarkEffect(
+            items = incrementalItems,
+            savedWatermark = 300L,
+            effectsEnabled = true,
+            reducedMotion = false,
+            customKeywords = custom,
+        )
+        assertEquals(450L, next.newWatermarkMs)
+        assertEquals("fireworks", next.effectIdToPlay)
+        assertEquals(1, readCalls)
+
+        // Disabled effects or reduced motion still advances watermark without scanning text.
+        readCalls = 0
+        val muted = OrbisPatEffects.evaluatePendingWatermarkEffect(
+            items = incrementalItems,
+            savedWatermark = 300L,
+            effectsEnabled = false,
+            reducedMotion = false,
+            customKeywords = custom,
+        )
+        assertEquals(450L, muted.newWatermarkMs)
+        assertNull(muted.effectIdToPlay)
+        assertEquals(0, readCalls)
+    }
 }

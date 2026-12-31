@@ -116,8 +116,13 @@ fun SettingFilesPage(
     var cleanTemporary by remember { mutableStateOf(true) }
     var cleaningTemporary by remember { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
-    val temporaryCleanup = remember(context) { TemporaryFileCleanup(context.cacheDir,
-        canClean = { !AutoBackupRuntime.status.value.busy }) }
+    val temporaryCleanup = remember(context) {
+        TemporaryFileCleanup(
+            cacheDirectory = context.cacheDir,
+            canClean = { !AutoBackupRuntime.status.value.busy },
+            noBackupDirectory = context.noBackupFilesDir,
+        )
+    }
     var selectedCleanRange by remember { mutableStateOf(CleanRange.DAYS_7) }
     val files by filesManager.observe(selectedFolder).collectAsState(initial = emptyList())
     val protectionRevision by filesManager.protectionRevision.collectAsState()
@@ -242,11 +247,15 @@ fun SettingFilesPage(
                 Text("清理空间", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 24.dp))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = cleanTemporary, enabled = !cleaningTemporary,
-                        onClick = { cleanTemporary = true }, label = { Text("临时文件") })
+                        onClick = { cleanTemporary = true }, label = { Text("安全自清理") })
                     FilterChip(selected = !cleanTemporary, enabled = !cleaningTemporary,
                         onClick = { cleanTemporary = false }, label = { Text("聊天附件") })
                 }
-                if (cleanTemporary) TemporaryFilesPanel(temporaryCleanup) { cleaningTemporary = it }
+                if (cleanTemporary) TemporaryFilesPanel(
+                    cleanup = temporaryCleanup,
+                    onCleaningChanged = { cleaningTemporary = it },
+                    onCleaned = { storageScanRevision++ },
+                )
                 else CleanFilesSheet(
                 enabled = protectionReady && !busy && files.isNotEmpty(),
                 selectedRange = selectedCleanRange,
@@ -319,6 +328,10 @@ fun SettingFilesPage(
                 expanded = storageExpanded,
                 onToggleExpanded = { storageExpanded = !storageExpanded },
                 onRefresh = { storageScanRevision++ },
+                onOpenSafeClean = {
+                    cleanTemporary = true
+                    showCleanSheet = true
+                },
                 onOpenCleanSheet = { showCleanSheet = true },
             )
             Text("头像与已使用的壁纸默认锁定；长按附件可锁定或解锁。清空全部也会保留锁定项目。",
@@ -387,8 +400,10 @@ private fun StorageBreakdownCard(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenSafeClean: () -> Unit,
     onOpenCleanSheet: () -> Unit,
 ) {
+    val safeCache = breakdown?.categories?.firstOrNull { it.id == "safe_cache" }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -427,6 +442,42 @@ private fun StorageBreakdownCard(
                     )
                 }
                 Text(if (expanded) "⌃" else "⌄", style = MaterialTheme.typography.titleMedium)
+            }
+            if (safeCache != null && safeCache.bytes > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFE6F4EA),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("setting-files-safe-autoclean")
+                        .clickable(onClick = onOpenSafeClean),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "一键安全自清理 · 可释放约 ${safeCache.bytes.fileSizeToString()}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF137333),
+                            )
+                            Text(
+                                text = "仅清超过 24 小时的中断残留与临时副本，绝不碰聊天和正式存档",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF1E5E36),
+                            )
+                        }
+                        Text(
+                            text = "去清理 →",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF137333),
+                        )
+                    }
+                }
             }
             if (expanded && breakdown != null) {
                 Column(

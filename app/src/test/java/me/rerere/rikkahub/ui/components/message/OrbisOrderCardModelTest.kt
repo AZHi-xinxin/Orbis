@@ -466,4 +466,30 @@ class OrbisOrderCardModelTest {
         val normalOutput = listOf(UIMessagePart.Text("""{"weather":"晴","temp":22}"""))
         assertEquals(normalOutput, appendOrbisOrderCardHostHint(normalOutput))
     }
+
+    @Test
+    fun fastPrefilterSkipsHeavyNonOrderToolJsonWhilePreservingAllPlatforms() {
+        val encounterPayload = """
+            {"眼前":"潮汐海岸 · 归帆岬，搭档左约15米，对话。","地点":"潮汐海岸 · 归帆岬",
+             "按钮":["我的模样与体力","信箱","打开八地环游图","世界地图 M","背包 B","原野街坊"],
+             "地标":["灯塔","沙滩吧","歇脚亭","萤火虫","萤火虫 2","萤火虫 3"],
+             "自己":{"席位":"蓝方","外观":"鱼","坐标":[3442,2364],"行走中":false},
+             "街坊":["昕昕的Azhi-xinxin照相馆（照相馆）54米"],"ok":true}
+        """.trimIndent()
+        assertFalse(mayContainOrbisOrderCardCandidate(encounterPayload))
+        assertTrue(mayContainOrbisOrderCardCandidate("""{"platform":"mt","orderId":"MT12345678"}"""))
+        assertTrue(mayContainOrbisOrderCardCandidate("点击付款 https://m.mcd.cn/mcp/scanToPay?orderId=103000000001"))
+        assertTrue(mayContainOrbisOrderCardCandidate("https://i.waimai.meituan.com/pay?orderId=99887766"))
+        assertTrue(mayContainOrbisOrderCardCandidate("https://m.luckincoffee.com/pay?orderId=LK887766"))
+
+        val manyEncounterParts = (1..60).map { i ->
+            UIMessagePart.Tool(
+                toolCallId = "enc_$i",
+                toolName = "encounter_act",
+                input = """{"steps":["看"]}""",
+                output = listOf(UIMessagePart.Text(encounterPayload)),
+            )
+        }
+        assertTrue(extractOrbisOrderCards(manyEncounterParts).isEmpty())
+    }
 }

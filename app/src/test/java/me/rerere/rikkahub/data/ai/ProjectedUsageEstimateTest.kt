@@ -72,4 +72,37 @@ class ProjectedUsageEstimateTest {
         assertEquals(projected, request.messages)
         assertEquals(100_000, ((source[0].getTools().single().output.single()) as UIMessagePart.Text).text.length)
     }
+
+    @Test fun `prepareRequest excludes unsent historical reasoning by default while preserving messages and optional injection`() = runBlocking {
+        val hugeThinking = "历史思考链".repeat(8_000)
+        val oldReply = UIMessage.assistant("简短回答").copy(
+            parts = listOf(
+                UIMessagePart.Reasoning(hugeThinking),
+                UIMessagePart.Text("简短回答"),
+            ),
+        )
+        val newHuman = UIMessage.user("下一轮消息")
+        val history = listOf(UIMessage.user("上一轮"), oldReply, newHuman)
+
+        val defaultSnapshot = GenerationInputSnapshot()
+        defaultSnapshot.input { history }
+        val defaultPrepared = defaultSnapshot.prepareRequest(
+            thresholdTokens = Int.MAX_VALUE,
+            includeCompactionReminder = false,
+            includeHistoryReasoningInEstimate = false,
+        )
+        assertTrue("Default estimate must not be inflated by unsent historical reasoning, got ${defaultPrepared.estimatedTokens}",
+            defaultPrepared.estimatedTokens < 2_000L)
+        assertEquals(history, defaultPrepared.messages)
+
+        val injectedSnapshot = GenerationInputSnapshot()
+        injectedSnapshot.input { history }
+        val injectedPrepared = injectedSnapshot.prepareRequest(
+            thresholdTokens = Int.MAX_VALUE,
+            includeCompactionReminder = false,
+            includeHistoryReasoningInEstimate = true,
+        )
+        assertTrue("When history reasoning injection is enabled, estimate must count historical reasoning, got ${injectedPrepared.estimatedTokens}",
+            injectedPrepared.estimatedTokens > 30_000L)
+    }
 }

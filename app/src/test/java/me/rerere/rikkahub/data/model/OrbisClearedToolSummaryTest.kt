@@ -68,6 +68,9 @@ class OrbisClearedToolSummaryTest {
                 summarizeClearedTool(control),
             )
         )!!
+        assertTrue(formatted.startsWith("<orbis_pruned_tool_history>"))
+        assertTrue(formatted.endsWith("</orbis_pruned_tool_history>"))
+        assertFalse(formatted.contains("宿主工具简记"))
         assertTrue(formatted.contains("orbis_tool_discover(companion_save_memory)(成功)"))
         assertTrue(formatted.contains("orbis_tool_call→companion_save_memory(成功)×2"))
         assertTrue(formatted.contains("orbis_tool_call→orbis_body(失败)"))
@@ -79,7 +82,7 @@ class OrbisClearedToolSummaryTest {
     }
 
     @Test
-    fun `trash-deleted tool emits compact AI brief receipt after reasoning and before prose and stays idempotent`() {
+    fun `trash-deleted tool emits compact trailing XML brief receipt after prose and stays idempotent`() {
         val original = UIMessage(
             role = MessageRole.ASSISTANT,
             parts = listOf(
@@ -100,12 +103,15 @@ class OrbisClearedToolSummaryTest {
         val assistant = projectedOnce[1].withoutDeletedToolRecordData()
         assertEquals(3, assistant.parts.size)
         assertTrue(assistant.parts[0] is UIMessagePart.Reasoning)
-        assertTrue(assistant.parts[1].isClearedToolSummaryPart())
-        val summary = (assistant.parts[1] as UIMessagePart.Text).text
-        assertTrue(summary.contains("orbis_tool_call→companion_save_memory(成功)"))
+        assertEquals(UIMessagePart.Text("记完了，三条都是新的。"), assistant.parts[1])
+        assertTrue(assistant.parts[2].isClearedToolSummaryPart())
+        val summary = (assistant.parts[2] as UIMessagePart.Text).text
+        assertEquals(
+            "<orbis_pruned_tool_history>orbis_tool_call→companion_save_memory(成功)</orbis_pruned_tool_history>",
+            summary,
+        )
         assertFalse(summary.contains("huge payload"))
         assertFalse(summary.contains("never_leak_me"))
-        assertEquals(UIMessagePart.Text("记完了，三条都是新的。"), assistant.parts[2])
         assertTrue(assistant.deletedToolRecords.isEmpty())
     }
 
@@ -203,5 +209,60 @@ class OrbisClearedToolSummaryTest {
         assertTrue(summaryText.contains("companion_save_memory(成功)"))
         assertTrue(summaryText.contains("search_web(成功)"))
         assertTrue(projected[1].parts.first() is UIMessagePart.Reasoning)
+        assertTrue(projected[1].parts.last().isClearedToolSummaryPart())
+    }
+
+    @Test
+    fun `mimicked cleared tool summary detector catches fake receipts while ignoring host parts and inline quotes`() {
+        val legacyStandalone = UIMessage.assistant(
+            "[宿主工具简记（仅供回顾、勿在回复中仿写）：orbis_tool_call→companion_save_memory(成功)]\n好的，已经记下啦！"
+        )
+        val legacySameLine = UIMessage.assistant(
+            "[宿主工具简记：companion_save_memory(成功)]已经帮你保存好了。"
+        )
+        val xmlStandalone = UIMessage.assistant(
+            "好的，已经帮你查完了。\n<orbis_pruned_tool_history>search_web(成功)</orbis_pruned_tool_history>"
+        )
+        val xmlSameLine = UIMessage.assistant(
+            "<orbis_pruned_tool_history>search_web(成功)</orbis_pruned_tool_history>查到结果了。"
+        )
+        assertTrue(detectMimickedClearedToolSummary(legacyStandalone))
+        assertTrue(detectMimickedClearedToolSummary(legacySameLine))
+        assertTrue(detectMimickedClearedToolSummary(xmlStandalone))
+        assertTrue(detectMimickedClearedToolSummary(xmlSameLine))
+
+        // Inline prose discussion, backticked/quoted mentions, fenced code blocks, reasoning-only mentions, and real host summary parts must not trigger
+        val inlineDiscussion = UIMessage.assistant(
+            "之前版本里的 [宿主工具简记（仅供回顾、勿在回复中仿写）：foo(成功)] 和 <orbis_pruned_tool_history>foo(成功)</orbis_pruned_tool_history> 只是旧日志格式。"
+        )
+        val backtickedLine = UIMessage.assistant(
+            "`[宿主工具简记：foo(成功)]` 只是旧版本格式示例。"
+        )
+        val fencedCode = UIMessage.assistant(
+            "示例格式如下：\n```text\n[宿主工具简记：foo(成功)]\n<orbis_pruned_tool_history>foo(成功)</orbis_pruned_tool_history>\n```"
+        )
+        val hostInjected = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Reasoning("[宿主工具简记：foo(成功)]"),
+                UIMessagePart.Text("真正调用并清理过工具的回复"),
+                createClearedToolSummaryPart(listOf(OrbisClearedToolBrief("companion_save_memory", "成功")))!!,
+            ),
+        )
+        assertFalse(detectMimickedClearedToolSummary(inlineDiscussion))
+        assertFalse(detectMimickedClearedToolSummary(backtickedLine))
+        assertFalse(detectMimickedClearedToolSummary(fencedCode))
+        assertFalse(detectMimickedClearedToolSummary(hostInjected))
+
+        // Warning append is visible, distinguishes zero-tool vs partial-tool turns, and is strictly idempotent
+        val warnedZero = appendMimickedToolSummaryWarning(legacyStandalone, hadRealToolsEarlierInTurn = false)
+        val warnedZeroAgain = appendMimickedToolSummaryWarning(warnedZero, hadRealToolsEarlierInTurn = false)
+        assertSame(warnedZero, warnedZeroAgain)
+        val zeroNotice = warnedZero.parts.single { it.isMimickedToolSummaryNoticePart() } as UIMessagePart.Text
+        assertTrue(zeroNotice.text.contains("本轮未发起任何真实工具调用"))
+
+        val warnedPartial = appendMimickedToolSummaryWarning(xmlStandalone, hadRealToolsEarlierInTurn = true)
+        val partialNotice = warnedPartial.parts.single { it.isMimickedToolSummaryNoticePart() } as UIMessagePart.Text
+        assertTrue(partialNotice.text.contains("本步未发起新的真实工具调用"))
     }
 }

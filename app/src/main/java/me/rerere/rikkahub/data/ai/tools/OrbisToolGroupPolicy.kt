@@ -20,6 +20,7 @@ internal data class OrbisToolGroup(
 internal val orbisToolGroups = listOf(
     OrbisToolGroup("community", "社区与群聊", setOf("COMMUNITY"), "停止社区参与及群记录查询工具；不退群或退出账号。"),
     OrbisToolGroup("tabletop", "圆桌与星夜桌游", setOf("TABLETOP", "BOARDGAMES"), "联动剧本杀、星夜桌游、投稿及游戏归档工具；不会离席或暂停原有提醒，进行中的对局将无法通过这些工具应答。"),
+    OrbisToolGroup("encounter", "相遇", setOf("ENCOUNTER"), "停止《相遇》双人同游的入座、查看、行动与离座工具；不关闭人类正在打开的《相遇》页面。"),
     OrbisToolGroup("image_workshop", "AI 生图工坊", setOf("IMAGE_WORKSHOP"), "仅停止此助手的生图工具，不改全局工坊许可或已提交任务。"),
     OrbisToolGroup("study", "学习机", setOf("STUDY"), "停止学习机工具，保留学习记录和原模块开关。"),
     OrbisToolGroup("human_health", "人类记录", setOf("HUMAN_HEALTH"), "停止本机人类记录工具，不改已有记录或健康同步设置。"),
@@ -90,6 +91,7 @@ internal val orbisToolGroupNames: Map<String, Set<String>> = linkedMapOf(
     "market" to setOf("orbis_market_creations", "orbis_topics", "orbis_market_save"),
     "connections" to setOf("orbis_propose_connection"),
     "call_records" to setOf("orbis_call_records", "orbis_call_read", "orbis_call_archive_submit"),
+    "encounter" to me.rerere.rikkahub.data.orbis.encounter.ENCOUNTER_TOOL_NAMES,
 )
 
 /** These are separate stop-only definitions, never a multi-action control tool. */

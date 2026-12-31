@@ -116,4 +116,15 @@ class ChatCompletionsReasoningControlTest {
             assertFalse(body.containsKey("thinking"))
         }
     }
+
+    @Test fun `MAX maps to xhigh on OpenAI GPT, Gemini, and api_openai_com gateways while preserving DeepSeek and ST alias`() {
+        listOf(false, true).forEach { stream ->
+            assertEquals("xhigh", request(ReasoningLevel.MAX, stream, host = "4c.example.invalid", modelId = "gpt-5.4").getValue("reasoning_effort").jsonPrimitive.content)
+            assertEquals("xhigh", request(ReasoningLevel.MAX, stream, host = "4c.example.invalid", modelId = "o3-mini").getValue("reasoning_effort").jsonPrimitive.content)
+            assertEquals("xhigh", request(ReasoningLevel.MAX, stream, host = "4c.example.invalid", modelId = "gemini-3-pro").getValue("reasoning_effort").jsonPrimitive.content)
+            assertEquals("xhigh", request(ReasoningLevel.MAX, stream, host = "api.openai.com", modelId = "custom-model").getValue("reasoning_effort").jsonPrimitive.content)
+            assertEquals("max", request(ReasoningLevel.MAX, stream, host = "api.deepseek.com", modelId = "deepseek-reasoner").getValue("reasoning_effort").jsonPrimitive.content)
+            assertEquals("max", request(ReasoningLevel.MAX, stream, host = "synthetic-st.invalid", modelId = "assistant-public-alias").getValue("reasoning_effort").jsonPrimitive.content)
+        }
+    }
 }

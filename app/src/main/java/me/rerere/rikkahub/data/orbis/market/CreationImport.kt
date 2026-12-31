@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.orbis.market
 import kotlinx.serialization.encodeToString
 import me.rerere.rikkahub.data.orbis.plugins.*
 import me.rerere.rikkahub.data.orbis.theme.*
+import me.rerere.rikkahub.ui.floating.POPUP_SKIN_JSON_MAX_BYTES
+import java.io.File
 import java.util.UUID
 
 internal data class CreationImportPlan(
@@ -14,7 +16,9 @@ internal data class CreationImportResult(
     val status: String, val installations: List<CreationInstallation>, val themeId: String? = null,
     val pluginId: String? = null, val assetNames: List<String> = emptyList(), val stickers: List<ThemeSticker> = emptyList(),
     val avatarFrame: ThemeAvatarFrame? = null,
+    val popupSkinId: String? = null,
     val fontAsset: String? = null,
+    val characterPetFile: String? = null,
     val applied: Boolean = false, val enabled: Boolean = false,
 )
 /** Native local import only. No activation, grant, public upload, body rule or theme-selection call. */
@@ -135,6 +139,16 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
                     require(name == "${unit.sha256}.$ext") { "creation_item_hash_mismatch" }
                     name
                 }
+                "popup_skin" -> {
+                    val frameBytes = archive.popupSkin?.frame?.let { archive.files.getValue("assets/$it") }
+                    val sourceLabel = plan.source?.displayNumber ?: archive.manifest.title
+                    library.popupSkins.install(raw, frameBytes, sourceLabel, ownerId = library.root.name).id
+                }
+                "character_pet" -> "${unit.sha256}.character_pet.zip".also { name ->
+                    val file = library.file(name)
+                    if (file.exists()) require(creationSha(file.readBounded(CREATION_PET_BYTES)) == unit.sha256) { "creation_local_changed" }
+                    else library.writeFile(name, raw)
+                }
                 else -> error("creation_item_kind_invalid")
             }
             require(fingerprint(unit.kind, localId) == targetHash) { "creation_import_verification_failed" }
@@ -165,7 +179,9 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
             assetNames = (imported.filter { it.kind == "image" }.map { it.localId } + imported.filter { it.kind == "avatar_frame" }.flatMap { it.assetCredits.keys }).distinct(),
             stickers = imported.filter { it.kind == "vector" }.map { creationJson.decodeFromString<ThemeSticker>(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) },
             avatarFrame = imported.firstOrNull { it.kind == "avatar_frame" }?.let { parseAvatarFrame(library.file(it.localId).readBounded(32 * 1024).toString(Charsets.UTF_8)) },
-            fontAsset = imported.firstOrNull { it.kind == "font" }?.localId)
+            popupSkinId = imported.firstOrNull { it.kind == "popup_skin" }?.localId,
+            fontAsset = imported.firstOrNull { it.kind == "font" }?.localId,
+            characterPetFile = imported.firstOrNull { it.kind == "character_pet" }?.localId)
     }
     /** A persisted intent can only resume an unambiguous matching write; never repeat an unknown one. */
     private fun recover(intent: CreationImportIntent, resuming: Boolean): String? {
@@ -180,7 +196,7 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         if (exact.size == 1 && created.size == 1) return exact.single()
         require(created.isEmpty()) { "creation_import_recovery_required" }; return null
     }
-    private fun units(prepared: CreationPreparedPackage) = prepared.items.filter { prepared.kind !in setOf("theme", "plugin", "avatar_frame", "font") || it.kind == prepared.kind }
+    private fun units(prepared: CreationPreparedPackage) = prepared.items.filter { prepared.kind !in setOf("theme", "plugin", "avatar_frame", "font", "popup_skin", "character_pet") || it.kind == prepared.kind }
     private fun previous(records: List<CreationInstallation>, source: CreationSourceRef?, packageHash: String, itemId: String): CreationInstallation? =
         if (source == null) records.lastOrNull { it.source == null && it.packageSha256 == packageHash && it.itemId == itemId }
         else records.firstOrNull { exact(it, source, packageHash, itemId) }
@@ -207,6 +223,10 @@ internal class CreationImporter(private val library: CreationLocalLibrary) {
         "vector" -> library.file(id).takeIf { it.isFile }?.readBounded(32 * 1024)?.let(::creationSha)
         "avatar_frame" -> library.file(id).takeIf { it.isFile }?.readBounded(32 * 1024)?.let(::creationSha)
         "font" -> library.themes.fontAsset(id).takeIf { it.isFile }?.readBounded(CREATION_FONT_BYTES)?.let(::creationSha)
+        "popup_skin" -> library.popupSkins.find(id)?.let {
+            File(library.popupSkins.root, "$id.popup_skin.json").takeIf { it.isFile }?.readBounded(POPUP_SKIN_JSON_MAX_BYTES)?.let(::creationSha)
+        }
+        "character_pet" -> library.file(id).takeIf { it.isFile }?.readBounded(CREATION_PET_BYTES)?.let(::creationSha)
         else -> null
     }
 }

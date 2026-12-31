@@ -34,6 +34,8 @@ class WorkspaceRepository(
     private val rootfsInstaller: RootfsInstaller,
     private val settingsStore: SettingsStore,
 ) {
+    internal val shellHealth = me.rerere.workspace.WorkspaceShellHealth()
+
     fun listFlow(): Flow<List<WorkspaceEntity>> = dao.listFlow()
 
     suspend fun checkIntegrity() = withContext(Dispatchers.IO) {
@@ -64,7 +66,8 @@ class WorkspaceRepository(
     internal suspend fun readiness(id: String?, address: me.rerere.ai.ui.HostUserAddress = me.rerere.ai.ui.HostUserAddress(settingsStore.settingsFlow.value.displaySetting.hostUserAddress)) = withContext(Dispatchers.IO) {
         val workspace = id?.let { dao.getById(it) }
         me.rerere.rikkahub.data.orbis.integration.workspaceReadiness(workspace,
-            workspace?.let { manager.hasRootfs(it.root) } == true, address)
+            workspace?.let { manager.hasRootfs(it.root) } == true, address,
+            workspace?.let { shellHealth.status(it.root) } ?: me.rerere.workspace.WorkspaceShellHealth.Status.UNCHECKED)
     }
 
     /** Native configuration workspace. The caller supplies a host-derived UUID, never a model path. */
@@ -216,6 +219,7 @@ class WorkspaceRepository(
                 runInterruptible(Dispatchers.IO) {
                     rootfsInstaller.install(workspace.root, url, onProgress)
                 }
+                shellHealth.reset(workspace.root)
                 updateShellState(workspace, WorkspaceShellStatus.READY.name)
                 return true
             } catch (e: CancellationException) {
@@ -390,7 +394,8 @@ class WorkspaceRepository(
         // runInterruptible 让协程取消转化为线程中断，从而打断阻塞的 Process.waitFor 并杀掉进程
         return runInterruptible(Dispatchers.IO) {
             manager.ensureWorkspace(workspace.root)
-            manager.executeCommand(workspace.root, command, cwd, timeoutMillis, stdin)
+            val observe = shellHealth.begin(workspace.root)
+            manager.executeCommand(workspace.root, command, cwd, timeoutMillis, stdin).also(observe)
         }
     }
 
@@ -399,6 +404,7 @@ class WorkspaceRepository(
         val lease = me.rerere.workspace.WorkspaceRuntimeLease.acquire(workspace.root)
         try {
             dao.deleteById(id)
+            shellHealth.reset(workspace.root)
             withContext(Dispatchers.IO) { manager.deleteWorkspace(workspace.root) }
             cleanupAssistantReferences(id)
             return true

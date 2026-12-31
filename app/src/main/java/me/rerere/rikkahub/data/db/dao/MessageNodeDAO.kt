@@ -173,14 +173,44 @@ data class MessageTokenStats(
 
 data class MessageDayCount(val day: String, val count: Int)
 
-// SQLite json_each() 展开 messages JSON 数组，json_extract() 提取 Token 字段并聚合
-private val TOKEN_STATS_SQL = SimpleSQLiteQuery(
-    "SELECT COUNT(*) AS totalMessages, " +
-        "COALESCE(SUM(CAST(json_extract(j.value, '$.usage.promptTokens') AS INTEGER)), 0) AS promptTokens, " +
-        "COALESCE(SUM(CAST(json_extract(j.value, '$.usage.completionTokens') AS INTEGER)), 0) AS completionTokens, " +
-        "COALESCE(SUM(CAST(json_extract(j.value, '$.usage.cachedTokens') AS INTEGER)), 0) AS cachedTokens " +
-        "FROM message_node mn, json_each(mn.messages) j"
-)
+// usage 是末次请求。整轮三项累计自洽时一起选取，否则整组回退。
+// 只加总当前消息中已记录的用量。缺少报告时是下限，不据此推算账单或命中率。
+internal val TOKEN_STATS_SQL_TEXT: String = """
+    WITH snapshots AS (
+        SELECT CASE WHEN json_type(j.value, '$.turnUsage') = 'object'
+                    THEN json_extract(j.value, '$.turnUsage') END AS t,
+               CASE WHEN json_type(j.value, '$.usage') = 'object'
+                    THEN json_extract(j.value, '$.usage') END AS s
+        FROM message_node mn, json_each(mn.messages) j
+        LIMIT -1
+    ), chosen AS (
+        SELECT CASE WHEN
+            json_type(t, '$.requestCount') = 'integer'
+            AND json_type(t, '$.missingUsageRequests') = 'integer'
+            AND json_extract(t, '$.missingUsageRequests') BETWEEN 0 AND json_extract(t, '$.requestCount') - 1
+            AND json_type(t, '$.cachedReportedRequests') = 'integer'
+            AND json_extract(t, '$.cachedReportedRequests') BETWEEN 0
+                AND json_extract(t, '$.requestCount') - json_extract(t, '$.missingUsageRequests')
+            AND (json_extract(t, '$.cachedTokens') = 0 OR json_extract(t, '$.cachedReportedRequests') > 0)
+            AND json_type(t, '$.promptTokens') = 'integer'
+            AND json_type(t, '$.completionTokens') = 'integer'
+            AND json_type(t, '$.cachedTokens') = 'integer'
+            AND json_extract(t, '$.promptTokens') BETWEEN max(0, coalesce(json_extract(s, '$.promptTokens'), 0)) AND 2147483647
+            AND json_extract(t, '$.completionTokens') BETWEEN max(0, coalesce(json_extract(s, '$.completionTokens'), 0)) AND 2147483647
+            AND json_extract(t, '$.cachedTokens') BETWEEN max(0, coalesce(json_extract(s, '$.cachedTokens'), 0))
+                AND json_extract(t, '$.promptTokens')
+            THEN t ELSE s END AS u
+        FROM snapshots
+        LIMIT -1
+    )
+    SELECT COUNT(*) AS totalMessages,
+           COALESCE(SUM(CAST(json_extract(u, '$.promptTokens') AS INTEGER)), 0) AS promptTokens,
+           COALESCE(SUM(CAST(json_extract(u, '$.completionTokens') AS INTEGER)), 0) AS completionTokens,
+           COALESCE(SUM(CAST(json_extract(u, '$.cachedTokens') AS INTEGER)), 0) AS cachedTokens
+    FROM chosen
+""".trimIndent()
+
+private val TOKEN_STATS_SQL = SimpleSQLiteQuery(TOKEN_STATS_SQL_TEXT)
 
 suspend fun MessageNodeDAO.getTokenStats(): MessageTokenStats = getTokenStatsRaw(TOKEN_STATS_SQL)
 

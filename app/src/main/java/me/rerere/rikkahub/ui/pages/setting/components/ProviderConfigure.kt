@@ -389,6 +389,24 @@ private fun ProviderConfigureOpenAI(
             Switch(checked = provider.enabled, onCheckedChange = { onEdit(provider.copy(enabled = it)) })
         }
         if (BuildConfig.ORBIS_ENABLED) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("GPT-6 系列 · 固定窗口会话标识（实验）")
+                    Text("用于此套餐中 GPT-6、6.1、6.2 和 6.3 的已适配型号。手动对话按账户、连接、窗口和模型分别生成会话标识。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = provider.plan62Session,
+                    onCheckedChange = { onEdit(provider.copy(plan62Session = it)) })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("6.2 与 6.3 · 主指令放入开头（实验）")
+                    Text("仅用于此套餐中的 6.2 Sol、6.2 Astra 和 6.3 Astra 手动聊天。主指令前置可能影响回答风格。6 和 6.1 保留原布局。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = provider.plan62Prefix,
+                    onCheckedChange = { onEdit(provider.copy(plan62Prefix = it)) })
+            }
             CacheDiagnosticsControls(provider.cacheDiagnostics) { onEdit(provider.copy(cacheDiagnostics = it)) }
         }
         return

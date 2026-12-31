@@ -195,7 +195,7 @@ internal class SelfCheckHost(private val context: Context, private val settings:
         }
         if (focus == "workspace") section("workspace") {
             val ready = workspace.readiness(a.workspaceId?.toString(), address)
-            add("workspace_readiness", "当前助手工作区", "info", JsonObject(ready.filterKeys { it in setOf("shell_status", "rootfs_installed", "shell_ready", "permissions") }).toString(), ready["next_steps"]?.jsonPrimitive?.content ?: "先查询orbis_configure workspace_status。", "ai_with_existing_tools")
+            add("workspace_readiness", "当前助手工作区", if ("capability_code" in ready) "blocked" else "info", JsonObject(ready.filterKeys { it in setOf("shell_status", "rootfs_installed", "shell_ready", "shell_runtime", "capability_code", "permissions") }).toString(), ready["next_steps"]?.jsonPrimitive?.content ?: "先查询orbis_configure workspace_status。", "ai_with_existing_tools")
             val bound = a.workspaceId?.toString()?.let { workspace.getById(it) }
             if (bound != null) {
                 val host = me.rerere.rikkahub.data.orbis.st.StRuntimeHost.get(context)

@@ -75,4 +75,44 @@ class OrbisStorageBreakdownTest {
         assertEquals("small.png", result.largestUploads[1].fileName)
         assertFalse(result.largestUploads[1].locked)
     }
+
+    @Test
+    fun `separates aged staging dirs and orphan payloads into safe_cache while reporting valid auto backups and workspaces distinctly`() {
+        val filesDir = temp.newFolder("files2")
+        val cacheDir = temp.newFolder("cache2")
+        val noBackupDir = temp.newFolder("no_backup2")
+        val dbDir = temp.newFolder("databases2")
+        val nowMs = 1_900_000_000_000L
+        val agedMs = nowMs - TimeUnit.HOURS.toMillis(48)
+
+        writeBytes(cacheDir, "orbis-version-check-12345.tmp", 1200, agedMs)
+        val staging = File(cacheDir, "backup-67890").apply { mkdirs() }
+        writeBytes(staging, "rikka_hub", 1800, agedMs)
+        staging.setLastModified(agedMs)
+
+        val orphanId = "26aa838e-1457-497b-96c8-d25a1279f66c"
+        val validId = "049835df-6b5b-4ca8-ba97-25ab1432afb2"
+        writeBytes(noBackupDir, "automatic-versions/orbis_v1_${orphanId}.payload", 2400, agedMs)
+        writeBytes(noBackupDir, "automatic-versions/orbis_v1_${validId}.payload", 3000, agedMs)
+        writeBytes(noBackupDir, "automatic-versions/orbis_v1_${validId}.complete.json", 100, agedMs)
+
+        writeBytes(filesDir, "workspaces/ws1/linux/usr/bin/tool", 4500)
+        writeBytes(dbDir, "rikka_hub", 2000)
+
+        val result = scanOrbisStorageBreakdown(
+            filesDir = filesDir,
+            cacheDir = cacheDir,
+            noBackupFilesDir = noBackupDir,
+            databasesDir = dbDir,
+            nowMs = nowMs,
+        )
+        val byId = result.categories.associateBy { it.id }
+
+        assertEquals(1200L + 1800L + 2400L, byId.getValue("safe_cache").bytes)
+        assertEquals(StorageSafetyTier.SAFE_CACHE, byId.getValue("safe_cache").tier)
+        assertEquals(3100L, byId.getValue("local_auto_backups").bytes)
+        assertEquals(4500L, byId.getValue("ai_workspaces").bytes)
+        assertEquals(2000L, byId.getValue("chat_db_core").bytes)
+        assertEquals(1200L + 1800L + 2400L + 3100L + 4500L + 2000L, result.totalBytes)
+    }
 }

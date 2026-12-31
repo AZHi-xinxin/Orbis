@@ -200,6 +200,53 @@ class TtsController internal constructor(
         }
     }
 
+    /**
+     * 消费流式短句通道并边收边播：
+     * - 第 1 句立即以 `flush=true` 启播，降低首声延迟；
+     * - 后续短句（含工具执行完毕后继续生成的新句）以 `flush=false` 追播并自动并发预取；
+     * - 直到通道关闭且最后一句播完才返回；中途取消/打断立即停播清队列。
+     */
+    suspend fun speakStreamAndAwait(
+        sentences: kotlinx.coroutines.channels.ReceiveChannel<String>,
+        mixerConfig: VoiceMixerConfig = VoiceMixer.config.value,
+    ) {
+        var lastToken: Long? = null
+        var firstDispatched = false
+        try {
+            for (rawSentence in sentences) {
+                if (lastToken != null && !generation.isCurrent(lastToken)) return
+                val sentence = rawSentence.trim()
+                if (sentence.isEmpty()) continue
+                val started = speakInternal(sentence, flush = !firstDispatched, mixerConfig = mixerConfig)
+                if (started == null) {
+                    val err = _error.value
+                    if (err != null) throw IllegalStateException(err)
+                    continue
+                }
+                firstDispatched = true
+                lastToken = started.token
+                val errNow = _error.value
+                if (errNow != null && generation.isCurrent(started.token)) {
+                    throw IllegalStateException(errNow)
+                }
+            }
+            val finalToken = lastToken ?: return
+            combine(_isSpeaking, _error) { speaking, err ->
+                if (err != null && generation.isCurrent(finalToken)) {
+                    throw IllegalStateException(err)
+                }
+                !speaking || !generation.isCurrent(finalToken)
+            }.first { it }
+            val finalErr = _error.value
+            if (finalErr != null && generation.isCurrent(finalToken)) {
+                throw IllegalStateException(finalErr)
+            }
+        } catch (t: Throwable) {
+            lastToken?.let { stopIfCurrent(it) }
+            throw t
+        }
+    }
+
     private fun speakInternal(
         text: String,
         flush: Boolean,

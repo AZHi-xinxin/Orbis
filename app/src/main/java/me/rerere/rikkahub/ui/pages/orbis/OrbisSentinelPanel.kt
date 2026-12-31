@@ -507,11 +507,31 @@ internal fun OrbisSentinelPanel(
                     }
                 }
             }
-            (recoveryConversationIds + recoveryNotices.keys).forEach { conversationId ->
+            val activeRuleConversationIds = remember(state.rules) {
+                sentinelActiveRuleConversationIds(state.rules)
+            }
+            val orderedRecoveryIds = remember(recoveryConversationIds, recoveryNotices.keys, activeRuleConversationIds) {
+                orderSentinelRecoveryConversationIds(
+                    conversationIds = recoveryConversationIds + recoveryNotices.keys,
+                    activeRuleConversationIds = activeRuleConversationIds,
+                )
+            }
+            orderedRecoveryIds.forEach { conversationId ->
+                val hasActiveRule = conversationId in activeRuleConversationIds
                 Column(Modifier.fillMaxWidth().testTag("sentinel-recovery-$conversationId"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对",
-                        style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (hasActiveRule) "${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对"
+                        else "${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对（无启用中哨兵）",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    if (!hasActiveRule && conversationId in recoveryConversationIds) {
+                        Text(
+                            "该旧窗口当前没有启用中的哨兵规则，不会影响现有主窗的定时或主动唤醒；如需清理历史保护记录可按需核对。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (conversationId in recoveryConversationIds) {
                         Text("这里保留旧轮的保护记录，供你核对；「必须回复」的新通知仍会独立投递，但「拍一拍回复 / 可以拒绝」需先解除旧连接冲突。旧积压提醒不补发，未知工具不重做，旧通话不重连。",
                             style = MaterialTheme.typography.bodySmall)
@@ -749,6 +769,21 @@ private fun SentinelRuleReadOnlyCard(
         else if (rule.pendingEventId != null) Text("有待处理事件；这不表示 AI 已回复。", style = MaterialTheme.typography.bodySmall)
         SentinelReadOnlyField("规则标识", rule.id)
     }
+}
+
+internal fun sentinelActiveRuleConversationIds(rules: List<OrbisSentinelRule>): Set<String> =
+    rules.asSequence()
+        .filter { it.enabled && it.pendingAutoDeleteEventId == null }
+        .map { it.conversationId }
+        .toSet()
+
+internal fun orderSentinelRecoveryConversationIds(
+    conversationIds: Iterable<String>,
+    activeRuleConversationIds: Set<String>,
+): List<String> {
+    val distinct = conversationIds.distinct()
+    val (active, inactive) = distinct.partition { it in activeRuleConversationIds }
+    return active + inactive
 }
 
 @Composable

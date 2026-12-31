@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import org.koin.core.context.GlobalContext
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.files.TemporaryFileCleanup
 import me.rerere.rikkahub.service.OrbisVoiceCallRuntime
 
 data class AutoBackupStatus(val busy: Boolean = false, val message: String = "尚无自动存档", val localAt: Long = 0, val remoteAt: Long = 0)
@@ -118,7 +119,11 @@ object AutoBackupRuntime {
                 saveStatus(context, mutable.value.copy(busy = false, message = "正在回复或通话，独立存档稍后补存；各位置最近完成时间见下方")); return@withContext false
             }
             saveStatus(context, mutable.value.copy(busy = true, message = "正在制作一致存档，聊天仍可使用"))
-            withTimeout(8 * 60_000L) {
+            withProgressTimeout(
+                idleTimeoutMs = DEFAULT_BACKUP_IDLE_TIMEOUT_MS,
+                maxTotalMs = DEFAULT_BACKUP_MAX_TOTAL_MS,
+            ) { lease ->
+                fun touch() = lease.touch()
                 val job = currentCoroutineContext().job
                 val watcher = launch {
                     GlobalContext.get().get<SettingsStore>().settingsFlow.first { !it.init &&
@@ -130,6 +135,7 @@ object AutoBackupRuntime {
                 // reinstallation must never rotate away the old complete restore points.
                 suspend fun publish(kind: String, store: BackupObjectStore, archive: File, secrets: Boolean, keep: Int,
                     atomicOverwrite: Boolean = false) {
+                    touch()
                     val key = selected.getValue(kind)
                     val progress = ContinuousBackup.progress.value
                     if(!progress.pending(key) || progress.targets[key]?.needsReview == true) return
@@ -158,13 +164,27 @@ object AutoBackupRuntime {
                     catch(c: CancellationException) { throw c }
                     catch(_: Exception) { /* Verified newest copy remains valid; keep older objects. */ }
                 }
-                attempt("snapshot")
+                attempt("snapshot"); touch()
                 val archive = GlobalContext.get().get<BackupManager>().createBackup(true, true, true).also { file = it }
+                touch()
                 suspend fun portableArchive(): File = if(config.includeConnectionSecrets) archive else portableFile
-                    ?: portableBackupCopy(archive, context.cacheDir).also { portableFile = it }
+                    ?: portableBackupCopy(archive, context.cacheDir).also { portableFile = it; touch() }
                 if(config.localEnabled) {
-                    attempt("local_publish")
-                    try { publish("local", local(context), archive, true, 3) }
+                    attempt("local_publish"); touch()
+                    try {
+                        publish("local", local(context), archive, true, 3)
+                        // After a verified local checkpoint succeeds while holding `gate`,
+                        // silently sweep 24h+ aged temp/staging files & orphaned incomplete payloads
+                        // so interrupted runs never snowball storage indefinitely.
+                        runCatching {
+                            val coroutine = currentCoroutineContext()
+                            TemporaryFileCleanup(
+                                cacheDirectory = context.cacheDir,
+                                noBackupDirectory = context.noBackupFilesDir,
+                                canClean = { true },
+                            ).sweepAgedBackupResidue { coroutine.ensureActive() }
+                        }
+                    }
                     catch(c: CancellationException) { throw c }
                     catch(_: Exception) { ContinuousBackup.failed(context, selected.getValue("local"), "本机版本未完成，旧副本保留；稍后自动补存") }
                     if(config.archiveDirectoryUri != null && ready().autoBackup.archiveDirectoryUri == config.archiveDirectoryUri) {
@@ -182,21 +202,22 @@ object AutoBackupRuntime {
                         attempt("connection_incomplete")
                         ContinuousBackup.failed(context, selected.getValue(config.target),
                             "服务器连接未填写完整，尚无云端副本；本机及自选文件夹分别保存，不受此项影响")
-                        return@withTimeout
+                        return@withProgressTimeout
                     }
                     val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
                     if(connectivity.activeNetwork == null || (!config.allowMetered && connectivity.isActiveNetworkMetered)) {
                         attempt("waiting_for_network")
                         ContinuousBackup.failed(context, selected.getValue(config.target), "等待可用网络，联网后自动补传")
-                        return@withTimeout
+                        return@withProgressTimeout
                     }
                     try { RemoteBackupStore(settings).use { remote ->
-                        attempt("remote_prepare")
+                        attempt("remote_prepare"); touch()
                         remote.prepare()
                         val atomicOverwrite = remote.supportsAtomicOverwrite()
-                        attempt("remote_publish_and_verify")
+                        attempt("remote_publish_and_verify"); touch()
                         publish(config.target, remote, portableArchive(), config.includeConnectionSecrets,
                             config.keepVersions, atomicOverwrite = atomicOverwrite)
+                        touch()
                         attempt(if (ContinuousBackup.progress.value.targets[selected.getValue(config.target)]?.needsReview == true)
                             "existing_backup_review_required" else "remote_attempt_finished")
                     } } catch(c: CancellationException) { throw c }
@@ -210,10 +231,11 @@ object AutoBackupRuntime {
                 } finally { watcher.cancel() }
             }
         } catch(cancelled: CancellationException) {
+            val isTimeout = cancelled is TimeoutCancellationException || cancelled is BackupProgressTimeoutException
             specificFailure = true
-            attempt(if (cancelled is TimeoutCancellationException) "timeout_at_$phase" else "cancelled_at_$phase")
+            attempt(if (isTimeout) "timeout_at_$phase" else "cancelled_at_$phase")
             saveStatus(context, mutable.value.copy(busy = false, message = "本次存档未全部完成，旧存档保留"))
-            if(cancelled !is TimeoutCancellationException) throw cancelled
+            if(!isTimeout) throw cancelled
         } catch(e: Exception) {
             val failedPhase = phase
             specificFailure = true; attempt("failed_at_$phase", e)

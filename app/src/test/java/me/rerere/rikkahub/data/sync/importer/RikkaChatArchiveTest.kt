@@ -33,6 +33,23 @@ class RikkaChatArchiveTest {
             assertThrows(IllegalArgumentException::class.java) { RikkaChatArchive.extract(zip("rikka_hub.db", path), temp.newFolder()) }
         }
     }
+    @Test fun skipsUnrelatedEntriesContainingNonDriveColonsWithoutAbortingImport() {
+        val target = temp.newFolder()
+        RikkaChatArchive.extract(
+            zip(
+                "rikka_hub.db",
+                "upload/pic.jpg",
+                "workspaces/demo/2026-12-30T10:20:30.log",
+                "files/cache/http:443/entry:1.bin",
+                "upload/unused_10:20:30.tmp",
+            ),
+            target,
+        )
+        assertEquals(
+            setOf("rikka_hub.db", "upload/pic.jpg"),
+            target.walkTopDown().filter { it.isFile }.map { it.relativeTo(target).invariantSeparatorsPath }.toSet(),
+        )
+    }
     @Test fun rejectsAmbiguousWalAndMissingDb() {
         assertThrows(IllegalArgumentException::class.java) { RikkaChatArchive.extract(zip("rikka_hub.db", "rikka_hub-wal", "rikka_hub.db-wal"), temp.newFolder()) }
         assertThrows(IllegalArgumentException::class.java) { RikkaChatArchive.extract(zip("settings.json"), temp.newFolder()) }

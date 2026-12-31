@@ -84,6 +84,9 @@ internal fun ThemeBubbles.roles() = mapOf("assistant" to assistant, "user" to us
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val processCard: ThemeProcessCard? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val floatingCard: ThemeFloatingCard? = null,
 ) {
     fun validate() {
         require(schemaVersion == 1 && basedOn == "builtin:default") { "theme_schema_unsupported" }
@@ -128,6 +131,7 @@ internal fun ThemeBubbles.roles() = mapOf("assistant" to assistant, "user" to us
         typography.validate(); expression?.validate(); chrome.contextFrame?.validateContextFrame(); chrome.contextMeter?.validate()
         avatarFrames?.validate(assets)
         processCard?.validate()
+        floatingCard?.validate()
         listOfNotNull(chrome.surface,chrome.composerSurface,chrome.dockSurface,chrome.starSurface,chrome.headerSurface,chrome.sendSurface).forEach { it.validate() }
         background.validate("background", assets)
         interfaceTheme?.let { ui ->
@@ -199,6 +203,8 @@ internal fun themeArgb(value: String): Int {
     }
     return rgb or 0xff000000.toInt()
 }
+internal fun themeColorContrast(a: String, b: String): Double = themeContrast(a, b)
+
 private fun themeContrast(a: String, b: String): Double {
     fun luminance(value: String): Double {
         val color = themeArgb(value)

@@ -25,7 +25,14 @@ class ChatInputState {
         private set
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
+    var editingTextSegmentCount by mutableStateOf(0)
+        private set
+    var activeEditingTextSegmentIndex by mutableStateOf(0)
+        private set
+    private data class EditableTextRun(val indices: List<Int>, val originalText: String)
     private var editingParts: List<UIMessagePart>? = null
+    private var editingTextRuns: List<EditableTextRun> = emptyList()
+    private val editingTextDrafts: MutableList<String> = mutableListOf()
     private var editingAttachmentUrls: Set<String> = emptySet()
 
     fun clearInput(preserveHumanThought: Boolean = false) {
@@ -35,7 +42,11 @@ class ChatInputState {
         hasExistingHumanThought = false
         messageContent = emptyList()
         editingMessage = null
+        editingTextSegmentCount = 0
+        activeEditingTextSegmentIndex = 0
         editingParts = null
+        editingTextRuns = emptyList()
+        editingTextDrafts.clear()
         editingAttachmentUrls = emptySet()
         orbisQuote = null
     }
@@ -50,26 +61,65 @@ class ChatInputState {
         textContent.setTextAndPlaceCursorAtEnd(textContent.text.toString() + content)
     }
 
+    private fun UIMessagePart.isEditableBodyText(): Boolean =
+        this is UIMessagePart.Text && !isOrbisLocationCard() && !isOrbisStickerCaption()
+
     fun setContents(contents: List<UIMessagePart>) {
         humanThoughtExpanded = false
         hasExistingHumanThought = contents.any { it.isHumanThought() }
         humanThoughtContent.setTextAndPlaceCursorAtEnd(contents.filter { it.isHumanThought() }
             .filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
         val bodyContents = contents.filterNot { it.isHumanThought() }
-        val lastTextIndex = bodyContents.indexOfLast {
-            it is UIMessagePart.Text && !it.isOrbisLocationCard() && !it.isOrbisStickerCaption()
+        val runs = mutableListOf<EditableTextRun>()
+        var currentIndices = mutableListOf<Int>()
+        var currentTexts = mutableListOf<String>()
+        fun flushRun() {
+            if (currentIndices.isNotEmpty()) {
+                val combined = if (currentTexts.size == 1) {
+                    currentTexts[0]
+                } else {
+                    currentTexts.filter { it.isNotBlank() }.joinToString("\n\n")
+                }
+                runs.add(EditableTextRun(currentIndices.toList(), combined))
+                currentIndices = mutableListOf()
+                currentTexts = mutableListOf()
+            }
         }
-        val text = if (lastTextIndex >= 0) {
-            (bodyContents[lastTextIndex] as UIMessagePart.Text).text
-        } else {
-            ""
+        bodyContents.forEachIndexed { index, part ->
+            if (part.isEditableBodyText()) {
+                currentIndices.add(index)
+                currentTexts.add((part as UIMessagePart.Text).text)
+            } else {
+                flushRun()
+            }
         }
+        flushRun()
+
+        editingTextRuns = runs
+        editingTextDrafts.clear()
+        runs.forEach { editingTextDrafts.add(it.originalText) }
+        editingTextSegmentCount = runs.size
+        activeEditingTextSegmentIndex = if (runs.isNotEmpty()) runs.lastIndex else 0
+        val text = runs.lastOrNull()?.originalText.orEmpty()
         textContent.setTextAndPlaceCursorAtEnd(text)
-        messageContent = bodyContents.filter {
-            it !is UIMessagePart.Text || it.isOrbisLocationCard() || it.isOrbisStickerCaption()
-        }
+        messageContent = bodyContents.filterNot { it.isEditableBodyText() }
         editingParts = bodyContents
         editingAttachmentUrls = contents.mapNotNull { it.attachmentUrlOrNull() }.toSet()
+    }
+
+    fun selectEditingTextSegment(index: Int) {
+        if (!isEditing()) return
+        if (index !in editingTextRuns.indices || index == activeEditingTextSegmentIndex) return
+        if (activeEditingTextSegmentIndex in editingTextDrafts.indices) {
+            editingTextDrafts[activeEditingTextSegmentIndex] = textContent.text.toString()
+        }
+        activeEditingTextSegmentIndex = index
+        textContent.setTextAndPlaceCursorAtEnd(editingTextDrafts[index])
+    }
+
+    fun isEditingTextSegmentBlank(index: Int): Boolean {
+        if (index == activeEditingTextSegmentIndex) return textContent.text.isBlank()
+        return editingTextDrafts.getOrNull(index).isNullOrBlank()
     }
 
     fun getContents(humanThoughtEnabled: Boolean = false): List<UIMessagePart> {
@@ -83,25 +133,37 @@ class ChatInputState {
         if (isEditing()) {
             val originalParts = editingParts
             if (originalParts != null) {
-                val editedTextIndex = originalParts.indexOfLast {
-                    it is UIMessagePart.Text && !it.isOrbisLocationCard() && !it.isOrbisStickerCaption()
+                val drafts = editingTextDrafts.toMutableList()
+                if (activeEditingTextSegmentIndex in drafts.indices) {
+                    drafts[activeEditingTextSegmentIndex] = text
+                }
+                val runByFirstIndex = HashMap<Int, Int>(editingTextRuns.size)
+                val skippedRunIndices = HashSet<Int>()
+                editingTextRuns.forEachIndexed { runIdx, run ->
+                    runByFirstIndex[run.indices.first()] = runIdx
+                    for (i in 1 until run.indices.size) {
+                        skippedRunIndices.add(run.indices[i])
+                    }
                 }
                 val remainingAttachments = messageContent.toMutableList()
                 val merged = mutableListOf<UIMessagePart>()
 
                 originalParts.forEachIndexed { index, part ->
+                    val runIdx = runByFirstIndex[index]
                     when {
-                        index == editedTextIndex -> {
-                            if (text.isNotBlank()) {
-                                merged.add(UIMessagePart.Text(text))
+                        runIdx != null -> {
+                            val run = editingTextRuns[runIdx]
+                            val draft = drafts.getOrElse(runIdx) { "" }
+                            if (draft.isNotBlank()) {
+                                if (draft == run.originalText && run.indices.size == 1 && part is UIMessagePart.Text) {
+                                    merged.add(part)
+                                } else {
+                                    merged.add(UIMessagePart.Text(draft))
+                                }
                             }
                         }
 
-                        part is UIMessagePart.Text && !part.isOrbisLocationCard() && !part.isOrbisStickerCaption() -> {
-                            if (part.text.isNotBlank()) {
-                                merged.add(part)
-                            }
-                        }
+                        index in skippedRunIndices -> Unit
 
                         else -> {
                             val currentIndex = remainingAttachments.indexOf(part)
@@ -111,7 +173,7 @@ class ChatInputState {
                         }
                     }
                 }
-                if (editedTextIndex < 0 && text.isNotBlank()) {
+                if (editingTextRuns.isEmpty() && text.isNotBlank()) {
                     merged.add(0, UIMessagePart.Text(text))
                 }
                 // Newly added attachments are appended in insertion order.
@@ -124,7 +186,10 @@ class ChatInputState {
     }
 
     fun isEmpty(): Boolean {
-        return textContent.text.isBlank() && messageContent.none { !it.isOrbisStickerCaption() }
+        val hasOtherEditedText = isEditing() && editingTextRuns.indices.any { idx ->
+            idx != activeEditingTextSegmentIndex && !editingTextDrafts.getOrNull(idx).isNullOrBlank()
+        }
+        return textContent.text.isBlank() && !hasOtherEditedText && messageContent.none { !it.isOrbisStickerCaption() }
     }
 
     fun addStickerParts(parts: List<UIMessagePart>) {

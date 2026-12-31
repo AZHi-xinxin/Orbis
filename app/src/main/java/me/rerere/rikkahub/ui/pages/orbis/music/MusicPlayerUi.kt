@@ -52,10 +52,17 @@ internal val MusicNight: Color @Composable get() = if(LocalMusicLight.current) C
 @Composable internal fun MusicEntry() {
     val runtime = rememberMusicRuntime() ?: return
     val playback by runtime.playback.collectAsState()
-    IconButton(onClick = { runtime.appearance { it.copy(mode = "expanded") } }, modifier = Modifier.semantics { contentDescription = "打开星河音乐" }) {
-        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-            Text("♫", fontSize = 23.sp, color = me.rerere.rikkahub.ui.pages.orbis.orbisHeaderIconColor())
-            if(playback.playing) Box(Modifier.size(6.dp).align(Alignment.TopEnd).background(MaterialTheme.colorScheme.primary, CircleShape))
+    // Keep the playing indicator outside IconButton's 40dp circular touch clip so the top-end dot is never sliced.
+    Box(contentAlignment = Alignment.Center) {
+        IconButton(onClick = { runtime.appearance { it.copy(mode = "expanded") } }, modifier = Modifier.semantics { contentDescription = "打开星河音乐" }) {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                Text("♫", fontSize = 23.sp, color = me.rerere.rikkahub.ui.pages.orbis.orbisHeaderIconColor())
+            }
+        }
+        if(playback.playing) {
+            Box(Modifier.size(32.dp).align(Alignment.Center)) {
+                Box(Modifier.size(6.dp).align(Alignment.TopEnd).background(MaterialTheme.colorScheme.primary, CircleShape))
+            }
         }
     }
 }

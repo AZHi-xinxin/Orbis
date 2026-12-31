@@ -110,17 +110,22 @@ fun WorkspaceDetailPage(id: String) {
     var previewImageUri by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex >= 0) cursor.getString(nameIndex) else null
-            } else null
-        } ?: uri.lastPathSegment ?: "imported_file"
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return@rememberLauncherForActivityResult
-        vm.importFile(inputStream, fileName)
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val requests = uris.mapIndexed { index, uri ->
+            val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                } else null
+            } ?: uri.lastPathSegment ?: "imported_file_${index + 1}"
+            WorkspaceImportRequest(
+                fileName = fileName,
+                openStream = { context.contentResolver.openInputStream(uri) },
+            )
+        }
+        vm.importFiles(requests)
     }
     var exportTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -132,8 +137,8 @@ fun WorkspaceDetailPage(id: String) {
         vm.exportFile(entry, outputStream)
     }
 
-    BackHandler(enabled = pagerState.currentPage == 1 && state.path.isNotBlank()) {
-        vm.goUp()
+    BackHandler(enabled = pagerState.currentPage == 1 && (state.searchQuery.isNotBlank() || state.path.isNotBlank())) {
+        if (state.searchQuery.isNotBlank()) vm.clearSearch() else vm.goUp()
     }
 
     Scaffold(
@@ -205,6 +210,9 @@ fun WorkspaceDetailPage(id: String) {
                     contentPadding = PaddingValues(),
                     onSelectArea = vm::selectArea,
                     onGoUp = vm::goUp,
+                    onSearchQueryChange = vm::updateSearchQuery,
+                    onClearSearch = vm::clearSearch,
+                    onDismissImportStatus = vm::dismissImportStatus,
                     onResolveImage = { entry, area -> vm.resolveImageFile(entry, area) },
                     onOpen = { entry ->
                         when {
@@ -601,12 +609,18 @@ private fun WorkspaceFilesPage(
     contentPadding: PaddingValues,
     onSelectArea: (WorkspaceStorageArea) -> Unit,
     onGoUp: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onDismissImportStatus: () -> Unit,
     onResolveImage: suspend (WorkspaceFileEntry, WorkspaceStorageArea) -> File?,
     onOpen: (WorkspaceFileEntry) -> Unit,
     onDelete: (WorkspaceFileEntry) -> Unit,
     onExport: (WorkspaceFileEntry) -> Unit,
     onShare: (WorkspaceFileEntry) -> Unit,
 ) {
+    val isSearching = state.searchQuery.isNotBlank()
+    val visibleEntries = if (isSearching) state.searchResults else state.entries
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding + PaddingValues(16.dp),
@@ -627,22 +641,102 @@ private fun WorkspaceFilesPage(
             )
         }
 
+        item {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("搜索当前目录及子目录文件名…") },
+                trailingIcon = if (state.searchQuery.isNotEmpty()) {
+                    {
+                        TextButton(onClick = onClearSearch) {
+                            Text("清空")
+                        }
+                    }
+                } else null,
+            )
+        }
+
+        state.importStatus?.let { status ->
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CustomColors.cardColorsOnSurfaceContainer,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = status,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (!state.importing) {
+                                TextButton(onClick = onDismissImportStatus) {
+                                    Text("知道了")
+                                }
+                            }
+                        }
+                        if (state.importing) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isSearching && state.searching) {
+            item {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        } else if (isSearching) {
+            item {
+                Text(
+                    text = buildString {
+                        append("共找到 ${visibleEntries.size} 项")
+                        if (state.searchTruncated) append("（已达上限，请缩小关键词范围）")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         state.error?.let { error ->
             item {
                 ErrorCard(error)
             }
         }
 
-        if (!state.loading && state.entries.isEmpty() && state.error == null) {
+        if (!state.loading && !state.searching && visibleEntries.isEmpty() && state.error == null) {
             item {
-                EmptyDirectoryState()
+                if (isSearching) {
+                    Text(
+                        text = "未找到包含「${state.searchQuery.trim()}」的文件或目录",
+                        modifier = Modifier.padding(vertical = 24.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    EmptyDirectoryState()
+                }
             }
         }
 
-        items(state.entries, key = { "${state.area.name}:${it.path}" }) { entry ->
+        items(visibleEntries, key = { "${state.area.name}:${it.path}" }) { entry ->
             WorkspaceFileCard(
                 entry = entry,
                 area = state.area,
+                showRelativePath = isSearching || entry.path != entry.name,
                 onResolveImage = { onResolveImage(entry, state.area) },
                 onOpen = { onOpen(entry) },
                 onDelete = { onDelete(entry) },
@@ -707,6 +801,7 @@ private fun WorkspacePathBar(
 private fun WorkspaceFileCard(
     entry: WorkspaceFileEntry,
     area: WorkspaceStorageArea,
+    showRelativePath: Boolean = false,
     onResolveImage: suspend () -> File?,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
@@ -797,21 +892,30 @@ private fun WorkspaceFileCard(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = entry.name,
                     style = MaterialTheme.typography.titleSmallEmphasized,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (entry.isDirectory) entry.path else "${entry.path} · ${entry.sizeBytes.fileSizeToString()}",
+                    text = formatWorkspaceMetaLine(entry),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (showRelativePath) {
+                    Text(
+                        text = entry.path,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {

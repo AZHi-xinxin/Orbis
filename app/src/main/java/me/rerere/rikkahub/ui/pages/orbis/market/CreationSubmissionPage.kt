@@ -32,23 +32,30 @@ import me.rerere.rikkahub.ui.pages.orbis.ThemeChatPreview
 import me.rerere.rikkahub.data.orbis.theme.ThemeSticker
 import me.rerere.rikkahub.ui.components.message.OrbisAvatarWithFrame
 import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
+import me.rerere.rikkahub.ui.floating.LoadedPopupSkin
+import me.rerere.rikkahub.ui.floating.OrbisPopupSkinPreviewCard
+import me.rerere.rikkahub.ui.floating.parsePopupSkin
+import me.rerere.rikkahub.ui.floating.resolveOrbisFloatingCardStyle
 
 @Composable internal fun CreationPreparedPreview(prepared: CreationPreparedPackage) {
     val context = LocalContext.current
     var assets by remember(prepared.sha256) { mutableStateOf(emptyMap<String, String>()) }
     var image by remember(prepared.sha256) { mutableStateOf<File?>(null) }
     var fontFile by remember(prepared.sha256) { mutableStateOf<File?>(null) }
+    var popupFrameFile by remember(prepared.sha256) { mutableStateOf<File?>(null) }
     var error by remember(prepared.sha256) { mutableStateOf("") }
     LaunchedEffect(prepared.sha256) {
         try { withContext(Dispatchers.IO) {
             val root = File(context.cacheDir.canonicalFile, "creation-preview/${prepared.sha256}")
             check(root.canonicalFile == root.absoluteFile && (root.isDirectory || root.mkdirs()))
             val map = linkedMapOf<String, String>()
+            var framePreview: File? = null
             prepared.items.filter { it.kind == "image" }.forEach { item ->
                 val file = File(root, item.path.substringAfterLast('/'))
                 check(file.canonicalFile == file.absoluteFile)
                 if (!file.exists()) file.writeBytes(prepared.archive.files.getValue(item.path))
                 map[file.name] = file.toURI().toString()
+                if (prepared.popupSkin?.frame == file.name) framePreview = file
             }
             val fontPreviewFile = prepared.fontItem?.let { item ->
                 val file = File(root, item.path)
@@ -57,7 +64,7 @@ import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
                 file
             }
             val preview = prepared.previewBytes?.let { bytes -> File(root, "preview.png").apply { if (!exists()) writeBytes(bytes) } }
-            withContext(Dispatchers.Main) { assets = map; image = preview; fontFile = fontPreviewFile }
+            withContext(Dispatchers.Main) { assets = map; image = preview; fontFile = fontPreviewFile; popupFrameFile = framePreview }
         } } catch (cancel: CancellationException) { throw cancel } catch (failure: Exception) { error = failure.message.orEmpty() }
     }
     Text("发布内容预览", fontWeight = FontWeight.Bold)
@@ -78,7 +85,27 @@ import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
             }
         }
     }
-    if (prepared.theme == null && prepared.avatarFrame == null) {
+    prepared.popupSkin?.let { skin ->
+        var brightBackdrop by remember(prepared.sha256) { mutableStateOf(false) }
+        val loadedPreview = remember(skin, popupFrameFile) {
+            LoadedPopupSkin(id = prepared.sha256, definition = skin, frameFile = popupFrameFile)
+        }
+        val resolved = remember(loadedPreview) {
+            resolveOrbisFloatingCardStyle(presetKey = skin.base, activeSkin = loadedPreview)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("独立弹窗美化实时预览 · ${skin.name}", fontSize = 12.sp)
+            TextButton(onClick = { brightBackdrop = !brightBackdrop }) {
+                Text(if (brightBackdrop) "切夜色底" else "切白底图", fontSize = 12.sp)
+            }
+        }
+        OrbisPopupSkinPreviewCard(style = resolved, brightBackdrop = brightBackdrop)
+    }
+    if (prepared.theme == null && prepared.avatarFrame == null && prepared.popupSkin == null) {
         image?.let { AsyncImage(it, "作品原件预览", Modifier.fillMaxWidth().heightIn(max = 320.dp), contentScale = ContentScale.Fit) }
         if (prepared.kind == "asset_pack") prepared.items.filter { it.kind == "image" }.forEach { item ->
             Text("${item.id} · ${item.name}", fontSize = 12.sp)
@@ -208,7 +235,21 @@ import me.rerere.rikkahub.ui.components.message.ThemeBubbleSticker
                     output.toByteArray()
                 } ?: error("无法读取所选文件")
             }
-            dirty(); fileBytes = bytes; chosen = null; pickedAssets = emptySet(); draftSource = null
+            dirty(); chosen = null; pickedAssets = emptySet(); draftSource = null
+            // Reject popup_skin bundles/JSON immediately at file selection: official market downloads only.
+            val isPopupSkinFile = withContext(Dispatchers.IO) {
+                if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) {
+                    runCatching { decodeCreationPackage(bytes).manifest.kind == "popup_skin" }.getOrDefault(false)
+                } else {
+                    runCatching { parsePopupSkin(bytes.toString(Charsets.UTF_8)); true }.getOrDefault(false)
+                }
+            }
+            if (isPopupSkinFile) {
+                fileBytes = null
+                error = "弹窗美化仅提供市场官方成品，不支持个人投稿或自制；请前往市场「弹窗」分类直接下载使用。"
+                return@run
+            }
+            fileBytes = bytes
             // Existing public packages keep the author's license and provenance intact.
             if (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) {
                 val imported = withContext(Dispatchers.IO) { library.prepareFile(bytes) }

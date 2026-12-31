@@ -88,7 +88,7 @@ internal fun orbisSegmentArchiveTimeline(
 /** A verified saved summary owns the card; ordinary interleaved chat stays in place. */
 internal fun orbisGameArchiveTimeline(nodes: List<MessageNode>, entries: List<OrbisTimelineEntry>,
     archives: List<me.rerere.rikkahub.data.orbis.tabletop.TabletopArchiveIndex>, enabled: Boolean): List<OrbisTimelineEntry> {
-    if(!enabled)return entries
+    if(!enabled || archives.isEmpty() || entries.isEmpty())return entries
     val messages=nodes.map {it.currentMessage}
     val valid=archives.filter {me.rerere.rikkahub.data.orbis.tabletop.archiveProjectionReason(messages,it)=="ready_to_exclude"}
     val summaries=valid.associateBy {it.anchorId ?: it.summaryId}

@@ -221,4 +221,35 @@ class CommunityReadingTest {
         }
         assertTrue(queries.isEmpty()); assertTrue(reads.isEmpty()); assertTrue(writes.isEmpty())
     }
+
+    @Test fun readFeedPublicAliasesReadPublicFeedWhileKeepingPersonalStrict()=runBlocking {
+        val publicPage=buildJsonObject {
+            put("items",JsonArray(listOf(buildJsonObject { put("id",id); put("seq",12); put("text","public post") })))
+            put("next_before",11)
+        }
+        for(aliasArgs in listOf(
+            buildJsonObject { put("action","read_feed") },
+            buildJsonObject { put("action","read_feed"); put("target","feed") },
+            buildJsonObject { put("action","read_feed"); put("target","public") },
+            buildJsonObject { put("action","feed_list") },
+            buildJsonObject { put("action","feed_list"); put("target","feed") },
+        )) {
+            reads.clear(); writes.clear()
+            val res=communityRead(api { publicPage }, actor, aliasArgs)
+            assertEquals(listOf("/feed?limit=20" to actor), reads)
+            assertEquals(1, res.ma("items").size)
+            assertTrue(writes.isEmpty())
+        }
+        // Personal target=self still strictly demands feed_author == actor
+        reads.clear()
+        assertTrue(runCatching {
+            communityRead(api { publicPage }, actor, communityBody("action" to "read_feed", "target" to "self"))
+        }.isFailure)
+        // feed_list rejects personal targets
+        reads.clear()
+        assertTrue(runCatching {
+            communityRead(api { error("must not call") }, actor, communityBody("action" to "feed_list", "target" to "self"))
+        }.isFailure)
+        assertTrue(reads.isEmpty())
+    }
 }

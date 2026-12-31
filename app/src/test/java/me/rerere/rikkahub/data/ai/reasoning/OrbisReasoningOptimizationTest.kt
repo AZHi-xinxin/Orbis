@@ -10,6 +10,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlin.coroutines.CoroutineContext
 import kotlinx.datetime.LocalDateTime
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -1550,5 +1552,68 @@ class OrbisReasoningOptimizationTest {
         assertNull(mapCleaned[convId]!!.checkpointPersistenceWarning)
         assertNull(mapCleaned[convId]!!.resumeCheckpoint)
         assertTrue(mapCleaned[convId]!!.lastBatch!!.undone)
+    }
+
+    @Test
+    fun lightweightContextModeSelectsOnlyNearbyMessagesAndCompactsTools() {
+        val convId = Uuid.random()
+        val assistantId = Uuid.random()
+        val messages = (0 until 12).map { i ->
+            val role = if (i % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT
+            val parts = buildList {
+                if (role == MessageRole.ASSISTANT) {
+                    add(UIMessagePart.Reasoning("第 $i 轮原始思考"))
+                    if (i == 5) {
+                        add(
+                            UIMessagePart.Tool(
+                                toolCallId = "call-$i",
+                                toolName = "memory_search",
+                                input = """{"q":"huge"}""",
+                                output = listOf(UIMessagePart.Text("X".repeat(5000))),
+                            )
+                        )
+                    }
+                }
+                add(UIMessagePart.Text("消息 #$i"))
+            }
+            UIMessage(
+                role = role,
+                parts = parts,
+                finishedAt = LocalDateTime(2026, 12, 30, 10, i, 0),
+            )
+        }
+        val conv = Conversation(
+            id = convId,
+            assistantId = assistantId,
+            title = "lightweight-test",
+            messageNodes = messages.map { MessageNode(messages = listOf(it), selectIndex = 0) },
+        )
+        val plan = planReasoningOptimizationTargets(
+            conversation = conv,
+            activeModelId = "deepseek-v4",
+            scope = OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES,
+            specificMessageIds = setOf(messages[5].id),
+        )
+        assertEquals(1, plan.targets.size)
+
+        val lightweight = buildLightweightShadowHistory(conv, plan.targets, nearbyRadius = 2)
+        // Only indices 3, 4, 5, 6, 7 are kept; messages 0..2 and 8..11 are excluded.
+        assertEquals(listOf(messages[3].id, messages[4].id, messages[5].id, messages[6].id, messages[7].id), lightweight.map { it.id })
+        // Bulky tool output on target message #5 is collapsed to a concise 1-line stub.
+        val targetCompact = lightweight.first { it.id == messages[5].id }
+        assertTrue(targetCompact.parts.none { it is UIMessagePart.Tool })
+        assertTrue(targetCompact.parts.filterIsInstance<UIMessagePart.Text>().any { it.text.contains("memory_search") && it.text.length < 60 })
+        assertTrue(targetCompact.parts.filterIsInstance<UIMessagePart.Reasoning>().any { it.reasoning == "第 5 轮原始思考" })
+
+        // Backwards compatibility: old checkpoint JSON without contextMode defaults to FULL_CONTEXT;
+        // new checkpoint with LIGHTWEIGHT_NEARBY round-trips cleanly.
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val legacyJson = """{"conversationId":"$convId","assistantId":"$assistantId","scope":"CONVERSATION_DEFAULT","originalTotalMessages":2,"updatedAtMs":123}"""
+        val decodedLegacy = json.decodeFromString<OrbisReasoningResumeCheckpoint>(legacyJson)
+        assertEquals(OrbisReasoningContextMode.FULL_CONTEXT, decodedLegacy.contextMode)
+
+        val lightCp = decodedLegacy.copy(contextMode = OrbisReasoningContextMode.LIGHTWEIGHT_NEARBY)
+        val roundTripped = json.decodeFromString<OrbisReasoningResumeCheckpoint>(json.encodeToString(lightCp))
+        assertEquals(OrbisReasoningContextMode.LIGHTWEIGHT_NEARBY, roundTripped.contextMode)
     }
 }

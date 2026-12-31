@@ -100,7 +100,7 @@ internal fun executeCharacterTool(store: CharacterStore, raw: JsonElement, now: 
         put("regions", buildJsonArray { p.pack?.regions.orEmpty().forEach { r -> add(buildJsonObject {
             put("id", r.id); put("label", r.label); put("lines", JsonArray(p.interactions.lines[r.id].orEmpty().map(::JsonPrimitive)))
         }) } })
-        put("sprites", buildJsonArray { p.presentation.assets.filter { it.kind == CharacterAssetKind.POSE || it.kind == CharacterAssetKind.EXPRESSION }.forEach { a -> add(buildJsonObject {
+        put("sprites", buildJsonArray { p.presentation.selectableSprites().forEach { a -> add(buildJsonObject {
             put("id", a.id); put("kind", a.kind.name); put("emotion", a.emotion)
             put("face_group", a.faceAnchor?.group?.let(::JsonPrimitive) ?: JsonNull)
         }) } })

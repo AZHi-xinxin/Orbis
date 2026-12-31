@@ -95,9 +95,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -110,6 +113,7 @@ import me.rerere.ai.provider.chatgpt.ChatGptPlanCapabilities
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.OrbisSettingsDiagnostics
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.ui.components.ai.ModelAbilityTag
@@ -158,19 +162,33 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel(), showMod
 
     fun saveProvider(newProvider: ProviderSetting, notifySuccess: Boolean = false, afterSave: (() -> Unit)? = null) {
         scope.launch {
+            val startedAt = android.os.SystemClock.elapsedRealtime()
             try {
                 // Finish only the local write once it starts. Do not publish a stale whole-page
                 // settings snapshot or cancel between the store's in-memory update and disk write.
-                withContext(NonCancellable) {
+                val saved = withContext(NonCancellable) {
                     settingsStore.update { current -> current.replaceModelConnection(newProvider) }
                 }
+                OrbisSettingsDiagnostics.record(
+                    action = "save_provider",
+                    outcome = if (saved) "ok" else "stale_snapshot",
+                    elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                    detail = "models=${newProvider.models.size}",
+                )
                 if (notifySuccess) toaster.show(
                     context.getString(R.string.setting_provider_page_save_success), type = ToastType.Success)
                 afterSave?.invoke()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                toaster.show("未能确认连接已保存，请重试后再离开。", type = ToastType.Error)
+            } catch (error: Exception) {
+                OrbisSettingsDiagnostics.record(
+                    action = "save_provider",
+                    outcome = "error",
+                    elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                    errorCode = OrbisSettingsDiagnostics.sanitizeError(error),
+                    detail = "models=${newProvider.models.size}",
+                )
+                toaster.show("未能确认连接已保存，请重试后再离开；如反复失败可在连接列表右上角导出诊断 TXT。", type = ToastType.Error)
             }
         }
     }
@@ -486,18 +504,48 @@ private fun ModelList(
     val providerManager = koinInject<ProviderManager>()
     var refreshNonce by remember { mutableStateOf(0) }
     var refreshingModels by remember { mutableStateOf(false) }
+    var fetchError by remember(providerSetting.id, refreshNonce) { mutableStateOf<String?>(null) }
     val modelList by produceState(emptyList(), providerSetting, refreshNonce) {
         refreshingModels = true
-        runCatching {
-            println("loading models...")
-            value = providerManager.getProviderByType(providerSetting)
-                .listModels(providerSetting)
-                .sortedBy { it.modelId }
-                .toList()
-        }.onFailure {
-            it.printStackTrace()
+        fetchError = null
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        try {
+            val fetched = withContext(Dispatchers.IO) {
+                withTimeout(15_000L) {
+                    providerManager.getProviderByType(providerSetting)
+                        .listModels(providerSetting)
+                        .sortedBy { it.modelId }
+                        .toList()
+                }
+            }
+            value = fetched
+            OrbisSettingsDiagnostics.record(
+                action = "fetch_models",
+                outcome = "ok",
+                elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                detail = "count=${fetched.size}",
+            )
+        } catch (timeout: TimeoutCancellationException) {
+            fetchError = OrbisSettingsDiagnostics.userFriendlyFetchError(timeout)
+            OrbisSettingsDiagnostics.record(
+                action = "fetch_models",
+                outcome = "timeout",
+                elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                errorCode = OrbisSettingsDiagnostics.sanitizeError(timeout),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            fetchError = OrbisSettingsDiagnostics.userFriendlyFetchError(error)
+            OrbisSettingsDiagnostics.record(
+                action = "fetch_models",
+                outcome = "error",
+                elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                errorCode = OrbisSettingsDiagnostics.sanitizeError(error),
+            )
+        } finally {
+            refreshingModels = false
         }
-        refreshingModels = false
     }
     var expanded by rememberSaveable { mutableStateOf(true) }
     val lazyListState = rememberLazyListState()
@@ -591,6 +639,7 @@ private fun ModelList(
                 parentProvider = providerSetting,
                 onUpdateProvider = onUpdateProvider,
                 refreshingModels = refreshingModels,
+                fetchError = fetchError,
                 onRefreshModels = { refreshNonce++ },
             )
         }
@@ -832,6 +881,7 @@ private fun AddModelButton(
     parentProvider: ProviderSetting,
     onUpdateProvider: (ProviderSetting) -> Unit,
     refreshingModels: Boolean = false,
+    fetchError: String? = null,
     onRefreshModels: (() -> Unit)? = null,
 ) {
     val dialogState = useEditState<Model> { onAddModel(it) }
@@ -884,6 +934,7 @@ private fun AddModelButton(
                 )
             },
             refreshingModels = refreshingModels,
+            fetchError = fetchError,
             onRefreshModels = onRefreshModels,
         )
 
@@ -996,6 +1047,7 @@ private fun ModelPicker(
     onAllModelSelected: (List<Model>) -> Unit,
     onAllModelDeselected: (List<Model>) -> Unit,
     refreshingModels: Boolean = false,
+    fetchError: String? = null,
     onRefreshModels: (() -> Unit)? = null,
 ) {
     var showModal by remember { mutableStateOf(false) }
@@ -1050,23 +1102,75 @@ private fun ModelPicker(
                                 Text(if (refreshingModels) "刷新中…" else "刷新目录")
                             }
                         }
-                        TextButton(
-                            onClick = {
-                                if (unselectedCount > 0) {
-                                    onAllModelSelected(filteredModels)
-                                } else {
-                                    onAllModelDeselected(filteredModels)
-                                }
-                            },
-                        ) {
-                            Text(
-                                if (unselectedCount > 0) stringResource(
-                                    R.string.setting_provider_page_select_all,
-                                    unselectedCount
-                                ) else stringResource(R.string.setting_provider_page_deselect_models)
-                            )
+                        if (filteredModels.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    if (unselectedCount > 0) {
+                                        onAllModelSelected(filteredModels)
+                                    } else {
+                                        onAllModelDeselected(filteredModels)
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    if (unselectedCount > 0) stringResource(
+                                        R.string.setting_provider_page_select_all,
+                                        unselectedCount
+                                    ) else stringResource(R.string.setting_provider_page_deselect_models)
+                                )
+                            }
                         }
                     }
+                }
+
+                if (refreshingModels) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "正在向接口拉取模型列表（15 秒超时）…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (fetchError != null) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = fetchError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            if (onRefreshModels != null) {
+                                TextButton(onClick = onRefreshModels) {
+                                    Text("重新拉取")
+                                }
+                            }
+                        }
+                    }
+                } else if (models.isEmpty()) {
+                    Text(
+                        text = "接口未返回模型列表，可点「刷新目录」重试，或返回点右下角「＋」手动填写模型 ID。",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 LazyColumn(
@@ -1337,6 +1441,7 @@ private fun ModelCard(
 
 
     if (dialogState.isEditing) {
+        var confirmDeleteInModal by remember(model.id) { mutableStateOf(false) }
         dialogState.currentState?.let { editingModel ->
             val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
             ModalBottomSheet(
@@ -1391,8 +1496,18 @@ private fun ModelCard(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        TextButton(
+                            onClick = { confirmDeleteInModal = true },
+                        ) {
+                            Text(
+                                text = "删除模型",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
                         TextButton(
                             onClick = {
                                 dialogState.dismiss()
@@ -1411,6 +1526,32 @@ private fun ModelCard(
                         }
                     }
                 }
+            }
+            if (confirmDeleteInModal) {
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteInModal = false },
+                    title = { Text("删除模型") },
+                    text = { Text("确认从当前连接移除「${editingModel.displayName.ifBlank { editingModel.modelId }}」？历史聊天记录不会受影响。") },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDeleteInModal = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                confirmDeleteInModal = false
+                                dialogState.dismiss()
+                                onDelete()
+                            },
+                        ) {
+                            Text(
+                                text = stringResource(R.string.delete),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    },
+                )
             }
         }
     }

@@ -227,11 +227,11 @@ internal fun orbisCapabilityAtlasEntries(): List<OrbisCapabilityAtlasItem> = lis
     OrbisCapabilityAtlasItem(
         id = "atlas_encounter",
         category = OrbisCapabilityAtlasCategory.PLAY_CREATE,
-        title = "《相遇》双人原野同游（等待开放）",
-        plainSummary = "双人原野同游正在内测打磨中，当前版本入口显示「等待开放」，AI 暂不能建房或入座，待内测成熟后正式开放。",
-        askAiExample = "帮我看看《相遇》现在开放了吗",
+        title = "《相遇》双人原野同游",
+        plainSummary = "在 Orbis 原生独立页面里打开《相遇》，可以让当前窗口的 AI 真身直接开新小屋发你 12 位人类码（手机和电脑都能接续同一角色），或建好六位房号邀 AI 坐进蓝方一起漫步、吹海螺、合鸣和串门，还能缩成悬浮小窗边玩边聊。",
+        askAiExample = "帮我打开《相遇》并开个双人小屋，把 12 位人类码发给我",
         navDestinationId = "tool_encounter",
-        keywords = listOf("相遇", "灯火草甸", "双人同游", "原野", "等待开放"),
+        keywords = listOf("相遇", "双人同游", "草甸", "原野", "海螺", "蓝方", "人类码", "encounter"),
     ),
     OrbisCapabilityAtlasItem(
         id = "atlas_pet",

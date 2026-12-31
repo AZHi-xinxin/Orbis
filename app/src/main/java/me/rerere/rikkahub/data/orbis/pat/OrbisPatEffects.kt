@@ -62,7 +62,25 @@ object OrbisPatEffects {
         OrbisEffectSpec("sparkler", "仙女棒", "🎇", listOf("🎇"), listOf("仙女棒", "烟花棒", "呲花"), 2700, "🎇 手持仙女棒在夜幕划出金色星轨并喷射针状火星（关键词：仙女棒 / 烟花棒 / 呲花）"),
     )
 
+    private data class BuiltInKeywordEntry(
+        val spec: OrbisEffectSpec,
+        val keyword: String,
+        val ignoreCase: Boolean,
+    )
+
+    private fun hasAsciiLetter(value: String): Boolean {
+        for (i in value.indices) {
+            val ch = value[i]
+            if (ch in 'A'..'Z' || ch in 'a'..'z') return true
+        }
+        return false
+    }
+
     private val byId: Map<String, OrbisEffectSpec> = ALL.associateBy { it.id }
+
+    private val builtInKeywordEntries: List<BuiltInKeywordEntry> = ALL.flatMap { spec ->
+        spec.builtInKeywords.map { kw -> BuiltInKeywordEntry(spec, kw, hasAsciiLetter(kw)) }
+    }
 
     fun findById(id: String?): OrbisEffectSpec? = id?.let(byId::get)
 
@@ -99,7 +117,7 @@ object OrbisPatEffects {
             return MatchedOrbisEffect(bestSymbolSpec, "symbol", bestSymbolToken)
         }
 
-        // 2. AI custom private keywords (case-insensitive)
+        // 2. AI custom private keywords (case-insensitive only when keyword contains ASCII letters)
         if (customKeywords.isNotEmpty()) {
             var bestIdx = Int.MAX_VALUE
             var bestLen = -1
@@ -109,7 +127,7 @@ object OrbisPatEffects {
                 val trimmed = kw.trim()
                 if (trimmed.isEmpty()) continue
                 val spec = byId[effectId] ?: continue
-                val idx = source.indexOf(trimmed, ignoreCase = true)
+                val idx = source.indexOf(trimmed, ignoreCase = hasAsciiLetter(trimmed))
                 if (idx >= 0 && (idx < bestIdx || (idx == bestIdx && trimmed.length > bestLen))) {
                     bestIdx = idx
                     bestLen = trimmed.length
@@ -122,23 +140,74 @@ object OrbisPatEffects {
             }
         }
 
-        // 3. Built-in keywords (earliest index, tie-break longest)
+        // 3. Built-in keywords (exact indexOf for pure CJK avoids per-char Unicode case folding)
         var bestKwIdx = Int.MAX_VALUE
         var bestKwLen = -1
         var bestKwSpec: OrbisEffectSpec? = null
         var bestKwToken = ""
-        for (spec in ALL) {
-            for (kw in spec.builtInKeywords) {
-                val idx = source.indexOf(kw, ignoreCase = true)
-                if (idx >= 0 && (idx < bestKwIdx || (idx == bestKwIdx && kw.length > bestKwLen))) {
-                    bestKwIdx = idx
-                    bestKwLen = kw.length
-                    bestKwSpec = spec
-                    bestKwToken = kw
-                }
+        for (entry in builtInKeywordEntries) {
+            val kw = entry.keyword
+            val idx = if (entry.ignoreCase) source.indexOf(kw, ignoreCase = true) else source.indexOf(kw)
+            if (idx >= 0 && (idx < bestKwIdx || (idx == bestKwIdx && kw.length > bestKwLen))) {
+                bestKwIdx = idx
+                bestKwLen = kw.length
+                bestKwSpec = entry.spec
+                bestKwToken = kw
             }
         }
         return bestKwSpec?.let { MatchedOrbisEffect(it, "keyword", bestKwToken) }
+    }
+
+    internal data class EffectScanItem(
+        val timestampMs: Long,
+        val precomputedEffectId: String? = null,
+        val needsTextMatch: Boolean = false,
+        val readText: () -> String = { "" },
+    )
+
+    internal data class WatermarkEffectEvaluation(
+        val newWatermarkMs: Long?,
+        val effectIdToPlay: String?,
+    )
+
+    /**
+     * Evaluates the single latest fullscreen effect strictly newer than [savedWatermark].
+     * - When [savedWatermark] is null (first open), only seeds the watermark from max timestamp
+     *   and never invokes [EffectScanItem.readText] or [match].
+     * - When [savedWatermark] is present, skips [EffectScanItem.readText] and [match] for all
+     *   historical items at or before [savedWatermark].
+     */
+    internal fun evaluatePendingWatermarkEffect(
+        items: List<EffectScanItem>,
+        savedWatermark: Long?,
+        effectsEnabled: Boolean,
+        reducedMotion: Boolean,
+        customKeywords: Map<String, String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WatermarkEffectEvaluation {
+        if (savedWatermark == null) {
+            val latest = items.maxOfOrNull { it.timestampMs } ?: nowMs
+            return WatermarkEffectEvaluation(newWatermarkMs = latest, effectIdToPlay = null)
+        }
+        var newMax: Long? = null
+        var latestEffect: String? = null
+        for (item in items) {
+            if (item.timestampMs <= savedWatermark) continue
+            if (newMax == null || item.timestampMs > newMax) {
+                newMax = item.timestampMs
+            }
+            if (effectsEnabled && !reducedMotion) {
+                val matchedId = if (item.needsTextMatch) {
+                    match(item.readText(), customKeywords)?.spec?.id
+                } else {
+                    item.precomputedEffectId
+                }
+                if (matchedId != null) {
+                    latestEffect = matchedId
+                }
+            }
+        }
+        return WatermarkEffectEvaluation(newWatermarkMs = newMax, effectIdToPlay = latestEffect)
     }
 
     /** AI-only effect catalog string (never shown in human UI). */

@@ -16,11 +16,18 @@ internal suspend fun readStMemoryImageOriginal(url: String, uploadDirectory: Fil
     val original = readBoundedStImageOriginal(file)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(original.bytes, 0, original.bytes.size, bounds)
-    require(bounds.outWidth in 1..16384 && bounds.outHeight in 1..16384 &&
-        bounds.outWidth.toLong() * bounds.outHeight <= 20_000_000L &&
-        bounds.outMimeType == original.mimeType) { "st_image_invalid_dimensions_or_format" }
+    requireStImageBounds(bounds.outWidth, bounds.outHeight, bounds.outMimeType, original.mimeType)
     // ST additionally performs full decoding and rejects animation before acknowledging staging.
     return original
+}
+
+internal const val ST_IMAGE_MAX_SIDE = 16_384
+internal const val ST_IMAGE_MAX_PIXELS = 20_000_000L
+
+internal fun requireStImageBounds(width: Int, height: Int, decodedMime: String?, originalMime: String) {
+    require(width > 0 && height > 0 && decodedMime == originalMime) { "st_image_invalid_dimensions_or_format" }
+    require(width <= ST_IMAGE_MAX_SIDE && height <= ST_IMAGE_MAX_SIDE &&
+        width.toLong() * height <= ST_IMAGE_MAX_PIXELS) { "st_image_pixel_limit" }
 }
 
 internal fun resolveStImageUploadFile(url: String, uploadDirectory: File): File {
@@ -37,7 +44,9 @@ internal fun resolveStImageUploadFile(url: String, uploadDirectory: File): File 
 }
 
 internal fun readBoundedStImageOriginal(file: File): StImageOriginal {
-    require(file.length() in 1L..ST_IMAGE_MAX_BYTES.toLong()) { "st_image_size_limit" }
+    val size = file.length()
+    require(size > 0) { "st_image_empty" }
+    require(size <= ST_IMAGE_MAX_BYTES) { "st_image_size_limit" }
     val bytes = Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
         val output = ByteArrayOutputStream()
         val block = ByteArray(16 * 1024)
@@ -49,7 +58,7 @@ internal fun readBoundedStImageOriginal(file: File): StImageOriginal {
         }
         output.toByteArray()
     }
-    require(bytes.isNotEmpty()) { "st_image_size_limit" }
+    require(bytes.isNotEmpty()) { "st_image_empty" }
     fun prefix(vararg expected: Int) = bytes.size >= expected.size && expected.indices.all {
         (bytes[it].toInt() and 255) == expected[it]
     }

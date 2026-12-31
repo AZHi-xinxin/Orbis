@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,7 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.orbis.OrbisDraftStore
 import me.rerere.rikkahub.data.orbis.OrbisStickers
 import me.rerere.rikkahub.data.model.orbisStickerImageParts
 import me.rerere.rikkahub.data.model.OrbisStickerSendNotice
@@ -116,6 +118,10 @@ class ChatVM(
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
     val inputState = ChatInputState()
+    private val draftStore = OrbisDraftStore.get(context)
+    private val draftKey = OrbisDraftStore.chatKey(_conversationId.toString())
+    private val draftSaveLock = Any()
+    private var draftRevision = 0L
     private val stickerSendMutex = Mutex()
     private val favoriteEditMutex = Mutex()
     private var lastStickerAcceptedAt: Long? = null
@@ -362,9 +368,44 @@ class ChatVM(
 
         // 记住对话ID, 方便下次启动恢复
         context.writeStringPreference("lastConversationId", _conversationId.toString())
+
+        // 恢复该会话未发送草稿（不覆盖系统分享/跳转带入或正在编辑的旧消息）
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { draftStore.read(draftKey) }
+            if (saved != null &&
+                synchronized(draftSaveLock) { draftRevision == 0L } &&
+                !inputState.isEditing() &&
+                inputState.textContent.text.isEmpty() &&
+                inputState.humanThoughtContent.text.isEmpty()
+            ) {
+                if (saved.text.isNotEmpty()) inputState.setMessageText(saved.text)
+                if (saved.thought.isNotEmpty()) inputState.humanThoughtContent.setTextAndPlaceCursorAtEnd(saved.thought)
+            }
+        }
+    }
+
+    fun saveInputDraft(text: String, thought: String) {
+        val rev = synchronized(draftSaveLock) { ++draftRevision }
+        viewModelScope.launch(Dispatchers.IO) {
+            synchronized(draftSaveLock) {
+                if (rev != draftRevision) return@launch
+                draftStore.save(draftKey, text, thought)
+            }
+        }
+    }
+
+    fun syncInputDraftNow() {
+        if (inputState.isEditing()) return
+        val text = inputState.textContent.text.toString()
+        val thought = inputState.humanThoughtContent.text.toString()
+        synchronized(draftSaveLock) {
+            ++draftRevision
+            draftStore.save(draftKey, text, thought)
+        }
     }
 
     override fun onCleared() {
+        syncInputDraftNow()
         super.onCleared()
         // 移除对话引用
         chatService.removeConversationReference(_conversationId)
@@ -1221,6 +1262,8 @@ class ChatVM(
         specificMessageIds: List<Uuid> = emptyList(),
         targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter =
             me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS,
+        contextMode: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT,
     ): Result<Unit> =
         chatService.startReasoningOptimization(
             conversationId = _conversationId,
@@ -1228,6 +1271,7 @@ class ChatVM(
             includeAllHistory = includeAllHistory,
             specificMessageIds = specificMessageIds,
             targetModelFilter = targetModelFilter,
+            contextMode = contextMode,
         )
 
     fun cancelReasoningOptimization() {

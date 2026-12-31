@@ -41,6 +41,7 @@ class WorkspaceSessionHost private constructor(private val context: Context) {
     }
     val sessions: WorkspaceSessions by lazy {
         WorkspaceSessions(File(context.noBackupFilesDir,"workspace-sessions/runs"),
+            shellHealth = GlobalContext.get().get<WorkspaceRepository>().shellHealth,
             starter = { scope,command,cwd ->
                 check(allowed(scope)) { "workspace_session_disabled_or_unbound" }
                 val repo=GlobalContext.get().get<WorkspaceRepository>()

@@ -48,7 +48,13 @@ fun isAppLockUnlockEventSource(source: String): Boolean = source.startsWith("app
             runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
         }
     }
-private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isHumanPatEventSource(source) || isAppLockUnlockEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
+fun isEncounterEventSource(source: String): Boolean = source.startsWith("encounter.") &&
+    source.removePrefix("encounter.").split('.').let { ids ->
+        ids.size == 2 && ids.all { id ->
+            runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
+        }
+    }
+private fun validEventSource(source: String) = source in ORBIS_EVENT_SOURCES || isDeviceEventSource(source) || isExternalChatSource(source) || isBodyDriveEventSource(source) || isHumanPatEventSource(source) || isAppLockUnlockEventSource(source) || isEncounterEventSource(source) || isVoiceWakeEventSource(source) || isVoiceArchiveEventSource(source) || isNativeSentinelSource(source) || isImageWorkshopSource(source) || isPetEventSource(source) || isMarketEventSource(source) || isTabletopEventSource(source) || isGatheringEventSource(source)
 
 class OrbisEventCancelledBeforeAcceptException : IllegalStateException("event_cancelled_before_accept")
 

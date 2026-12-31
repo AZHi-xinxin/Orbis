@@ -95,15 +95,21 @@ import kotlin.time.Clock
 
 private const val TAG = "ChatCompletionsAPI"
 
-class ChatCompletionsAPI(
+class ChatCompletionsAPI internal constructor(
     private val client: OkHttpClient,
-    private val keyRoulette: KeyRoulette
+    private val keyRoulette: KeyRoulette,
+    private val explicitPrefixCache: OpenAiExplicitPrefixCache,
 ) : OpenAIImpl {
+    constructor(
+        client: OkHttpClient,
+        keyRoulette: KeyRoulette,
+    ) : this(client, keyRoulette, OpenAiExplicitPrefixCache.shared)
     private data class PreparedOutboundRequest(
         val endpoint: HttpUrl,
         val authorization: String,
         val body: JsonObject,
         val attachmentMaterialPolicy: AttachmentMaterialLayoutPolicy = AttachmentMaterialLayoutPolicy.KEEP_IN_USER,
+        val callerOwnedMessages: Boolean = false,
     )
 
     private suspend fun prepareOutboundRequest(
@@ -199,7 +205,7 @@ class ChatCompletionsAPI(
             if (turn.supported != false || turn.referencesUsed) requestBody = me.rerere.ai.util.GatewayImageFiles(client).project(
                 requestBody, endpoint, authorization, turn)
         }
-        return PreparedOutboundRequest(endpoint, authorization, requestBody, attachmentPolicy)
+        return PreparedOutboundRequest(endpoint, authorization, requestBody, attachmentPolicy, callerOwnedMessages)
     }
 
     private fun allowOrderedKeyFailover(
@@ -379,7 +385,16 @@ class ChatCompletionsAPI(
         keyOverride: String?,
     ): Flow<StreamChunk> = callbackFlow {
         val prepared = prepareOutboundRequest(providerSetting, messages, params, stream = true, keyOverride = keyOverride)
-        val requestBody = prepared.body
+        val explicitPrefixAttempt = explicitPrefixCache.begin(
+            endpoint = prepared.endpoint,
+            authorization = prepared.authorization,
+            providerId = providerSetting.id.toString(),
+            conversationId = params.orbisConversationId,
+            isChatGptPlan = providerSetting.chatGptAccountId != null,
+            callerOwnedMessages = prepared.callerOwnedMessages,
+            body = prepared.body,
+        )
+        val requestBody = explicitPrefixAttempt?.body ?: prepared.body
         val prefixObservation = observePrefix(providerSetting, params, requestBody, messages, prepared.attachmentMaterialPolicy)
         val request = Request.Builder()
             .url(prepared.endpoint)
@@ -406,7 +421,7 @@ class ChatCompletionsAPI(
             if (usageSnapshots.size == 8) usageSnapshots.removeAt(1)
             usageSnapshots.add(prefixUsageSnapshot(raw))
             reportPrefixUsage(params, prefixObservation, requireNotNull(prefixUsage), usageSnapshots, stUsageId)
-        })
+        }).also { it.explicitPrefixReceipt = explicitPrefixAttempt?.receipt }
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
@@ -429,12 +444,17 @@ class ChatCompletionsAPI(
                     } catch (_: Exception) { }
                 }
             }
-        }) { error -> close(error) }
+        }) { error ->
+            // A cancelled channel is already closed, even if the last SSE frame arrives late.
+            val closedHere = close(error)
+            explicitPrefixAttempt?.finish(closedHere && error == null)
+        }
 
         val eventSource = EventSources.createFactory(client).newEventSource(request, listener)
 
         awaitClose {
             println("[awaitClose] 关闭eventSource ")
+            explicitPrefixAttempt?.finish(false)
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -711,8 +731,22 @@ class ChatCompletionsAPI(
                         // Do not guess a native provider dialect from a public model
                         // alias; the relay knows its real upstream, customBody can
                         // supply provider-specific overrides, and AUTO stays unset.
+                        // OpenAI GPT / Gemini models reject "max" on OpenAI-compatible
+                        // gateways (valid ceiling is "xhigh"), so cap MAX -> xhigh there.
                         if (level != ReasoningLevel.AUTO) {
-                            put("reasoning_effort", level.effort)
+                            val family = me.rerere.ai.util.classifyModelReasoningFamily(params.model.modelId)
+                            val effort = if (
+                                level == ReasoningLevel.MAX && (
+                                    host.equals("api.openai.com", ignoreCase = true) ||
+                                        family == me.rerere.ai.util.ModelReasoningFamily.OPENAI_GPT ||
+                                        family == me.rerere.ai.util.ModelReasoningFamily.GEMINI
+                                    )
+                            ) {
+                                "xhigh"
+                            } else {
+                                level.effort
+                            }
+                            put("reasoning_effort", effort)
                         }
                     }
                 }
@@ -1075,9 +1109,9 @@ class ChatCompletionsAPI(
      * selects this wire compatibility only, not the relay's thinking-control dialect. */
     private fun withDeepSeekToolHistoryFields(request: JsonObject, host: String, includeHistory: Boolean): JsonObject {
         val model = (request["model"] as? JsonPrimitive)?.content.orEmpty()
-            .substringAfterLast('/').lowercase()
-        if (!includeHistory || host == "openrouter.ai" ||
-            (host != "api.deepseek.com" && !model.startsWith("deepseek-")) ||
+        val isDeepSeekTarget = host.equals("api.deepseek.com", ignoreCase = true) ||
+            me.rerere.ai.util.classifyModelReasoningFamily(model) == me.rerere.ai.util.ModelReasoningFamily.DEEPSEEK
+        if (!includeHistory || host == "openrouter.ai" || !isDeepSeekTarget ||
             (request["tools"] as? JsonArray).isNullOrEmpty()) return request
         val messages = request["messages"] as? JsonArray ?: return request
         var changed = false

@@ -132,6 +132,10 @@ data class Assistant(
     // Optional voice-call latency mode: when true, live voice call turns request ReasoningLevel.OFF
     // without changing normal text chat or post-call summary reasoning settings (default OFF).
     val disableThinkingInVoiceCall: Boolean = false,
+    // Optional fast lightweight voice-call mode (default OFF): disables call thinking, requests
+    // ST auto-memory skip (`X-ST-Auto-Memory: off`), trims pre-call history window, and restricts
+    // call tools to a compact read-only recall/query allowlist + hangup without touching chat/archive.
+    val fastVoiceCallMode: Boolean = false,
     // Optional per-assistant sharing opt-in for ST atlas single-star one-line summary when the human
     // explicitly sends a star's memory_ref in the current turn (requires global ST summary enabled too).
     val allowAtlasRefSummary: Boolean = false,
@@ -153,6 +157,7 @@ internal fun isBackgroundWakeEventSource(source: String?): Boolean {
     return (lower.startsWith("native_sentinel.") || lower.startsWith("body_drive.")) &&
         !me.rerere.rikkahub.data.orbis.isHumanPatEventSource(source) &&
         !me.rerere.rikkahub.data.orbis.isTabletopEventSource(source) &&
+        !me.rerere.rikkahub.data.orbis.isEncounterEventSource(source) &&
         !me.rerere.rikkahub.data.orbis.isVoiceWakeEventSource(source)
 }
 

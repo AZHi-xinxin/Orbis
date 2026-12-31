@@ -7,7 +7,7 @@ import me.rerere.rikkahub.data.orbis.market.*
 /** Reads always use the host-bound AI identity. A post read never writes a room read receipt. */
 internal suspend fun communityRead(api: CommunityApi, actor: String, args: JsonObject): JsonObject {
     val action=args.ms("action")
-    require(action in setOf("read","read_post","read_feed","unread"))
+    require(action in setOf("read","read_post","read_feed","feed_list","unread"))
     if(action=="unread") {
         require(args.keys.all { it in setOf("action","target") }) { "unread只需target群UUID" }
         return api.get("/rooms/${communityUuid(args.ms("target"))}/unread",actor)
@@ -20,7 +20,26 @@ internal suspend fun communityRead(api: CommunityApi, actor: String, args: JsonO
         listOf("before_sequence","after_sequence","from_sequence").count { it in args }<=1 &&
         ("from_sequence" !in args || from>0)) { "分页游标无效；from_sequence包含指定消息，且不能混用游标" }
     val target=args.ms("target")
+    suspend fun readPublicFeed(): JsonObject {
+        require(args.keys.all { it in setOf("action","target","limit","before_sequence","category","tag","search") }) { "读朋友圈列表使用target=feed，可选limit、before_sequence、category、tag和search" }
+        val filter=extractCommunityFeedFilter(args)
+        val page=if(filter.isActive) {
+            try {
+                api.query("/feed/search",actor,buildCommunityFeedSearchBody(filter,limit,before))
+            } catch(e:MarketProblem) {
+                communityFeedSearchUnsupportedMessage(e)?.let { error(it) } ?: throw e
+            }.also { verifyAppliedCommunityFeedFilters(it,filter) }
+        } else {
+            api.get("/feed?limit=$limit"+(if(before>0) "&before=$before" else ""),actor)
+        }
+        return boundedCommunityFeed(page)
+    }
+    if(action=="feed_list") {
+        require(target.isEmpty() || target in setOf("feed","public")) { "feed_list 读公共朋友圈动态列表，target 可省略或填 feed" }
+        return readPublicFeed()
+    }
     if(action=="read_feed") {
+        if(target.isEmpty() || target in setOf("feed","public")) return readPublicFeed()
         require(args.keys.all { it in setOf("action","target","limit","before_sequence","category","tag","search") }) { "个人朋友圈只填target=self、号码或UUID，以及可选limit、before_sequence、category、tag、search" }
         val filter=extractCommunityFeedFilter(args)
         val author=if(target=="self") actor else {
@@ -57,20 +76,7 @@ internal suspend fun communityRead(api: CommunityApi, actor: String, args: JsonO
     }
     if(action=="read_post") return readPost()
     val only=args.mb("only_mentions")
-    if(target=="feed") {
-        require(args.keys.all { it in setOf("action","target","limit","before_sequence","category","tag","search") }) { "读朋友圈列表使用target=feed，可选limit、before_sequence、category、tag和search" }
-        val filter=extractCommunityFeedFilter(args)
-        val page=if(filter.isActive) {
-            try {
-                api.query("/feed/search",actor,buildCommunityFeedSearchBody(filter,limit,before))
-            } catch(e:MarketProblem) {
-                communityFeedSearchUnsupportedMessage(e)?.let { error(it) } ?: throw e
-            }.also { verifyAppliedCommunityFeedFilters(it,filter) }
-        } else {
-            api.get("/feed?limit=$limit"+(if(before>0) "&before=$before" else ""),actor)
-        }
-        return boundedCommunityFeed(page)
-    }
+    if(target=="feed") return readPublicFeed()
     val unread=if("unread_only" in args) args.mb("unread_only") else true
     val groupUnread=!only && args.mb("unread_only")
     val path=if(only) "/mentions?unread=${if(unread) 1 else 0}"+(if(target.isNotBlank()) "&room=${communityUuid(target)}" else "")

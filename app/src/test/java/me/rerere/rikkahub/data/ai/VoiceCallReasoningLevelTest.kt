@@ -50,6 +50,11 @@ class VoiceCallReasoningLevelTest {
         )
         assertEquals(
             ReasoningLevel.OFF,
+            resolveEffectiveTurnReasoningLevel(assistant, voiceCallActive = true, messages = spokenTurn),
+        )
+        // Post-hangup retry / unverified call (voiceCallActive = false) keeps HIGH
+        assertEquals(
+            ReasoningLevel.HIGH,
             resolveEffectiveTurnReasoningLevel(assistant, voiceCallActive = false, messages = spokenTurn),
         )
 
@@ -72,5 +77,34 @@ class VoiceCallReasoningLevelTest {
             ReasoningLevel.HIGH,
             resolveEffectiveTurnReasoningLevel(assistant, voiceCallActive = false, messages = summaryTurn),
         )
+    }
+
+    @Test
+    fun `fastVoiceCallMode defaults to false and automatically disables thinking only on live voice turns`() {
+        val decoded = json.decodeFromString(Assistant.serializer(), """{"name":"旧助手"}""")
+        assertFalse(decoded.fastVoiceCallMode)
+
+        val fastAssistant = Assistant(
+            reasoningLevel = ReasoningLevel.HIGH,
+            disableThinkingInVoiceCall = false,
+            fastVoiceCallMode = true,
+        )
+        val openingTurn = listOf(
+            UIMessage.user("来电开场").copy(orbisVoiceCallId = "call-2", orbisVoiceCallKind = "opening"),
+        )
+        val visualTurn = listOf(
+            UIMessage.user("[视频画面已更新]").copy(orbisVoiceCallId = "call-2", orbisVoiceCallKind = "visual"),
+        )
+        val summaryWake = listOf(
+            UIMessage.user("总结唤醒").copy(orbisVoiceCallId = "call-2", orbisVoiceCallKind = "summary_wake"),
+        )
+        val normalChat = listOf(UIMessage.user("挂断后普通聊天"))
+
+        assertEquals(ReasoningLevel.OFF, resolveEffectiveTurnReasoningLevel(fastAssistant, true, openingTurn))
+        assertEquals(ReasoningLevel.OFF, resolveEffectiveTurnReasoningLevel(fastAssistant, true, visualTurn))
+        assertEquals(ReasoningLevel.HIGH, resolveEffectiveTurnReasoningLevel(fastAssistant, false, openingTurn))
+        assertEquals(ReasoningLevel.HIGH, resolveEffectiveTurnReasoningLevel(fastAssistant, false, visualTurn))
+        assertEquals(ReasoningLevel.HIGH, resolveEffectiveTurnReasoningLevel(fastAssistant, true, summaryWake))
+        assertEquals(ReasoningLevel.HIGH, resolveEffectiveTurnReasoningLevel(fastAssistant, false, normalChat))
     }
 }

@@ -94,6 +94,51 @@ class StMemoryImageAttachmentsTest {
         assertThrows(IllegalArgumentException::class.java) { scope.images(conversation.copy(compactionEpoch = 1)) }
     }
 
+    @Test fun `list reports original failure reasons separately and still prepares the next image`() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("st-image-list").toFile()
+        try {
+            val large = dir.resolve("large.jpg").apply { writeBytes(ByteArray(ST_IMAGE_MAX_BYTES + 1)) }
+            val unsupported = dir.resolve("photo.jpg").apply { writeText("unsupported") }
+            val source = user.copy(parts = (0..5).map { UIMessagePart.Image("file:///private/$it") })
+            val current = conversation.copy(messageNodes = listOf(source.toMessageNode()))
+            val selected = StImageAttachmentScope.capture(current.assistantId, current.id, current, setOf(source.id))
+            val tool = createStImageListTool(selected, listOf(destination), StMemoryImageAttachmentRegistry(), { current },
+                { url ->
+                    when (url.last()) {
+                        '0' -> readBoundedStImageOriginal(large)
+                        '1' -> readBoundedStImageOriginal(unsupported)
+                        '2' -> requireStImageBounds(5001, 4000, "image/jpeg", "image/jpeg")
+                        '3' -> requireStImageBounds(-1, -1, null, "image/jpeg")
+                        '4' -> throw java.io.IOException("private-path")
+                    }
+                    original
+                }, { true })
+            val result = Json.parseToJsonElement((tool.execute(buildJsonObject {}).single() as UIMessagePart.Text).text).jsonObject
+            val rows = result.getValue("images").jsonArray.map { it.jsonObject }
+            val reasons = listOf("size_limit", "format_unsupported", "pixel_limit", "decode_failed", "read_failed")
+            reasons.forEachIndexed { index, reason ->
+                val row = rows[index]
+                assertEquals(index + 1, row.getValue("image_number").jsonPrimitive.int)
+                assertEquals("original_unavailable", row.getValue("state").jsonPrimitive.content)
+                assertEquals(reason, row.getValue("reason").jsonPrimitive.content)
+                assertTrue(row.getValue("hint").jsonPrimitive.content.isNotBlank())
+                assertFalse("upload_ref" in row)
+            }
+            assertFalse(result.toString().contains("private"))
+            assertEquals("prepared_not_uploaded", rows.last().getValue("state").jsonPrimitive.content)
+            assertTrue("upload_ref" in rows.last())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `list propagates cancellation during an image read`() = runTest {
+        val tool = createStImageListTool(scope, listOf(destination), StMemoryImageAttachmentRegistry(), { conversation },
+            { throw kotlinx.coroutines.CancellationException("cancelled") }, { true })
+        try {
+            tool.execute(buildJsonObject {})
+            fail("must propagate cancellation")
+        } catch (_: kotlinx.coroutines.CancellationException) { }
+    }
+
     @Test fun `list pages reads only eight originals and missing file does not hide other pictures`() = runTest {
         val source = user.copy(parts = (0 until 10).map { UIMessagePart.Image("file:///owned/$it.png") })
         val current = conversation.copy(messageNodes = listOf(source.toMessageNode()))
@@ -105,6 +150,7 @@ class StMemoryImageAttachmentsTest {
         assertEquals(8, reads); assertEquals(8, first["images"]!!.jsonArray.size)
         assertEquals(8, first["next_offset"]!!.jsonPrimitive.int)
         assertEquals("original_unavailable", first["images"]!!.jsonArray[2].jsonObject["state"]!!.jsonPrimitive.content)
+        assertEquals("read_failed", first["images"]!!.jsonArray[2].jsonObject["reason"]!!.jsonPrimitive.content)
         assertFalse(first.toString().contains("file:")); assertFalse(first.toString().contains("private-path"))
         val second = Json.parseToJsonElement((tool.execute(buildJsonObject { put("offset", 8) }).single() as UIMessagePart.Text).text).jsonObject
         assertEquals(10, reads); assertEquals(2, second["images"]!!.jsonArray.size)

@@ -128,4 +128,90 @@ class TemporaryFileCleanupTest {
         assertTrue(runCatching { cleaner.clean(scan, kinds) { throw CancellationException() } }.exceptionOrNull() is CancellationException)
         assertTrue(file.exists())
     }
+
+    @Test fun `cleans orbis-version-check tmp, webdav-check zip, aged staging dirs, and orphaned local payloads while preserving complete backups`() {
+        val root = cache()
+        val noBackup = temporary.newFolder("no_backup")
+        val autoVersions = File(noBackup, "automatic-versions").apply { mkdirs() }
+
+        // 1. Newly fixed single-file prefixes
+        val versionCheckTmp = file(root, "orbis-version-check-3402641870905470011.tmp", "x".repeat(400))
+        val webdavCheckZip = file(root, "webdav-check-998877.zip", "y".repeat(300))
+
+        // 2. Aged vs fresh backup staging directories
+        val agedStaging = File(root, "backup-6194333987907395861").apply { mkdirs() }
+        file(agedStaging, "rikka_hub", "d".repeat(500), time = old)
+        file(agedStaging, "themes-snapshot/a.json", "t".repeat(120), time = old)
+        agedStaging.setLastModified(old)
+
+        val freshStaging = File(root, "backup-9999999999999999999").apply { mkdirs() }
+        file(freshStaging, "rikka_hub", "fresh-db", time = now - TimeUnit.HOURS.toMillis(2))
+        freshStaging.setLastModified(old) // parent old, child fresh -> MUST stay protected!
+
+        // 3. no_backup/automatic-versions: orphaned .payload + writing-*.tmp vs valid complete backup
+        val orphanId = "26aa838e-1457-497b-96c8-d25a1279f66c"
+        val validId = "049835df-6b5b-4ca8-ba97-25ab1432afb2"
+        val freshOrphanId = "5a3343d4-a370-48b0-8be2-4060335384b0"
+        val orphanPayload = file(autoVersions, "orbis_v1_${orphanId}.payload", "o".repeat(800), time = old)
+        val writingTmp = file(autoVersions, "writing-12345.tmp", "w".repeat(200), time = old)
+        val validPayload = file(autoVersions, "orbis_v1_${validId}.payload", "v".repeat(900), time = old)
+        val validMarker = file(autoVersions, "orbis_v1_${validId}.complete.json", "{\"id\":\"$validId\"}", time = old)
+        val freshOrphan = file(autoVersions, "orbis_v1_${freshOrphanId}.payload", "f".repeat(250), time = now - TimeUnit.HOURS.toMillis(6))
+        val nonUuidPayload = file(autoVersions, "keep.payload", "manual", time = old)
+
+        val cleaner = TemporaryFileCleanup(root, { now }, { true }, noBackupDirectory = noBackup)
+        val scan = cleaner.scan()
+
+        assertEquals(2, scan.count(setOf(TemporaryFileKind.BACKUP_TRANSFER)))
+        assertEquals(1, scan.count(setOf(TemporaryFileKind.STAGING_DIRECTORY)))
+        assertEquals(2, scan.count(setOf(TemporaryFileKind.ORPHAN_LOCAL_BACKUP)))
+        assertEquals(400L + 300L + 620L + 800L + 200L, scan.bytes(kinds))
+
+        val receipt = cleaner.clean(scan, kinds)
+        assertEquals(5, receipt.deleted)
+        assertEquals(0, receipt.skipped)
+        assertEquals(400L + 300L + 620L + 800L + 200L, receipt.bytes)
+
+        assertFalse(versionCheckTmp.exists())
+        assertFalse(webdavCheckZip.exists())
+        assertFalse(agedStaging.exists())
+        assertFalse(orphanPayload.exists())
+        assertFalse(writingTmp.exists())
+
+        // All protected items MUST remain untouched
+        assertTrue(freshStaging.exists())
+        assertTrue(validPayload.exists())
+        assertTrue(validMarker.exists())
+        assertTrue(freshOrphan.exists())
+        assertTrue(nonUuidPayload.exists())
+    }
+
+    @Test fun `orphan payload skipped if complete marker appears after scan, and staging dir with symlink is refused`() {
+        val root = cache()
+        val noBackup = temporary.newFolder("no_backup2")
+        val autoVersions = File(noBackup, "automatic-versions").apply { mkdirs() }
+        val outside = file(temporary.root, "important.txt", "keep-me")
+
+        val symlinkStaging = File(root, "backup-1111111111").apply { mkdirs() }
+        Files.createSymbolicLink(File(symlinkStaging, "link").toPath(), outside.toPath())
+        symlinkStaging.setLastModified(old)
+
+        val raceId = "8bec2582-c2bf-413f-931e-f4fd4fa7472d"
+        val racePayload = file(autoVersions, "orbis_v1_${raceId}.payload", "race-payload", time = old)
+
+        val cleaner = TemporaryFileCleanup(root, { now }, { true }, noBackupDirectory = noBackup)
+        val scan = cleaner.scan()
+        // Symlink staging dir must never even be proposed!
+        assertEquals(0, scan.count(setOf(TemporaryFileKind.STAGING_DIRECTORY)))
+        assertEquals(1, scan.count(setOf(TemporaryFileKind.ORPHAN_LOCAL_BACKUP)))
+
+        // Complete marker arrives before clean() -> must skip deletion!
+        val marker = file(autoVersions, "orbis_v1_${raceId}.complete.json", "{\"id\":\"$raceId\"}", time = now)
+        val receipt = cleaner.clean(scan, kinds)
+        assertEquals(0, receipt.deleted)
+        assertEquals(1, receipt.skipped)
+        assertTrue(racePayload.exists())
+        assertTrue(marker.exists())
+        assertTrue(outside.exists())
+    }
 }

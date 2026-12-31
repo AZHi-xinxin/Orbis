@@ -75,7 +75,41 @@ fun verifyCharacterDraft(draft: CharacterDraft) {
     }
 }
 
+internal const val WIDGET_SPRITE_MAX_EDGE = 512
+internal const val WIDGET_TILE_MAX_EDGE = 448
+internal const val WIDGET_CARD_MAX_EDGE = 768
+internal const val FLOATING_PET_MAX_EDGE = 512
+internal const val CHARACTER_ROOM_MAX_EDGE = 1024
+
+/** Choose power-of-two inSampleSize so compact sprites (e.g. 384/432px) stay crisp at 1x while large assets stay bounded. */
+internal fun characterDecodeSampleSize(width: Int, height: Int, maxEdge: Int): Int {
+    require(maxEdge >= 64)
+    val longest = max(width, height)
+    if (longest <= 0) return 1
+    var sample = 1
+    while ((longest + sample - 1) / sample > maxEdge) sample *= 2
+    return sample
+}
+
+internal fun decodeCharacterBounded(bytes: ByteArray, maxEdge: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val sample = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        characterDecodeSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+    } else {
+        1
+    }
+    return BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    )
+}
+
 fun openCharacterStore(context: Context, owner: String) = CharacterStore(context.applicationContext.noBackupFilesDir, owner)
+
+fun openCharacterWardrobe(context: Context, owner: String) = CharacterWardrobeStore(context.applicationContext.noBackupFilesDir, owner)
 
 /** Call on IO. Existing user art is returned without loading or installing the bundled pack. */
 internal fun ensureBuiltinCharacter(context: Context, store: CharacterStore): CharacterProfile =
@@ -95,6 +129,8 @@ fun characterError(error: Exception): String = when (error.message) {
     "character_lines" -> "台词不符合要求：每区最多 10 条，每条最多 240 字。"
     "character_assets" -> "素材清单不完整或尺寸无效；原设置没有改变。"
     "character_assets_full" -> "小部件素材已达 64 张上限，请先在「小部件设置 → 人物与素材」删除不需要的素材后再导入；原有素材未改动。"
+    "character_wardrobe_full" -> "形象衣柜已存满 16 套，请先移除不需要的套装后再导入。"
+    "character_wardrobe_missing" -> "找不到对应套装，请刷新页面后再试。"
     "character_colors" -> "配色无效，请重新选择发色和瞳色。"
     "character_expression_policy" -> "表情范围无效，请至少选择一种允许的表情。"
     "character_face_anchor" -> "请先在高级设置给动作与表情配置同组面部区域，再切换表情。"

@@ -125,6 +125,7 @@ internal class OrbisReasoningBatchProgressTracker(
         originalTotalMessages: Int,
         nowMs: Long = System.currentTimeMillis(),
         runId: String = "",
+        contextMode: OrbisReasoningContextMode = OrbisReasoningContextMode.FULL_CONTEXT,
     ): OrbisReasoningResumeCheckpoint? {
         if (remainingPartsByMsg.isEmpty()) return null
         val specs = remainingPartsByMsg.entries.mapNotNull { (msgId, parts) ->
@@ -153,6 +154,7 @@ internal class OrbisReasoningBatchProgressTracker(
             updatedAtMs = nowMs,
             runId = runId,
             skippedExternalMessageIds = skippedExternal.map { it.toString() },
+            contextMode = contextMode,
         )
     }
 }
@@ -225,6 +227,7 @@ internal class OrbisReasoningOptimizationRunner(
         recentCount: Int = ORBIS_REASONING_OPTIMIZE_DEFAULT_RECENT,
         specificMessageIds: List<Uuid> = emptyList(),
         targetModelFilter: OrbisReasoningTargetModelFilter = OrbisReasoningTargetModelFilter.ALL_MODELS,
+        contextMode: OrbisReasoningContextMode = OrbisReasoningContextMode.FULL_CONTEXT,
         readLatestConversation: suspend () -> Conversation?,
         commitMessageTransform: suspend (Uuid, (UIMessage) -> UIMessage) -> UIMessage,
         onProgress: (OrbisReasoningOptimizationProgress) -> Unit = {},
@@ -276,7 +279,8 @@ internal class OrbisReasoningOptimizationRunner(
         }
 
         val batches = partitionOptimizationBatches(plan.targets)
-        val memories = if (!legacyMemoryEnabled(originalAssistant.enableMemory)) {
+        val lightweight = contextMode == OrbisReasoningContextMode.LIGHTWEIGHT_NEARBY
+        val memories = if (lightweight || !legacyMemoryEnabled(originalAssistant.enableMemory)) {
             emptyList()
         } else if (originalAssistant.useGlobalMemory) {
             memoryRepo.getGlobalMemories()
@@ -327,6 +331,7 @@ internal class OrbisReasoningOptimizationRunner(
                 originalTotalMessages = displayTotalMessages,
                 nowMs = nowMs,
                 runId = effectiveRunId,
+                contextMode = contextMode,
             )
 
         // Persist initial plan immediately so even an interruption during batch 1 can resume cleanly.
@@ -352,7 +357,11 @@ internal class OrbisReasoningOptimizationRunner(
                 )
 
                 val latestConv = readLatestConversation() ?: initialConversation
-                val history = sanitizedShadowHistory(latestConv)
+                val history = if (lightweight) {
+                    buildLightweightShadowHistory(latestConv, batchTargets)
+                } else {
+                    sanitizedShadowHistory(latestConv)
+                }
                 val prompt = buildShadowReasoningPolishPrompt(
                     batch = batchTargets,
                     batchIndex = batchIdx,
@@ -386,25 +395,29 @@ internal class OrbisReasoningOptimizationRunner(
                     conversationSystemPrompt = latestConv.customSystemPrompt,
                     orbisPrompt = latestConv.orbisPrompt,
                     conversationModeInjectionIds = latestConv.modeInjectionIds,
-                    conversationLorebookIds = latestConv.lorebookIds,
-                    workspaceCwd = latestConv.workspaceCwd,
-                    inputTransformers = listOf(
-                        OrbisContextPruningTransformer(
-                            me.rerere.rikkahub.data.ai.contextpruning.AndroidContextPruning.open(
-                                context,
-                                originalAssistant.id,
-                                latestConv.id,
+                    conversationLorebookIds = if (lightweight) emptySet() else latestConv.lorebookIds,
+                    workspaceCwd = if (lightweight) null else latestConv.workspaceCwd,
+                    inputTransformers = buildList {
+                        add(
+                            OrbisContextPruningTransformer(
+                                me.rerere.rikkahub.data.ai.contextpruning.AndroidContextPruning.open(
+                                    context,
+                                    originalAssistant.id,
+                                    latestConv.id,
+                                )
                             )
-                        ),
-                        TimeReminderTransformer,
-                        PromptInjectionTransformer,
-                        PlaceholderTransformer,
-                        OrbisEventTransformer,
-                        templateTransformer,
-                        WorkspaceReminderTransformer(workspaceRepo),
-                        OrbisQuotedReplyTransformer,
-                        OrbisUserMessageTimeTransformer,
-                    ),
+                        )
+                        add(TimeReminderTransformer)
+                        add(PromptInjectionTransformer)
+                        add(PlaceholderTransformer)
+                        add(OrbisEventTransformer)
+                        add(templateTransformer)
+                        if (!lightweight) {
+                            add(WorkspaceReminderTransformer(workspaceRepo))
+                        }
+                        add(OrbisQuotedReplyTransformer)
+                        add(OrbisUserMessageTimeTransformer)
+                    },
                     outputTransformers = listOf(ThinkTagTransformer),
                     initialContextEpoch = latestConv.compactionEpoch,
                     readOnlyLocalMemory = true,
@@ -539,6 +552,7 @@ internal class OrbisReasoningOptimizationRunner(
                 partial = partial || remainingCheckpoint != null || skippedConflictPartsCount > 0 || totalSkippedExternal > 0,
                 skippedConflictPartCount = skippedConflictPartsCount,
                 completedMessageCount = tracker.completedInRunCount,
+                contextMode = contextMode,
             )
         } else {
             null

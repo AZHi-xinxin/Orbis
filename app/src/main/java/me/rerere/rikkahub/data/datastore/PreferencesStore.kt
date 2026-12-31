@@ -527,6 +527,14 @@ class SettingsStore(
         .distinctUntilChanged()
         .toMutableStateFlow(scope, Settings.dummy())
 
+    fun diagnosticSnapshot(): SettingsReadProtectionSnapshot = settingsReadProtection.snapshot()
+
+    fun buildDiagnosticsReport(): String = OrbisSettingsDiagnostics.buildReport(
+        context = context,
+        settings = settingsFlow.value,
+        protection = settingsReadProtection.snapshot(),
+    )
+
     suspend fun update(settings: Settings): Boolean {
         if(settings.init) {
             Log.w(TAG, "Cannot update dummy settings")
@@ -538,45 +546,72 @@ class SettingsStore(
     }
 
     suspend fun update(fn: (Settings) -> Settings): Boolean {
-        val saved = settingsReadProtection.update(
-            transform = fn,
-            transaction = { transform ->
-                updatePersistedSettings(dataStore, transform) { previous, settings ->
-                    val addedPlanIds = newlyAddedChatGptPlanAccountIds(previous, settings)
-                    if (addedPlanIds.isNotEmpty()) {
-                        withContext(Dispatchers.IO) {
-                            val planAccounts = me.rerere.ai.provider.chatgpt.ChatGptPlanAccounts(context)
-                            for (addedId in addedPlanIds) {
-                                // Isolate external vault IO failures so SettingsReadProtection does not
-                                // misclassify a vault error as a corrupted Settings DataStore.
-                                val exists = try {
-                                    planAccounts.hasRegistration(addedId)
-                                } catch (io: java.io.IOException) {
-                                    throw IllegalStateException("siwc_vault_invalid", io)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val beforeSnap = settingsReadProtection.snapshot()
+        val saved = try {
+            settingsReadProtection.update(
+                transform = fn,
+                transaction = { transform ->
+                    updatePersistedSettings(dataStore, transform) { previous, settings ->
+                        val addedPlanIds = newlyAddedChatGptPlanAccountIds(previous, settings)
+                        if (addedPlanIds.isNotEmpty()) {
+                            withContext(Dispatchers.IO) {
+                                val planAccounts = me.rerere.ai.provider.chatgpt.ChatGptPlanAccounts(context)
+                                for (addedId in addedPlanIds) {
+                                    // Isolate external vault IO failures so SettingsReadProtection does not
+                                    // misclassify a vault error as a corrupted Settings DataStore.
+                                    val exists = try {
+                                        planAccounts.hasRegistration(addedId)
+                                    } catch (io: java.io.IOException) {
+                                        throw IllegalStateException("siwc_vault_invalid", io)
+                                    }
+                                    check(exists) { "siwc_registration_missing" }
                                 }
-                                check(exists) { "siwc_registration_missing" }
                             }
                         }
-                    }
-                    if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && previous.aiGlobalObservation != settings.aiGlobalObservation)
-                        withContext(Dispatchers.IO) {
-                            // Revoke queued/frozen UI notices before publishing off. The revision
-                            // guards a delayed settings emission and a fast off -> on transition.
-                            me.rerere.rikkahub.data.orbis.observation.synchronizeThemeReturnObservationConsent(
-                                context, settings.aiGlobalObservation, Math.addExact(previous.readRevision, 1))
+                        if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && previous.aiGlobalObservation != settings.aiGlobalObservation)
+                            withContext(Dispatchers.IO) {
+                                // Revoke queued/frozen UI notices before publishing off. The revision
+                                // guards a delayed settings emission and a fast off -> on transition.
+                                me.rerere.rikkahub.data.orbis.observation.synchronizeThemeReturnObservationConsent(
+                                    context, settings.aiGlobalObservation, Math.addExact(previous.readRevision, 1))
+                            }
+                        // Retain old and newly selected artwork before publishing the new setting. A fast
+                        // avatar change must not race asynchronous attachment cleanup or StateFlow conflation.
+                        val beforeArtwork = me.rerere.rikkahub.data.files.protectedAppearancePaths(context.filesDir, previous)
+                        val afterArtwork = me.rerere.rikkahub.data.files.protectedAppearancePaths(context.filesDir, settings)
+                        if (beforeArtwork != afterArtwork) withContext(Dispatchers.IO) {
+                            me.rerere.rikkahub.data.files.FileProtection(java.io.File(context.filesDir.canonicalFile,
+                                me.rerere.rikkahub.data.files.FileProtection.PATH))
+                                .protectAppearanceChange(context.filesDir, beforeArtwork, afterArtwork)
                         }
-                    // Retain old and newly selected artwork before publishing the new setting. A fast
-                    // avatar change must not race asynchronous attachment cleanup or StateFlow conflation.
-                    val beforeArtwork = me.rerere.rikkahub.data.files.protectedAppearancePaths(context.filesDir, previous)
-                    val afterArtwork = me.rerere.rikkahub.data.files.protectedAppearancePaths(context.filesDir, settings)
-                    if (beforeArtwork != afterArtwork) withContext(Dispatchers.IO) {
-                        me.rerere.rikkahub.data.files.FileProtection(java.io.File(context.filesDir.canonicalFile,
-                            me.rerere.rikkahub.data.files.FileProtection.PATH))
-                            .protectAppearanceChange(context.filesDir, beforeArtwork, afterArtwork)
                     }
-                }
-            },
-            publish = { settingsFlow.value = it },
+                },
+                publish = { settingsFlow.value = it },
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            val afterSnap = settingsReadProtection.snapshot()
+            OrbisSettingsDiagnostics.record(
+                action = "settings_update",
+                outcome = "error",
+                elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                revBefore = beforeSnap.lastRevision,
+                revAfter = afterSnap.lastRevision,
+                unavailable = afterSnap.unavailable,
+                errorCode = OrbisSettingsDiagnostics.sanitizeError(error),
+            )
+            throw error
+        }
+        val afterSnap = settingsReadProtection.snapshot()
+        OrbisSettingsDiagnostics.record(
+            action = "settings_update",
+            outcome = if (saved) "ok" else "stale_snapshot",
+            elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+            revBefore = beforeSnap.lastRevision,
+            revAfter = afterSnap.lastRevision,
+            unavailable = afterSnap.unavailable,
         )
         if (!saved) Log.w(TAG, "Ignored stale settings snapshot; current settings retained")
         return saved
@@ -658,24 +693,44 @@ class SettingsStore(
         modelId: Uuid,
         canUpdate: (Settings) -> Boolean = { true },
     ) {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val boundary = me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(context)
-        update { settings ->
-            // Recheck the owner and model after waiting for the settings transaction.
-            // A stale picker must not clear another turn's model override.
-            if (!canUpdate(settings)) return@update settings
-            require(boundary.permits(assistantId.toString(), "model", modelId.toString())) { "当前 AI 已停用这个模型；可在拒绝的权利中查看选择。" }
-            if (boundary.state(assistantId.toString()).modelOverride != null) boundary.update(assistantId.toString()) {
-                it.copy(modelOverride = null).event(System.currentTimeMillis(), "human", "select_model", modelId.toString())
-            }
-            settings.copy(
-                assistants = settings.assistants.map { assistant ->
-                    if (assistant.id == assistantId) {
-                        assistant.copy(chatModelId = modelId)
-                    } else {
-                        assistant
-                    }
+        var applied = false
+        try {
+            update { settings ->
+                // Recheck the owner and model after waiting for the settings transaction.
+                // A stale picker must not clear another turn's model override.
+                if (!canUpdate(settings)) return@update settings
+                require(boundary.permits(assistantId.toString(), "model", modelId.toString())) { "当前 AI 已停用这个模型；可在拒绝的权利中查看选择。" }
+                if (boundary.state(assistantId.toString()).modelOverride != null) boundary.update(assistantId.toString()) {
+                    it.copy(modelOverride = null).event(System.currentTimeMillis(), "human", "select_model", modelId.toString())
                 }
+                applied = true
+                settings.copy(
+                    assistants = settings.assistants.map { assistant ->
+                        if (assistant.id == assistantId) {
+                            assistant.copy(chatModelId = modelId)
+                        } else {
+                            assistant
+                        }
+                    }
+                )
+            }
+            OrbisSettingsDiagnostics.record(
+                action = "set_chat_model",
+                outcome = if (applied) "ok" else "skipped_guard",
+                elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            OrbisSettingsDiagnostics.record(
+                action = "set_chat_model",
+                outcome = "error",
+                elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt,
+                errorCode = OrbisSettingsDiagnostics.sanitizeError(error),
+            )
+            throw error
         }
     }
 
@@ -912,6 +967,14 @@ data class DisplaySetting(
     val enableFloatingChatWindow: Boolean = false,
     /** Optional custom local image URI for the collapsed background floating chat bubble (null = follow assistant avatar). */
     val floatingChatBubbleAvatarUri: String? = null,
+    /** Background floating reply popup built-in preset key (OrbisFloatingCardPreset). */
+    val floatingChatStyle: String = "orbis-material-frosted",
+    /** Optional active downloaded Market popup_skin SHA-256 ID (null = use built-in floatingChatStyle preset). */
+    val floatingChatSkinId: String? = null,
+    /** Optional human material opacity override for the background floating reply popup (0.20..1.0; null = preset/skin default). */
+    val floatingChatOpacity: Float? = null,
+    /** Optional human text color preset key or #RRGGBB hex for the background floating reply popup (null / "auto" = automatic high contrast). */
+    val floatingChatTextColor: String? = null,
     val enableInAppGlobalFloatingChat: Boolean = true,
     val codeBlockAutoWrap: Boolean = false,
     val codeBlockAutoCollapse: Boolean = false,

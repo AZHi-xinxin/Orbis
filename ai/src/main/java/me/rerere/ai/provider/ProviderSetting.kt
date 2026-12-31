@@ -86,6 +86,11 @@ sealed class ProviderSetting {
         var responsesPath: String = "/responses",
         // Opaque local registration reference only; OAuth credentials stay in Keystore-protected storage.
         val chatGptAccountId: String? = null,
+        // Explicitly opt in per connection. Independent of the read-only diagnostics setting.
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val plan62Prefix: Boolean = false,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val plan62Session: Boolean = false,
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {
             return copy(models = models + model)

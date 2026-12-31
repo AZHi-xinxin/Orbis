@@ -4,6 +4,9 @@ package me.rerere.rikkahub.data.orbis.character
 internal object BuiltinCharacter {
     const val ROOT = "orbis-character/base-blue"
     const val COLOR_MODEL = "orbis-blue-v1"
+    const val COLOR_MODEL_AXU = "orbis-axu-v1"
+    const val COLOR_MODEL_CHROMA = "orbis-chroma-v1"
+    val SUPPORTED_COLOR_MODELS = setOf(COLOR_MODEL, COLOR_MODEL_AXU, COLOR_MODEL_CHROMA)
 
     fun load(read: (String) -> ByteArray): CharacterDraft {
         val pack = CharacterStore.json.decodeFromString<CharacterPack>(read("manifest.json").toString(Charsets.UTF_8))

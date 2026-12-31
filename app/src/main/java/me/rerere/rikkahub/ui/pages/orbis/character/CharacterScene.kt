@@ -23,11 +23,10 @@ internal fun CharacterScene(store: CharacterStore, p: CharacterPresentation, nig
         value = withContext(Dispatchers.IO) {
             fun load(kind: CharacterAssetKind, suffix: String): android.graphics.Bitmap? = runCatching {
                 val custom = p.assets.firstOrNull { it.kind == kind && it.tag == p.scene }
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                 if (custom != null) {
-                    val bytes = store.assetBytes(custom)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    decodeCharacterBounded(store.assetBytes(custom), CHARACTER_ROOM_MAX_EDGE)
                 } else {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                     val scene = p.scene.takeIf { it in characterSceneNames } ?: "living"
                     context.assets.open("orbis-character/rooms/$scene-$suffix.png").use { BitmapFactory.decodeStream(it, null, opts) }
                 }

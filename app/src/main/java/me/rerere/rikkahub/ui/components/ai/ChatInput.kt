@@ -251,7 +251,8 @@ fun ChatInput(
     val tts = LocalTTSState.current
     val ttsAvailable by tts.isAvailable.collectAsState()
     val ttsSpeaking by tts.isSpeaking.collectAsState()
-    val containerShape = if (orbis) RoundedCornerShape(23.dp) else MaterialTheme.shapes.largeIncreased
+    val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics(embeddedInFloatingWindow)
+    val containerShape = if (orbis) RoundedCornerShape(smallWindow.composerCornerRadiusDp.dp) else MaterialTheme.shapes.largeIncreased
     val choiceContext = androidx.compose.ui.platform.LocalContext.current
     val choiceHost = remember(choiceContext) { me.rerere.rikkahub.data.orbis.boundary.BoundaryHost.get(choiceContext) }
     val choiceStates by choiceHost.states.collectAsState()
@@ -711,9 +712,9 @@ fun ChatInput(
         Column(
             modifier = modifier
                 .then(if (!embeddedInFloatingWindow) Modifier.imePadding().navigationBarsPadding() else Modifier)
-                .padding(horizontal = if (orbis) 12.dp else 8.dp)
-                .padding(bottom = if (orbis) 2.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = if (orbis) smallWindow.composerOuterHorizontalPaddingDp.dp else 8.dp)
+                .padding(bottom = if (orbis) smallWindow.composerOuterBottomPaddingDp.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (orbis) smallWindow.composerColumnSpacingDp.dp else 8.dp)
         ) {
             if (orbis) AsrCorrectionReview(
                 review = asrCorrectionNotice.review,
@@ -759,7 +760,10 @@ fun ChatInput(
                 contentColor = if (orbis) me.rerere.rikkahub.ui.pages.orbis.LocalChatTheme.current?.body?.chrome?.onComposer?.let { androidx.compose.ui.graphics.Color(me.rerere.rikkahub.data.orbis.theme.themeArgb(it)) } ?: OrbisTheme.colors.ink else contentColorFor(composerColor),
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (orbis) smallWindow.composerInnerHorizontalPaddingDp.dp else 8.dp,
+                        vertical = if (orbis) smallWindow.composerInnerVerticalPaddingDp.dp else 4.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     state.orbisQuote?.let { quote ->
@@ -780,6 +784,36 @@ fun ChatInput(
                     if (state.messageContent.any { !it.isOrbisStickerCaption() }) {
                         MediaFileInputRow(state = state)
                     }
+                    if (state.isEditing() && state.editingTextSegmentCount > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "正文共 ${state.editingTextSegmentCount} 段",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            for (segIdx in 0 until state.editingTextSegmentCount) {
+                                val selectedSeg = state.activeEditingTextSegmentIndex == segIdx
+                                val isBlankSeg = state.isEditingTextSegmentBlank(segIdx)
+                                androidx.compose.material3.FilterChip(
+                                    selected = selectedSeg,
+                                    onClick = { state.selectEditingTextSegment(segIdx) },
+                                    label = {
+                                        Text(
+                                            text = if (isBlankSeg) "第 ${segIdx + 1} 段(已清空)" else "第 ${segIdx + 1} 段",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                     val humanThoughtInput = if (state.isEditing()) state.hasExistingHumanThought
                         else assistant.allowHumanThought && assistant.humanThoughtEnabled || state.hasExistingHumanThought
                     if (orbis && humanThoughtInput && voiceState.phase == VoicePhase.Off) {
@@ -794,14 +828,17 @@ fun ChatInput(
                     Row(verticalAlignment = Alignment.Top) {
                         if (orbis) {
                             Column(
-                                modifier = Modifier.width(42.dp),
+                                modifier = Modifier.width(smallWindow.expandButtonWidthDp.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(width = 42.dp, height = 46.dp)
+                                        .size(
+                                            width = smallWindow.expandButtonWidthDp.dp,
+                                            height = smallWindow.expandButtonHeightDp.dp,
+                                        )
                                         .clip(CircleShape)
                                         .combinedClickable(
                                             enabled = !quickVoiceRecording && !quickVoiceDirectSending,
@@ -833,7 +870,7 @@ fun ChatInput(
                                             composerExpanded -> "收起输入功能"
                                             else -> "展开输入功能，长按切换按住说语音条"
                                         },
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(smallWindow.expandIconSizeDp.dp),
                                     )
                                 }
                                 if (canToggleQuickVoiceMode && isMultilineInput) {
@@ -841,13 +878,13 @@ fun ChatInput(
                                         onClick = { toggleQuickVoiceHoldMode() },
                                         enabled = !quickVoiceRecording && !quickVoiceDirectSending,
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(smallWindow.auxIconButtonSizeDp.dp)
                                             .testTag("orbis-voice-hold-toggle"),
                                     ) {
                                         Icon(
                                             imageVector = HugeIcons.Voice,
                                             contentDescription = "切换到按住说语音条",
-                                            modifier = Modifier.size(18.dp),
+                                            modifier = Modifier.size(smallWindow.auxIconSizeDp.dp),
                                         )
                                     }
                                 }
@@ -861,7 +898,7 @@ fun ChatInput(
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
-                                    .height(40.dp)
+                                    .height(smallWindow.holdToTalkHeightDp.dp)
                                     .onGloballyPositioned { quickVoiceTriggerCoords = it }
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
@@ -932,6 +969,7 @@ fun ChatInput(
                                     onFocusStateChanged = { textInputFocused = it },
                                     onLineCountChanged = { textInputLineCount = it },
                                     showInlineFullscreenIcon = !orbis,
+                                    smallWindowMetrics = smallWindow,
                                 )
                                 if (enableEmptyLongPressVoice) {
                                     Box(
@@ -1000,19 +1038,20 @@ fun ChatInput(
                                     SendButton(loading = loading, empty = state.isEmpty(),
                                         onClick = { sendMessage() },
                                         onLongClick = { sendMessageWithoutAnswer() },
+                                        smallWindowMetrics = smallWindow,
                                         modifier = Modifier.padding(top = 2.dp))
                                 }
                                 if (isMultilineInput && !asrState.isRecording && !quickVoiceRecording) {
                                     IconButton(
                                         onClick = { fullScreenEditorOpen = true },
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(smallWindow.auxIconButtonSizeDp.dp)
                                             .testTag("orbis-input-fullscreen"),
                                     ) {
                                         Icon(
                                             imageVector = HugeIcons.Fullscreen,
                                             contentDescription = stringResource(R.string.text_area_fullscreen_edit),
-                                            modifier = Modifier.size(18.dp),
+                                            modifier = Modifier.size(smallWindow.auxIconSizeDp.dp),
                                         )
                                     }
                                 }
@@ -1313,6 +1352,8 @@ internal fun SendButton(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    smallWindowMetrics: me.rerere.rikkahub.ui.pages.orbis.OrbisSmallWindowMetrics =
+        me.rerere.rikkahub.ui.pages.orbis.OrbisSmallWindowMetrics.Normal,
 ) {
     val showStop = loading && empty
     val containerColor = when {
@@ -1328,9 +1369,9 @@ internal fun SendButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(if (BuildConfig.ORBIS_ENABLED) 48.dp else 30.dp)
+            .size(if (BuildConfig.ORBIS_ENABLED) smallWindowMetrics.sendButtonOuterSizeDp.dp else 30.dp)
             .testTag("chat_send_button")
-            .clip(if (BuildConfig.ORBIS_ENABLED) RoundedCornerShape(16.dp) else CircleShape)
+            .clip(if (BuildConfig.ORBIS_ENABLED) RoundedCornerShape(smallWindowMetrics.sendButtonOuterRadiusDp.dp) else CircleShape)
             .combinedClickable(
                 enabled = showStop || !empty,
                 onClick = onClick,
@@ -1338,12 +1379,11 @@ internal fun SendButton(
             )
     ) {
         me.rerere.rikkahub.ui.components.message.ThemeChromeSurface(
-            role = "send", radius = 14, contentColor = contentColor,
+            role = "send", radius = smallWindowMetrics.sendButtonInnerRadiusDp.toInt(), contentColor = contentColor,
             enabled = BuildConfig.ORBIS_ENABLED && !showStop,
-            // Keep the outer 48dp hit target while matching the prototype's
-            // compact 40dp send surface. Semantics/cancel behavior stay real.
-            modifier = if (BuildConfig.ORBIS_ENABLED) Modifier.size(40.dp) else Modifier.fillMaxSize(),
-            shape = if (BuildConfig.ORBIS_ENABLED) RoundedCornerShape(14.dp) else CircleShape,
+            // Keep the outer hit target while matching the compact send surface.
+            modifier = if (BuildConfig.ORBIS_ENABLED) Modifier.size(smallWindowMetrics.sendButtonInnerSizeDp.dp) else Modifier.fillMaxSize(),
+            shape = if (BuildConfig.ORBIS_ENABLED) RoundedCornerShape(smallWindowMetrics.sendButtonInnerRadiusDp.dp) else CircleShape,
             color = containerColor,
             content = {},
         )
@@ -1351,7 +1391,7 @@ internal fun SendButton(
             imageVector = if (showStop) HugeIcons.Cancel01 else HugeIcons.ArrowUp02,
             contentDescription = stringResource(if (showStop) R.string.stop else R.string.send),
             tint = contentColor,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(if (BuildConfig.ORBIS_ENABLED) smallWindowMetrics.sendIconSizeDp.dp else 18.dp)
         )
     }
 }
@@ -1388,6 +1428,8 @@ private fun TextInputRow(
     onFocusStateChanged: ((Boolean) -> Unit)? = null,
     onLineCountChanged: ((Int) -> Unit)? = null,
     showInlineFullscreenIcon: Boolean = true,
+    smallWindowMetrics: me.rerere.rikkahub.ui.pages.orbis.OrbisSmallWindowMetrics =
+        me.rerere.rikkahub.ui.pages.orbis.OrbisSmallWindowMetrics.Normal,
 ) {
     val settings = LocalSettings.current
     val filesManager: FilesManager = koinInject()
@@ -1524,17 +1566,34 @@ private fun TextInputRow(
                     onFocusStateChanged?.invoke(it.isFocused)
                 },
             shape = MaterialTheme.shapes.largeIncreased,
-            textStyle = if (BuildConfig.ORBIS_ENABLED) MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 21.sp) else MaterialTheme.typography.bodyLarge,
-            contentPadding = if (BuildConfig.ORBIS_ENABLED) PaddingValues(horizontal = 6.dp, vertical = 12.dp) else TextFieldDefaults.contentPaddingWithoutLabel(),
+            textStyle = if (BuildConfig.ORBIS_ENABLED) {
+                MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = smallWindowMetrics.inputFontSizeSp.sp,
+                    lineHeight = smallWindowMetrics.inputLineHeightSp.sp,
+                )
+            } else MaterialTheme.typography.bodyLarge,
+            contentPadding = if (BuildConfig.ORBIS_ENABLED) {
+                PaddingValues(
+                    horizontal = smallWindowMetrics.inputHorizontalPaddingDp.dp,
+                    vertical = smallWindowMetrics.inputVerticalPaddingDp.dp,
+                )
+            } else TextFieldDefaults.contentPaddingWithoutLabel(),
             placeholder = {
                 Text(
                     text = placeholderOverride ?: if (BuildConfig.ORBIS_ENABLED) "输入消息，与我聊聊…" else stringResource(R.string.chat_input_placeholder),
-                    style = if (BuildConfig.ORBIS_ENABLED) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                    style = if (BuildConfig.ORBIS_ENABLED) {
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = smallWindowMetrics.inputFontSizeSp.sp,
+                            lineHeight = smallWindowMetrics.inputLineHeightSp.sp,
+                        )
+                    } else MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+            lineLimits = TextFieldLineLimits.MultiLine(
+                maxHeightInLines = if (BuildConfig.ORBIS_ENABLED) smallWindowMetrics.inputMaxLines else 5,
+            ),
             onTextLayout = if (onLineCountChanged != null) {
                 { getResult ->
                     onLineCountChanged(getResult()?.lineCount ?: 1)

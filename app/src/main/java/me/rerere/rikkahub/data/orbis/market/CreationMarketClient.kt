@@ -51,7 +51,7 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         owner(); return market.post(path, body, expectedOwner = account).also { owner() }
     }
     override suspend fun browse(kind: String, mode: String, search: String, page: Int, catalogRevision: String?): JsonObject {
-        require(kind in setOf("", "design", "sticker", "avatar_frame", "asset_pack", "theme", "plugin", "font") &&
+        require(kind in setOf("", "design", "sticker", "avatar_frame", "asset_pack", "theme", "plugin", "font", "popup_skin", "character_pet") &&
             mode in setOf("feed", "favorites", "mine") && page >= 0 && search.length <= 80)
         require(catalogRevision == null || catalogRevision.matches(Regex("[a-f0-9]{64}")))
         val query = "kind=${enc(kind)}&mode=$mode&q=${enc(search)}&page=$page" +
@@ -75,12 +75,13 @@ internal class CreationMarketClient(context: Context, override val account: Stri
     override suspend fun downloadItem(detail: JsonObject, item: JsonObject): File {
         val id = detail.ms("id"); val version = detail.mi("version")
         val itemId = item.ms("id")
-        require(itemId.matches(Regex("(?:P0(?:0[1-9]|[1-8][0-9]|9[0-6])|avatar_frame|theme|plugin|font)")))
+        require(itemId.matches(Regex("(?:P0(?:0[1-9]|[1-8][0-9]|9[0-6])|avatar_frame|theme|plugin|font|popup_skin|character_pet)")))
         val path = "${ref(id, version)}/items/$itemId"
         require(item.ms("download_path") == path) { "作品资源不属于所选版本" }
         val maximum = when (item.ms("kind")) {
             "image", "font" -> 10L * 1024 * 1024
-            "vector", "avatar_frame", "theme" -> 32768L
+            "character_pet" -> 32L * 1024 * 1024
+            "vector", "avatar_frame", "theme", "popup_skin" -> 32768L
             "plugin" -> 393216L
             else -> error("作品资源类型不支持")
         }
@@ -94,13 +95,16 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         val selected = when (detail.ms("kind")) {
             "theme" -> { require(selectedItemIds == setOf("theme") && items.size <= 9 && items.count { it.ms("kind") == "theme" } == 1 && items.all { it.ms("kind") in setOf("theme", "image") }); items }
             "avatar_frame" -> { require(selectedItemIds == setOf("avatar_frame") && items.size <= 2 && items.count { it.ms("kind") == "avatar_frame" } == 1 && items.all { it.ms("kind") in setOf("avatar_frame", "image") } && items.filter { it.ms("kind") == "image" }.all { it.ms("id") == "P001" }); items }
+            "popup_skin" -> { require(selectedItemIds == setOf("popup_skin") && items.size <= 2 && items.count { it.ms("kind") == "popup_skin" } == 1 && items.all { it.ms("kind") in setOf("popup_skin", "image") } && items.filter { it.ms("kind") == "image" }.all { it.ms("id") == "P001" && it.ms("mediaType") == "image/png" }); items }
             "plugin" -> { require(selectedItemIds == setOf("plugin") && items.size == 1 && items.single().ms("kind") == "plugin"); items }
             "font" -> { require(selectedItemIds == setOf("font") && items.size == 1 && items.single().ms("kind") == "font"); items }
+            "character_pet" -> { require(selectedItemIds == setOf("character_pet") && items.size == 1 && items.single().ms("kind") == "character_pet"); items }
             "sticker", "asset_pack" -> items.filter { it.ms("id") in selectedItemIds }
             else -> error("作品类型不支持")
         }
         val lengths = selected.map { item ->
-            item["bytes"]?.jsonPrimitive?.longOrNull?.takeIf { it in 1..10485760L } ?: error("资源大小缺失或超限")
+            val itemLimit = if (item.ms("kind") == "character_pet") 32L * 1024 * 1024 else 10485760L
+            item["bytes"]?.jsonPrimitive?.longOrNull?.takeIf { it in 1..itemLimit } ?: error("资源大小缺失或超限")
         }
         val total = lengths.sum()
         require(total <= 134217728L) { "选中的作品文件过大，请减少单次选择数量" }
@@ -111,9 +115,14 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         val result = linkedMapOf<String, ByteArray>()
         for (item in selected) {
             val path = item.ms("path")
-            require(path.matches(Regex("(?:assets/[a-f0-9]{64}\\.(?:png|jpg|webp)|vectors/P[0-9]{3}\\.json|avatar_frame\\.json|theme\\.json|plugin\\.json|font\\.(?:ttf|otf))")))
+            require(path.matches(Regex("(?:assets/[a-f0-9]{64}\\.(?:png|jpg|webp)|vectors/P[0-9]{3}\\.json|avatar_frame\\.json|popup_skin\\.json|theme\\.json|plugin\\.json|font\\.(?:ttf|otf)|character_pet\\.zip)")))
             require(path !in result)
             result[path] = downloadItem(detail, item).readBytes()
+        }
+        if (detail.ms("kind") == "character_pet") {
+            (detail["preview"] as? JsonObject)?.let { previewDesc ->
+                result["preview.png"] = image(previewDesc).readBytes()
+            }
         }
         owner(); result
     }
@@ -142,7 +151,7 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         buildJsonObject { put("expected_version", version) })
     override suspend fun submissions(page: Int): JsonObject = submissions(page, "")
     override suspend fun submissions(page: Int, kind: String): JsonObject {
-        require(page >= 0 && kind in setOf("", "font"))
+        require(page >= 0 && kind in setOf("", "font", "popup_skin", "character_pet"))
         val query = if (kind.isEmpty()) "page=$page" else "kind=${enc(kind)}&page=$page"
         return get("/creation-submissions?$query")
     }
@@ -150,7 +159,7 @@ internal class CreationMarketClient(context: Context, override val account: Stri
         buildJsonObject { put("expected_package_sha256", hash) })
     override suspend fun guide(): JsonObject = guide("")
     override suspend fun guide(kind: String): JsonObject {
-        require(kind in setOf("", "font"))
+        require(kind in setOf("", "font", "popup_skin", "character_pet"))
         return get(if (kind.isEmpty()) "/creations/guide" else "/creations/guide?kind=${enc(kind)}")
     }
 

@@ -12,6 +12,38 @@ import kotlin.uuid.Uuid
 
 class DeploymentOnboardingTest {
     private val owner = Assistant(workspaceId = Uuid.random())
+    @Test fun statusUsesOnlyLatestConfirmedLaunchForThatWorkspace() {
+        val health = me.rerere.workspace.WorkspaceShellHealth()
+        val workspace = WorkspaceEntity("id", "test", "root", "READY", 0, 0)
+        val error = "shell-init: error retrieving current directory: getcwd: cannot access parent directories: Function not implemented\n" +
+            "rikkahub: line 1: cd: /workspace: Function not implemented\n"
+        val failed = me.rerere.workspace.WorkspaceCommandResult(1, "", error)
+        val ok = me.rerere.workspace.WorkspaceCommandResult(0, "ok", "")
+        fun checkStatus(installed: Boolean = true) =
+            workspaceReadiness(workspace, installed, runtime = health.status("root"))
+        val earlier = health.begin("root")
+        assertEquals("unchecked", checkStatus()["shell_runtime"]?.jsonPrimitive?.content)
+        health.begin("root")(failed)
+        earlier(ok)
+        health.begin("root")(failed.copy(stderr = "permission denied"))
+        health.begin("root")(ok.copy(timedOut = true))
+        health.begin("root")(failed.copy(exitCode = 182, stderr = ""))
+        health.begin("other")(ok)
+        val blocked = checkStatus()
+        assertFalse(blocked.getValue("shell_ready").jsonPrimitive.boolean)
+        assertTrue(blocked.getValue("rootfs_installed").jsonPrimitive.boolean)
+        assertFalse(blocked.getValue("execution_performed").jsonPrimitive.boolean)
+        assertEquals("workspace_proot_cwd_unsupported", blocked["capability_code"]?.jsonPrimitive?.content)
+        assertFalse(blocked.toString().contains("rikkahub"))
+        assertFalse(checkStatus(false).containsKey("capability_code"))
+        health.begin("root")(ok)
+        assertTrue(checkStatus().getValue("shell_ready").jsonPrimitive.boolean)
+        assertEquals("started", checkStatus()["shell_runtime"]?.jsonPrimitive?.content)
+        val old = health.begin("root")
+        health.reset("root")
+        old(failed)
+        assertEquals("unchecked", checkStatus()["shell_runtime"]?.jsonPrimitive?.content)
+    }
     @Test fun newGatewayUsesToolsAndExplicitImagesButUpdatingNamePreservesHumanCapabilities() {
         val d = ConnectionDraft("model_openai", "ST", "https://example.invalid/v1", model="st")
         val settings = Settings(assistants=listOf(owner), providers=emptyList())
@@ -37,7 +69,9 @@ class DeploymentOnboardingTest {
         val w=WorkspaceEntity("id","本助手","root","READY",0,0)
         assertFalse(workspaceReadiness(w,false).getValue("shell_ready").jsonPrimitive.boolean)
         val ready=workspaceReadiness(w,true)
-        assertTrue(ready.getValue("shell_ready").jsonPrimitive.boolean)
+        assertFalse(ready.getValue("shell_ready").jsonPrimitive.boolean)
+        assertEquals("unchecked", ready.getValue("shell_runtime").jsonPrimitive.content)
+        assertTrue(ready.getValue("next_steps").jsonPrimitive.content.contains("pwd"))
         assertTrue(ready.getValue("permissions").jsonObject.getValue("shell_requires_approval").jsonPrimitive.boolean)
         assertFalse(ready.getValue("execution_performed").jsonPrimitive.boolean)
         assertTrue(workspaceReadiness(null,false).toString().contains("workspace_prepare"))

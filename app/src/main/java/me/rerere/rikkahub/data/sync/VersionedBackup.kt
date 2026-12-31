@@ -52,9 +52,17 @@ data class BackupRestorePoint(
     companion object {
         const val MAX_BYTES = me.rerere.rikkahub.data.sync.importer.ArchiveCapacity.MAX_ZIP_BYTES
         const val MAX_MARKER_BYTES = 4096L
-        fun isMarker(name: String) = name.matches(Regex("orbis_v1_[a-f0-9-]{36}\\.complete\\.json"))
+        private val markerRegex = Regex("orbis_v1_([a-f0-9-]{36})\\.complete\\.json")
+        private val payloadRegex = Regex("orbis_v1_([a-f0-9-]{36})\\.payload")
+        fun isMarker(name: String) = markerRegex.matches(name)
+        fun isPayload(name: String) = payloadRegex.matches(name)
+        fun markerId(name: String): String? = markerRegex.matchEntire(name)?.groupValues?.get(1)
+        fun payloadId(name: String): String? = payloadRegex.matchEntire(name)?.groupValues?.get(1)
     }
 }
+
+/** Remote object name with optional server-supplied lastModified epoch millis for orphan age checks. */
+data class BackupRemoteEntry(val name: String, val lastModifiedMillis: Long?)
 
 /** Names are app-generated, never raw remote hrefs. Implementations must bound downloads. */
 interface BackupObjectStore {
@@ -62,6 +70,7 @@ interface BackupObjectStore {
     suspend fun upload(name: String, file: File)
     suspend fun download(name: String, file: File, maxBytes: Long)
     suspend fun delete(name: String)
+    suspend fun listEntries(): List<BackupRemoteEntry> = emptyList()
 }
 
 class VersionedBackup(private val remote: BackupObjectStore, private val temporaryDirectory: File) {
@@ -136,6 +145,43 @@ class VersionedBackup(private val remote: BackupObjectStore, private val tempora
             remote.delete(old.markerName)
             remote.delete(old.payloadName)
         }
+        pruneAgedOrphansAfterPublished(point)
+    }
+
+    /**
+     * Best-effort cleanup of aged (>=24h) incomplete remote `.payload` / `.tmp` objects that have
+     * NO matching `.complete.json` marker (e.g. from earlier interrupted or timed-out uploads).
+     * Never deletes committed backups, recent (<24h) uploads, entries without a server timestamp,
+     * or any unrelated user files.
+     */
+    suspend fun pruneAgedOrphansAfterPublished(
+        point: BackupRestorePoint,
+        nowMillis: Long = System.currentTimeMillis(),
+        minAgeMillis: Long = REMOTE_ORPHAN_MIN_AGE_MS,
+    ): Int {
+        require(minAgeMillis > 0)
+        val entries = remote.listEntries()
+        if (entries.isEmpty()) return 0
+        val committedIds = entries.mapNotNull { BackupRestorePoint.markerId(it.name) }.toSet() + point.id
+        var removed = 0
+        for (entry in entries) {
+            currentCoroutineContext().ensureActive()
+            val lastModified = entry.lastModifiedMillis ?: continue
+            if (nowMillis - lastModified < minAgeMillis) continue
+            val isAgedOrphanPayload = BackupRestorePoint.payloadId(entry.name)?.let { it !in committedIds } == true
+            val isAgedOrphanTemp = OverwriteBackupNames.isTemporary(entry.name) &&
+                entry.name != OverwriteBackupNames.temporary(point.id)
+            if (!isAgedOrphanPayload && !isAgedOrphanTemp) continue
+            try {
+                remote.delete(entry.name)
+                removed++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort cleanup only; verified newest backup remains intact.
+            }
+        }
+        return removed
     }
 
     private fun readMarker(file: File, expectedName: String): BackupRestorePoint {
@@ -150,9 +196,11 @@ class VersionedBackup(private val remote: BackupObjectStore, private val tempora
         require(file.length() == point.bytes && digest(file) == point.sha256) { "backup_checksum_mismatch" }
     }
     companion object {
+        const val REMOTE_ORPHAN_MIN_AGE_MS = 24L * 60 * 60 * 1000
         suspend fun digest(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val coroutine = currentCoroutineContext()
+            val lease = coroutine[BackupProgressLeaseElement]?.lease
             file.inputStream().buffered().use { input ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
@@ -160,6 +208,7 @@ class VersionedBackup(private val remote: BackupObjectStore, private val tempora
                     val count = input.read(buffer)
                     if (count < 0) break
                     digest.update(buffer, 0, count)
+                    lease?.touch()
                 }
             }
             return digest.digest().joinToString("") { "%02x".format(it) }

@@ -108,6 +108,20 @@ private fun messageDigest(m:UIMessage)=tabletopMessageDigest(m)
 internal fun tabletopRecoverySummaryId(archiveId:String)=
     java.util.UUID.nameUUIDFromBytes("tabletop-recovery-summary:$archiveId".toByteArray()).toString()
 
+/**
+ * Detect an assistant bubble proven by host metadata to belong to an ordinary human turn,
+ * voice call, body drive, or non-game sentinel rather than a game event — preventing an
+ * orphaned reply (e.g. after deleting a single ordinary USER bubble) from ever being swallowed
+ * into game archive sources or mistaken for an ending summary by position alone.
+ */
+internal fun isIncompatibleReplyForGameEvent(m: UIMessage): Boolean {
+    if (m.role != MessageRole.ASSISTANT) return false
+    if (m.orbisBodyDriveReply) return true
+    if (m.orbisVoiceCallId != null || m.orbisVoiceCallKind != null) return true
+    val wake = m.turnUsage?.wakeSource
+    return wake != null && wake != "event"
+}
+
 internal fun tabletopOwnedRoomMessages(
     messages:List<UIMessage>,
     room:String,
@@ -120,9 +134,11 @@ internal fun tabletopOwnedRoomMessages(
         if(m.role==MessageRole.USER) {
             owned=m.orbisEvent?.let { ev ->
                 ev.eventId.startsWith("$room:") &&
-                    if(assistant!=null && conversation!=null) tabletopSourceMatchesWindow(ev.source,assistant,conversation)
-                    else ev.source.startsWith("tabletop.")
+                    if(assistant!=null && conversation!=null) gameArchiveSourceMatchesWindow(ev.source,assistant,conversation)
+                    else isGameArchiveEventSource(ev.source)
             }==true
+        } else if (owned && isIncompatibleReplyForGameEvent(m)) {
+            owned = false
         }
         owned && m.role in setOf(MessageRole.USER,MessageRole.ASSISTANT,MessageRole.TOOL)
     }
@@ -135,8 +151,8 @@ internal fun hasForeignTabletopRoomSource(
     conversation:String,
 ):Boolean = room.isNotBlank() && messages.any { m ->
     val ev=m.orbisEvent ?: return@any false
-    m.role==MessageRole.USER && ev.source.startsWith("tabletop.") &&
-        ev.eventId.startsWith("$room:") && !tabletopSourceMatchesWindow(ev.source,assistant,conversation)
+    m.role==MessageRole.USER && isGameArchiveEventSource(ev.source) &&
+        ev.eventId.startsWith("$room:") && !gameArchiveSourceMatchesWindow(ev.source,assistant,conversation)
 }
 
 internal fun archiveProjectionReason(messages:List<UIMessage>,a:TabletopArchiveIndex):String {
@@ -150,7 +166,7 @@ internal fun archiveProjectionReason(messages:List<UIMessage>,a:TabletopArchiveI
         if(hasForeignTabletopRoomSource(messages,a.room,a.assistant,a.conversation))return "source_changed"
         val hasRoomEvents=messages.any { m ->
             m.role==MessageRole.USER && m.orbisEvent?.let { ev ->
-                ev.source.startsWith("tabletop.") && ev.eventId.startsWith("${a.room}:")
+                isGameArchiveEventSource(ev.source) && ev.eventId.startsWith("${a.room}:")
             }==true
         }
         if(hasRoomEvents) {
@@ -169,7 +185,7 @@ internal fun archiveProjectionReason(messages:List<UIMessage>,a:TabletopArchiveI
     if(hasForeignTabletopRoomSource(messages,a.room,a.assistant,a.conversation))return "source_changed"
     val hasRoomEvents=messages.any { m ->
         m.role==MessageRole.USER && m.orbisEvent?.let { ev ->
-            ev.source.startsWith("tabletop.") && ev.eventId.startsWith("${a.room}:")
+            isGameArchiveEventSource(ev.source) && ev.eventId.startsWith("${a.room}:")
         }==true
     }
     if(hasRoomEvents) {
@@ -213,19 +229,24 @@ internal fun gameArchiveSource(
     val end=messages.indexOfFirst { it.orbisEvent?.recordId==endingRecord }
     val endEvent=messages.getOrNull(end)?.orbisEvent
     val endSourceOk=endEvent!=null && if(assistant!=null && conversation!=null)
-        tabletopSourceMatchesWindow(endEvent.source,assistant,conversation) else endEvent.source.startsWith("tabletop.")
+        gameArchiveSourceMatchesWindow(endEvent.source,assistant,conversation) else isGameArchiveEventSource(endEvent.source)
     if(end<0 || messages[end].role!=MessageRole.USER || !endSourceOk || endEvent.eventId.startsWith("$room:")!=true)return null
-    val replies=messages.drop(end+1).takeWhile { it.role!=MessageRole.USER }
+    val replies=messages.drop(end+1).takeWhile { it.role!=MessageRole.USER && !isIncompatibleReplyForGameEvent(it) }
     val summary=replies.lastOrNull { it.role==MessageRole.ASSISTANT && tabletopSummaryDisplayText(it).isNotBlank() && it.finishedAt!=null } ?: return null
     if(replies.any { m->m.getTools().any { !it.isExecuted } })return null
     val source=tabletopOwnedRoomMessages(messages.take(end),room,assistant,conversation)
-    if(source.isEmpty())return null
+    // Encounter co-play may finish via human-driven chat turns with zero ambient wakes before the
+    // ending summary request; keep strict pre-ending requirement for tabletop rooms.
+    val allowEmptyPreEnding = endEvent.source.startsWith("encounter.")
+    if(source.isEmpty() && !allowEmptyPreEnding)return null
     if(source.any { m -> m.getTools().any { it.isPending } })return null
     // Archive the ending instruction and any completed tools before the actual summary too.
     // A merged summary bubble may itself contain tool parts; retain that exact original in
     // the archive, while the request projection keeps only its authored summary text.
     val ending=messages.subList(end,messages.indexOf(summary))
-    return (source+ending+listOfNotNull(summary.takeIf {it.getTools().isNotEmpty()})) to summary
+    val combined=source+ending+listOfNotNull(summary.takeIf {it.getTools().isNotEmpty()})
+    if(combined.isEmpty())return null
+    return combined to summary
 }
 
 internal data class TabletopRecoverySource(
@@ -253,7 +274,7 @@ internal fun gameArchiveRecoverySource(
     if(ownedMessages.any { m -> m.getTools().any { it.isPending } })return null
     val endingInBranch=ownedMessages.any { m ->
         m.role==MessageRole.USER && m.orbisEvent?.let { ev ->
-            val sourceOk=if(assistant!=null && conversation!=null) tabletopSourceMatchesWindow(ev.source,assistant,conversation) else ev.source.startsWith("tabletop.")
+            val sourceOk=if(assistant!=null && conversation!=null) gameArchiveSourceMatchesWindow(ev.source,assistant,conversation) else isGameArchiveEventSource(ev.source)
             sourceOk && ev.eventId.startsWith("$room:") &&
                 ((!endingRecord.isNullOrBlank() && ev.recordId==endingRecord) || ev.eventId.startsWith("$room:ended:"))
         }==true
@@ -710,7 +731,7 @@ internal suspend fun gameArchiveList(
         put("pending",view.pending)
         put("unavailable",view.unavailable)
         put("expired_fallback_days",store.expiredFallbackDays())
-        put("note","可在星夜桌游恢复待归档对局，或由助手读取原文后调用 orbis_game_archive_submit 补写总结。归档排除只改变后续模型输入。")
+        put("note","可在星夜桌游恢复待归档对局（含《相遇》同游记录），或由助手读取原文后调用 orbis_game_archive_submit 补写总结。归档排除只改变后续模型输入。")
         put("items",buildJsonArray {indexes.forEach {a->add(buildJsonObject {
             put("id",a.id);put("game",a.game);put("room",a.room);put("created",a.created);put("summary",a.summaryText)
             put("messages",a.sourceDigests.size);put("recovered",a.isRecovered)
@@ -734,7 +755,7 @@ internal suspend fun gameArchiveList(
 internal fun gameArchiveTool(context:Context,assistant:String):Tool = Tool(
     name="orbis_game_record",
     concurrencySafe=true,
-    description="只读当前助手的桌游归档与待归档记录。省略id与room列出已归档及待补档房间；传id读取已归档逐条原文；传room读取待归档旧局的核验原文并取得source_digest（供orbis_game_archive_submit本人补写总结）。offset为字符游标，has_more时用next_offset继续。",
+    description="只读当前助手的桌游与《相遇》归档及待归档记录。省略id与room列出已归档及待补档房间；传id读取已归档逐条原文；传room读取待归档旧局的核验原文并取得source_digest（供orbis_game_archive_submit本人补写总结）。offset为字符游标，has_more时用next_offset继续。",
     parameters={InputSchema.Obj(buildJsonObject {
         put("id",buildJsonObject {put("type","string")})
         put("room",buildJsonObject {put("type","string")})
@@ -762,7 +783,7 @@ internal fun gameArchiveTool(context:Context,assistant:String):Tool = Tool(
 
 internal fun gameArchiveSubmitTool(context:Context,assistant:String):Tool = Tool(
     name="orbis_game_archive_submit",
-    description="为当前助手已结束但卡在待归档（或已到期无总结归档）的历史桌游补写本局总结。先用orbis_game_record(room=房间号或id=记录ID)读取原文并取得source_digest，再传room、source_digest、request_id（由你选择，相同请求幂等复用）与summary提交。不联网、不改动聊天原文。",
+    description="为当前助手已结束但卡在待归档（或已到期无总结归档）的历史桌游或《相遇》同游补写总结。先用orbis_game_record(room=房间号或id=记录ID)读取原文并取得source_digest，再传room、source_digest、request_id（由你选择，相同请求幂等复用）与summary提交。不联网、不改动聊天原文。",
     parameters={InputSchema.Obj(buildJsonObject {
         fun text(key:String,max:Int){put(key,buildJsonObject {put("type","string");put("maxLength",max)})}
         text("room",128);text("source_digest",64);text("request_id",128);text("summary",16000)

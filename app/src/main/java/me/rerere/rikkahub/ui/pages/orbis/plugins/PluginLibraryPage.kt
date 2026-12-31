@@ -77,12 +77,12 @@ import java.util.Locale
                 val snapshot=host.repository.snapshot()
                 snapshot to snapshot.entries.filter { host.approved(it) }.map { it.id }.toSet()
             }.let { data=it.first; approved=it.second }
-        } catch(e: CancellationException) { throw e } catch(e: Exception) { error=pluginErrorText(pluginError(e)) }
+        } catch(e: CancellationException) { throw e } catch(e: Exception) { error=pluginErrorText(e) }
     }
     fun perform(block: suspend () -> Unit) {
         if(busy) return
         scope.launch { busy=true
-            try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { error=pluginErrorText(pluginError(e)) }
+            try { block() } catch(e: CancellationException) { throw e } catch(e: Exception) { error=pluginErrorText(e) }
             finally { busy=false }
         }
     }
@@ -90,9 +90,7 @@ import java.util.Locale
         if(uri!=null) perform {
             importing=withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192)
-                    while(true) { val n=input.read(buffer); if(n<0) break; check(out.size()+n<=PLUGIN_PACKAGE_BYTES) {"plugin_request_size"};out.write(buffer,0,n) }
-                    decodePluginPackage(out.toByteArray())
+                    decodePluginPackage(input)
                 } ?: error("plugin_package_invalid")
             }
         }
@@ -100,7 +98,7 @@ import java.util.Locale
     val exporter=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val body=exportBody
         if(uri!=null && body!=null) perform { withContext(Dispatchers.IO) {
-            context.contentResolver.openOutputStream(uri,"wt")?.use {it.write(encodePluginPackage(body).toByteArray())} ?: error("plugin_package_invalid")
+            context.contentResolver.openOutputStream(uri,"wt")?.use {it.write(encodePluginPackage(body).toByteArray(Charsets.UTF_8))} ?: error("plugin_package_invalid")
         }; exportBody=null }
     }
     val entry=data?.entries?.firstOrNull { it.id==opened }
@@ -284,7 +282,6 @@ import java.util.Locale
                     }
                 }
             }
-            error?.let { message -> AlertDialog(onDismissRequest={error=null},title={Text("插件区")},text={Text(message)},confirmButton={TextButton(onClick={error=null}) {Text("知道了")}}) }
             if(confirmDelete && entry!=null) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("删除“${entry.latest().body.title}”？")},
                 text={Text("删除后将停止使用，并移除插件版本、使用记录和这个插件自己的本机文件。其他插件与聊天保留。")},
                 confirmButton={TextButton(onClick={confirmDelete=false; perform {host.delete(entry.id,entry.revision);opened=null}},enabled=!busy) {Text("删除")}},
@@ -320,6 +317,7 @@ import java.util.Locale
                     perform { host.approve(id,target.revision,number,permissions);review=null }
                 }
             }
+            error?.let { message -> AlertDialog(onDismissRequest={error=null},title={Text("插件区")},text={Text(message)},confirmButton={TextButton(onClick={error=null}) {Text("知道了")}}) }
         }
     }
 }

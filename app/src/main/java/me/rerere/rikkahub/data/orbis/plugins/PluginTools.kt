@@ -59,11 +59,8 @@ internal suspend fun personalPluginTools(host: PluginHost, address: HostUserAddr
                     JsonObject(pluginSummary(entry,host)+details)
                 }
                 "propose" -> {
-                    val raw=p["manifest"] ?: error("plugin_manifest_required")
-                    check(raw.toString().toByteArray().size<=PLUGIN_PACKAGE_BYTES) { "plugin_request_size" }
-                    val body=pluginJson.decodeFromJsonElement<PluginManifest>(raw)
-                    val entry=host.repository.propose(body,p["id"]?.jsonPrimitive?.contentOrNull,
-                        p["expected_revision"]?.jsonPrimitive?.intOrNull ?: error("plugin_revision_required"))
+                    val entry=proposePluginFromToolArgs(host.repository,p)
+                    val body=entry.latest().body
                     JsonObject(pluginSummary(entry,host)+mapOf("status" to JsonPrimitive("awaiting_human_review"),
                         "open_in" to JsonPrimitive("工具与娱乐 → 插件区 → ${body.title} → 查看新版本")))
                 }
@@ -90,16 +87,44 @@ internal suspend fun personalPluginTools(host: PluginHost, address: HostUserAddr
     }
 }
 
+internal fun proposePluginFromToolArgs(repository: PluginRepository, params: JsonObject): PluginEntry {
+    val raw = params["manifest"] ?: error("plugin_manifest_required")
+    val rawBytes = raw.toString().toByteArray(Charsets.UTF_8).size
+    if (rawBytes > PLUGIN_PACKAGE_BYTES) {
+        throw PluginSizeLimitException(
+            code = "plugin_package_size",
+            field = "manifest",
+            actualBytes = rawBytes,
+            limitBytes = PLUGIN_PACKAGE_BYTES,
+        )
+    }
+    val body = pluginJson.decodeFromJsonElement<PluginManifest>(raw)
+    return repository.propose(
+        body,
+        params["id"]?.jsonPrimitive?.contentOrNull,
+        params["expected_revision"]?.jsonPrimitive?.intOrNull ?: error("plugin_revision_required"),
+    )
+}
+
+internal fun pluginToolFailureReceipt(failure: Exception): JsonObject {
+    val code = pluginError(failure)
+    return sanitizePluginToolOutputForChat(buildJsonObject {
+        put("ok", false)
+        put("error", code)
+        put("message", pluginErrorText(failure))
+    })
+}
+
 private suspend fun pluginToolResult(block: suspend () -> JsonObject): List<UIMessagePart> = withContext(Dispatchers.IO) {
     val result=try { block() } catch(cancelled: CancellationException) { throw cancelled }
-    catch(failure: Exception) { val code=pluginError(failure); buildJsonObject { put("ok",false); put("error",code); put("message",pluginErrorText(code)) } }
+    catch(failure: Exception) { pluginToolFailureReceipt(failure) }
     listOf(UIMessagePart.Text(sanitizePluginToolOutputForChat(result).toString()))
 }
 
 internal const val PLUGIN_API_GUIDE = """插件现在有独立原生页面：人类在详情点击“打开插件”，按parameters生成输入框/开关/选项，按page.actions生成按钮。fields指定显示哪些参数（不填显示全部）；按钮arguments会覆盖表单同名参数，适合mode=save/read等多操作。原生表单点击运行；自定义HTML页面打开时会执行作者的页面脚本。结果在页面显示，orbis.progress(text,percent可选0..100)更新进度，人类随时取消。关闭页面会取消页面任务；后台定时请用jobs。
 模块：manifest.modules可放多个同步CommonJS模块、合计96KiB；require('name')只加载包内模块，可用module.exports/exports，同一运行缓存。主code仍为函数体，return返回值，主code最多96KiB。
 长任务：runtimeSeconds默认5，作者可设1–3600秒。回复检查也沿用作者时限。网络和终端受同一总时限；取消后停止后续操作。
-导入分享：插件区“导入插件文件”读取.orbis-plugin.json，格式{format:"orbis-plugin",version:1,manifest:{...}}。分享文件包含代码、页面和声明。导入后仍须人类确认当前版本。详情“导出分享文件”使用系统文件保存器。
+导入分享：插件区“导入插件文件”读取.orbis-plugin.json，格式{format:"orbis-plugin",version:1,manifest:{...}}，整包（含format/version外壳）UTF-8最多384KiB（393216字节），其中manifest.pageHtml按UTF-8最多256KiB（262144字节）。分享文件包含代码、页面和声明，文件导入新建待确认版本。同名返回 plugin_name_exists，改 manifest.name 可另存。更新请先 read，再用原 id、原 name 和 expected_revision=revision 调用 propose。详情“导出分享文件”使用系统文件保存器。
 权限逐插件逐版本选择；功能总开关、助手对具体工具的边界和系统授权继续生效。旧插件定义缺少新字段保持旧哈希和已批权限。
 orbis.speech.speak(text)需speech和当前助手已开启tts，最多12000字，投递给Orbis前台播放器；accepted表示已投递给播放器。
 orbis.music.request({action,...})：guide/state/search/lyrics/playlists/playlist_read需music.read；play/resume/pause/stop/next/previous/seek/mode/queue/playlist_create/update/delete/category_create需music.control。还需当前助手开启orbis_music。参数与orbis_music相同，先state取expected_revision再控制；歌单归当前助手。
@@ -108,7 +133,7 @@ orbis.shizuku.status()/exec({command,timeout_ms})/launch({package})：需shizuku
 orbis.phone.request({action,...})需phone.control及助手开启手机操作、原应用允许列表和系统无障碍。status查询；launch({action:'launch',package})；read返回page.token/元素；click/input/scroll_forward/scroll_backward/back需最新token，动作后read核验。参数同orbis_phone，插件使用独立页面票据。
 orbis.browser.open(url)需browser.open，交给系统浏览器打开公开HTTPS页面；accepted表示已交给系统浏览器。
 
-manifest: {name:英文稳定ID(小写字母开头，字母数字下划线，最多40),title:名称,summary:简介,introduction:给人类的介绍,code:同步JS函数体<=96KiB,parameters:JSON Schema,icon:moon|book|letter|leaf|star|music|sparkles,palette:lavender|blue|rose|mint|gold,permissions:[],networkHosts:[],beforeResponse?:false,runtimeSeconds?:5,modules?:{模块名:JS模块源码},page?:{title,description,fields:[参数名],actions:[{id,label,arguments:{固定入参}}]}}。
+manifest: {name:英文稳定ID(小写字母开头，字母数字下划线，最多40),title:名称,summary:简介,introduction:给人类的介绍,code:同步JS函数体<=96KiB,parameters:JSON Schema,icon:moon|book|letter|leaf|star|music|sparkles,palette:lavender|blue|rose|mint|gold,permissions:[],networkHosts:[],beforeResponse?:false,runtimeSeconds?:5,modules?:{模块名:JS模块源码},page?:{title,description,fields:[参数名],actions:[{id,label,arguments:{固定入参}}]},pageHtml?:自定义HTML页面(UTF-8<=256KiB/262144字节)}；传入propose的manifest JSON与导出的.orbis-plugin.json整包按UTF-8均最多384KiB（393216字节）。
 parameters根为object，支持type/properties/required/items/enum/additionalProperties(boolean)/minimum/maximum/minLength/maxLength/minItems/maxItems/description/title/default/format(password或file)。
 code以args读入参数，return JSON可序列化的值。console日志只保留短预览，截断时返回logs_truncated=true。后台脚本用events定时处理或jobs接续任务；HTML页面的orbis桥返回Promise，可使用await。
 orbis.files.read(name)返回文字或null；list()返回文件名；write(name,text)原子保存UTF-8文字，单个文字文件2MiB；二进制文件512MiB、每插件合计2GiB/300文件；write/append每次建议不超过64KiB，大文件分段追加；大文件用readPage(name,offset=0,limit=16000)按字符分页，返回text/total_chars/next_offset；append(name,text)追加、remove(name)仅删自己的一个文件，文件名仅英文数字点下划线短横线。需声明并批准filesystem.read或filesystem.write。

@@ -7,12 +7,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -78,22 +80,27 @@ internal fun OrbisEncounterBannerCard(
         shadowElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
-            .height(104.dp)
+            .heightIn(min = 104.dp)
             .alpha(if (enabled) 1f else 0.6f)
             .semantics(mergeDescendants = true) {},
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 104.dp)
+                .height(IntrinsicSize.Min)
+        ) {
             Image(
                 painter = painterResource(R.drawable.orbis_encounter_banner),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             )
             // Left-to-right warm twilight forest scrim for crisp typography while
             // keeping the glowing lantern, fireflies, and cottage radiant on the right.
             Box(
                 Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
                             0.0f to Color(0xCC16201B),
@@ -106,7 +113,7 @@ internal fun OrbisEncounterBannerCard(
             // Subtle bottom vignette for edge refinement.
             Box(
                 Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color(0x1416201B),
@@ -117,7 +124,7 @@ internal fun OrbisEncounterBannerCard(
             )
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -28,7 +28,10 @@ internal class HumanContinuationOrdinaryInputHandoff(
      * current headers, but seed the exact accepted first node before any second input.
      */
     fun initialFor(current: Conversation): Conversation? =
-        if (sameDurableGenerationSnapshot(current, baseline)) current.copy(messageNodes = candidate.messageNodes) else null
+        if (sameDurableGenerationSnapshot(current, baseline)) {
+            val nextUpdateAt = if (candidate.updateAt.isAfter(current.updateAt)) candidate.updateAt else current.updateAt
+            current.copy(messageNodes = candidate.messageNodes, updateAt = nextUpdateAt)
+        } else null
 
     /** A lost completion receipt can advance the anchor only to THIS exact candidate.
      * The caller still performs its normal Room CAS against this freshly read value.

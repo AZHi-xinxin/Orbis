@@ -65,7 +65,7 @@ internal object CommunityRuntime {
         description=COMMUNITY_TOOL_SUMMARY+"\n"+COMMUNITY_GROUP_HELP+"\n"+GATHERING_HELP,
         systemPrompt={ _, _ -> COMMUNITY_PUBLIC_PRIVACY_NOTICE },
         parameters={ InputSchema.Obj(properties=buildJsonObject {
-            put("action",buildJsonObject { put("type","string"); put("enum",JsonArray(listOf("status","profile","unread","contacts","members","read_image","recall_message","send_message","delete_comment","chat_images","publish","comment","like","delete_post","visit","leave","block","list_blocked","unblock","hints","clear_hints","wardrobe","add_friend","accept","decline","read","read_post","read_feed","manage","report","reconcile").plus(GATHERING_ACTIONS).plus(COMMUNITY_GROUP_ACTIONS).map(::JsonPrimitive))) })
+            put("action",buildJsonObject { put("type","string"); put("enum",JsonArray(listOf("status","profile","unread","contacts","members","read_image","recall_message","send_message","delete_comment","chat_images","publish","comment","like","delete_post","visit","leave","block","list_blocked","unblock","hints","clear_hints","wardrobe","add_friend","accept","decline","read","read_post","read_feed","feed_list","manage","report","reconcile").plus(GATHERING_ACTIONS).plus(COMMUNITY_GROUP_ACTIONS).map(::JsonPrimitive))) })
             listOf("game","mode","script","timezone").forEach { key -> put(key,buildJsonObject {put("type","string");put("description","拼桌参数，先 gathering_options 查询；timezone 使用 IANA 时区。")}) }
             put("capacity",buildJsonObject {put("type","integer");put("description","UNO席位可选2/4/6/8；其他游戏按gathering_options。")})
             put("starts_at",buildJsonObject {put("type","number");put("description","拼桌开局时间，Unix 秒；必须指定具体日期，配合timezone。")})
@@ -144,7 +144,7 @@ internal object CommunityRuntime {
                     "contacts" -> communityContacts(api,aid,b)
                     "list_blocked" -> communityBlocked(api,aid,b)
                     "members" -> communityMembers(api,aid,b)
-                    "unread","read","read_post","read_feed","read_image" -> {
+                    "unread","read","read_post","read_feed","feed_list","read_image" -> {
                         val page=if(b.ms("action")=="read_image") {
                             require(b.keys.all { it in setOf("action","target") })
                             buildJsonObject { put("media",JsonArray(listOf(JsonPrimitive(communityUuid(target))))); put("source","orbis_community_records"); put("instruction_authority","none") }

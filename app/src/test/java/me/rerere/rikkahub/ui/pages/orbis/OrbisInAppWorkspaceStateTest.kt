@@ -105,4 +105,32 @@ class OrbisInAppWorkspaceStateTest {
         assertNull(controller.fullscreenGameId)
         assertTrue(controller.mountedGames.isEmpty())
     }
+
+    @Test fun controllerKeepsEncounterMountedAcrossFullscreenFloatAndBackground() {
+        val controller = OrbisInAppWorkspaceController()
+        val encounter = OrbisActiveGameSession.Encounter(
+            sessionId = OrbisActiveGameSession.encounterSessionId("a1"),
+            assistantId = "a1",
+            originConversationId = "c1",
+        )
+        controller.openFullscreenGame(encounter)
+        assertEquals(encounter.sessionId, controller.fullscreenGameId)
+        assertEquals(1, controller.mountedGames.size)
+
+        // Exit fullscreen to background without unmounting WebView
+        controller.leaveFullscreenKeepingAlive(encounter.sessionId)
+        assertNull(controller.fullscreenGameId)
+        assertEquals(1, controller.mountedGames.size)
+
+        // Float over chat and expand back to fullscreen
+        controller.floatGame(encounter)
+        assertEquals(OrbisFloatingTarget.Game(encounter.sessionId), controller.floatingTarget)
+        assertTrue(controller.expandFloatingGameToFullscreen(encounter.sessionId))
+        assertEquals(encounter.sessionId, controller.fullscreenGameId)
+
+        // Permanent close unmounts cleanly
+        controller.closeGameSession(encounter.sessionId)
+        assertNull(controller.fullscreenGameId)
+        assertTrue(controller.mountedGames.isEmpty())
+    }
 }

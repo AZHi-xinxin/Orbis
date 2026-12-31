@@ -57,6 +57,7 @@ import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.isHostContextNotice
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.singleSystemMessageWithHostNotices
@@ -928,6 +929,8 @@ internal fun observeResponsesPrefix(
     protocol: String = "openai_responses",
     slotSuffix: String = "responses",
     probe: DeepSeekPrefixProbe = DeepSeekPrefixProbe.shared,
+    plan62Projected: Boolean = false,
+    plan62Session: Boolean = false,
 ): PrefixObservation? {
     if (!provider.cacheDiagnostics) return null
     val callback = params.onPrefixObservation ?: return null
@@ -963,14 +966,31 @@ internal fun observeResponsesPrefix(
         // A custom input array can swap two photos with identical text and part types.
         // Plan requests discard customBody when composing the wire request.
         val inputOverridden = protocol == "openai_responses" && params.customBody.any { it.key == "input" }
-        val indexedSourceHints = prefixResponsesSourceHints(messages, instructionsText, rawInput.takeUnless { inputOverridden })
+        val plan62 = protocol == "chatgpt_plan_responses" && Plan62.supported(body) &&
+            rawInput is JsonArray
+        val indexedSourceHints = if (plan62 && plan62Projected)
+            Plan62.hints(messages, rawInput, instructionsText != null)
+        else prefixResponsesSourceHints(messages, instructionsText, rawInput.takeUnless { inputOverridden })
+        val layout = (if (plan62Projected) "_developer62" else "") +
+            (if (plan62Session) "_session62" else "")
+        val probeKey = "${provider.id}|$session|${body["model"]}|$slotSuffix$layout"
+        val wire = if (plan62) probe.plan62.observe(probeKey, body, plan62Projected).copy(
+            sessionHeader = plan62Session, prefixRequested = provider.plan62Prefix && Plan62.supportsPrefix(body),
+            lowEffort = (body["reasoning"] as? JsonObject)?.get("effort") == JsonPrimitive("low"),
+            astraVersion = when (body["model"]) {
+                JsonPrimitive("gpt-6.2-astra") -> 62
+                JsonPrimitive("gpt-6.3-astra") -> 63
+                else -> null
+            },
+            nonNoticeSystems = messages.count { it.role == MessageRole.SYSTEM && !it.isHostContextNotice() }
+        ) else null
         val observation = probe
             .observe(
-                key = "${provider.id}|$session|${body["model"]}|$slotSuffix",
+                key = probeKey,
                 body = normalizedBody,
                 indexedSourceHints = indexedSourceHints,
             )
-            .copy(protocol = protocol)
+            .copy(protocol = protocol, plan62Wire = wire)
             .withTurnContext(params)
         try {
             callback(observation)

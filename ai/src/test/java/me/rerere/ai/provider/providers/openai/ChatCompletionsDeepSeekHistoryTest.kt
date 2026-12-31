@@ -137,6 +137,12 @@ class ChatCompletionsDeepSeekHistoryTest {
             val deepSeekModel = request(messages, stream, host = "synthetic-st.invalid", modelId = "generic-model",
                 customBody = listOf(CustomBody("model", JsonPrimitive("deepseek/deepseek-flash"))))
             assertEquals(JsonPrimitive(""), assistantMessages(deepSeekModel).single()["reasoning_content"])
+            val dsShortAlias = request(messages, stream, host = "synthetic-st.invalid", modelId = "ds-v4-flash",
+                customBody = listOf(CustomBody("reasoning_effort", JsonPrimitive("high"))))
+            assertEquals(JsonPrimitive(""), assistantMessages(dsShortAlias).single()["reasoning_content"])
+            assertTrue(isDeepSeekToolHistoryFilterEligible("synthetic-st.invalid", "ds-v4-flash", true, true))
+            assertTrue(isDeepSeekToolHistoryFilterEligible("synthetic-st.invalid", "[ST]/deepseek/ds_chat", true, true))
+            assertTrue(evaluateDeepSeekRequestGate("synthetic-st.invalid", dsShortAlias, true, false).nativeCompactionEnabled)
         }
     }
 

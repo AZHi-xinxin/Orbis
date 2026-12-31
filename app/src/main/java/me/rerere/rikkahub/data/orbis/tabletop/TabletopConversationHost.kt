@@ -154,7 +154,13 @@ internal class TabletopConversationHost private constructor(context:Context) {
         refreshActiveSessions()
     }
     @Synchronized private fun markArchiveComplete(assistant:String,room:String) {
-        check(prefs.edit().remove("archive-pending:$assistant:$room").putBoolean("archive-complete:$assistant:$room",true).commit()) {"归档状态尚未确认"}
+        check(
+            prefs.edit()
+                .remove("archive-pending:$assistant:$room")
+                .remove("ending-outbox:$assistant:$room")
+                .putBoolean("archive-complete:$assistant:$room",true)
+                .commit()
+        ) {"归档状态尚未确认"}
     }
     @Synchronized private fun stopArchivedListener(assistant:String,room:String) {
         if(current(assistant)?.room==room) {
@@ -189,7 +195,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
                         ?: chat.orbisEvents.inbox.get(record)?.takeIf { it.assistantId==assistant }
                     if(event!=null && event.assistantId==assistant &&
                         event.conversationId==recovered.conversation &&
-                        tabletopSourceMatchesWindow(event.source,assistant,event.conversationId) &&
+                        gameArchiveSourceMatchesWindow(event.source,assistant,event.conversationId) &&
                         (event.state=="replied" || event.state=="unknown")) {
                         withContext(Dispatchers.IO) {
                             val conversation=runCatching { chat.readConversationForArchive(Uuid.parse(event.conversationId)) }.getOrNull()
@@ -210,7 +216,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
             ?: chat?.orbisEvents?.inbox?.get(record)?.takeIf { it.assistantId==assistant }
         val resolvedRecord=event?.id ?: record
         var sourceMissing=false
-        if(event!=null && event.assistantId==assistant && tabletopSourceMatchesWindow(event.source,assistant,event.conversationId)) {
+        if(event!=null && event.assistantId==assistant && gameArchiveSourceMatchesWindow(event.source,assistant,event.conversationId)) {
             val existing=withContext(Dispatchers.IO) {
                 store.indexes(assistant).firstOrNull { it.id==store.archiveId(assistant,event.conversationId,room) }
             }
@@ -275,18 +281,212 @@ internal class TabletopConversationHost private constructor(context:Context) {
         return writePendingIfIncomplete(assistant,room,pending) || sourceMissing
     }
     fun onEventCompleted(chat:ChatService,event:OrbisInboxEvent) {
-        if(!event.source.startsWith("tabletop.") || ":ended:" !in event.eventId)return
+        if(!isGameArchiveEventSource(event.source) || ":ended:" !in event.eventId)return
         val room=event.eventId.substringBefore(':')
         if(room.isBlank())return
         if(!prefs.getBoolean("summary-request:${event.assistantId}:$room",false) &&
             !prefs.contains("archive-pending:${event.assistantId}:$room") &&
             !prefs.getBoolean("archive-complete:${event.assistantId}:$room",false))return
-        val game=prefs.getString("game:${event.assistantId}:$room","tabletop") ?: "tabletop"
+        val fallbackGame = if (event.source.startsWith("encounter.")) "encounter" else "tabletop"
+        val game=prefs.getString("game:${event.assistantId}:$room",fallbackGame) ?: fallbackGame
         scope.launch {
             try { archiveReply(chat,event.assistantId,room,game,event.id) }
             catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){ /* Durable pending stays intact for retry or manual recovery. */ }
         }
+    }
+
+    /**
+     * Atomically persist a durable external-game ending summary outbox (with fixed `eventId`, `text`,
+     * and `occurredAtMs`) BEFORE attempting inbox delivery, so transient `ChatService` absence or
+     * delivery failure never loses the ending receipt and never replays game actions.
+     */
+    @Synchronized fun prepareExternalEndingOutbox(
+        assistant: String,
+        conversationId: String,
+        room: String,
+        game: String,
+        eventId: String,
+        text: String,
+        occurredAtMs: Long,
+    ): ExternalEndingOutbox? {
+        if (assistant.isBlank() || conversationId.isBlank() || room.isBlank() || eventId.isBlank()) return null
+        val outboxKey = "ending-outbox:$assistant:$room"
+        if (prefs.getBoolean("archive-complete:$assistant:$room", false)) {
+            prefs.edit().remove(outboxKey).apply()
+            return null
+        }
+        prefs.getString(outboxKey, null)?.let { raw ->
+            parseExternalEndingOutbox(raw)?.let { existing ->
+                if (existing.assistant == assistant && existing.room == room) {
+                    return existing
+                }
+            }
+        }
+        val outbox = ExternalEndingOutbox(
+            assistant = assistant,
+            conversationId = conversationId,
+            room = room,
+            game = game,
+            eventId = eventId,
+            text = text,
+            occurredAtMs = occurredAtMs,
+        )
+        val payload = buildJsonObject {
+            put("assistant", outbox.assistant)
+            put("conversation", outbox.conversationId)
+            put("room", outbox.room)
+            put("game", outbox.game)
+            put("event_id", outbox.eventId)
+            put("text", outbox.text)
+            put("occurred_at", outbox.occurredAtMs)
+        }.toString()
+        check(
+            prefs.edit()
+                .putString("$assistant:$room", conversationId)
+                .putString("game:$assistant:$room", game)
+                .putBoolean("summary-request:$assistant:$room", true)
+                .putString(outboxKey, payload)
+                .commit()
+        ) { "归档待投递状态尚未保存" }
+        return outbox
+    }
+
+    private fun parseExternalEndingOutbox(raw: String): ExternalEndingOutbox? {
+        val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        val assistant = obj.ms("assistant")
+        val conversationId = obj.ms("conversation")
+        val room = obj.ms("room")
+        val game = obj.ms("game").ifBlank { "encounter" }
+        val eventId = obj.ms("event_id")
+        val text = obj.ms("text")
+        val occurredAt = obj["occurred_at"]?.jsonPrimitive?.longOrNull ?: 0L
+        if (assistant.isBlank() || conversationId.isBlank() || room.isBlank() || eventId.isBlank() || text.isBlank()) return null
+        return ExternalEndingOutbox(assistant, conversationId, room, game, eventId, text, occurredAt)
+    }
+
+    suspend fun flushExternalEndingOutbox(
+        chat: ChatService?,
+        outbox: ExternalEndingOutbox,
+        repo: ConversationRepository? = null,
+    ): Boolean {
+        val lock = recoveryLocks.computeIfAbsent("outbox:${outbox.assistant}:${outbox.room}") { Mutex() }
+        return lock.withLock {
+            val outboxKey = "ending-outbox:${outbox.assistant}:${outbox.room}"
+            val complete = synchronized(this) { prefs.getBoolean("archive-complete:${outbox.assistant}:${outbox.room}", false) }
+            if (complete) {
+                prefs.edit().remove(outboxKey).apply()
+                return@withLock true
+            }
+            if (chat == null) return@withLock false
+            val inboxState = chat.orbisEvents.inbox.state.value
+            when (val action = resolveExternalEndingOutboxAction(outbox, archiveComplete = false, inboxState = inboxState)) {
+                ExternalEndingOutboxAction.AlreadyCompleted -> {
+                    prefs.edit().remove(outboxKey).apply()
+                    true
+                }
+                is ExternalEndingOutboxAction.AttachExistingReceipt -> {
+                    registerExternalEndingPending(
+                        assistant = outbox.assistant,
+                        conversationId = outbox.conversationId,
+                        room = outbox.room,
+                        game = outbox.game,
+                        receipt = action.receipt,
+                        chat = chat,
+                    )
+                    prefs.edit().remove(outboxKey).apply()
+                    true
+                }
+                is ExternalEndingOutboxAction.DeliverNew -> {
+                    val targetUuid = Uuid.parseOrNull(outbox.conversationId) ?: return@withLock false
+                    if (repo != null) {
+                        val exists = runCatching { repo.existsConversationById(targetUuid) }.getOrNull()
+                        if (exists == false) return@withLock false
+                    }
+                    val source = if (outbox.game == "encounter") {
+                        "encounter.${outbox.assistant}.${outbox.conversationId}"
+                    } else {
+                        "tabletop.${outbox.assistant}.${outbox.conversationId}"
+                    }
+                    chat.bindOrbisEvents(setOf(source), OrbisEventBinding(outbox.assistant, outbox.conversationId))
+                    val receipt = chat.acceptOrbisEvent(
+                        OrbisIncomingEvent(
+                            event_id = outbox.eventId,
+                            source = source,
+                            text = outbox.text,
+                            wake = true,
+                            occurred_at = outbox.occurredAtMs,
+                        ),
+                    ).first
+                    registerExternalEndingPending(
+                        assistant = outbox.assistant,
+                        conversationId = outbox.conversationId,
+                        room = outbox.room,
+                        game = outbox.game,
+                        receipt = receipt,
+                        chat = chat,
+                    )
+                    prefs.edit().remove(outboxKey).apply()
+                    true
+                }
+            }
+        }
+    }
+
+    private suspend fun flushExternalEndingOutboxes(chat: ChatService, repo: ConversationRepository) {
+        val entries = prefs.all.filterKeys { it.startsWith("ending-outbox:") }.entries.take(24)
+        for ((key, value) in entries) {
+            val raw = value as? String ?: continue
+            val outbox = parseExternalEndingOutbox(raw) ?: continue
+            if (key != "ending-outbox:${outbox.assistant}:${outbox.room}") continue
+            try {
+                flushExternalEndingOutbox(chat, outbox, repo)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Keep durable outbox intact for next restore with exact original eventId.
+            }
+        }
+    }
+
+    /** Persist durable `archive-pending` receipt for an external ending event and kick recovery. */
+    fun registerExternalEndingPending(
+        assistant: String,
+        conversationId: String,
+        room: String,
+        game: String,
+        receipt: OrbisInboxEvent,
+        chat: ChatService?,
+    ) {
+        if (assistant.isBlank() || conversationId.isBlank() || room.isBlank()) return
+        synchronized(this) {
+            if (prefs.getBoolean("archive-complete:$assistant:$room", false)) return
+            val pending = buildJsonObject {
+                put("record", receipt.id)
+                put("game", game)
+                put("assistant", assistant)
+                put("room", room)
+                put("status", "summary_pending")
+                put("event_state", receipt.state)
+                put("created_at", receipt.receivedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
+                put("recoverable", receipt.state !in TABLETOP_ACTIVE_EVENT_STATES)
+                put("message", "结束通知已保存，等待原助手完成总结；原文保留。")
+            }
+            writePendingIfIncomplete(assistant, room, pending)
+        }
+        if (chat != null) recoverArchives(chat)
+    }
+
+    /** Durable admission check for `:ended:` summary events owned by external native games (e.g. Encounter). */
+    @Synchronized fun acceptsExternalEndingEvent(event: OrbisInboxEvent): Boolean {
+        if (!isGameArchiveEventSource(event.source) || ":ended:" !in event.eventId) return false
+        if (!gameArchiveSourceMatchesWindow(event.source, event.assistantId, event.conversationId)) return false
+        val room = event.eventId.substringBefore(':')
+        if (room.isBlank()) return false
+        if (!prefs.getBoolean("summary-request:${event.assistantId}:$room", false)) return false
+        if (prefs.getBoolean("archive-complete:${event.assistantId}:$room", false)) return false
+        val savedConv = saved(event.assistantId, room)
+        return savedConv == null || savedConv == event.conversationId
     }
     private suspend fun missingPendingSource(
         repo: ConversationRepository,
@@ -418,10 +618,17 @@ internal class TabletopConversationHost private constructor(context:Context) {
             }
         }
     }
-    private fun isActivePlayingRoomLocked(assistant:String,room:String):Boolean = synchronized(this) {
-        current(assistant)?.room==room &&
-            clients[assistant]?.latestStatus?.ms("stage")!="ended" &&
-            savedEnding(assistant,room)==null
+    private fun isActivePlayingRoomLocked(assistant:String,room:String):Boolean {
+        if (room.startsWith("encounter-") &&
+            me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost.get(appContext).isActiveRun(assistant, room)
+        ) {
+            return true
+        }
+        return synchronized(this) {
+            current(assistant)?.room==room &&
+                clients[assistant]?.latestStatus?.ms("stage")!="ended" &&
+                savedEnding(assistant,room)==null
+        }
     }
     suspend fun readPendingRoomSource(
         chat:ChatService?,
@@ -722,6 +929,7 @@ internal class TabletopConversationHost private constructor(context:Context) {
         }
     }
     suspend fun restore(chat:ChatService,repo:ConversationRepository) {
+        flushExternalEndingOutboxes(chat,repo)
         recoverArchives(chat)
         // A new table or a deliberate leave may replace the listener. Completed summaries
         // awaiting disk confirmation remain independent of that binding and never wake AI.

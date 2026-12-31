@@ -13,19 +13,27 @@ internal enum class MaterialThemePreset(val key: String, val title: String, val 
     }
 }
 
-internal fun materialThemePreset(preset: MaterialThemePreset, wallpaper: String): ThemePackage {
+internal fun MaterialThemePreset.optics(): ThemeBubbleMaterial {
     val liquid = ThemeBubbleMaterial(type="liquid", blur=3f, depth=0f, tintOpacity=.14f,
         refraction=.9f, displacement=14f, flow=.85f, flowSpeed=.85f, metallic=.4f,
         dispersion=.55f, fold=.025f, refractionHeight=.18f, highlight=.65f, rim=.45f)
-    val material = when(preset) {
+    return when(this) {
         MaterialThemePreset.FROSTED -> ThemeBubbleMaterial(blur=20f,tintOpacity=.30f,highlight=.6f,rim=.35f)
         MaterialThemePreset.LIQUID -> liquid
         MaterialThemePreset.LIQUID_STILL -> liquid.copy(flow=0f,shimmer=false)
         MaterialThemePreset.ICE -> ThemeBubbleMaterial(blur=14f,tintOpacity=.28f,displacement=16f,
             refraction=.9f,highlight=.65f,rim=.4f)
     }
-    val ice = if(preset==MaterialThemePreset.ICE) ThemeBubbleTexture(opacity=.92f,density=.8f,
+}
+
+internal fun MaterialThemePreset.crystals() =
+    if (this == MaterialThemePreset.ICE) ThemeBubbleTexture(opacity=.92f,density=.8f,
         scale=1.1f,edgeFade=.88f,seed=19) else null
+
+internal fun materialThemePreset(preset: MaterialThemePreset, wallpaper: String): ThemePackage {
+    val material = preset.optics()
+    val ice = preset.crystals()
+    val liquid = MaterialThemePreset.LIQUID.optics()
     val assistant = ThemeBubble(bg="#EEF7FF",text="#233A50",radius=28,padding=14,maxWidthRatio=.9f,
         material=material,texture=ice)
     val human = assistant.copy(bg="#F8F0FC",material=material.copy(tintOpacity=material.tintOpacity+.04f),

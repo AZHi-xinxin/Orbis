@@ -2,7 +2,9 @@ package me.rerere.rikkahub.data.sync.s3
 
 import android.util.Log
 import me.rerere.rikkahub.data.sync.backupText
+import me.rerere.rikkahub.data.sync.backupUploadReadChannel
 import me.rerere.rikkahub.data.sync.copyBackup
+import me.rerere.rikkahub.data.sync.currentBackupProgressLease
 import android.util.Xml
 import io.ktor.client.HttpClient
 import io.ktor.client.request.headers
@@ -84,13 +86,15 @@ class S3Client(
                 contentType = contentType,
             )
 
+            val lease = currentBackupProgressLease()
             val response: HttpResponse = httpClient.request(signed.url) {
                 method = HttpMethod.Put
                 headers {
                     signed.headers.forEach { (k, v) -> append(k, v) }
                 }
-                // Stream large files to avoid loading backup archives into heap.
-                setBody(file.readChannel())
+                // Stream large files to avoid loading backup archives into heap while renewing
+                // any active progress-based backup timeout lease.
+                setBody(if (lease != null) file.backupUploadReadChannel(lease) else file.readChannel())
             }
 
             if (!response.status.isSuccess()) {

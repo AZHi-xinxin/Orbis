@@ -91,6 +91,7 @@ object OverwriteBackupBundle {
         require(metadata.size in 1..MAX_JSON_BYTES) { "backup_header_size" }
         ArchiveCapacity.requireSpace(destination.parentFile!!.usableSpace, point.bytes + metadata.size + 12L)
         val coroutine = currentCoroutineContext()
+        val lease = coroutine[BackupProgressLeaseElement]?.lease
         FileOutputStream(destination).use { output ->
             val head = DataOutputStream(output)
             head.write(magic); head.writeInt(metadata.size); head.write(metadata)
@@ -107,6 +108,7 @@ object OverwriteBackupBundle {
                     count += size
                     require(count <= point.bytes) { "backup_archive_changed" }
                     digest.update(buffer, 0, size); zip.write(buffer, 0, size)
+                    lease?.touch()
                 }
             }
             require(count == point.bytes && hex(digest) == point.sha256) { "backup_archive_changed" }
@@ -119,6 +121,7 @@ object OverwriteBackupBundle {
         validate(expected)
         require(file.isFile && file.length() in 1..OverwriteBackupNames.MAX_BUNDLE_BYTES) { "backup_bundle_size" }
         val coroutine = currentCoroutineContext()
+        val lease = coroutine[BackupProgressLeaseElement]?.lease
         file.inputStream().buffered().use { input ->
             val header = header(input)
             require(header.point == expected) { "backup_generation_changed" }
@@ -133,6 +136,7 @@ object OverwriteBackupBundle {
                 count += size
                 require(count <= expected.bytes) { "backup_bundle_size" }
                 digest.update(buffer, 0, size)
+                lease?.touch()
             }
             require(count == expected.bytes && hex(digest) == expected.sha256) { "backup_checksum_mismatch" }
         }
@@ -246,19 +250,21 @@ class OverwriteBackup(private val remote: AtomicBackupObjectStore, private val t
      */
     suspend fun cleanupLegacyAfterPublished(point: BackupRestorePoint) {
         require(point.version == 2) { "backup_bundle_version" }
-        if (remote.listNames().none(BackupRestorePoint::isMarker)) return
         val check = temp()
         try {
-            verifyRemote(OverwriteBackupNames.LATEST, check, point)
-            for (old in legacy.list().filter { it.createdAt <= point.createdAt }) {
-                currentCoroutineContext().ensureActive()
-                try { legacy.download(old, check) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { continue }
-                // Both exact generated names came from a valid marker and a verified payload.
-                remote.delete(old.markerName)
-                remote.delete(old.payloadName)
+            if (remote.listNames().any(BackupRestorePoint::isMarker)) {
+                verifyRemote(OverwriteBackupNames.LATEST, check, point)
+                for (old in legacy.list().filter { it.createdAt <= point.createdAt }) {
+                    currentCoroutineContext().ensureActive()
+                    try { legacy.download(old, check) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { continue }
+                    // Both exact generated names came from a valid marker and a verified payload.
+                    remote.delete(old.markerName)
+                    remote.delete(old.payloadName)
+                }
             }
+            legacy.pruneAgedOrphansAfterPublished(point)
         } finally { check.delete() }
     }
 

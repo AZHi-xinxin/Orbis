@@ -621,6 +621,24 @@ internal fun AssistantBasicContent(
                 FormItem(
                     modifier = Modifier.padding(8.dp),
                     label = {
+                        Text("极速轻量语音通话")
+                    },
+                    description = {
+                        Text("默认关闭。开启后，仅在实时通话轮自动关闭思考、精简通话前较早历史窗口、仅保留轻量只读查询（stbrain_open 回忆检索 / 查聊天记录 / 查通话记录 / 联网搜索）与挂断工具，并在查工具前先口语垫话、边说边播；同时附带 ST 免自动注入请求头（待对应 ST 网关版本支持后生效）。普通文字聊天与挂断后总结归档均不受影响。")
+                    },
+                    tail = {
+                        Switch(
+                            checked = assistant.fastVoiceCallMode,
+                            onCheckedChange = { enabled ->
+                                onUpdate(assistant.copy(fastVoiceCallMode = enabled))
+                            },
+                        )
+                    },
+                )
+                HorizontalDivider()
+                FormItem(
+                    modifier = Modifier.padding(8.dp),
+                    label = {
                         Text("语音通话时关闭思考")
                     },
                     description = {

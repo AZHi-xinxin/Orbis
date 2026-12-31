@@ -4,9 +4,15 @@ import android.graphics.BitmapFactory
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import me.rerere.rikkahub.data.orbis.character.CharacterArchive
+import me.rerere.rikkahub.data.orbis.character.isWidgetGallery
 import me.rerere.rikkahub.data.orbis.plugins.*
 import me.rerere.rikkahub.data.orbis.theme.*
 import me.rerere.rikkahub.data.sync.importer.DeepSeekStrictJson
+import me.rerere.rikkahub.ui.floating.POPUP_SKIN_JSON_MAX_BYTES
+import me.rerere.rikkahub.ui.floating.PopupSkinDefinition
+import me.rerere.rikkahub.ui.floating.parsePopupSkin
+import me.rerere.rikkahub.ui.floating.validatePopupSkinFrameDimensions
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -19,6 +25,7 @@ internal val creationJson = Json { encodeDefaults = true; ignoreUnknownKeys = fa
 internal const val CREATION_PACKAGE_BYTES = 64 * 1024 * 1024
 internal const val CREATION_EXPANDED_BYTES = 128 * 1024 * 1024
 internal const val CREATION_IMAGE_BYTES = 10 * 1024 * 1024
+internal const val CREATION_PET_BYTES = 32 * 1024 * 1024
 internal const val CREATION_FONT_BYTES = THEME_FONT_MAX_BYTES
 internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -41,7 +48,7 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
     fun metadata() = CreationMetadata(title, summary, license, attribution, provenance, tags)
     fun json(): JsonObject = creationJson.encodeToJsonElement(this).jsonObject
     fun validate() {
-        require(format == "orbis-creation" && schemaVersion == 1 && kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin", "font")) { "creation_format_invalid" }
+        require(format == "orbis-creation" && schemaVersion == 1 && kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin", "font", "popup_skin", "character_pet")) { "creation_format_invalid" }
         metadata().validate()
         require(items.size in 1..96 && items.map { it.id }.distinct().size == items.size && items.map { it.path.lowercase() }.distinct().size == items.size) { "creation_items_invalid" }
         items.forEach { item ->
@@ -63,6 +70,15 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
                         ((item.path == "font.ttf" && item.mediaType == "font/ttf") ||
                             (item.path == "font.otf" && item.mediaType == "font/otf")),
                 ) { "creation_font_invalid" }
+                "popup_skin" -> require(
+                    kind == "popup_skin" && item.id == "popup_skin" && item.path == "popup_skin.json" &&
+                        item.mediaType == "application/json" && item.bytes <= POPUP_SKIN_JSON_MAX_BYTES,
+                ) { "creation_popup_skin_invalid" }
+                "character_pet" -> require(
+                    kind == "character_pet" && items.size == 1 && item.id == "character_pet" &&
+                        item.path == "character_pet.zip" && item.mediaType == "application/zip" &&
+                        item.bytes <= CREATION_PET_BYTES,
+                ) { "creation_character_pet_invalid" }
                 else -> error("creation_item_kind_invalid")
             }
         }
@@ -73,6 +89,13 @@ internal fun creationSha(bytes: ByteArray): String = MessageDigest.getInstance("
             "theme" -> require(items.count { it.kind == "theme" } == 1 && items.count { it.kind == "image" } <= 8 && items.all { it.kind in setOf("theme", "image") })
             "plugin" -> require(items.size == 1 && items.single().kind == "plugin")
             "font" -> require(items.size == 1 && items.single().kind == "font")
+            "popup_skin" -> require(
+                items.count { it.kind == "popup_skin" } == 1 &&
+                    items.count { it.kind == "image" } <= 1 &&
+                    items.all { it.kind in setOf("popup_skin", "image") } &&
+                    items.filter { it.kind == "image" }.all { it.id == "P001" && it.mediaType == "image/png" }
+            )
+            "character_pet" -> require(items.size == 1 && items.single().kind == "character_pet")
         }
         preview?.let { require(it.path == "preview.png" && it.mediaType == "image/png" && it.sha256.matches(Regex("[a-f0-9]{64}")) && it.bytes in 1..CREATION_IMAGE_BYTES) { "creation_preview_invalid" } }
     }
@@ -138,11 +161,13 @@ internal fun parseCreationManifest(raw: JsonObject): CreationManifest {
 internal data class CreationArchive(val manifest: CreationManifest, val files: Map<String, ByteArray>) {
     val theme: ThemePackage? get() = files["theme.json"]?.let { parseTheme(it.toString(Charsets.UTF_8)) }
     val avatarFrame: ThemeAvatarFrame? get() = files["avatar_frame.json"]?.let { parseAvatarFrame(it.toString(Charsets.UTF_8)) }
+    val popupSkin: PopupSkinDefinition? get() = files["popup_skin.json"]?.let { parsePopupSkin(it.toString(Charsets.UTF_8)) }
     val plugin: PluginManifest? get() = files["plugin.json"]?.let(::decodePluginPackage)
     val fontItem: CreationItem? get() = manifest.items.singleOrNull { it.kind == "font" }
     val fontBytes: ByteArray? get() = fontItem?.let { files[it.path] }
+    val characterPetBytes: ByteArray? get() = files["character_pet.zip"]
     val permissions: List<String> get() = plugin?.permissions.orEmpty()
-    val compatibility: String get() = when (manifest.kind) { "theme" -> "Orbis 原生主题 v1"; "avatar_frame" -> "Orbis 静态/动态头像框 v1"; "plugin" -> "Orbis 插件包 v1；导入后仍需逐版本确认权限"; "font" -> "Orbis 自定义字体 v1（.ttf / .otf，缺字自动回退系统字体）"; else -> "Orbis PNG/JPEG/WebP 或原生矢量贴纸" }
+    val compatibility: String get() = when (manifest.kind) { "theme" -> "Orbis 原生主题 v1"; "avatar_frame" -> "Orbis 静态/动态头像框 v1"; "popup_skin" -> "Orbis 后台悬浮回复窗独立美化皮肤 v1（仅改展开窗）"; "character_pet" -> "Orbis 官方桌宠与小部件形象包 v1（存入形象衣柜，保留原有立绘、台词与卡片背景）"; "plugin" -> "Orbis 插件包 v1；导入后仍需逐版本确认权限"; "font" -> "Orbis 自定义字体 v1（.ttf / .otf，缺字自动回退系统字体）"; else -> "Orbis PNG/JPEG/WebP 或原生矢量贴纸" }
     fun validate(inspect: (ByteArray) -> CreationImageInfo = ::inspectCreationImage) {
         manifest.validate()
         require(files.keys == manifest.items.map { it.path }.toSet() + listOfNotNull(manifest.preview?.path)) { "creation_files_mismatch" }
@@ -162,6 +187,8 @@ internal data class CreationArchive(val manifest: CreationManifest, val files: M
                     val ext = if (item.path == "font.ttf") "ttf" else "otf"
                     inspectFontBytes(bytes, expectedExtension = ext, expectedMediaType = item.mediaType)
                 }
+                "popup_skin" -> { creationObject(bytes, POPUP_SKIN_JSON_MAX_BYTES); parsePopupSkin(bytes.toString(Charsets.UTF_8)) }
+                "character_pet" -> validateCreationCharacterPetZip(bytes)
             }
         }
         theme?.let { body -> require(body.assets.toSet() == manifest.items.filter { it.kind == "image" }.map { it.path.removePrefix("assets/") }.toSet()) { "creation_theme_assets_mismatch" } }
@@ -169,6 +196,15 @@ internal data class CreationArchive(val manifest: CreationManifest, val files: M
             val declaredImages = manifest.items.filter { it.kind == "image" }.map { it.path.removePrefix("assets/") }.toSet()
             val expectedImages = listOfNotNull(frame.asset).toSet()
             require(declaredImages == expectedImages) { "creation_avatar_frame_assets_mismatch" }
+        }
+        popupSkin?.let { skin ->
+            val declaredImages = manifest.items.filter { it.kind == "image" }.map { it.path.removePrefix("assets/") }.toSet()
+            val expectedImages = listOfNotNull(skin.frame).toSet()
+            require(declaredImages == expectedImages) { "creation_popup_skin_assets_mismatch" }
+            skin.frame?.let { assetName ->
+                val info = inspect(files.getValue("assets/$assetName"))
+                validatePopupSkinFrameDimensions(skin, info.width, info.height)
+            }
         }
         manifest.preview?.let { p ->
             val bytes = files.getValue(p.path); require(bytes.size == p.bytes && creationSha(bytes) == p.sha256) { "creation_preview_hash_mismatch" }
@@ -185,10 +221,11 @@ internal fun decodeCreationPackage(bytes: ByteArray, inspect: (ByteArray) -> Cre
         while (true) {
             val entry = zip.nextEntry ?: break
             require(!entry.isDirectory && entry.name in central && entry.name !in files) { "creation_zip_entry_invalid" }
+            val entryLimit = if (entry.name == "character_pet.zip") CREATION_PET_BYTES.toLong() else CREATION_IMAGE_BYTES.toLong()
             val output = ByteArrayOutputStream(); val buffer = ByteArray(8192)
             while (true) {
                 val n = zip.read(buffer); if (n < 0) break
-                expanded += n; require(expanded <= CREATION_EXPANDED_BYTES && output.size().toLong() + n <= CREATION_IMAGE_BYTES) { "creation_expanded_size" }
+                expanded += n; require(expanded <= CREATION_EXPANDED_BYTES && output.size().toLong() + n <= entryLimit) { "creation_expanded_size" }
                 output.write(buffer, 0, n)
             }
             files[entry.name] = output.toByteArray(); zip.closeEntry()
@@ -229,9 +266,10 @@ private fun creationZipEntries(bytes: ByteArray): Set<String> {
         require(unixType == 0 || unixType == 0x8000) { "creation_zip_symlink" }
         val length = u16(cursor + 28); val extra = u16(cursor + 30); val comment = u16(cursor + 32)
         val uncompressed = u32(cursor + 24); expanded += uncompressed; largest = maxOf(largest, uncompressed)
-        require(uncompressed <= CREATION_IMAGE_BYTES && expanded <= CREATION_EXPANDED_BYTES) { "creation_expanded_size" }
         require(length in 1..160 && cursor + 46L + length + extra + comment <= end)
         val name = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, cursor + 46, length)).toString()
+        val entryLimit = if (name == "character_pet.zip") CREATION_PET_BYTES.toLong() else CREATION_IMAGE_BYTES.toLong()
+        require(uncompressed <= entryLimit && expanded <= CREATION_EXPANDED_BYTES) { "creation_expanded_size" }
         require(name.matches(Regex("[A-Za-z0-9_./-]+")) && !name.startsWith('/') && name.split('/').none { it.isEmpty() || it == "." || it == ".." } && names.add(name) && folded.add(name.lowercase())) { "creation_zip_path_invalid" }
         val local = u32(cursor + 42).toInt(); require(local >= 0 && local.toLong() + 30 + length <= centralStart && u32(local) == 0x04034b50L && u16(local + 6) == u16(cursor + 8) && u16(local + 26) == length && u16(local + 8) == u16(cursor + 10))
         require(local.toLong() + 30 + length + u16(local + 28) + u32(cursor + 20) <= centralStart) { "creation_zip_invalid" }
@@ -265,6 +303,28 @@ internal data class CreationPreparedPackage(
     val previewBytes: ByteArray? get() = archive.files["preview.png"] ?: items.singleOrNull()?.takeIf { it.kind == "image" }?.let { archive.files[it.path] }
     val theme: ThemePackage? get() = archive.theme
     val avatarFrame: ThemeAvatarFrame? get() = archive.avatarFrame
+    val popupSkin: PopupSkinDefinition? get() = archive.popupSkin
+    val popupSkinFrameBytes: ByteArray? get() = archive.popupSkin?.frame?.let { archive.files["assets/$it"] }
     val fontItem: CreationItem? get() = archive.fontItem
     val fontBytes: ByteArray? get() = archive.fontBytes
+    val characterPetBytes: ByteArray? get() = archive.characterPetBytes
+}
+
+/** Validates an inner CharacterArchive gallery ZIP strictly without carrying private text/device flags. */
+internal fun validateCreationCharacterPetZip(bytes: ByteArray) {
+    require(bytes.size in 1..CREATION_PET_BYTES) { "creation_character_pet_invalid" }
+    val draft = CharacterArchive.read(bytes.inputStream())
+    require(draft.isWidgetGallery()) { "creation_character_pet_invalid" }
+    require(draft.interactions.lines.isEmpty()) { "creation_character_pet_invalid" }
+    val p = requireNotNull(draft.presentation) { "creation_character_pet_invalid" }
+    require(
+        p.expressionPolicy == null &&
+            p.greeting.isEmpty() &&
+            p.todayNote.isEmpty() &&
+            p.todayNoteDate.isEmpty() &&
+            p.widgetUnlockGreetings.isEmpty() &&
+            !p.showTodayNoteOnWidget &&
+            !p.widgetTouchBodyEnabled &&
+            !p.widgetUnlockRefreshEnabled,
+    ) { "creation_character_pet_invalid" }
 }

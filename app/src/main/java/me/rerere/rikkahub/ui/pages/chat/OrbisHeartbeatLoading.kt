@@ -73,6 +73,53 @@ internal fun OrbisHeartbeatLoading(
     )
 }
 
+private val HEARTBEAT_ECG_POINTS = arrayOf(
+    0f to 24f, 34f to 24f, 42f to 6f, 50f to 42f,
+    58f to 14f, 66f to 24f, 150f to 24f,
+)
+
+private class HeartbeatGeometryCache {
+    var width: Float = -1f
+    var height: Float = -1f
+    var left: Float = 0f
+    var lineWidth: Float = 0f
+    val leftHeart = Path()
+    val rightHeart = Path()
+    val ecgLine = Path()
+    var stroke: Stroke? = null
+
+    fun ensure(w: Float, h: Float, maxHeartPx: Float, maxGapPx: Float, strokePx: Float) {
+        if (width == w && height == h && stroke != null) return
+        width = w
+        height = h
+        val heartSize = minOf(maxHeartPx, w * .1f)
+        fillHeart(leftHeart, 0f, h, heartSize)
+        fillHeart(rightHeart, w - heartSize, h, heartSize)
+        left = heartSize + minOf(maxGapPx, w * .05f)
+        lineWidth = (w - left * 2f).coerceAtLeast(0f)
+        ecgLine.reset()
+        HEARTBEAT_ECG_POINTS.forEachIndexed { index, (x, y) ->
+            val px = left + x / 150f * lineWidth
+            val py = y / 48f * h
+            if (index == 0) ecgLine.moveTo(px, py) else ecgLine.lineTo(px, py)
+        }
+        stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
+
+    private fun fillHeart(path: Path, leftX: Float, totalH: Float, heartSize: Float) {
+        path.reset()
+        val top = (totalH - heartSize) / 2f
+        fun x(v: Float) = leftX + v * heartSize
+        fun y(v: Float) = top + v * heartSize
+        path.moveTo(x(.5f), y(.9f))
+        path.cubicTo(x(.35f), y(.78f), x(.03f), y(.55f), x(.03f), y(.32f))
+        path.cubicTo(x(.03f), y(.05f), x(.36f), y(.02f), x(.5f), y(.24f))
+        path.cubicTo(x(.64f), y(.02f), x(.97f), y(.05f), x(.97f), y(.32f))
+        path.cubicTo(x(.97f), y(.55f), x(.65f), y(.78f), x(.5f), y(.9f))
+        path.close()
+    }
+}
+
 /** Pure presentation also used by synthetic tests. No click action or request callback exists. */
 @Composable
 internal fun OrbisHeartbeatIndicator(
@@ -83,15 +130,19 @@ internal fun OrbisHeartbeatIndicator(
 ) {
     if (!visible) return
     val heartbeatColor = if (LocalOrbisDeepSeekStyle.current) OrbisTheme.colors.accent else Color(0xFFE8995C)
-    val phase = if (animate) {
+    // Defer state read to Canvas draw phase so 60fps ECG sweep never recomposes this Composable.
+    val phaseState = if (animate) {
         val transition = rememberInfiniteTransition(label = "Orbis heartbeat")
-        val sweep by transition.animateFloat(
+        transition.animateFloat(
             initialValue = -.25f, targetValue = 1.25f,
             animationSpec = infiniteRepeatable(tween(2500, easing = LinearEasing), RepeatMode.Restart),
             label = "ECG sweep",
         )
-        sweep
-    } else .5f
+    } else null
+    val geom = remember { HeartbeatGeometryCache() }
+    val sweepColors = remember(heartbeatColor) {
+        listOf(heartbeatColor.copy(alpha = 0f), heartbeatColor, heartbeatColor.copy(alpha = 0f))
+    }
     Column(
         modifier = modifier.widthIn(max = 220.dp).fillMaxWidth()
             .semantics(mergeDescendants = true) { contentDescription = "等待回复" },
@@ -99,39 +150,23 @@ internal fun OrbisHeartbeatIndicator(
     ) {
         Canvas(Modifier.fillMaxWidth().height(40.dp).testTag("orbis-heartbeat-canvas")) {
             val peach = heartbeatColor
-            val heartSize = minOf(16.dp.toPx(), size.width * .1f)
-            fun heart(left: Float) = Path().apply {
-                val top = (size.height - heartSize) / 2f
-                fun x(v: Float) = left + v * heartSize
-                fun y(v: Float) = top + v * heartSize
-                moveTo(x(.5f), y(.9f))
-                cubicTo(x(.35f), y(.78f), x(.03f), y(.55f), x(.03f), y(.32f))
-                cubicTo(x(.03f), y(.05f), x(.36f), y(.02f), x(.5f), y(.24f))
-                cubicTo(x(.64f), y(.02f), x(.97f), y(.05f), x(.97f), y(.32f))
-                cubicTo(x(.97f), y(.55f), x(.65f), y(.78f), x(.5f), y(.9f))
-                close()
-            }
-            drawPath(heart(0f), peach)
-            drawPath(heart(size.width - heartSize), peach)
-            val left = heartSize + minOf(8.dp.toPx(), size.width * .05f)
-            val lineWidth = (size.width - left * 2f).coerceAtLeast(0f)
-            // Original Orbis asset: 150x48 SVG polyline, with a quiet base and a 2.5s sweep.
-            val points = listOf(0f to 24f, 34f to 24f, 42f to 6f, 50f to 42f,
-                58f to 14f, 66f to 24f, 150f to 24f)
-            val line = Path().apply {
-                points.forEachIndexed { index, (x, y) ->
-                    val px = left + x / 150f * lineWidth
-                    val py = y / 48f * size.height
-                    if (index == 0) moveTo(px, py) else lineTo(px, py)
-                }
-            }
-            val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            drawPath(line, peach.copy(alpha = if (animate) .32f else .85f), style = stroke)
-            if (animate && lineWidth > 0f) {
-                val center = left + phase * lineWidth
-                val half = lineWidth * .16f
-                drawPath(line, Brush.linearGradient(
-                    listOf(peach.copy(alpha = 0f), peach, peach.copy(alpha = 0f)),
+            geom.ensure(
+                w = size.width,
+                h = size.height,
+                maxHeartPx = 16.dp.toPx(),
+                maxGapPx = 8.dp.toPx(),
+                strokePx = 1.8.dp.toPx(),
+            )
+            drawPath(geom.leftHeart, peach)
+            drawPath(geom.rightHeart, peach)
+            val stroke = geom.stroke ?: return@Canvas
+            drawPath(geom.ecgLine, peach.copy(alpha = if (animate) .32f else .85f), style = stroke)
+            if (animate && geom.lineWidth > 0f) {
+                val phase = phaseState?.value ?: .5f
+                val center = geom.left + phase * geom.lineWidth
+                val half = geom.lineWidth * .16f
+                drawPath(geom.ecgLine, Brush.linearGradient(
+                    sweepColors,
                     start = Offset(center - half, 0f), end = Offset(center + half, 0f),
                 ), style = stroke)
             }

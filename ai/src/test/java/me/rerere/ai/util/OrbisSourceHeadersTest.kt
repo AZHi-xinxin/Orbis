@@ -69,6 +69,36 @@ class OrbisSourceHeadersTest {
         assertNull(noThread["X-Orbis-Wake-Source"])
     }
 
+    @Test fun stAutoMemoryOffHeaderSentOnlyWhenOptedInAndCannotBeSpoofed() {
+        val defaultParams = TextGenerationParams(
+            model = Model(modelId = "deepseek-chat"),
+            orbisConversationId = "win-voice-1",
+            orbisWakeSource = "voice",
+            customHeaders = listOf(
+                CustomHeader("X-ST-Auto-Memory", "off"),
+                CustomHeader("x-st-auto-memory", "forged"),
+            ),
+        )
+        val defaultHeaders = defaultParams.orbisSourceHeaders()
+        assertNull(defaultHeaders["X-ST-Auto-Memory"])
+        assertEquals("orbis:win-voice-1", defaultHeaders["X-ST-Thread-ID"])
+        assertEquals("voice", defaultHeaders["X-Orbis-Wake-Source"])
+
+        val fastHeaders = defaultParams.copy(skipStAutoMemory = true).orbisSourceHeaders()
+        assertEquals(listOf("off"), fastHeaders.values("X-ST-Auto-Memory"))
+        assertEquals("orbis:win-voice-1", fastHeaders["X-ST-Thread-ID"])
+        assertEquals("orbis-dev", fastHeaders["X-ST-Client-ID"])
+        assertTrue(fastHeaders["X-ST-Request-ID"]!!.matches(Regex("[0-9a-f]{32}")))
+
+        // Auxiliary no-memory models and missing conversation IDs never emit the header.
+        val auxHeaders = defaultParams.copy(
+            model = Model(modelId = "helper--auxiliary-no-memory"),
+            skipStAutoMemory = true,
+        ).orbisSourceHeaders()
+        assertNull(auxHeaders["X-ST-Auto-Memory"])
+        assertNull(defaultParams.copy(orbisConversationId = null, skipStAutoMemory = true).orbisSourceHeaders()["X-ST-Auto-Memory"])
+    }
+
     @Test fun parseStUsageIdHeaderRequiresExact32LowercaseHex() {
         val valid = "0123456789abcdef0123456789abcdef"
         assertEquals(valid, parseStUsageIdHeader(valid))

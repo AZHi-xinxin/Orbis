@@ -116,7 +116,7 @@ private fun isStoredVoiceWakePrompt(record: OrbisVoiceCallRecord, text: String):
     return text == current || text == legacy
 }
 
-private fun isStoredIncomingOpening(callId: String, reason: String, text: String): Boolean {
+internal fun isStoredIncomingOpening(callId: String, reason: String, text: String): Boolean {
     val current = incomingVoiceOpeningForModel(callId, reason)
     val legacy = current.replaceFirst("人类已接听，现在你有一次自由开口的机会。",
         "人类已接听，现在给你一次自由开口的机会；这不是人类口述，也不是新的来电请求。")

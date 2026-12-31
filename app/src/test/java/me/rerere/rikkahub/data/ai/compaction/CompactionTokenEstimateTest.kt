@@ -65,4 +65,25 @@ class CompactionTokenEstimateTest {
         assertTrue("Expected fallback estimate to exclude historical reasoning, got $fallbackEstimate", fallbackEstimate < 500L)
         assertTrue(estimateCompactionTokens(messages) > 40_000L)
     }
+
+    @Test fun `active context breakdown preserves voice note transcript projection and excludes deleted tools`() {
+        val note = UIMessagePart.Audio(
+            "file:///private/upload/" + "long_path_".repeat(40) + ".wav",
+            metadata = orbisVoiceNoteMetadata("合成测试称呼", "短语音", 1200),
+        )
+        val user = UIMessage.user("").copy(parts = listOf(note))
+        val assistant = UIMessage.assistant("收到").copy(
+            deletedToolRecords = listOf(
+                DeletedToolRecord(
+                    UIMessagePart.Tool("call-1", "noop", "{}", listOf(UIMessagePart.Text("tool output ".repeat(500)))),
+                    0,
+                    user.createdAt,
+                )
+            ),
+        )
+        val breakdown = estimateActiveContextBreakdown(listOf(user, assistant))
+        val directTranscript = estimateActiveContextBreakdown(listOf(user.withVoiceNoteTranscripts(), assistant))
+        assertEquals(0L, breakdown.toolTokens)
+        assertEquals(directTranscript.dialogueTokens, breakdown.dialogueTokens)
+    }
 }

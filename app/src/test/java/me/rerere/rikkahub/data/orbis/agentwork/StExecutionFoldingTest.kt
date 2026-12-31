@@ -6,6 +6,8 @@ import me.rerere.ai.core.HostToolApproval
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.approval.ToolApprovalStore
+import me.rerere.rikkahub.data.ai.approval.bindToolApproval
 import me.rerere.rikkahub.data.ai.mcp.withMcpModelName
 import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
 import org.junit.Assert.*
@@ -38,6 +40,60 @@ class StExecutionFoldingTest {
         val input = if (!proxy) args else buildJsonObject { put("name", name); put("arguments", args) }
         val part = UIMessagePart.Tool(toolCallId = "call", toolName = if (proxy) DEFERRED_CALL_TOOL else name, input = input.toString())
         return resolveEffectiveToolInvocation(part, advertised, fullCatalog, Json)
+    }
+
+    @Test
+    fun approvalScopedBindingRemainsDirectAndChecksTheRemoteName() {
+        val store = ToolApprovalStore(read = { null }, write = {})
+        val owner = kotlin.uuid.Uuid.random().toString()
+        val bound = bindToolApproval(mcp("test", "stbrain_open"), owner, store)
+        val other = bindToolApproval(plain, owner, store)
+        val config = OrbisToolFoldingConfig(foldedTools = setOf(bound.name))
+        val partition = partitionDeferredTools(listOf(bound, other), true, foldingConfig = config)
+        assertEquals(listOf(other), partition.deferred)
+        assertSame(bound, (partition.resolve(bound.name, false) as ResolvedToolInvocation.Target).definition)
+        assertTrue(partition.resolve(bound.name, true) is ResolvedToolInvocation.ProxyError)
+        assertTrue(bound.needsApproval(args))
+        assertFalse(bindToolApproval(mcp(marker = "wrong"), owner, store).requiresStDirectCall())
+        assertFalse(bindToolApproval(mcp(contract = "other"), owner, store).requiresStDirectCall())
+        assertFalse(bound.copy(hostApproval = bound.hostApproval!!.copy(
+            stableId = "$owner:local:mcp:fixture:stbrain_open",
+        )).requiresStDirectCall())
+    }
+
+    @Test
+    fun foldingStatusAndPresetUseOnlyThisGenerationsFinalSelectedCatalog() = runTest {
+        var state = OrbisToolFoldingSnapshot(true, OrbisToolFoldingConfig())
+        val st = bindToolApproval(mcp("test", "stbrain_open"), kotlin.uuid.Uuid.random().toString(),
+            ToolApprovalStore(read = { null }, write = {}))
+        val controller = createOrbisToolFoldingTool(
+            readState = { state },
+            saveState = { enabled, config -> state = OrbisToolFoldingSnapshot(enabled, config); true },
+            catalogProvider = { listOf(st, plain) },
+        )
+        val context = listOf("compact", "context_compaction_status", "context_compaction_history", "orbis_model_timeline")
+            .map { name -> Tool(name, "test", execute = { error("catalog only") }) }
+        fun turn(extra: List<Tool>): Tool {
+            val tools = listOf(controller, st, plain.copy(isSelected = { false })) + extra
+            val part = partitionDeferredTools(bindToolFoldingCatalog(tools), enabled = true)
+            return (part.resolve(TOOL_FOLDING_TOOL, false) as ResolvedToolInvocation.Target).definition
+        }
+        val first = turn(context)
+        val second = turn(emptyList())
+        suspend fun call(tool: Tool, input: JsonObject) = Json.parseToJsonElement(
+            (tool.execute(input).single() as UIMessagePart.Text).text
+        ).jsonObject
+        val status = buildJsonObject { put("action", "status") }
+        assertEquals(2, call(second, status).getValue("total_tools").jsonPrimitive.int)
+        val report = call(first, status)
+        assertEquals(6, report.getValue("total_tools").jsonPrimitive.int)
+        assertEquals(6, report.getValue("direct_count").jsonPrimitive.int)
+        assertEquals(0, report.getValue("folded_count").jsonPrimitive.int)
+        assertEquals(2, call(second, status).getValue("total_tools").jsonPrimitive.int)
+        val saved = call(first, buildJsonObject { put("action", "set"); put("preset", "fold_all") })
+        assertTrue(saved.getValue("saved").jsonPrimitive.boolean)
+        assertEquals(context.drop(1).map { it.name }.toSet(), state.config.foldedTools)
+        assertEquals(3, call(first, status).getValue("folded_count").jsonPrimitive.int)
     }
 
     @Test

@@ -49,6 +49,7 @@ import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Sparkles
+import me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode
 import me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizationUiState
 import me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan
 import me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter
@@ -416,6 +417,8 @@ internal fun OrbisReasoningOptimizeConfirmDialog(
     onIncludeAllHistoryChange: (Boolean) -> Unit,
     targetModelFilter: OrbisReasoningTargetModelFilter = OrbisReasoningTargetModelFilter.ALL_MODELS,
     onTargetModelFilterChange: (OrbisReasoningTargetModelFilter) -> Unit = {},
+    contextMode: OrbisReasoningContextMode = OrbisReasoningContextMode.FULL_CONTEXT,
+    onContextModeChange: (OrbisReasoningContextMode) -> Unit = {},
     plan: OrbisReasoningOptimizePlan?,
     loadingPlan: Boolean,
     planError: String?,
@@ -439,11 +442,60 @@ internal fun OrbisReasoningOptimizeConfirmDialog(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "由当前窗口的 AI 本人带着完整上下文与记忆整理历史思考链（支持切到 Gemini 等任意模型整理全上下文思考链），绝不交给外部模型，也不会改动任何已发正文。",
+                        text = if (contextMode == OrbisReasoningContextMode.LIGHTWEIGHT_NEARBY) {
+                            "由当前窗口的 AI 本人以轻量上下文整理历史思考链：仅携带目标附近对话与人设，自动省略冗长工具输出与远期记忆，适合大窗口快速省流精修，不会改动任何已发正文。"
+                        } else {
+                            "由当前窗口的 AI 本人带着完整上下文与记忆整理历史思考链（支持切到 Gemini 等任意模型整理全上下文思考链），绝不交给外部模型，也不会改动任何已发正文。"
+                        },
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         color = colors.ink,
                     )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "携带上下文范围",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.mutedInk,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                OrbisReasoningContextMode.FULL_CONTEXT to "完整上下文（默认）",
+                                OrbisReasoningContextMode.LIGHTWEIGHT_NEARBY to "轻量上下文（省流）",
+                            ).forEach { (mode, label) ->
+                                val selected = contextMode == mode
+                                Surface(
+                                    onClick = { onContextModeChange(mode) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("orbis-reasoning-context-${mode.name.lowercase()}"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        colors.sand.copy(alpha = 0.45f)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (selected) 1.dp else 0.7.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else colors.border,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.sand.copy(alpha = 0.72f),

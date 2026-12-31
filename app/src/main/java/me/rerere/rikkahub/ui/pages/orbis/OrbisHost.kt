@@ -152,6 +152,7 @@ fun OrbisChatDock(
     ownerAssistantId: String? = null,
     conversationId: String? = null,
     dockVisible: Boolean = true,
+    dockWindowInsets: WindowInsets? = null,
 ) {
     val openHome = LocalOpenOrbisHome.current
     val returnToChat = LocalReturnToOrbisChat.current
@@ -168,16 +169,30 @@ fun OrbisChatDock(
     } else false
     val showConsultation = showConsultationInNavigation(consultationEnabled, consultationAvailable)
     if (dockVisible) {
-        OrbisBottomDock(
-            currentLabel = currentLabel,
-            onHome = returnToChat,
-            homeDescription = "返回当前聊天",
-            onOpenNavigation = {
-                searchOpen = false
-                searchQuery = ""
-                menuOpen = true
-            },
-        )
+        if (dockWindowInsets != null) {
+            OrbisBottomDock(
+                currentLabel = currentLabel,
+                onHome = returnToChat,
+                windowInsets = dockWindowInsets,
+                homeDescription = "返回当前聊天",
+                onOpenNavigation = {
+                    searchOpen = false
+                    searchQuery = ""
+                    menuOpen = true
+                },
+            )
+        } else {
+            OrbisBottomDock(
+                currentLabel = currentLabel,
+                onHome = returnToChat,
+                homeDescription = "返回当前聊天",
+                onOpenNavigation = {
+                    searchOpen = false
+                    searchQuery = ""
+                    menuOpen = true
+                },
+            )
+        }
     }
     if (menuOpen) OrbisInterfaceTheme {
         val closeMenu = {

@@ -17,6 +17,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.contextpruning.CONTEXT_PRUNING_TOOL_NAME
 
 internal const val ORBIS_CLEARED_TOOL_SUMMARY_MARKER = "orbis_cleared_tool_summary_v1"
+internal const val ORBIS_MIMICKED_TOOL_SUMMARY_NOTICE_MARKER = "orbis_fake_tool_call_notice_v1"
 private const val ORBIS_CLEARED_TOOL_SUMMARY_DELETED_PROJECTED = "deleted_projected"
 private const val ORBIS_CLEARED_TOOL_SUMMARY_ITEMS = "items"
 private const val DEFERRED_TOOL_CALL_NAME = "orbis_tool_call"
@@ -24,6 +25,13 @@ private const val DEFERRED_TOOL_DISCOVER_NAME = "orbis_tool_discover"
 private const val MAX_CLEARED_TOOL_NAME_CHARS = 80
 private const val MAX_CLEARED_TOOL_JSON_PARSE_CHARS = 32_768
 private const val MAX_CLEARED_TOOL_SUMMARY_ITEMS = 24
+
+private val MIMICKED_CLEARED_TOOL_SUMMARY_STANDALONE_REGEX = Regex(
+    """^(?:\[宿主工具简记(?:（[^\]\r\n]*）)?[：:][^\]\r\n]+\]|<orbis_pruned_tool_history>[^<\r\n]+</orbis_pruned_tool_history>)$"""
+)
+private val MIMICKED_CLEARED_TOOL_SUMMARY_LEADING_REGEX = Regex(
+    """^(?:\[宿主工具简记(?:（[^\]\r\n]*）)?[：:][^\]\r\n]*\((?:成功|失败|已完成|已拒绝|未执行|已中断|未完成)\)(?:×\d+)?[^\]\r\n]*\]|<orbis_pruned_tool_history>[^<\r\n]*\((?:成功|失败|已完成|已拒绝|未执行|已中断|未完成)\)(?:×\d+)?[^<\r\n]*</orbis_pruned_tool_history>)"""
+)
 
 private val clearedToolSummaryJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -130,7 +138,7 @@ fun formatClearedToolBriefReceipt(briefs: List<OrbisClearedToolBrief>): String? 
         if (count > 1) "${brief.toolName}(${brief.outcome})×$count" else "${brief.toolName}(${brief.outcome})"
     }
     val suffix = if (collapsed.size > MAX_CLEARED_TOOL_SUMMARY_ITEMS) "等共${briefs.size}次调用" else ""
-    return "[宿主工具简记（仅供回顾、勿在回复中仿写）：${rendered.joinToString("、")}$suffix]"
+    return "<orbis_pruned_tool_history>${rendered.joinToString("、")}$suffix</orbis_pruned_tool_history>"
 }
 
 fun createClearedToolSummaryPart(
@@ -158,6 +166,59 @@ fun createClearedToolSummaryPart(
 fun UIMessagePart.isClearedToolSummaryPart(): Boolean =
     this is UIMessagePart.Text && metadata?.get(ORBIS_CLEARED_TOOL_SUMMARY_MARKER) == JsonPrimitive(true)
 
+fun UIMessagePart.isMimickedToolSummaryNoticePart(): Boolean =
+    this is UIMessagePart.Text && metadata?.get(ORBIS_MIMICKED_TOOL_SUMMARY_NOTICE_MARKER) == JsonPrimitive(true)
+
+/**
+ * Detects when a model writes a fake host tool-summary receipt in its own prose instead of
+ * emitting a real tool call. Ignores genuine host-injected summary parts, fenced code blocks,
+ * and inline quotations discussing the format.
+ */
+fun detectMimickedClearedToolSummary(message: UIMessage): Boolean = message.parts.any { part ->
+    if (part !is UIMessagePart.Text ||
+        part.isClearedToolSummaryPart() ||
+        part.isMimickedToolSummaryNoticePart()
+    ) {
+        return@any false
+    }
+    var inCodeFence = false
+    part.text.lineSequence().any { rawLine ->
+        val line = rawLine.trim()
+        if (line.startsWith("```") || line.startsWith("~~~")) {
+            inCodeFence = !inCodeFence
+            false
+        } else {
+            !inCodeFence && (
+                MIMICKED_CLEARED_TOOL_SUMMARY_STANDALONE_REGEX.matches(line) ||
+                    MIMICKED_CLEARED_TOOL_SUMMARY_LEADING_REGEX.containsMatchIn(line)
+                )
+        }
+    }
+}
+
+/**
+ * Appends an idempotent visible host audit notice when a model mimics a pruned tool history
+ * receipt without issuing a real tool call.
+ */
+fun appendMimickedToolSummaryWarning(
+    message: UIMessage,
+    hadRealToolsEarlierInTurn: Boolean = false,
+): UIMessage {
+    if (message.parts.any { it.isMimickedToolSummaryNoticePart() }) return message
+    val noticeText = if (hadRealToolsEarlierInTurn) {
+        "\n\n> ⚠️ 宿主核验提醒：本步未发起新的真实工具调用，上方工具简记为模型正文仿写，相关操作未通过该简记执行（请以真实工具卡片为准）。"
+    } else {
+        "\n\n> ⚠️ 宿主核验提醒：本轮未发起任何真实工具调用，上方工具简记为模型正文仿写，所提到的操作并未实际执行；请点重新生成或让 AI 发起真实工具调用。"
+    }
+    val noticePart = UIMessagePart.Text(
+        text = noticeText,
+        metadata = buildJsonObject {
+            put(ORBIS_MIMICKED_TOOL_SUMMARY_NOTICE_MARKER, true)
+        },
+    )
+    return message.copy(parts = message.parts + noticePart)
+}
+
 internal fun UIMessage.existingClearedToolSummaryBriefs(): List<OrbisClearedToolBrief> {
     val part = parts.firstOrNull { it.isClearedToolSummaryPart() } as? UIMessagePart.Text ?: return emptyList()
     val arr = part.metadata?.get(ORBIS_CLEARED_TOOL_SUMMARY_ITEMS) as? JsonArray ?: return emptyList()
@@ -179,10 +240,7 @@ internal fun insertClearedToolSummaryPart(
     summaryPart: UIMessagePart.Text,
 ): UIMessage {
     val cleanedParts = message.parts.filterNot { it.isClearedToolSummaryPart() }
-    val insertIndex = cleanedParts.indexOfFirst { it !is UIMessagePart.Reasoning }
-        .let { if (it < 0) cleanedParts.size else it }
-    val nextParts = cleanedParts.toMutableList().apply { add(insertIndex, summaryPart) }
-    return message.copy(parts = nextParts)
+    return message.copy(parts = cleanedParts + summaryPart)
 }
 
 internal fun UIMessage.withPrunedToolBriefs(briefs: List<OrbisClearedToolBrief>): UIMessage {

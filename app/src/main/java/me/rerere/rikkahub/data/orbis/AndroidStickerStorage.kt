@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /** A new private namespace: never enumerate old chat uploads, emoji folders, settings or databases. */
 private class AndroidStickerStorage(context: Context) : OrbisStickerStorage {
@@ -107,6 +108,7 @@ class AndroidStickerRepository internal constructor(context: Context) {
     private val application = context.applicationContext
     private val storage = AndroidStickerStorage(application)
     private val core = OrbisStickerRepository(storage)
+    private val resolvedFileCache = ConcurrentHashMap<String, File>()
     val state = core.state
     val writeBlocked = core.writeBlocked
 
@@ -169,8 +171,14 @@ class AndroidStickerRepository internal constructor(context: Context) {
     ) = io { core.updateTags(id, tags, aiNote, sendNoteWithImage) }
     suspend fun moveToFront(id: String): Boolean = io { core.moveToFront(id) }
     suspend fun moveBy(id: String, delta: Int): Boolean = io { core.moveBy(id, delta) }
-    suspend fun removeFromLibrary(id: String) = io { core.removeFromLibrary(id) }
-    suspend fun reloadFromStorage() = io { core.reloadFromStorage() }
+    suspend fun removeFromLibrary(id: String) = io {
+        core.removeFromLibrary(id)
+        resolvedFileCache.remove(id)
+    }
+    suspend fun reloadFromStorage() = io {
+        resolvedFileCache.clear()
+        core.reloadFromStorage()
+    }
     suspend fun readSnapshot(): OrbisStickerState = io { core.readSnapshot() }
     suspend fun imageForSend(id: String): OrbisStickerImage = io { core.imageForSend(id) }
     suspend fun stickerForReferenceSend(id: String): OrbisSticker = io {
@@ -179,10 +187,32 @@ class AndroidStickerRepository internal constructor(context: Context) {
             ?: throw OrbisStickerException("sticker_not_found")
     }
 
+    /** Lock-free UI fast path so scrolling a lazy sticker grid never resets already-resolved tiles to dimmed loading. */
+    fun cachedFileForId(id: String): File? {
+        if (writeBlocked.value || !OrbisStickerRepository.validId(id)) return null
+        val cached = resolvedFileCache[id] ?: return null
+        return if (core.state.value.stickers.any { it.id == id }) cached else null
+    }
+
     /** UI only. Whitelisted ID -> own immutable file; no caller supplied filename/URL is accepted. */
     fun fileForId(id: String): File? = try {
-        if (!OrbisStickerRepository.validId(id) || core.readSnapshot().stickers.none { it.id == id }) null
-        else storage.fileForId(id)
+        if (writeBlocked.value || !OrbisStickerRepository.validId(id)) {
+            null
+        } else {
+            val inCurrentState = core.state.value.stickers.any { it.id == id }
+            val cached = resolvedFileCache[id]
+            if (cached != null && inCurrentState && cached.isFile) {
+                cached
+            } else if (!inCurrentState && core.readSnapshot().stickers.none { it.id == id }) {
+                resolvedFileCache.remove(id)
+                null
+            } else {
+                storage.fileForId(id)?.also { resolvedFileCache[id] = it } ?: run {
+                    resolvedFileCache.remove(id)
+                    null
+                }
+            }
+        }
     } catch (_: Exception) { null }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {

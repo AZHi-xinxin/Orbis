@@ -38,6 +38,7 @@ internal suspend fun HttpResponse.copyBackup(file: File, maxBytes: Long, envelop
     require(maxBytes in 1..ceiling)
     headers["Content-Length"]?.toLongOrNull()?.let { require(it in 0..maxBytes) { "backup_response_too_large" } }
     val coroutine = currentCoroutineContext()
+    val lease = coroutine[BackupProgressLeaseElement]?.lease
     bodyAsChannel().toInputStream().use { input ->
         NativeBackupBudget.Output(file.outputStream(), maxBytes) { file.parentFile!!.usableSpace }.use { output ->
             val buffer = ByteArray(64 * 1024); var total = 0L
@@ -48,6 +49,7 @@ internal suspend fun HttpResponse.copyBackup(file: File, maxBytes: Long, envelop
                 total += count
                 require(total <= maxBytes) { "backup_response_too_large" }
                 output.write(buffer, 0, count)
+                lease?.touch()
             }
         }
     }
@@ -58,8 +60,10 @@ internal fun newBackupHttpClient() = HttpClient(OkHttp) {
     followRedirects = false
     engine { config {
         followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
+        // Per-socket read/write timeouts detect genuine stalls; outer callTimeout allows large
+        // slow-link transfers to run under progress-renewed supervision without an 8-minute cutoff.
         connectTimeout(20, TimeUnit.SECONDS); readTimeout(60, TimeUnit.SECONDS)
-        writeTimeout(120, TimeUnit.SECONDS); callTimeout(8, TimeUnit.MINUTES)
+        writeTimeout(120, TimeUnit.SECONDS); callTimeout(90, TimeUnit.MINUTES)
     } }
 }
 
@@ -101,6 +105,24 @@ internal class RemoteBackupStore(settings: Settings) : AtomicBackupObjectStore, 
             token = requireNotNull(page.nextContinuationToken) { "backup_listing_incomplete" }
             require(tokens.add(token) && tokens.size <= 100) { "backup_listing_incomplete" }
         } while(true)
+        return result
+    }
+    override suspend fun listEntries(): List<BackupRemoteEntry> {
+        if (target == "webdav") return dav.propfind().getOrThrow().filterNot { it.isCollection }
+            .map { BackupRemoteEntry(it.href.trimEnd('/').substringAfterLast('/'), it.lastModified?.toEpochMilli()) }
+            .filter { OverwriteBackupNames.isAllowed(it.name) }
+            .also { require(it.size <= 10_000) { "backup_listing_too_large" } }
+        val result = mutableListOf<BackupRemoteEntry>(); val tokens = hashSetOf<String>(); var token: String? = null
+        do {
+            val page = s3.listObjects(prefix = prefix, continuationToken = token).getOrThrow()
+            result += page.objects.map {
+                BackupRemoteEntry(it.key.removePrefix(prefix), it.lastModified?.toEpochMilli())
+            }.filter { BackupRestorePoint.isMarker(it.name) || BackupRestorePoint.isPayload(it.name) }
+            require(result.size <= 10_000) { "backup_listing_too_large" }
+            if (!page.isTruncated) break
+            token = requireNotNull(page.nextContinuationToken) { "backup_listing_incomplete" }
+            require(tokens.add(token) && tokens.size <= 100) { "backup_listing_incomplete" }
+        } while (true)
         return result
     }
     override suspend fun upload(name: String, file: File) {

@@ -26,6 +26,7 @@ fun TextGenerationParams.orbisSourceHeaders(): Headers {
         "x-session-id",
         "x-st-client-id",
         "x-st-request-id",
+        "x-st-auto-memory",
         "x-orbis-turn-id",
         "x-orbis-step-index",
         "x-orbis-wake-source",
@@ -37,6 +38,9 @@ fun TextGenerationParams.orbisSourceHeaders(): Headers {
         headers.set("X-ST-Client-ID", "orbis-dev")
         // Fresh 32-char lowercase hex for every provider HTTP dispatch, including continuations/retries.
         headers.set("X-ST-Request-ID", java.util.UUID.randomUUID().toString().replace("-", ""))
+        if (skipStAutoMemory) {
+            headers.set("X-ST-Auto-Memory", "off")
+        }
         orbisTurnId?.trim()?.takeIf { ORBIS_TURN_ID_REGEX.matches(it) }?.let {
             headers.set("X-Orbis-Turn-ID", it)
         }

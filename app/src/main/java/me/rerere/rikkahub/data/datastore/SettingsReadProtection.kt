@@ -9,6 +9,12 @@ import kotlinx.coroutines.sync.withLock
 
 internal class StaleSettingsSnapshotException : IllegalStateException("settings_snapshot_stale")
 
+data class SettingsReadProtectionSnapshot(
+    val unavailable: Boolean,
+    val hasSnapshot: Boolean,
+    val lastRevision: Long,
+)
+
 /**
  * A failed read is not an empty, writable store. Keep its last successful snapshot for
  * presentation, but latch full-snapshot writes off for this SettingsStore instance.
@@ -18,6 +24,24 @@ internal class SettingsReadProtection {
     private val mutex = Mutex()
     private var lastSuccessful: Settings? = null
     private var unavailable = false
+    @Volatile
+    private var observedUnavailable = false
+    @Volatile
+    private var observedHasSnapshot = false
+    @Volatile
+    private var observedLastRevision = -1L
+
+    fun snapshot(): SettingsReadProtectionSnapshot = SettingsReadProtectionSnapshot(
+        unavailable = observedUnavailable,
+        hasSnapshot = observedHasSnapshot,
+        lastRevision = observedLastRevision,
+    )
+
+    private fun syncObserved() {
+        observedUnavailable = unavailable
+        observedHasSnapshot = lastSuccessful != null
+        observedLastRevision = lastSuccessful?.readRevision ?: -1L
+    }
 
     fun protect(source: Flow<Settings>): Flow<Settings> = source
         .map { settings ->
@@ -32,6 +56,7 @@ internal class SettingsReadProtection {
                     if (lastSuccessful == null || settings.readRevision >= lastSuccessful!!.readRevision) {
                         lastSuccessful = settings
                     }
+                    syncObserved()
                     checkNotNull(lastSuccessful)
                 }
             }
@@ -40,6 +65,7 @@ internal class SettingsReadProtection {
             if (error !is IOException) throw error
             emit(mutex.withLock {
                 unavailable = true
+                syncObserved()
                 readOnlySnapshot()
             })
         }
@@ -71,11 +97,13 @@ internal class SettingsReadProtection {
             return@withLock false
         } catch (error: IOException) {
             unavailable = true
+            syncObserved()
             publish(readOnlySnapshot())
             throw error
         }
         // Never publish a value as saved before DataStore has accepted it.
         lastSuccessful = saved
+        syncObserved()
         publish(saved)
         true
     }
@@ -101,6 +129,7 @@ internal class SettingsReadProtection {
                 readLatest()
             } catch (error: IOException) {
                 unavailable = true
+                syncObserved()
                 publish?.invoke(readOnlySnapshot())
                 throw error
             }
@@ -109,6 +138,7 @@ internal class SettingsReadProtection {
             }
             if (fresh.readRevision > cached.readRevision) {
                 lastSuccessful = fresh
+                syncObserved()
                 publish?.invoke(fresh)
             }
             fresh

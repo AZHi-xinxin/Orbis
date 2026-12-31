@@ -100,7 +100,7 @@ fun OrbisToolsPage(
     var showCommunity by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("COMMUNITY")) }
     var showWerewolf by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("BOARDGAMES")) }
     var showTabletop by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("TABLETOP")) }
-    var showEncounter by rememberSaveable(initialToolId) { mutableStateOf(startsOpen("ENCOUNTER")) }
+    var showEncounter by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("ENCOUNTER")) }
     var showPrivateRoom by rememberSaveable(initialToolId, selected?.id?.toString()) { mutableStateOf(startsOpen("PRIVATE_ROOM")) }
     var companionSpace by rememberSaveable(initialToolId, selected?.id?.toString()) {
         mutableStateOf(
@@ -233,7 +233,20 @@ when (item.destination) {
                             }
                         }
                         "BOARDGAMES" -> showWerewolf = true
-                        "ENCOUNTER" -> showEncounter = true
+                        "ENCOUNTER" -> {
+                            val encounterConvId = ownerScope?.conversationId ?: conversationId
+                            if (workspace != null && selected != null) {
+                                workspace.openFullscreenGame(
+                                    OrbisActiveGameSession.Encounter(
+                                        sessionId = OrbisActiveGameSession.encounterSessionId(selected.id.toString()),
+                                        assistantId = selected.id.toString(),
+                                        originConversationId = encounterConvId,
+                                    )
+                                )
+                            } else {
+                                showEncounter = true
+                            }
+                        }
                         "TOPIC_REMINDER" -> showTopicReminder = true
                         "AGENT_WORK" -> showAgentWork = true
                         "CONNECTIONS" -> showConnections = true
@@ -254,18 +267,22 @@ when (item.destination) {
                     } else if (id == "ENCOUNTER") {
                         OrbisEncounterBannerCard(
                             title = me.rerere.rikkahub.data.orbis.theme.themeLauncherCatalog.getValue(id),
-                            subtitle = "双人原野 · 灯火草甸",
-                            badgeText = "等待开放",
+                            subtitle = "双人原野 · 与当前助手同游",
+                            badgeText = "进入原野 ›",
                             onClick = action,
                             modifier = tileModifier,
-                            enabled = true,
+                            enabled = selected != null,
                         )
                     } else {
-                        OrbisToolEntryCard(me.rerere.rikkahub.data.orbis.theme.themeLauncherCatalog.getValue(id),
+                        OrbisToolEntryCard(
+                            me.rerere.rikkahub.data.orbis.theme.themeLauncherCatalog.getValue(id),
                             if (id == "TABLETOP") "星夜圆桌 · 人机搭档" else "狼人杀 · 你画我猜",
-                            onClick = action, modifier = tileModifier, enabled = selected != null) {
-                            Icon(if (id == "TABLETOP") HugeIcons.Files02 else HugeIcons.Sparkles,
-                                null, Modifier.size(30.dp), tint = colors.indigo)
+                            onClick = action, modifier = tileModifier, enabled = selected != null,
+                        ) {
+                            Icon(
+                                if (id == "TABLETOP") HugeIcons.Files02 else HugeIcons.Sparkles,
+                                null, Modifier.size(30.dp), tint = colors.indigo,
+                            )
                         }
                     }
                 }
@@ -342,14 +359,30 @@ when (item.destination) {
                     OrbisTabletopPage(selected.id.toString(),ownerScope.conversationId) { closeOverlay("TABLETOP") { showTabletop = false } }
                 }
             }
+            if (showEncounter) {
+                val encounterConvId = ownerScope?.conversationId ?: conversationId
+                if (workspace != null) {
+                    LaunchedEffect(selected.id) {
+                        workspace.openFullscreenGame(
+                            OrbisActiveGameSession.Encounter(
+                                sessionId = OrbisActiveGameSession.encounterSessionId(selected.id.toString()),
+                                assistantId = selected.id.toString(),
+                                originConversationId = encounterConvId,
+                            )
+                        )
+                        closeOverlay("ENCOUNTER") { showEncounter = false }
+                    }
+                } else {
+                    OrbisEncounterPage(
+                        assistantId = selected.id.toString(),
+                        originConversationId = encounterConvId,
+                        close = { closeOverlay("ENCOUNTER") { showEncounter = false } },
+                    )
+                }
+            }
             if (showCalls) OrbisVoiceCallHistorySheet(chatService.voiceCalls,
                 assistantId = selected.id.toString(), onRetry = chatService::retryVoiceCallArchive,
                 onDismiss = { closeOverlay("CALLS") { showCalls = false } })
-        }
-        if (showEncounter) {
-            OrbisEncounterComingSoonPage(
-                onClose = { closeOverlay("ENCOUNTER") { showEncounter = false } },
-            )
         }
         if (showStickers) AlertDialog(
             onDismissRequest = { closeOverlay("STICKERS") { showStickers = false } }, containerColor = colors.panel,

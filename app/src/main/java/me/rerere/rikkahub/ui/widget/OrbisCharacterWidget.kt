@@ -42,7 +42,10 @@ import me.rerere.rikkahub.data.orbis.character.CharacterAssetKind
 import me.rerere.rikkahub.data.orbis.character.CharacterPresentation
 import me.rerere.rikkahub.data.orbis.character.WIDGET_CARD_FROSTED_DARK
 import me.rerere.rikkahub.data.orbis.character.WIDGET_CARD_FROSTED_LIGHT
+import me.rerere.rikkahub.data.orbis.character.WIDGET_CARD_MAX_EDGE
 import me.rerere.rikkahub.data.orbis.character.WIDGET_CARD_TRANSPARENT
+import me.rerere.rikkahub.data.orbis.character.WIDGET_SPRITE_MAX_EDGE
+import me.rerere.rikkahub.data.orbis.character.decodeCharacterBounded
 import me.rerere.rikkahub.data.orbis.character.WidgetTouchThrottle
 import me.rerere.rikkahub.data.orbis.character.WidgetTouchZone
 import me.rerere.rikkahub.data.orbis.character.WidgetUnlockStateStore
@@ -488,12 +491,11 @@ internal fun renderWidgetCardBitmap(
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
         return bitmap
     }
-    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
     var decoded: Bitmap? = presentation.assets.firstOrNull { it.kind == CharacterAssetKind.CARD && it.tag == presentation.card }?.let {
-        val bytes = store.assetBytes(it)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        decodeCharacterBounded(store.assetBytes(it), WIDGET_CARD_MAX_EDGE)
     }
     if (decoded == null) {
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val cardName = presentation.card.takeIf { it in characterCardNames } ?: "cloud-blue"
         decoded = context.assets.open("orbis-character/cards/$cardName.png").use { BitmapFactory.decodeStream(it, null, options) }
     }
@@ -588,16 +590,13 @@ internal fun populateCharacterWidgetArtwork(context: Context,
             )
         }
         views.setTextViewText(R.id.character_widget_hint, pagedGreeting.text)
-        val options = BitmapFactory.Options().apply { inSampleSize = 4 }
         // The full-screen portrait is deliberately not a fallback widget sprite.
         val layers = p.presentation.widgetLayers(System.currentTimeMillis())
         val asset = layers.pose
         if (asset != null) {
-            val bytes = store.assetBytes(asset)
-            thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            thumb = decodeCharacterBounded(store.assetBytes(asset), WIDGET_SPRITE_MAX_EDGE)
             layers.expression?.let { expression ->
-                val faceBytes = store.assetBytes(expression)
-                val face = BitmapFactory.decodeByteArray(faceBytes, 0, faceBytes.size, options)
+                val face = decodeCharacterBounded(store.assetBytes(expression), WIDGET_SPRITE_MAX_EDGE)
                 if (face != null) try {
                     thumb?.let { original ->
                         thumb = characterFaceComposite(original, face, requireNotNull(asset.faceAnchor), requireNotNull(expression.faceAnchor))

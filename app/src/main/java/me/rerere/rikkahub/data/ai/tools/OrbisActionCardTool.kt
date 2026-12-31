@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
@@ -15,17 +16,25 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.model.appearanceForStyle
 import me.rerere.rikkahub.data.model.canUseCallNativeAudio
 import me.rerere.rikkahub.data.model.canUseVideoCallBurstFrames
 import me.rerere.rikkahub.data.orbis.ORBIS_NATIVE_GOMOKU_GAME_ID
 import me.rerere.rikkahub.data.orbis.OrbisMiniGameState
 import me.rerere.rikkahub.data.orbis.integration.OrbisConnectionInputException
 import me.rerere.rikkahub.data.orbis.integration.normalizeTechHubBaseUrl
+import me.rerere.rikkahub.data.orbis.theme.ThemeState
+import me.rerere.rikkahub.ui.components.message.OrbisSafeStorageCleanupSummary
 import me.rerere.rikkahub.ui.components.message.ORBIS_ACTION_CARD_MARKER
+import me.rerere.rikkahub.ui.components.message.temporaryFileKindLabel
+import me.rerere.rikkahub.ui.components.message.temporaryFileKindWireKey
+import me.rerere.rikkahub.utils.fileSizeToString
 import me.rerere.rikkahub.ui.components.message.ORBIS_ACTION_CONNECTION_TARGETS
 import me.rerere.rikkahub.ui.components.message.ORBIS_ACTION_IMPORT_EXPORT_FLOWS
 import me.rerere.rikkahub.ui.components.message.ORBIS_ACTION_QUICK_FIX_KINDS
 import me.rerere.rikkahub.ui.components.message.ORBIS_ACTION_TABLETOP_KINDS
+import me.rerere.rikkahub.ui.components.message.ORBIS_APPEARANCE_TARGETS
+import me.rerere.rikkahub.ui.components.message.ORBIS_APPEARANCE_TOGGLE_SPECS
 import me.rerere.rikkahub.ui.components.message.ORBIS_BLOCKED_QUICK_TOGGLE_TOOLS
 import me.rerere.rikkahub.ui.components.message.ORBIS_CHAT_MODAL_PORTAL_IDS
 import me.rerere.rikkahub.ui.components.message.ORBIS_COMPANION_SETUP_TARGETS
@@ -33,10 +42,21 @@ import me.rerere.rikkahub.ui.components.message.ORBIS_OFFER_ACTION_TOOL_NAME
 import me.rerere.rikkahub.ui.components.message.ORBIS_SAFE_QUICK_TOGGLE_LOCAL_TOOLS
 import me.rerere.rikkahub.ui.components.message.ORBIS_SYSTEM_PERMISSION_JUMPS
 import me.rerere.rikkahub.ui.components.message.OrbisActionCardKind
+import me.rerere.rikkahub.ui.components.message.OrbisInstalledPopupSkinSummary
 import me.rerere.rikkahub.ui.components.message.assistantHasDirectScreenVision
+import me.rerere.rikkahub.ui.components.message.bubbleStyleLabel
+import me.rerere.rikkahub.ui.components.message.buildOrbisAppearanceCatalogJson
 import me.rerere.rikkahub.ui.components.message.isQuickToggleLocalToolEnabled
+import me.rerere.rikkahub.ui.components.message.normalizeFloatingOpacityOrNull
+import me.rerere.rikkahub.ui.components.message.processCardStyleLabel
+import me.rerere.rikkahub.ui.components.message.resolveBubbleStyleOrNull
+import me.rerere.rikkahub.ui.components.message.resolveFloatingPresetExplicitOrNull
+import me.rerere.rikkahub.ui.components.message.resolveFloatingTextColorOptionKeyOrNull
+import me.rerere.rikkahub.ui.components.message.resolveMaterialThemePresetOrNull
 import me.rerere.rikkahub.ui.components.message.resolveOrbisQuickFixPreview
 import me.rerere.rikkahub.ui.components.message.resolveOrbisQuickFixTargetEnabled
+import me.rerere.rikkahub.ui.components.message.resolveProcessCardStyleOrNull
+import me.rerere.rikkahub.ui.components.message.selectableOrbisPaletteOptions
 import me.rerere.rikkahub.ui.pages.orbis.buildOrbisNavigationCatalog
 import me.rerere.rikkahub.ui.pages.orbis.orbisGameKindTitle
 import java.util.Locale
@@ -65,10 +85,13 @@ internal fun createOrbisOfferActionTool(
     address: HostUserAddress = HostUserAddress(),
     readSettings: () -> Settings,
     readMiniGameLibrary: suspend () -> OrbisMiniGameState,
+    readInstalledPopupSkins: suspend () -> List<OrbisInstalledPopupSkinSummary> = { emptyList() },
+    readThemeState: suspend () -> ThemeState? = { null },
+    readSafeStorageCleanupSummary: suspend () -> OrbisSafeStorageCleanupSummary? = { null },
 ): Tool = Tool(
     name = ORBIS_OFFER_ACTION_TOOL_NAME,
     concurrencySafe = true,
-    description = "【第一反应先弹卡】凡需${address.human}打开开关/权限/填密钥/看能力图鉴/进小游戏或桌游/导入导出/跳设置页，优先直接调用本工具在当前回复下弹出一键行动卡，不要先口头让${address.human}去菜单翻找；仅本工具不支持的项再口头指路（只读，由${address.human}点击才生效）。参数 kind：mini_game（game_id=\"native-gomoku\" 或已有 HTML 游戏 ID，可选 open_mode/auto_enable_coplay）；tabletop（game_kind，可选 room_id）；import_export（flow）；connection_setup（target/proposal_id/base_url）；companion_setup（setup_target：enable_companion_tools/app_lock/screen_observation/sentinel_wakeup，傻瓜式一键准备卡，含无视觉模型安全填密钥弹窗，省略返回清单与当前状态）；quick_fix（fix_kind：toggle_local_tool/toggle_call_native_audio/toggle_video_call_burst_frames/toggle_model_continuity/toggle_message_time/toggle_conversation_prompt_injection/toggle_history_reasoning_injection/toggle_global_observation/toggle_model_timeline/toggle_tool_timing_hints/toggle_deferred_tools/open_system_permission/add_auxiliary_model/enable_audio_input/enable_native_audio/enable_ds_reasoning_preset/toggle_voice_call_no_thinking/enable_ai_change_self_avatar/enable_ai_change_human_avatar，可选 target_key/enabled/target_model_id）；portal（destination_id，如 capability_atlas 调出「Orbis 能力图鉴」，省略返回全部入口目录）。结果：返回结构化卡片回执或目录 JSON。",
+    description = "【第一反应先弹卡】凡需${address.human}帮你点一下、连一下、开一下、切窗、输口令、一起进《相遇》或游戏、清理占用空间/内存/缓存、打开开关/权限/换弹窗或主题美化/填密钥/看能力图鉴/导入导出/跳设置页，优先直接调用本工具在当前回复下弹出一键行动卡，并只告诉${address.human}「点下面卡片就行」，绝不要只口头交代技术步骤或让${address.human}去菜单翻找/猜怎么重连；仅本工具不支持的项再口头指路（只读，由${address.human}点击才生效）。参数 kind：appearance（外观美化一键确认卡，支持后台悬浮窗款式/已下载弹窗皮肤/开关、聊天玻璃材质与已保存主题包、系统色盘、气泡与折叠条款式及常用美化开关；省略 appearance_target 返回全部可选清单与当前状态）；mini_game（game_id=\"native-gomoku\" 或已有 HTML 游戏 ID，可选 open_mode/auto_enable_coplay）；tabletop（game_kind，可选 room_id）；import_export（flow）；connection_setup（target/proposal_id/base_url）；companion_setup（setup_target：enable_companion_tools/app_lock/screen_observation/sentinel_wakeup，傻瓜式一键准备卡，含无视觉模型安全填密钥弹窗，省略返回清单与当前状态）；quick_fix（fix_kind：safe_storage_cleanup 一键安全清理空间卡，自动全选 24h 前旧备份与中断残留，点一下即清绝不删聊天与正式存档；或 toggle_local_tool/toggle_call_native_audio/toggle_video_call_burst_frames/toggle_model_continuity/toggle_message_time/toggle_conversation_prompt_injection/toggle_history_reasoning_injection/toggle_global_observation/toggle_model_timeline/toggle_tool_timing_hints/toggle_deferred_tools/open_system_permission/add_auxiliary_model/enable_audio_input/enable_native_audio/enable_ds_reasoning_preset/toggle_voice_call_no_thinking/toggle_voice_call_fast_mode/enable_ai_change_self_avatar/enable_ai_change_human_avatar，可选 target_key/enabled/target_model_id）；portal（destination_id，如 capability_atlas 调出「Orbis 能力图鉴」，tool_encounter 打开《相遇》同游页面并自动绑定当前聊天与解锁 5 个 encounter_* 工具，省略返回全部入口目录）。结果：返回结构化卡片回执或目录 JSON。",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -159,6 +182,25 @@ internal fun createOrbisOfferActionTool(
                     put("enum", JsonArray(ORBIS_COMPANION_SETUP_TARGETS.keys.sorted().map(::JsonPrimitive)))
                     put("description", "kind=companion_setup 可选：enable_companion_tools/app_lock/screen_observation/sentinel_wakeup；省略时返回全部清单及当前模型视觉/陪伴工具状态。")
                 })
+                put("appearance_target", buildJsonObject {
+                    put("type", "string")
+                    put("enum", JsonArray(ORBIS_APPEARANCE_TARGETS.sorted().map(::JsonPrimitive)))
+                    put("description", "kind=appearance 可选：floating_popup_preset/floating_popup_skin/floating_popup_enabled/chat_material_preset/chat_theme/system_palette/bubble_style/process_card_style/appearance_toggle；省略时返回全部可选外观、已安装主题/弹窗皮肤与当前状态目录。")
+                })
+                put("appearance_value", buildJsonObject {
+                    put("type", "string")
+                    put("maxLength", 120)
+                    put("description", "kind=appearance 时指定目标款式/皮肤/主题/色盘 ID（例如 orbis-material-frosted、orbis-material-liquid-still、orbis-material-ice、frosted_glass、original、silk、glass、frosted 等）。")
+                })
+                put("appearance_opacity", buildJsonObject {
+                    put("type", "number")
+                    put("description", "kind=appearance 且 appearance_target=floating_popup_preset（仅暗雾磨砂/冰透玻璃/蓝白简洁）可选：底材不透明度 0.20..1.0。")
+                })
+                put("appearance_text_color", buildJsonObject {
+                    put("type", "string")
+                    put("maxLength", 32)
+                    put("description", "kind=appearance 且 appearance_target=floating_popup_preset（仅暗雾磨砂/冰透玻璃/蓝白简洁）可选：auto/pure_white/warm_ivory/ice_cyan/sakura_mist/mint_glow/deep_ink/espresso/pine_ink。")
+                })
                 put("destination_id", buildJsonObject {
                     put("type", "string")
                     put("maxLength", 80)
@@ -180,6 +222,7 @@ internal fun createOrbisOfferActionTool(
                 "target", "proposal_id", "base_url",
                 "fix_kind", "target_key", "enabled", "target_model_id",
                 "setup_target",
+                "appearance_target", "appearance_value", "appearance_opacity", "appearance_text_color",
                 "destination_id",
             )
             require(args.keys.all { it in allowedKeys }) { "invalid_action_card_parameters" }
@@ -194,6 +237,12 @@ internal fun createOrbisOfferActionTool(
                 val prim = elem as? JsonPrimitive ?: error("invalid_action_card_parameters")
                 require(!prim.isString) { "invalid_action_card_parameters" }
                 return prim.booleanOrNull ?: error("invalid_action_card_parameters")
+            }
+            fun num(key: String): Double? {
+                val elem = args[key] ?: return null
+                val prim = elem as? JsonPrimitive ?: error("invalid_action_card_parameters")
+                require(!prim.isString) { "invalid_action_card_parameters" }
+                return prim.doubleOrNull ?: error("invalid_action_card_parameters")
             }
 
             val kind = OrbisActionCardKind.fromWireOrNull(str("kind", 40))
@@ -226,6 +275,34 @@ internal fun createOrbisOfferActionTool(
                             put("subtitle", customSubtitle ?: "点击直接弹出系统内置九路五子棋浮窗，并连上当前窗口真身对弈")
                             customHint?.let { put("hint", it) }
                             put("host_note", "已在回复下方渲染系统内置九路五子棋一键开下卡片（无需重写 HTML）；${address.human}点一下即可开局并连上当前窗口真身对弈，落子后宿主会自动通知你用 orbis_games_coplay 执白回应。")
+                        }
+                    } else if (game == null && gameId.trim().lowercase(Locale.ROOT) in setOf("encounter", "相遇", "tool_encounter", "orbis_encounter")) {
+                        val encounterPortal = buildOrbisNavigationCatalog(
+                            settings = settings,
+                            ownerAssistantId = assistantId,
+                            conversationId = conversationId,
+                            consultationVisible = false,
+                        ).firstOrNull { it.id == "tool_encounter" && it.destination != null }
+                        if (encounterPortal != null) {
+                            buildJsonObject {
+                                put("ok", true)
+                                put("marker", ORBIS_ACTION_CARD_MARKER)
+                                put("kind", OrbisActionCardKind.PORTAL.wireName)
+                                put("destination_id", "tool_encounter")
+                                put("title", customTitle ?: encounterPortal.title)
+                                put("subtitle", customSubtitle ?: encounterPortal.subtitle)
+                                customHint?.let { put("hint", it) }
+                                put(
+                                    "host_note",
+                                    "已自动兼容转为「相遇」直达卡片（下次可直接传 kind=\"portal\", destination_id=\"tool_encounter\"；点开后同游工具会自动解锁，无需让${address.human}去「工具目录」手动勾选开关）。平时开局或续接原房也可直接调用 encounter_join。",
+                                )
+                            }
+                        } else {
+                            return@Tool listOf(UIMessagePart.Text(buildJsonObject {
+                                put("ok", false)
+                                put("error", "game_not_found")
+                                put("note", "当前版本《相遇》尚未开放；系统内置九路五子棋请直接传 game_id=\"$ORBIS_NATIVE_GOMOKU_GAME_ID\"。")
+                            }.toString()))
                         }
                     } else if (game == null) {
                         return@Tool listOf(UIMessagePart.Text(buildJsonObject {
@@ -441,6 +518,9 @@ internal fun createOrbisOfferActionTool(
                         desiredEnabled = pinnedEnabled,
                         ownerAssistantId = assistantId,
                     )
+                    val cleanupSummary = if (fixKind == "safe_storage_cleanup") {
+                        runCatching { readSafeStorageCleanupSummary() }.getOrNull()
+                    } else null
                     buildJsonObject {
                         put("ok", true)
                         put("marker", ORBIS_ACTION_CARD_MARKER)
@@ -450,15 +530,41 @@ internal fun createOrbisOfferActionTool(
                         targetKey?.let { put("target_key", it) }
                         pinnedEnabled?.let { put("enabled", it) }
                         targetModelId?.let { put("target_model_id", it) }
+                        if (cleanupSummary != null) {
+                            put("reclaimable_count", cleanupSummary.totalCount)
+                            put("reclaimable_bytes", cleanupSummary.totalBytes)
+                            put("reclaimable_human", cleanupSummary.totalBytes.fileSizeToString())
+                            put("categories", buildJsonArray {
+                                cleanupSummary.byKindCount.forEach { (k, cnt) ->
+                                    val bytes = cleanupSummary.byKindBytes[k] ?: 0L
+                                    if (cnt > 0 || bytes > 0L) {
+                                        add(buildJsonObject {
+                                            put("key", temporaryFileKindWireKey(k))
+                                            put("label", temporaryFileKindLabel(k))
+                                            put("count", cnt)
+                                            put("bytes", bytes)
+                                            put("human", bytes.fileSizeToString())
+                                        })
+                                    }
+                                }
+                            })
+                        }
                         put("subtitle", preview.description)
                         put("already_satisfied", preview.alreadySatisfied)
                         put("status_label", preview.statusLabel)
                         put(
                             "host_note",
-                            if (fixKind == "open_system_permission") {
-                                "已在回复下方渲染系统权限直达卡（仅跳转，不自动修改任何权限）。"
-                            } else {
-                                "已在回复下方渲染固定宿主文案的确认卡（已绑定当前助手与目标状态，绝不擅自修改设置，须${address.human}亲手点击才生效）。"
+                            when {
+                                fixKind == "open_system_permission" ->
+                                    "已在回复下方渲染系统权限直达卡（仅跳转，不自动修改任何权限）。"
+                                fixKind == "safe_storage_cleanup" && cleanupSummary != null && cleanupSummary.totalCount > 0 ->
+                                    "已在回复下方渲染「一键安全清理空间」确认卡，已默认全选 ${cleanupSummary.totalCount} 项可安全清理的 24 小时前临时与中断残留（约 ${cleanupSummary.totalBytes.fileSizeToString()}），${address.human}在卡片里点一下「一键清理」即可释放空间，绝不删聊天记录、头像壁纸、正式存档或工作区。"
+                                fixKind == "safe_storage_cleanup" && cleanupSummary != null ->
+                                    "已在回复下方渲染「一键安全清理空间」确认卡。当前扫描安全自清理区为 0 项（暂无超过 24 小时的旧临时或中断残留），可引导${address.human}点卡片上的「查看空间明细」按分类查看聊天附件、本机正式自动存档或 AI 工作区的实际占用。"
+                                fixKind == "safe_storage_cleanup" ->
+                                    "已在回复下方渲染「一键安全清理空间」确认卡，卡片会自动扫描并默认全选所有可安全清理的 24 小时前临时与中断残留，${address.human}点一下即可释放空间，绝不删聊天记录与正式存档。"
+                                else ->
+                                    "已在回复下方渲染固定宿主文案的确认卡（已绑定当前助手与目标状态，绝不擅自修改设置，须${address.human}亲手点击才生效）。"
                             },
                         )
                     }
@@ -515,6 +621,129 @@ internal fun createOrbisOfferActionTool(
                     }
                 }
 
+                OrbisActionCardKind.APPEARANCE -> {
+                    val target = str("appearance_target", 48)?.lowercase(Locale.ROOT)
+                    if (target == null) {
+                        val skins = runCatching { readInstalledPopupSkins() }.getOrDefault(emptyList())
+                        val themeState = runCatching { readThemeState() }.getOrNull()
+                        return@Tool listOf(
+                            UIMessagePart.Text(
+                                buildOrbisAppearanceCatalogJson(
+                                    settings = settings,
+                                    assistantId = assistantId,
+                                    installedPopupSkins = skins,
+                                    themeState = themeState,
+                                ).toString()
+                            )
+                        )
+                    }
+                    if (target !in ORBIS_APPEARANCE_TARGETS) error("unsupported_appearance_target")
+                    val rawValue = str("appearance_value", 120)
+                    val targetKey = str("target_key", 80)?.lowercase(Locale.ROOT)
+                    val desiredEnabled = bool("enabled")
+                    val opacity = num("appearance_opacity")?.let(::normalizeFloatingOpacityOrNull)
+                    val textColor = str("appearance_text_color", 32)?.let {
+                        resolveFloatingTextColorOptionKeyOrNull(it) ?: error("invalid_appearance_value")
+                    }
+
+                    var normalizedValue: String? = null
+                    var displayName: String? = null
+                    var pinnedEnabled: Boolean? = desiredEnabled
+
+                    when (target) {
+                        "floating_popup_preset" -> {
+                            val preset = resolveFloatingPresetExplicitOrNull(rawValue) ?: error("invalid_appearance_value")
+                            normalizedValue = preset.key
+                            displayName = preset.label
+                        }
+                        "floating_popup_skin" -> {
+                            val skinId = rawValue?.lowercase(Locale.ROOT)?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                                ?: error("invalid_appearance_value")
+                            val skins = runCatching { readInstalledPopupSkins() }.getOrDefault(emptyList())
+                            val matched = skins.firstOrNull { it.id == skinId } ?: error("appearance_skin_not_found")
+                            normalizedValue = matched.id
+                            displayName = matched.name
+                        }
+                        "floating_popup_enabled" -> {
+                            pinnedEnabled = desiredEnabled ?: !settings.displaySetting.enableFloatingChatWindow
+                        }
+                        "chat_material_preset" -> {
+                            val preset = resolveMaterialThemePresetOrNull(rawValue) ?: error("invalid_appearance_value")
+                            normalizedValue = preset.id
+                            displayName = preset.title
+                        }
+                        "chat_theme" -> {
+                            val v = rawValue ?: error("invalid_appearance_value")
+                            if (v.equals("original", ignoreCase = true) || v == "原生" || v == "原生外观") {
+                                normalizedValue = "original"
+                                displayName = "原生外观"
+                            } else {
+                                val themeState = runCatching { readThemeState() }.getOrNull()
+                                val entry = themeState?.entries?.firstOrNull { it.id == v }
+                                    ?: error("appearance_theme_not_found")
+                                val latest = entry.versions.lastOrNull() ?: error("appearance_theme_not_found")
+                                normalizedValue = entry.id
+                                displayName = latest.body.name
+                            }
+                        }
+                        "system_palette" -> {
+                            val v = rawValue ?: error("invalid_appearance_value")
+                            val opt = selectableOrbisPaletteOptions(settings).firstOrNull {
+                                it.id.equals(v, ignoreCase = true) || it.title.equals(v, ignoreCase = true)
+                            } ?: error("invalid_appearance_value")
+                            normalizedValue = opt.id
+                            displayName = opt.title
+                        }
+                        "bubble_style" -> {
+                            val style = resolveBubbleStyleOrNull(rawValue) ?: error("invalid_appearance_value")
+                            normalizedValue = style.name.lowercase(Locale.ROOT)
+                            displayName = bubbleStyleLabel(style)
+                        }
+                        "process_card_style" -> {
+                            val style = resolveProcessCardStyleOrNull(rawValue) ?: error("invalid_appearance_value")
+                            normalizedValue = style.name.lowercase(Locale.ROOT)
+                            displayName = processCardStyleLabel(style)
+                        }
+                        "appearance_toggle" -> {
+                            val key = targetKey?.takeIf { it in ORBIS_APPEARANCE_TOGGLE_SPECS }
+                                ?: error("invalid_appearance_value")
+                            displayName = ORBIS_APPEARANCE_TOGGLE_SPECS.getValue(key).title
+                            if (pinnedEnabled == null) {
+                                val ds = settings.displaySetting
+                                val isDs = me.rerere.rikkahub.ui.theme.isDeepSeekAppearance(
+                                    me.rerere.rikkahub.ui.theme.resolveThemeForAppearance(settings.themeId, settings.customThemes)
+                                )
+                                val app = ds.appearanceForStyle(isDs)
+                                val current = when (key) {
+                                    "floating_stars" -> app.floatingStars
+                                    "reduce_motion" -> app.reduceMotion
+                                    "long_press_bubble_actions" -> ds.longPressBubbleActions
+                                    "compact_thinking_and_tools" -> ds.compactThinkingAndTools
+                                    else -> false
+                                }
+                                pinnedEnabled = !current
+                            }
+                        }
+                    }
+
+                    buildJsonObject {
+                        put("ok", true)
+                        put("marker", ORBIS_ACTION_CARD_MARKER)
+                        put("kind", kind.wireName)
+                        put("appearance_target", target)
+                        normalizedValue?.let { put("appearance_value", it) }
+                        displayName?.let { put("appearance_display_name", it) }
+                        targetKey?.let { put("target_key", it) }
+                        pinnedEnabled?.let { put("enabled", it) }
+                        if (target == "floating_popup_preset") {
+                            opacity?.let { put("appearance_opacity", it.toDouble()) }
+                            textColor?.let { put("appearance_text_color", it) }
+                        }
+                        put("owner_assistant_id", assistantId)
+                        put("host_note", "已在回复下方渲染外观美化确认卡，由${address.human}亲手点击「一键应用」后才会立即生效；随时可在对应美化设置页改回。")
+                    }
+                }
+
                 OrbisActionCardKind.PORTAL -> {
                     val navEntries = buildOrbisNavigationCatalog(
                         settings = settings,
@@ -559,10 +788,10 @@ internal fun createOrbisOfferActionTool(
                         put(
                             "host_note",
                             if (destId == "tool_encounter") {
-                                "已在回复下方渲染「相遇」入口卡片；《相遇》目前处于内测等待开放状态，点进去会显示「等待开放」说明页，当前版本暂不支持建房或入座。"
+                                "已在回复下方渲染「相遇」一键直达卡片（${address.human}点一下就能直接打开《相遇》同游画面并自动绑定当前聊天、解锁同游工具，无需去菜单翻找也无需手动勾选）。你可以直接告诉${address.human}「点下面的卡片进来就行」；而你自己后台静默入座或续接原房可直接调用 encounter_join(resume=true)，不需要麻烦${address.human}口头帮你重连。"
                             } else {
                                 "已在回复下方渲染直达卡片，${address.human}点一下即可跳转。"
-                            }
+                            },
                         )
                     }
                 }
@@ -582,6 +811,10 @@ internal fun createOrbisOfferActionTool(
                 "unsupported_tabletop_kind" -> "game_kind 必须是 ${ORBIS_ACTION_TABLETOP_KINDS.sorted().joinToString("/")} 之一；若要下系统内置九路五子棋，请用 kind=\"mini_game\", game_id=\"$ORBIS_NATIVE_GOMOKU_GAME_ID\"。"
                 "unsupported_quick_fix_kind" -> "fix_kind 必须是 ${ORBIS_ACTION_QUICK_FIX_KINDS.sorted().joinToString("/")} 之一。"
                 "unsupported_companion_setup_target" -> "setup_target 必须是 ${ORBIS_COMPANION_SETUP_TARGETS.keys.sorted().joinToString("/")} 之一。"
+                "unsupported_appearance_target" -> "appearance_target 必须是 ${ORBIS_APPEARANCE_TARGETS.sorted().joinToString("/")} 之一；省略 appearance_target 可查询全部可选清单。"
+                "invalid_appearance_value" -> "外观参数不匹配可选清单；可先调用 orbis_offer_action(kind=\"appearance\") 省略 appearance_target 查看本机全部可用选项。"
+                "appearance_skin_not_found" -> "本机尚未下载该弹窗皮肤；可先调 orbis_offer_action(kind=\"appearance\") 查看已下载皮肤，或弹 portal(destination_id=\"market\") 引导前往市场「弹窗」分类下载。"
+                "appearance_theme_not_found" -> "当前助手主题库中未找到该已发布主题；可先调 orbis_offer_action(kind=\"appearance\") 查看本机已保存主题列表。"
                 "high_privilege_tool_requires_settings_page" -> "该能力涉及高危设备控制或全局免确认授权，不支持通过快捷开关卡修改；请改用 quick_fix(fix_kind=\"open_system_permission\", target_key=\"phone_connection\" 或 \"tool_approvals\") 或 portal 跳转原授权页由人类核对。"
                 "unknown_local_tool_key" -> "未识别的 target_key；可调用 orbis_offer_action(kind=\"quick_fix\", fix_kind=\"toggle_local_tool\") 省略 target_key 查询白名单与实时状态。"
                 "unknown_system_permission_key" -> "未识别的系统权限键；可调用 orbis_offer_action(kind=\"quick_fix\", fix_kind=\"open_system_permission\") 省略 target_key 查询可用列表。"

@@ -81,8 +81,11 @@ class ArchiveCapacityTest {
     @Test fun unsafePathsStayRejected() {
         listOf("../a", "/a", "a\\b", "C:/a", "a//b", "a/./b", "a\u0000b").forEach { path ->
             assertEquals(ArchiveFailure.UNSAFE_PATH, failure { ArchiveCapacity.requireSafePath(path) }.reason)
+            assertEquals(ArchiveFailure.UNSAFE_PATH, failure { ArchiveCapacity.requireSafePath(path, allowNonDriveColon = true) }.reason)
         }
         ArchiveCapacity.requireSafePath("upload/test.jpg")
+        assertEquals(ArchiveFailure.UNSAFE_PATH, failure { ArchiveCapacity.requireSafePath("files/2026-12-30T10:20:30.log") }.reason)
+        ArchiveCapacity.requireSafePath("files/2026-12-30T10:20:30.log", allowNonDriveColon = true)
     }
 
     private fun failure(block: () -> Unit): ArchiveReadException = try {

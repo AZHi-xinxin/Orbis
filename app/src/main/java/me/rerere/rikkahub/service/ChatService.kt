@@ -652,6 +652,7 @@ class ChatService(
     private class VoiceReplyBinding(val conversationId: Uuid, val callId: String, val messageId: Uuid,
         val ingressEpoch: Long) {
         @Volatile var cancelled = false
+        val stream = me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel()
     }
     private val voiceIngressEpochs = ConcurrentHashMap<Uuid, Long>()
     private fun newVoiceReplyBinding(conversationId: Uuid, callId: String) =
@@ -661,7 +662,11 @@ class ChatService(
         binding.ingressEpoch == (voiceIngressEpochs[binding.conversationId] ?: 0L) &&
         !queueControls.isResetting(binding.conversationId)
     private val voiceReplyBindings = ConcurrentHashMap<Deferred<String?>, VoiceReplyBinding>()
+    private val voiceReplyStreams = ConcurrentHashMap<Uuid, me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel>()
     private val voiceGenerationJobs = ConcurrentHashMap<Uuid, Job>()
+
+    fun voiceReplyStream(reply: Deferred<String?>): me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel? =
+        voiceReplyBindings[reply]?.stream
     // Bound before capture starts; new speech must not wait on the archive's disk mutex.
     private val liveVoiceContexts = ConcurrentHashMap<String, OrbisVoiceCallRecord>()
     // RAM-only scope for calls created after dismissal (empty means no new call yet).
@@ -799,7 +804,12 @@ class ChatService(
             queued.await()
         }
         voiceReplyBindings[observer] = binding
-        observer.invokeOnCompletion { voiceReplyBindings.remove(observer, binding) }
+        voiceReplyStreams[binding.messageId] = binding.stream
+        observer.invokeOnCompletion {
+            voiceReplyBindings.remove(observer, binding)
+            voiceReplyStreams.remove(binding.messageId, binding.stream)
+            if (it != null) binding.stream.abort() else binding.stream.finish()
+        }
         observer.start()
         return observer
     }
@@ -832,7 +842,12 @@ class ChatService(
                 orbisUserMessageTime = capturedTime, originalAudio = scopedAudio)
         }
         voiceReplyBindings[reply] = binding
-        reply.invokeOnCompletion { voiceReplyBindings.remove(reply, binding) }
+        voiceReplyStreams[binding.messageId] = binding.stream
+        reply.invokeOnCompletion {
+            voiceReplyBindings.remove(reply, binding)
+            voiceReplyStreams.remove(binding.messageId, binding.stream)
+            if (it != null) binding.stream.abort() else binding.stream.finish()
+        }
         // Archive observer is separate from inference and cancellation; preserve the same ID.
         appScope.launch(Dispatchers.IO) {
             runCatching { voiceCalls.update(callId) { old ->
@@ -890,7 +905,12 @@ class ChatService(
             }
         }
         voiceReplyBindings[observer] = binding
-        observer.invokeOnCompletion { voiceReplyBindings.remove(observer, binding) }
+        voiceReplyStreams[binding.messageId] = binding.stream
+        observer.invokeOnCompletion {
+            voiceReplyBindings.remove(observer, binding)
+            voiceReplyStreams.remove(binding.messageId, binding.stream)
+            if (it != null) binding.stream.abort() else binding.stream.finish()
+        }
         observer.start()
         return observer
     }
@@ -899,6 +919,7 @@ class ChatService(
     fun cancelVoiceCallReply(conversationId: Uuid, callId: String, reply: Deferred<String?>) {
         val binding = voiceReplyBindings[reply]?.takeIf { it.conversationId == conversationId && it.callId == callId } ?: return
         binding.cancelled = true
+        binding.stream.abort()
         val session = sessions[conversationId] ?: return
         synchronized(session) {
             val exactJob = voiceGenerationJobs[binding.messageId]
@@ -1071,7 +1092,10 @@ class ChatService(
     }
 
     private fun notifyTabletopEventSettled(event: OrbisInboxEvent) {
-        if (me.rerere.rikkahub.data.orbis.isTabletopEventSource(event.source) && ":ended:" in event.eventId) {
+        if ((me.rerere.rikkahub.data.orbis.isTabletopEventSource(event.source) ||
+                me.rerere.rikkahub.data.orbis.isEncounterEventSource(event.source)) &&
+            ":ended:" in event.eventId
+        ) {
             me.rerere.rikkahub.data.orbis.tabletop.TabletopConversationHost.get(context).onEventCompleted(this, event)
         }
     }
@@ -2084,6 +2108,54 @@ class ChatService(
         }
     }
 
+    fun hasActiveEncounterWake(source: String): Boolean =
+        orbisEvents.inbox.state.value.events.any { event ->
+            event.source == source &&
+                ":wake:" in event.eventId &&
+                !event.historyCommitted &&
+                event.state in setOf("accepted", "queued", "displayed", "generating", "pending_tool")
+        }
+
+    fun isConversationBusyForEncounterWake(conversationId: String): Boolean =
+        runCatching { Uuid.parse(conversationId) }.getOrNull()?.let { id ->
+            val session = sessions[id]
+            session != null && (
+                session.hasUnfinishedJobs() ||
+                    session.submittingMessage != null ||
+                    session.humanContinuation.value != null ||
+                    session.messageQueue.state.value.messages.isNotEmpty()
+                )
+        } == true
+
+    fun latestHumanMessageAtMs(conversationId: String): Long =
+        runCatching { Uuid.parse(conversationId) }.getOrNull()?.let { id ->
+            val session = sessions[id] ?: return@let 0L
+            val visible = session.humanContinuation.value?.state?.value ?: session.state.value
+            visible.currentMessages.lastOrNull {
+                it.role == MessageRole.USER && it.orbisEvent == null
+            }?.createdAt?.toInstant(kotlinx.datetime.TimeZone.currentSystemDefault())?.toEpochMilliseconds() ?: 0L
+        } ?: 0L
+
+    suspend fun suppressSupersededEncounterWakes(source: String, observedAtMs: Long): Int =
+        withContext(Dispatchers.IO) {
+            if (observedAtMs <= 0L) return@withContext 0
+            var cleared = 0
+            orbisEvents.inbox.state.value.events.forEach { event ->
+                val eventTs = event.occurredAt ?: event.receivedAt
+                if (event.source == source &&
+                    ":wake:" in event.eventId &&
+                    !event.attemptStarted &&
+                    event.state in setOf("accepted", "queued") &&
+                    eventTs > 0L &&
+                    eventTs <= observedAtMs
+                ) {
+                    orbisEvents.inbox.mark(event.id, "suppressed", "encounter_observed_by_tool")
+                    cleared++
+                }
+            }
+            cleared
+        }
+
     suspend fun bindOrbisEvents(sources: Set<String>, binding: OrbisEventBinding) = orbisEventDispatchMutex.withLock {
         val target = conversationRepo.getConversationById(Uuid.parse(binding.conversationId))
         require(target != null && target.assistantId.toString() == binding.assistantId) { "event_target_invalid" }
@@ -2280,6 +2352,11 @@ class ChatService(
                     session.manualContextWriteInProgress || queueControls.isResetting(id) ||
                     gatewayStopInFlight.contains(id) ||
                     isReasoningOptimizationRunning(id)) return
+                // Encounter companion wakes strictly yield to any queued human chat message.
+                if (me.rerere.rikkahub.data.orbis.isEncounterEventSource(event.source) &&
+                    ":wake:" in event.eventId &&
+                    session.messageQueue.state.value.messages.isNotEmpty()
+                ) return
                 val parts = eventMessageParts(event)
                 if (!orbisEvents.inbox.claimIndependentDispatch(event.id)) return
                 val input = QueuedMessage(id = messageId, parts = parts, answer = event.wake,
@@ -3403,8 +3480,11 @@ class ChatService(
             routeLabel: String? = null,
             automaticHoldReason: String? = null,
         ) {
+            val notice = gatewaySingleLaneRecoveryNotice(failure, routeLabel, automaticHoldReason)
             if (review == null && onSingleLaneFailure != null) {
-                onSingleLaneFailure(gatewaySingleLaneRecoveryNotice(failure, routeLabel, automaticHoldReason))
+                onSingleLaneFailure(notice)
+            } else if (review != null && onReviewFailure != null) {
+                onReviewFailure(notice)
             }
         }
         if (review == null && onSingleLaneFailure != null) {
@@ -3447,14 +3527,33 @@ class ChatService(
         }
         val scopeBefore = gatewayRecoveryScopeStore.status(id, fingerprint)
         val reviewedRoutes = if (review == null) null else {
-            if (!explicitHuman || review.conversationId != session.id || review.assistantId != before.assistantId ||
-                fingerprint != review.current || gatewayRecoveryHoldStore.pauseReason(id) != "gateway_terminal_unconfirmed")
+            if (!explicitHuman || review.conversationId != session.id || review.assistantId != before.assistantId) {
+                onReviewFailure?.invoke("原会话或助手归属已变化，请关闭弹窗刷新状态后重新核对。")
                 return false
-            val latest = gatewayRecoveryScopeStore.conflict(id) ?: return false
+            }
+            if (fingerprint != review.current) {
+                onReviewFailure?.invoke("弹窗打开后当前模型或连接配置已变化，请关闭弹窗后重新核对。")
+                return false
+            }
+            val liveHoldReason = runCatching { gatewayRecoveryHoldStore.pauseReason(id) }.getOrElse {
+                reportSingleLaneFailure(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE)
+                return false
+            }
+            if (liveHoldReason != "gateway_terminal_unconfirmed") {
+                onReviewFailure?.invoke("旧连接冲突保护标记已变更或已解除，请关闭弹窗刷新状态。")
+                return false
+            }
+            val latest = gatewayRecoveryScopeStore.conflict(id) ?: run {
+                onReviewFailure?.invoke("旧连接冲突记录已清空，请关闭弹窗刷新状态。")
+                return false
+            }
             val resolved = withContext(Dispatchers.Default) {
                 resolveGatewayReview(latest, before.assistantId, settingsBefore)
             }
-            if (resolved.check != review) return false
+            if (resolved.check != review) {
+                onReviewFailure?.invoke("核对期间旧连接列表或配置已发生变化，请关闭弹窗重新打开核对。")
+                return false
+            }
             resolved.routes
         }
         val freshBefore = freshHumanStatus(session)
@@ -3528,12 +3627,28 @@ class ChatService(
         }
         if (!ready) {
             if (review != null && onReviewFailure != null) {
-                val explicitReason = automaticBefore?.takeIf(::isExplicitLocalAutomaticHoldReason)
-                if (acknowledgedLocalHoldReason != null && automaticBefore != acknowledgedLocalHoldReason) {
-                    onReviewFailure("窗口的本地保护原因已变化，请关闭弹窗重新核对后再恢复。")
-                } else if (explicitReason != null && acknowledgedLocalHoldReason != explicitReason) {
-                    onReviewFailure("当前窗口存在未确认或已变化的本地保护原因，请关闭弹窗重新核对后再恢复。")
-                }
+                onReviewFailure(
+                    classifyReviewedGatewayPreProbeFailure(
+                        gatewayHoldStatus = gatewayBefore,
+                        queuePauseStatus = queuePauseStore.status(id),
+                        guardStatus = guardBefore,
+                        freshStatus = freshBefore,
+                        automaticHoldReason = automaticBefore,
+                        acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+                        sessionInitialized = session.isInitialized,
+                        voiceRecoveryCompleted = voiceRecovery.isCompleted,
+                        generationRecoveryBlocked = session.generationRecoveryBlocked,
+                        hasActiveLocalWork = session.hasUnfinishedJobs() || session.submittingMessage != null ||
+                            session.manualContextWriteInProgress,
+                        hasPendingTools = before.currentMessages.any { it.getTools().any { tool -> !tool.isExecuted } },
+                        hasActiveCall = calls.size >= 1000 || calls.any {
+                            it.status in setOf(OrbisVoiceCallStatus.CONNECTING, OrbisVoiceCallStatus.ACTIVE) ||
+                                it.archiveStatus == OrbisVoiceArchiveStatus.GENERATING
+                        },
+                        capturedOwnersMatch = capturedOwnersMatch(),
+                        routeLabel = routeLabel,
+                    )
+                )
             }
             if (review == null && onSingleLaneFailure != null) {
                 reportSingleLaneFailure(
@@ -5058,17 +5173,24 @@ class ChatService(
                 input.boundaryRecoveryRevision?.let { revision ->
                     boundaryHost.requireInput(snapshot.assistantId.toString(), session.id.toString(), revision)
                 }
+                val voiceStream = input.voiceCallId?.takeIf { input.voiceCallKind in setOf("turn", "opening", "visual") }
+                    ?.let { voiceReplyStreams[input.id] }
                 val completed = generateHumanContinuation(session, lane, snapshot, owner, publish, voiceRecord,
-                    boundaryRecoveryRevision = input.boundaryRecoveryRevision)
+                    boundaryRecoveryRevision = input.boundaryRecoveryRevision, voiceStream = voiceStream)
                 if (lane.isCurrent(owner)) {
                     val previousIds = snapshot.currentMessages.map { it.id }.toSet()
                     val messages = lane.state.value.currentMessages.filter { it.id !in previousIds }
                     // Waiting for a decision is a normal suspended turn, not a failed reply.
-                    input.reply?.complete(messages.filter { it.role == MessageRole.ASSISTANT }
-                        .mapNotNull { it.privateRoomAutomaticSpeechText() }.joinToString("\n").ifBlank { null })
+                    val finalSpeechText = messages.filter { it.role == MessageRole.ASSISTANT }
+                        .mapNotNull { it.privateRoomAutomaticSpeechText() }.joinToString("\n").ifBlank { null }
+                    voiceStream?.finish()
+                    input.reply?.complete(finalSpeechText)
                     if (input.reply == null && input.voiceCallId == null) notifyGenerationDone(session, completed)
+                } else {
+                    voiceStream?.abort()
                 }
             } catch (error: Exception) {
+                input.voiceCallId?.let { voiceReplyStreams[input.id]?.abort() }
                 input.reply?.completeExceptionally(error)
                 throw error
             }
@@ -5100,6 +5222,7 @@ class ChatService(
         requireImageInput: Boolean = false,
         allowCompaction: Boolean = true,
         boundaryRecoveryRevision: Long? = null,
+        voiceStream: me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel? = null,
     ): Boolean {
         fun requireOwner() {
             if (!lane.isCurrent(owner)) throw CancellationException("已由新的人类消息接替")
@@ -5109,6 +5232,7 @@ class ChatService(
                     binding?.enabled != true || binding.assistantId != event.assistantId ||
                     binding.conversationId != event.conversationId ||
                     !(if (me.rerere.rikkahub.data.orbis.isTabletopEventSource(event.source) ||
+                        me.rerere.rikkahub.data.orbis.isEncounterEventSource(event.source) ||
                         me.rerere.rikkahub.data.orbis.isDeviceEventSource(event.source)) nativeSentinels.mayDeliver(event)
                     else me.rerere.rikkahub.data.orbis.sentinel.sentinelMayDeliver(nativeSentinels.rules.state.value, event)))
                     throw CancellationException("通知已暂停或原对话绑定改变")
@@ -5303,6 +5427,13 @@ class ChatService(
             val foregroundStarted = runCatching { ChatGenerationForegroundService.acquire(context,
                 generationId, session.id) }.getOrDefault(false)
             try {
+                val contVoicePreviousIds = snapshot.currentMessages.map { it.id }.toSet()
+                val contVoiceChunker = voiceStream?.let {
+                    me.rerere.rikkahub.data.orbis.voice.VoiceStreamingSentenceChunker(
+                        onlyReadQuoted = settings.displaySetting.ttsOnlyReadQuoted,
+                        onlyReadOutsideBrackets = settings.displaySetting.ttsOnlyReadOutsideBrackets,
+                    )
+                }
                 generationLoop.generateText(
                     settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false)),
                     model = model, assistant = assistant, messages = snapshot.currentMessages,
@@ -5347,6 +5478,15 @@ class ChatService(
                             admitContinuationOutput(chunk.messages)
                             current = projectContinuationOutput(current, chunk.messages)
                             publish(current)
+                            if (voiceStream != null && contVoiceChunker != null && !voiceStream.isAborted) {
+                                val newAssistants = current.currentMessages.filter { msg ->
+                                    msg.id !in contVoicePreviousIds && msg.role == MessageRole.ASSISTANT && !msg.isCompactionSummary()
+                                }
+                                voiceStream.updateLiveText(
+                                    newAssistants.mapNotNull { it.privateRoomAutomaticSpeechText() }.joinToString("\n")
+                                )
+                                contVoiceChunker.onMessages(newAssistants).forEach { voiceStream.emitSentence(it) }
+                            }
                             if (notifyChat) current.currentMessages.lastOrNull()?.let { message ->
                                 if (message.role == MessageRole.ASSISTANT && message.privateRoomPublicReplyText() != null) {
                                     appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(
@@ -5383,6 +5523,22 @@ class ChatService(
                     }
                 }
                 requireOwner()
+                if (voiceStream != null && contVoiceChunker != null && !voiceStream.isAborted) {
+                    val hasPendingTools = current.currentMessages.any { msg ->
+                        msg.parts.any { it is UIMessagePart.Tool && it.isPending }
+                    }
+                    if (!hasPendingTools) {
+                        val finalAssistants = current.currentMessages.filter { msg ->
+                            msg.id !in contVoicePreviousIds && msg.role == MessageRole.ASSISTANT && !msg.isCompactionSummary()
+                        }
+                        val fullText = finalAssistants.mapNotNull { it.privateRoomAutomaticSpeechText() }.joinToString("\n")
+                        contVoiceChunker.finish(finalAssistants, fullText).forEach { voiceStream.emitSentence(it) }
+                        voiceStream.finish()
+                    } else {
+                        contVoiceChunker.abort()
+                        voiceStream.abort()
+                    }
+                }
                 if (notifyChat) {
                     // Independent continuations bypass handleMessageComplete. They must still
                     // reach the same foreground/permission-aware system notification subscriber.
@@ -5934,8 +6090,10 @@ class ChatService(
                         orbisUserMessageTime = if (event == null && queued.voiceCallKind in setOf(null, "turn"))
                             queued.orbisUserMessageTime else null,
                     )
+                val sendNow = Instant.now()
                 var newConversation = currentConversation.copy(
                     messageNodes = currentConversation.messageNodes + acceptedMessage.toMessageNode(),
+                    updateAt = if (sendNow.isAfter(currentConversation.updateAt)) sendNow else currentConversation.updateAt,
                 )
                 inputSaveAttempted = true
                 attemptedInputConversation = newConversation
@@ -6838,6 +6996,16 @@ class ChatService(
             model.displayName
         }
         val useExternalWebSearch = shouldUseExternalWebSearch(assistant, model)
+        val activeVoiceStream = freshHumanInput?.id?.takeIf {
+            voiceCallKind in setOf("turn", "opening", "visual")
+        }?.let { voiceReplyStreams[it] }
+        val activeVoicePreviousIds = initialConversation.currentMessages.map { it.id }.toSet()
+        val activeVoiceChunker = activeVoiceStream?.let {
+            me.rerere.rikkahub.data.orbis.voice.VoiceStreamingSentenceChunker(
+                onlyReadQuoted = settings.displaySetting.ttsOnlyReadQuoted,
+                onlyReadOutsideBrackets = settings.displaySetting.ttsOnlyReadOutsideBrackets,
+            )
+        }
 
         check(!initialSession.generationRecoveryBlocked) { "回复恢复记录待核对，暂不生成。" }
         check(!gatewaySubmissionBlocked(conversationId, freshHumanInput)) { "旧轮正在核对，请等待检查结束后再发送。" }
@@ -7184,10 +7352,11 @@ class ChatService(
                         }
                         if (messages === node.messages) node else node.copy(messages = messages)
                     } else emptyList()
+                val finishNow = Instant.now()
                 val updatedConversation = if (canFinish) current.copy(
                     messageNodes = current.messageNodes.take(handle.prefixCount) + finishedSegment +
                         current.messageNodes.takeLast(handle.suffixCount),
-                    updateAt = Instant.now()
+                    updateAt = if (finishNow.isAfter(current.updateAt)) finishNow else current.updateAt,
                 ) else current
                 if (canFinish) withContext(Dispatchers.IO) {
                     me.rerere.rikkahub.data.ai.admitGenerationConversation(
@@ -7266,6 +7435,16 @@ class ChatService(
                     is GenerationChunk.Messages -> {
                         if (terminalEvidenceCount > 0) terminalEvidence = null
                         publishCheckpoint(chunk.messages, chunk.contextEpoch)
+                        if (activeVoiceStream != null && activeVoiceChunker != null && !activeVoiceStream.isAborted) {
+                            val newAssistants = chunk.messages.filter { msg ->
+                                msg.id !in activeVoicePreviousIds && msg.role == MessageRole.ASSISTANT &&
+                                    !msg.isCompactionSummary()
+                            }
+                            activeVoiceStream.updateLiveText(
+                                newAssistants.mapNotNull { it.privateRoomAutomaticSpeechText() }.joinToString("\n")
+                            )
+                            activeVoiceChunker.onMessages(newAssistants).forEach { activeVoiceStream.emitSentence(it) }
+                        }
 
                         // 通知等边缘副作用由 ChatNotificationManager 消费；
                         // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
@@ -7282,6 +7461,23 @@ class ChatService(
             // Final persistence is part of the protected operation too: Result.onSuccess
             // exceptions do not enter onFailure. Keep the journal until Room is acknowledged.
             val finalConversation = getConversationFlow(conversationId).value
+            if (activeVoiceStream != null && activeVoiceChunker != null && !activeVoiceStream.isAborted) {
+                val hasPendingTools = finalConversation.currentMessages.any { msg ->
+                    msg.parts.any { it is UIMessagePart.Tool && it.isPending }
+                }
+                if (!hasPendingTools) {
+                    val finalAssistants = finalConversation.currentMessages.filter { msg ->
+                        msg.id !in activeVoicePreviousIds && msg.role == MessageRole.ASSISTANT &&
+                            !msg.isCompactionSummary()
+                    }
+                    val fullText = finalAssistants.mapNotNull { it.privateRoomAutomaticSpeechText() }.joinToString("\n")
+                    activeVoiceChunker.finish(finalAssistants, fullText).forEach { activeVoiceStream.emitSentence(it) }
+                    activeVoiceStream.finish()
+                } else {
+                    activeVoiceChunker.abort()
+                    activeVoiceStream.abort()
+                }
+            }
             session.orbisPromptEditMutex.withLock {
                 session.writeFence.requireCurrent()
                 saveConversationLocked(session, finalConversation)
@@ -7295,6 +7491,8 @@ class ChatService(
                 } }
             }
         }.onFailure {
+            activeVoiceChunker?.abort()
+            activeVoiceStream?.abort()
             // 兜底取消 Live Update 通知（生成开始前失败时 onCompletion 不会执行）
             if (consultationTurn == null) appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
 
@@ -7358,9 +7556,14 @@ class ChatService(
                             if (!initialSession.writeFence.isCurrent() || initialSession.humanContinuation.value != null)
                                 throw CancellationException("旧生成已被新的对话接替")
                             val visible = initialSession.state.value
-                            val settled = visible.copy(messageNodes = visible.messageNodes.map { node ->
+                            val settledNodes = visible.messageNodes.map { node ->
                                 node.copy(messages = node.messages.map { message -> message.finishInterruptedHostTools().finishReasoning() })
-                            })
+                            }
+                            val failNow = Instant.now()
+                            val settledUpdateAt = if (settledNodes != initialConversation.messageNodes && failNow.isAfter(visible.updateAt)) {
+                                failNow
+                            } else visible.updateAt
+                            val settled = visible.copy(messageNodes = settledNodes, updateAt = settledUpdateAt)
                             saveConversationLocked(initialSession, settled)
                             withContext(Dispatchers.IO) {
                                 generationJournal.preserveAfterDurableContinuation(settled,
@@ -9446,6 +9649,8 @@ class ChatService(
         specificMessageIds: List<Uuid> = emptyList(),
         targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter =
             me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS,
+        contextMode: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT,
     ): Result<Unit> = launchReasoningOptimizationInternal(
         conversationId = conversationId,
         scope = scope,
@@ -9453,6 +9658,7 @@ class ChatService(
         recentCount = recentCount,
         specificMessageIds = specificMessageIds,
         targetModelFilter = targetModelFilter,
+        contextMode = contextMode,
         resumingCheckpoint = null,
         priorBatchToMerge = null,
     )
@@ -9520,6 +9726,7 @@ class ChatService(
                 emptyList()
             },
             targetModelFilter = checkpoint.targetModelFilter,
+            contextMode = checkpoint.contextMode,
             resumingCheckpoint = checkpoint,
             priorBatchToMerge = currentState.lastBatch?.takeIf { !it.undone },
             priorColdRestored = currentState.coldRestoredUndoUnavailable,
@@ -9534,6 +9741,8 @@ class ChatService(
         recentCount: Int,
         specificMessageIds: List<Uuid>,
         targetModelFilter: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter,
+        contextMode: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode =
+            me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT,
         resumingCheckpoint: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningResumeCheckpoint?,
         priorBatchToMerge: me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningUndoBatch?,
         priorColdRestored: Boolean = false,
@@ -9645,6 +9854,7 @@ class ChatService(
                         recentCount = recentCount,
                         specificMessageIds = specificMessageIds,
                         targetModelFilter = targetModelFilter,
+                        contextMode = contextMode,
                         readLatestConversation = {
                             sessions[conversationId]?.state?.value
                                 ?: conversationRepo.getConversationById(conversationId)
@@ -9893,6 +10103,7 @@ class ChatService(
             recentCount = batch.recentCount,
             specificMessageIds = batch.requestedMessageIds,
             targetModelFilter = batch.targetModelFilter,
+            contextMode = batch.contextMode,
         )
     }
 

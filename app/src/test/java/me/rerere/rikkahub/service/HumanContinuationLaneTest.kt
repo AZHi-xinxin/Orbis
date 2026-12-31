@@ -798,4 +798,41 @@ class HumanContinuationLaneTest {
         assertEquals(1, generateCalls)
         assertEquals("a2-v2", lane.state.value.currentMessages.last().toText())
     }
+
+    @Test fun `send and completed turn advance stale updateAt while silent pat preserves updateAt`() = runTest {
+        val frozenAt = java.time.Instant.parse("2026-12-15T08:00:00Z")
+        val stale = base().copy(updateAt = frozenAt)
+        val persisted = mutableListOf<Conversation>()
+        val lane = HumanContinuationLane(stale, backgroundScope, { snap -> persisted += snap; true }, { fail(it.toString()) })
+
+        // Silent pat must NEVER bump updateAt (preserves drawer sort order).
+        val patNode = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("拍了拍你")),
+            orbisPat = me.rerere.ai.ui.OrbisPatMetadata(
+                patId = "pat-1",
+                actor = "ai",
+                target = "human",
+                createdAtMs = 1_798_600_000_000L,
+            ),
+        ).toMessageNode()
+        assertTrue(lane.acceptSilentPat(patNode))
+        runCurrent()
+        assertEquals(frozenAt, lane.state.value.updateAt)
+
+        // Human send (even with answer=false) must immediately advance updateAt past frozen 12-15.
+        lane.send(UIMessage.user("new work message"), answer = false) { _, _, _ -> }
+        runCurrent()
+        assertTrue(lane.state.value.updateAt.isAfter(frozenAt))
+        assertTrue(persisted.last().updateAt.isAfter(frozenAt))
+
+        // Follow-up send with generation also preserves/advances updateAt on completion.
+        val afterFirstSend = lane.state.value.updateAt
+        lane.send(UIMessage.user("second work message"), answer = true) { snapshot, _, publish ->
+            publish(snapshot.answer("done"))
+        }
+        runCurrent()
+        assertFalse(lane.state.value.updateAt.isBefore(afterFirstSend))
+        assertEquals("done", lane.state.value.currentMessages.last().toText())
+    }
 }

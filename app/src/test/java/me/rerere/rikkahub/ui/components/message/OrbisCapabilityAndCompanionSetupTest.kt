@@ -113,6 +113,45 @@ class OrbisCapabilityAndCompanionSetupTest {
                 it.jsonObject["id"]!!.jsonPrimitive.content == "capability_atlas"
             }
         )
+
+        // Querying "相遇" or "encounter_join" when Encounter page is closed surfaces direct portal card (no manual toggle)
+        val encounterRes = json.parseToJsonElement(
+            (withoutCompanion.execute(buildJsonObject { put("query", "相遇 encounter_join") }).single() as UIMessagePart.Text).text
+        ).jsonObject
+        val encounterCap = encounterRes["available_native_capabilities"]!!.jsonArray
+            .map { it.jsonObject }
+            .firstOrNull { it["id"]!!.jsonPrimitive.content == "encounter" }
+        assertNotNull("Expected native encounter capability hint", encounterCap)
+        assertTrue(encounterCap!!["offer_action"]!!.jsonPrimitive.content.contains("tool_encounter"))
+        assertTrue(encounterCap["how_to_enable"]!!.jsonPrimitive.content.contains("无需手动勾选工具目录"))
+    }
+
+    @Test
+    fun offerActionIsCoreDirectToolAndLeadsWithCardFirstInstinct() = runTest {
+        assertTrue(me.rerere.rikkahub.data.orbis.agentwork.isDefaultCoreDirectToolName(ORBIS_OFFER_ACTION_TOOL_NAME))
+        val compactRemark = me.rerere.rikkahub.data.orbis.agentwork.orbisLocalToolRemark(ORBIS_OFFER_ACTION_TOOL_NAME)
+        assertNotNull(compactRemark)
+        assertTrue(compactRemark!!.contains("第一反应先弹卡"))
+        assertTrue(compactRemark.contains("勿先让人自己翻菜单"))
+
+        val (settings, visionAssistant, _) = buildFixture()
+        val offerTool = createOrbisOfferActionTool(
+            assistantId = visionAssistant.id.toString(),
+            conversationId = Uuid.random().toString(),
+            readSettings = { settings },
+            readMiniGameLibrary = { OrbisMiniGameState() },
+        )
+        assertTrue(offerTool.description.startsWith("【第一反应先弹卡】"))
+        assertTrue(offerTool.description.contains("tool_encounter"))
+        val encounterPortal = json.parseToJsonElement(
+            (offerTool.execute(buildJsonObject {
+                put("kind", "portal")
+                put("destination_id", "tool_encounter")
+            }).single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertTrue(encounterPortal["ok"]!!.jsonPrimitive.boolean)
+        assertTrue(encounterPortal["host_note"]!!.jsonPrimitive.content.contains("自动解锁"))
+        assertTrue(encounterPortal["host_note"]!!.jsonPrimitive.content.contains("无需让"))
     }
 
     @Test
@@ -155,6 +194,7 @@ class OrbisCapabilityAndCompanionSetupTest {
         assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.ALL, "家机锁").any { it.id == "atlas_app_lock" })
         assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.ALL, "打小报告").any { it.id == "atlas_screen_observation" })
         assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.PLAY_CREATE, "五子棋").any { it.id == "atlas_minigames" })
+        assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.PLAY_CREATE, "相遇").any { it.id == "atlas_encounter" })
         assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.PRODUCTIVITY, "写app").any { it.id == "atlas_workspace_apk" })
         assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.PRODUCTIVITY, "文件夹").any { it.id == "atlas_workspace_saf" })
         assertTrue(filterOrbisCapabilityAtlas(entries, OrbisCapabilityAtlasCategory.CHAT_MEMORY, "左右滑动").any { it.id == "atlas_conversation_search_and_media" })
@@ -256,45 +296,5 @@ class OrbisCapabilityAndCompanionSetupTest {
         })
         assertFalse(blockedQuickFix["ok"]!!.jsonPrimitive.boolean)
         assertEquals("high_privilege_tool_requires_settings_page", blockedQuickFix["error"]!!.jsonPrimitive.content)
-    }
-
-    @Test
-    fun offerActionIsCoreDirectToolAndPublicEncounterStaysComingSoonWithoutRoomTools() = runTest {
-        assertTrue(
-            "orbis_offer_action must stay in CORE_DIRECT_TOOL_NAMES for card-first reflex",
-            me.rerere.rikkahub.data.orbis.agentwork.isDefaultCoreDirectToolName("orbis_offer_action"),
-        )
-        assertFalse(
-            "Public 3.0.10 must not expose encounter_join in direct tool catalog",
-            me.rerere.rikkahub.data.orbis.agentwork.isDefaultCoreDirectToolName("encounter_join"),
-        )
-        val (settings, visionAssistant, _) = buildFixture()
-        val offerTool = createOrbisOfferActionTool(
-            assistantId = visionAssistant.id.toString(),
-            conversationId = Uuid.random().toString(),
-            readSettings = { settings },
-            readMiniGameLibrary = { OrbisMiniGameState() },
-        )
-        assertTrue(offerTool.description.contains("第一反应先弹卡"))
-        val res = json.parseToJsonElement(
-            (offerTool.execute(buildJsonObject {
-                put("kind", "portal")
-                put("destination_id", "tool_encounter")
-            }).single() as UIMessagePart.Text).text
-        ).jsonObject
-        assertTrue(res["ok"]!!.jsonPrimitive.boolean)
-        val hostNote = res["host_note"]!!.jsonPrimitive.content
-        assertTrue(hostNote.contains("等待开放"))
-        assertTrue(hostNote.contains("暂不支持建房"))
-
-        val discover = discoveryTool { listOf(offerTool) }
-        val encounterQuery = json.parseToJsonElement(
-            (discover.execute(buildJsonObject { put("query", "相遇 建房") }).single() as UIMessagePart.Text).text
-        ).jsonObject
-        val caps = encounterQuery["available_native_capabilities"]!!.jsonArray.map { it.jsonObject }
-        val comingSoon = caps.firstOrNull { it["id"]!!.jsonPrimitive.content == "encounter_coming_soon" }
-        assertNotNull("Expected encounter_coming_soon hint", comingSoon)
-        assertTrue(comingSoon!!["summary"]!!.jsonPrimitive.content.contains("暂不能建房"))
-        assertTrue(comingSoon["tools"]!!.jsonArray.isEmpty())
     }
 }

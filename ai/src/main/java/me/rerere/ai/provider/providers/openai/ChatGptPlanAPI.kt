@@ -65,7 +65,9 @@ internal class ChatGptPlanAPI internal constructor(
         val account = setting.chatGptAccountId ?: error("siwc_not_signed_in")
         val token = session.accessToken(account)
         me.rerere.ai.provider.requireModelAccess(params.model)
-        val body = buildChatGptPlanRequestBody(encoder, setting, messages, params)
+        val original = buildChatGptPlanRequestBody(encoder, setting, messages, params)
+        val body = Plan62.project(original, setting, messages, params)
+        val sessionId = Plan62.sessionId(body, setting, params)
         emitAll(callbackFlow {
             val source = AtomicReference<EventSource?>()
             val cancelled = AtomicBoolean(false)
@@ -74,6 +76,7 @@ internal class ChatGptPlanAPI internal constructor(
             }
             val request = Request.Builder().url(endpointUrl)
                 .header("Authorization", "Bearer $token").header("Accept", "text/event-stream")
+                .apply { if (sessionId != null) header("session-id", sessionId) }
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
             try {
                 fun isStreamLive(): Boolean = !cancelled.get() && !isClosedForSend && isActive
@@ -89,6 +92,8 @@ internal class ChatGptPlanAPI internal constructor(
                     protocol = "chatgpt_plan_responses",
                     slotSuffix = "chatgpt_plan",
                     probe = prefixProbe,
+                    plan62Projected = body !== original,
+                    plan62Session = sessionId != null,
                 )
                 if (!isStreamLive()) {
                     awaitClose { cancelled.set(true) }
@@ -98,7 +103,7 @@ internal class ChatGptPlanAPI internal constructor(
                 var requestId: String? = null
                 var prefixUsage: TokenUsage? = null
                 val usageSnapshots = mutableListOf<PrefixUsageSnapshot>()
-                val planDecoder = ChatGptPlanDecoder(params.tools.map { it.name }.toSet())
+                val planDecoder = ChatGptPlanDecoder(params.tools.map { it.name }.toSet(), sessionId)
                 val delegate = OpenAIStreamListener(
                     planDecoder,
                     sendChunks@{ chunks ->
@@ -119,7 +124,10 @@ internal class ChatGptPlanAPI internal constructor(
                                         usageSnapshots.add(prefixUsageSnapshot(raw))
                                         reportResponsesPrefixUsage(
                                             params,
-                                            prefixObservation,
+                                            prefixObservation.copy(plan62Wire = prefixObservation.plan62Wire?.copy(
+                                                returnedKeyPresent = planDecoder.returnedKeyPresent,
+                                                returnedKeyMatchesSession = planDecoder.returnedKeyMatchesSession,
+                                            )),
                                             requireNotNull(prefixUsage),
                                             usageSnapshots,
                                         )
@@ -246,6 +254,7 @@ internal fun buildChatGptPlanBody(base: JsonObject): JsonObject = buildJsonObjec
 /** Unlike generic compatible gateways, SIWC explicitly requires response.completed (not EOF/[DONE]). */
 internal class ChatGptPlanDecoder(
     private val allowedFunctions: Set<String>? = null,
+    private val expectedSession: String? = null,
 ) : StreamChunkDecoder {
     private val stagedUsages = mutableListOf<Pair<TokenUsage, JsonObject>>()
     private val delegate = ResponseApiStreamDecoder(onUsage = { usage, raw ->
@@ -253,6 +262,10 @@ internal class ChatGptPlanDecoder(
     })
     private var completed = false
     private var usagesTaken = false
+    var returnedKeyPresent: Boolean? = null
+        private set
+    var returnedKeyMatchesSession: Boolean? = null
+        private set
 
     override fun accept(event: SseEvent): DecodeResult {
         if (event.data == "[DONE]") { check(completed) { "siwc_stream_interrupted" }; return DecodeResult(completed = true) }
@@ -282,6 +295,10 @@ internal class ChatGptPlanDecoder(
                 val response = body["response"] as? JsonObject ?: error("siwc_stream_interrupted")
                 check(response["status"]?.jsonPrimitive?.contentOrNull == "completed" &&
                     (response["error"] == null || response["error"] is JsonNull)) { "siwc_stream_interrupted" }
+                val echo = (response["prompt_cache_key"] as? JsonPrimitive)
+                    ?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+                returnedKeyPresent = echo != null
+                returnedKeyMatchesSession = if (echo == null || expectedSession == null) null else echo == expectedSession
                 true
             }
             else -> false

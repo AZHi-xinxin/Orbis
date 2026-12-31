@@ -1238,12 +1238,13 @@ internal fun buildOrbisNavigationCatalog(
     items += OrbisNavigationSearchItem(
         id = "tool_encounter",
         title = "相遇",
-        subtitle = "双人原野 · 等待开放",
+        subtitle = "双人原野 · 与当前助手同游",
         category = OrbisNavigationCategory.TOOLS,
         breadcrumb = "工具与娱乐",
-        keywords = listOf("相遇", "灯火草甸", "双人同游", "原野", "等待开放"),
+        keywords = listOf("相遇", "灯火草甸", "双人同游", "原野", "encounter"),
         icon = OrbisNavigationIcon.HEART,
-        destination = toolTarget("ENCOUNTER", requiresAssistant = false),
+        destination = toolTarget("ENCOUNTER", requiresAssistant = true),
+        unavailableReason = toolUnavailable,
     )
     items += OrbisNavigationSearchItem(
         id = "tool_topic_reminder",

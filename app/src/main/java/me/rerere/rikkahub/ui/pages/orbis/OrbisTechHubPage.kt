@@ -63,6 +63,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.orbis.OrbisDraftStore
 import me.rerere.rikkahub.data.orbis.integration.*
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
@@ -930,7 +931,33 @@ private fun LegacyNativeTechHubContent(
     var loading by remember { mutableStateOf(false) }
     var olderLoading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var draft by remember { mutableStateOf("") }
+    val draftStore = remember(context) { OrbisDraftStore.get(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activeDraftKey = room?.let { OrbisDraftStore.techHubKey(it) }.orEmpty()
+    var draft by remember(activeDraftKey) {
+        mutableStateOf(if (activeDraftKey.isEmpty()) "" else draftStore.read(activeDraftKey)?.text.orEmpty())
+    }
+    val roomDraftHolder = remember(activeDraftKey) { object { var text = draft } }
+    SideEffect { roomDraftHolder.text = draft }
+    LaunchedEffect(activeDraftKey, draft) {
+        if (activeDraftKey.isEmpty()) return@LaunchedEffect
+        delay(350)
+        withContext(Dispatchers.IO) { draftStore.save(activeDraftKey, draft) }
+    }
+    DisposableEffect(lifecycleOwner, activeDraftKey, roomDraftHolder) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && activeDraftKey.isNotEmpty()) {
+                draftStore.save(activeDraftKey, roomDraftHolder.text)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (activeDraftKey.isNotEmpty()) {
+                draftStore.save(activeDraftKey, roomDraftHolder.text)
+            }
+        }
+    }
     var pending by remember { mutableStateOf<HubSendIntent?>(null) }
     var sending by remember { mutableStateOf(false) }
     var sendJob by remember { mutableStateOf<Job?>(null) }
@@ -1043,6 +1070,8 @@ private fun LegacyNativeTechHubContent(
                     messages = mergeHubMessages(messages, sent, keepNewest = true)
                     jumpToBottom++
                 }
+                draftStore.clear(OrbisDraftStore.techHubKey(selected))
+                if (room == selected) roomDraftHolder.text = ""
                 pending = null; draft = ""; sendStatus = "已由服务确认接收。"
             } catch (cancelled: CancellationException) {
                 sendStatus = "发送结果尚未确认；不会自动补发。返回后可使用同一发送编号重试。"
@@ -1075,8 +1104,9 @@ private fun LegacyNativeTechHubContent(
                             DropdownMenu(expanded = roomMenu, onDismissRequest = { roomMenu = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                                 rooms.forEach { entry ->
                                     DropdownMenuItem(text = { Text(entry.room) }, onClick = {
+                                        if (activeDraftKey.isNotEmpty()) draftStore.save(activeDraftKey, draft)
                                         roomMenu = false; room = entry.room; messages = emptyList(); cursor = 0
-                                        historyMode = false; olderUntil = 0; draft = ""; sendStatus = null; error = null; refresh++
+                                        historyMode = false; olderUntil = 0; sendStatus = null; error = null; refresh++
                                         mediaDraftOwner.clear(); pickedMedia = null
                                     })
                                 }
@@ -1197,7 +1227,12 @@ private fun LegacyNativeTechHubContent(
                 clearPending = false
                 scope.launch {
                     try {
-                        outbox.abandon(); pending = null; draft = ""; sendStatus = "已放弃本机重试记录，未撤回群消息。"
+                        outbox.abandon()
+                        if (activeDraftKey.isNotEmpty()) {
+                            draftStore.clear(activeDraftKey)
+                            roomDraftHolder.text = ""
+                        }
+                        pending = null; draft = ""; sendStatus = "已放弃本机重试记录，未撤回群消息。"
                     } catch (_: Exception) { sendStatus = "本机记录仍无法更新，发送继续锁定；没有撤回群消息。" }
                 }
             }) { Text("已核实，放弃重试") }

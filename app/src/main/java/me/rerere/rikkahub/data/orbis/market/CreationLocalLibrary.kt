@@ -6,6 +6,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.orbis.plugins.*
 import me.rerere.rikkahub.data.orbis.theme.*
+import me.rerere.rikkahub.ui.floating.PopupSkinStore
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -19,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 ) {
     fun validate() {
         require(runCatching { UUID.fromString(creationId).toString() == creationId }.getOrDefault(false) && version > 0 &&
-            (itemId in setOf("*", "theme", "plugin", "avatar_frame", "font") || itemId.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) && packageSha256.matches(Regex("[a-f0-9]{64}"))) { "creation_source_invalid" }
+            (itemId in setOf("*", "theme", "plugin", "avatar_frame", "font", "popup_skin", "character_pet") || itemId.matches(Regex("P0(?:0[1-9]|[1-8][0-9]|9[0-6])"))) && packageSha256.matches(Regex("[a-f0-9]{64}"))) { "creation_source_invalid" }
         require(displayNumber == null || displayNumber.matches(Regex("CM[0-9]{6,}"))) { "creation_source_invalid" }
         require(authorRef == null || authorRef.matches(Regex("(?:human|ai):[a-f0-9-]{36}"))) { "creation_source_invalid" }
     }
@@ -60,9 +61,14 @@ internal class CreationLocalLibrary(
     internal val root: File, internal val themes: ThemeRepository, internal val plugins: PluginRepository,
     internal val imageInspector: (ByteArray) -> CreationImageInfo = ::inspectCreationImage,
     internal val fontPreviewRenderer: (File, String) -> ByteArray? = ::renderFontPreviewPng,
+    internal val popupSkins: PopupSkinStore = PopupSkinStore(File(root.parentFile, "orbis-popup-skins")),
 ) {
     constructor(context: Context, owner: String) : this(
-        File(context.filesDir.canonicalFile, "orbis-creations/$owner"), openThemes(context, owner), openPlugins(context, owner))
+        File(context.filesDir.canonicalFile, "orbis-creations/$owner"),
+        openThemes(context, owner),
+        openPlugins(context, owner),
+        popupSkins = PopupSkinStore(context),
+    )
     private val lock = locks.getOrPut(root.absolutePath) { Any() }
     init { require(root.parentFile?.name == "orbis-creations" && root.name.matches(Regex("[A-Za-z0-9_-]{1,80}"))) }
     internal fun <T> locked(block: () -> T): T = synchronized(lock, block)
@@ -87,7 +93,7 @@ internal class CreationLocalLibrary(
             it.prepared.forEach { x ->
                 x.source?.validate(); x.metadata?.validate()
                 require(x.sha256.matches(Regex("[a-f0-9]{64}")) && x.purpose in setOf("publish", "local", "download") &&
-                    (x.kind == null || x.kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin", "font")) && x.itemCount in 0..96)
+                    (x.kind == null || x.kind in setOf("sticker", "asset_pack", "avatar_frame", "theme", "plugin", "font", "popup_skin", "character_pet")) && x.itemCount in 0..96)
             }
         }
     }
@@ -262,9 +268,11 @@ internal class CreationLocalLibrary(
         val original = parseCreationManifest(manifest)
         val requested = selectedIds ?: original.items.map { it.id }.toSet()
         val selected = if ((original.kind == "theme" && requested == setOf("theme")) ||
-            (original.kind == "avatar_frame" && requested == setOf("avatar_frame"))) original.items.map { it.id }.toSet() else requested
+            (original.kind == "avatar_frame" && requested == setOf("avatar_frame")) ||
+            (original.kind == "popup_skin" && requested == setOf("popup_skin")) ||
+            (original.kind == "character_pet" && requested == setOf("character_pet"))) original.items.map { it.id }.toSet() else requested
         require(selected.isNotEmpty() && selected.all { id -> original.items.any { it.id == id } }) { "creation_item_missing" }
-        if (original.kind in setOf("theme", "plugin", "avatar_frame", "font")) require(selected == original.items.map { it.id }.toSet()) { "creation_dependencies_required" }
+        if (original.kind in setOf("theme", "plugin", "avatar_frame", "font", "popup_skin", "character_pet")) require(selected == original.items.map { it.id }.toSet()) { "creation_dependencies_required" }
         val items = original.items.filter { it.id in selected }
         val kind = if (original.kind == "asset_pack" && items.size == 1) "sticker" else original.kind
         val reduced = original.copy(kind = kind, items = items, preview = original.preview?.takeIf { it.path in files })

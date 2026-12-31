@@ -37,9 +37,14 @@ object ArchiveCapacity {
             throw ArchiveReadException(ArchiveFailure.INSUFFICIENT_SPACE)
     }
 
-    fun requireSafePath(name: String, directory: Boolean = false) {
+    fun requireSafePath(name: String, directory: Boolean = false, allowNonDriveColon: Boolean = false) {
         val path = if (directory) name.removeSuffix("/") else name
-        if (path.isBlank() || path.length > 1024 || path.startsWith('/') || '\\' in path || ':' in path ||
+        val hasForbiddenColon = if (allowNonDriveColon) {
+            path.length >= 2 && path[0].isLetter() && path[1] == ':'
+        } else {
+            ':' in path
+        }
+        if (path.isBlank() || path.length > 1024 || path.startsWith('/') || '\\' in path || hasForbiddenColon ||
             path.any { it.code < 32 || it.code == 127 } ||
             path.split('/').any { it.isEmpty() || it == "." || it == ".." })
             throw ArchiveReadException(ArchiveFailure.UNSAFE_PATH)

@@ -175,6 +175,13 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
                                     callPlayer.speakAndAwait(spoken, mixerConfig = voiceSettings.voiceMixer)
                                 }
                             },
+                            streamForReply = { chatService.voiceReplyStream(it) },
+                            speakStream = { chunks ->
+                                val voiceSettings = settingsStore.settingsFlow.value
+                                callPlayer.setProvider(voiceSettings.getSelectedTTSProvider())
+                                callPlayer.setSpeed(voiceSettings.defaultTTSPlaybackSpeed)
+                                callPlayer.speakStreamAndAwait(chunks, mixerConfig = voiceSettings.voiceMixer)
+                            },
                             stopSpeaking = callPlayer::stop,
                             setOutputMuted = callPlayer::setOutputMuted,
                             onConnected = { chatService.connectVoiceCall(call.id, it, freshHumanCall = true) },

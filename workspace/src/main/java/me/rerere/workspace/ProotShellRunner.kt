@@ -154,7 +154,8 @@ class ProotShellRunner(
 
 /** Diagnose the existing result, never probe/replay a user command or run a host shell. */
 internal fun classifyWorkspaceShellResult(result: WorkspaceCommandResult): WorkspaceCommandResult {
-    val unsupportedCwd = result.stderr.contains("Function not implemented", ignoreCase = true) &&
+    val unsupportedCwd = result.exitCode != 0 && !result.timedOut &&
+        result.stderr.contains("Function not implemented", ignoreCase = true) &&
         listOf("getcwd", "chdir", "cd:").any { result.stderr.contains(it, ignoreCase = true) }
     return if (unsupportedCwd) result.copy(capabilityError = "workspace_proot_cwd_unsupported") else result
 }

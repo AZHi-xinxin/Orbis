@@ -2,7 +2,9 @@ package me.rerere.rikkahub.data.sync.webdav
 
 import android.util.Log
 import me.rerere.rikkahub.data.sync.backupText
+import me.rerere.rikkahub.data.sync.backupUploadReadChannel
 import me.rerere.rikkahub.data.sync.copyBackup
+import me.rerere.rikkahub.data.sync.currentBackupProgressLease
 import me.rerere.rikkahub.data.sync.OverwriteBackupNames
 import android.util.Xml
 import io.ktor.client.HttpClient
@@ -93,6 +95,7 @@ class WebDavClient(
             val url = config.buildUrl(path)
             // Do not log storage URLs, object names or remote response bodies.
 
+            val lease = currentBackupProgressLease()
             val response: HttpResponse = httpClient.request(url) {
                 method = HttpMethod.Put
                 basicAuth(config.username, config.password)
@@ -101,8 +104,9 @@ class WebDavClient(
                     append("Content-Length", file.length().toString())
                     if (createOnly) append("If-None-Match", "*")
                 }
-                // Stream file content to avoid loading the whole backup zip into heap.
-                setBody(file.readChannel())
+                // Stream file content to avoid loading the whole backup zip into heap while
+                // renewing any active progress-based backup timeout lease as bytes flow.
+                setBody(if (lease != null) file.backupUploadReadChannel(lease) else file.readChannel())
             }
 
             if (!response.status.isSuccess()) {

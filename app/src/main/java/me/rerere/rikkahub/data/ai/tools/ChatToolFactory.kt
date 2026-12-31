@@ -142,6 +142,26 @@ class ChatToolFactory(
                 if(tabletop.isBoundToConversation(assistant.id.toString(),conversationId)) {
                     addAll(tabletop.tools(assistant.id.toString(),me.rerere.ai.provider.Modality.IMAGE in model.inputModalities))
                 }
+                val encounter = me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost.get(context)
+                val assistantIdText = assistant.id.toString()
+                if (encounter.isSeatedInAnotherConversation(assistantIdText, conversationId)) {
+                    add(
+                        me.rerere.rikkahub.data.orbis.encounter.createEncounterEntryJoinTool(
+                            host = encounter,
+                            assistantId = assistantIdText,
+                            conversationId = conversationId,
+                        )
+                    )
+                } else {
+                    addAll(
+                        me.rerere.rikkahub.data.orbis.encounter.createEncounterCompanionTools(
+                            host = encounter,
+                            assistantId = assistantIdText,
+                            conversationId = conversationId,
+                            allowUnboundCatalog = true,
+                        )
+                    )
+                }
                 if(LocalToolOption.CardTable in assistant.localTools) {
                     add(me.rerere.rikkahub.data.orbis.tabletop.cardTableLobbyTool(context,assistant.id.toString(),conversationId) {
                         settingsStore.settingsFlow.value.getAssistantById(assistant.id)?.localTools?.contains(LocalToolOption.CardTable)==true
@@ -1070,6 +1090,40 @@ class ChatToolFactory(
                 address = hostAddress,
                 readSettings = { settingsStore?.settingsFlow?.value ?: settings },
                 readMiniGameLibrary = { withContext(Dispatchers.IO) { OrbisMiniGames.open(context.applicationContext).readSnapshot() } },
+                readInstalledPopupSkins = {
+                    withContext(Dispatchers.IO) {
+                        me.rerere.rikkahub.ui.floating.PopupSkinStore(context.applicationContext)
+                            .list()
+                            .map { loaded ->
+                                me.rerere.rikkahub.ui.components.message.OrbisInstalledPopupSkinSummary(
+                                    id = loaded.id,
+                                    name = loaded.definition.name,
+                                    base = loaded.definition.base,
+                                    opacity = loaded.definition.opacity,
+                                )
+                            }
+                    }
+                },
+                readThemeState = {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            me.rerere.rikkahub.data.orbis.theme.openThemes(context.applicationContext, assistant.id.toString())
+                                .snapshot()
+                        }.getOrNull()
+                    }
+                },
+                readSafeStorageCleanupSummary = {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val appCtx = context.applicationContext
+                            val preview = me.rerere.rikkahub.data.files.TemporaryFileCleanup(
+                                cacheDirectory = appCtx.cacheDir,
+                                noBackupDirectory = appCtx.noBackupFilesDir,
+                            ).scan()
+                            me.rerere.rikkahub.ui.components.message.summarizeTemporaryFilePreview(preview)
+                        }.getOrNull()
+                    }
+                },
             ))
             add(createOrbisStickersTool(hostAddress) {
                 withContext(Dispatchers.IO) { OrbisStickers.open(context.applicationContext).readSnapshot() }

@@ -68,4 +68,73 @@ class OrbisStickerPanelLogicTest {
         val reason = "正在编辑消息，请完成或取消编辑后再发送表情。"
         assertEquals(listOf(reason), stickerPanelFeedback(reason, false, false, true, false, reason))
     }
+
+    @Test fun stickerTileDoesNotDimDuringTransientScrollLoad() {
+        assertFalse(
+            shouldDimStickerTile(
+                busy = false,
+                writeBlocked = false,
+                managing = false,
+                hasSendCallback = true,
+                sendEnabled = true,
+                fileResolved = false,
+                fileLoading = true,
+            )
+        )
+        assertTrue(
+            shouldDimStickerTile(
+                busy = false,
+                writeBlocked = false,
+                managing = false,
+                hasSendCallback = true,
+                sendEnabled = true,
+                fileResolved = false,
+                fileLoading = false,
+            )
+        )
+        assertFalse(
+            shouldDimStickerTile(
+                busy = false,
+                writeBlocked = false,
+                managing = false,
+                hasSendCallback = true,
+                sendEnabled = true,
+                fileResolved = true,
+                fileLoading = false,
+            )
+        )
+        assertTrue(
+            shouldDimStickerTile(
+                busy = true,
+                writeBlocked = false,
+                managing = false,
+                hasSendCallback = true,
+                sendEnabled = true,
+                fileResolved = true,
+                fileLoading = false,
+            )
+        )
+        assertTrue(
+            shouldDimStickerTile(
+                busy = false,
+                writeBlocked = false,
+                managing = false,
+                hasSendCallback = true,
+                sendEnabled = false,
+                fileResolved = true,
+                fileLoading = false,
+            )
+        )
+        assertFalse(
+            shouldDimStickerTile(
+                busy = false,
+                writeBlocked = false,
+                managing = true,
+                hasSendCallback = true,
+                sendEnabled = false,
+                fileResolved = true,
+                fileLoading = false,
+            )
+        )
+    }
 }

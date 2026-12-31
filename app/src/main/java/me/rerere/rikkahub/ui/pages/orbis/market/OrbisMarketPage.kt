@@ -267,8 +267,8 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
                             Text(rules?.ms("privacy").orEmpty()); Text("当前为邀请试用。登录态长期有效；若忘记账号或密码，可用注册时的原邀请码直接找回。")
                             TextButton(onClick = { report = marketObject("kind" to "appeal", "object" to "general") }) { Text("误判申诉 / 联系审核") } } }
                         "discover", "favorites", "mine" -> {
-                            if(category !in setOf("topic", "design", "avatar_frame", "plugin", "sticker", "font")) item { LetterDivider(if(page == "discover") "由人类写下设定，让故事在你们之间发生" else if(page == "favorites") "喜欢这份设定，就让它成为你们的故事" else "每一个灵感，都值得被好好珍藏") }
-                            if(page != "favorites" && category != "sticker") item { LetterComposeActions(!busy,
+                            if(category !in setOf("topic", "design", "avatar_frame", "plugin", "sticker", "font", "popup_skin", "character_pet")) item { LetterDivider(if(page == "discover") "由人类写下设定，让故事在你们之间发生" else if(page == "favorites") "喜欢这份设定，就让它成为你们的故事" else "每一个灵感，都值得被好好珍藏") }
+                            if(page != "favorites" && category !in setOf("sticker", "popup_skin", "character_pet")) item { LetterComposeActions(!busy,
                                 wish = { title = ""; prompt = ""; editCategory = ""; page = "wishEditor" }, create = { publishPicker = true }) }
                             item { LetterFilters(category) { category = it } }
                             if(category in setOf("", "sticker") && client.hasSession()) item("stickers-$page-$category") {
@@ -285,14 +285,14 @@ internal fun OrbisMarketPage(owner: String, conversation: String?, initialCatego
                                 TopicsMarket(owner,conversation,when(page){"favorites"->"favorites";"mine"->"mine";else->"feed"},
                                     preview=category.isEmpty(),refresh=tick,showAll={category="topic"},closeMarket=close,authorLine=authorLine, startCompose=composeTopic,onComposeStarted={composeTopic=false})
                             }
-                            if(category in setOf("", "design", "avatar_frame", "plugin", "font") && marketAccount.isNotEmpty()) item("creations-$marketAccount-$page-$category") {
+                            if(category in setOf("", "design", "avatar_frame", "plugin", "font", "popup_skin", "character_pet") && marketAccount.isNotEmpty()) item("creations-$marketAccount-$page-$category") {
                                 key(marketAccount, page, category) { CreationMarketSection(owner,marketAccount,if(category.isEmpty()) "" else category,
                                     when(page){"favorites"->"favorites";"mine"->"mine";else->"feed"},refresh=dataTick+tick,
                                     preview=category.isEmpty(),showAll={category="design"},authorLine=authorLine,
                                     publish={kind,entry->publishCreation=kind to entry}) }
                             }
-                            if(page == "mine" && category != "sticker") item { TextButton(enabled = !busy, onClick = { run { val value = withContext(Dispatchers.IO) { client.readEditor() }; if(value != null) openEditor(value) else message = "暂无本机未完成草稿" } }) { Text("继续本机未完成的草稿") } }
-                            if(category !in setOf("topic", "design", "avatar_frame", "plugin", "sticker", "font") && rows.isEmpty() && !busy && !loading) item { EmptyLetter("这里还没有信件", "写下第一份原创设定，或去愿望墙看看。") }
+                            if(page == "mine" && category !in setOf("sticker", "popup_skin", "character_pet")) item { TextButton(enabled = !busy, onClick = { run { val value = withContext(Dispatchers.IO) { client.readEditor() }; if(value != null) openEditor(value) else message = "暂无本机未完成草稿" } }) { Text("继续本机未完成的草稿") } }
+                            if(category !in setOf("topic", "design", "avatar_frame", "plugin", "sticker", "font", "popup_skin", "character_pet") && rows.isEmpty() && !busy && !loading) item { EmptyLetter("这里还没有信件", "写下第一份原创设定，或去愿望墙看看。") }
                             items(rows, key = { it.ms("id") }) { row -> LetterFeedCard(row, !busy,
                                 open = { run { previous = page; detail = client.get("/items/${row.ms("id")}"); page = "detail" } },
                                 edit = if(page == "mine" && row.mb("mine")) ({ run { openEditor(client.get("/items/${row.ms("id")}")) } }) else null,authorLine=authorLine) }

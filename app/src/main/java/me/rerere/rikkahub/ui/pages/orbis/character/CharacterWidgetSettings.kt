@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -22,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,9 +39,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
@@ -69,7 +73,14 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember(owner) { openCharacterStore(context, owner) }
+    val wardrobeStore = remember(owner) { openCharacterWardrobe(context, owner) }
     var profile by remember(owner) { mutableStateOf<CharacterProfile?>(null) }
+    var wardrobeState by remember(owner) { mutableStateOf(CharacterWardrobeState()) }
+    var showSaveOutfitDialog by remember(owner) { mutableStateOf(false) }
+    var saveOutfitNameDraft by remember(owner) { mutableStateOf("") }
+    var outfitPendingRename by remember(owner) { mutableStateOf<CharacterWardrobeOutfit?>(null) }
+    var renameOutfitDraft by remember(owner) { mutableStateOf("") }
+    var outfitPendingDelete by remember(owner) { mutableStateOf<CharacterWardrobeOutfit?>(null) }
     var busy by remember(owner) { mutableStateOf(false) }
     var notice by remember(owner) { mutableStateOf<String?>(null) }
     var section by rememberSaveable(owner) { mutableIntStateOf(0) }
@@ -127,7 +138,11 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
 
     suspend fun reload() {
         val fresh = withContext(Dispatchers.IO) { ensureBuiltinCharacter(context, store) }
+        val freshWardrobe = withContext(Dispatchers.IO) {
+            runCatching { wardrobeStore.read() }.getOrDefault(CharacterWardrobeState())
+        }
         profile = fresh
+        wardrobeState = freshWardrobe.copy(activeOutfitId = freshWardrobe.resolvedActiveOutfitId(fresh))
         cardAlphaDraft = fresh.presentation.widgetCardAlpha
         if (!greetingDirty) greeting = fresh.presentation.greeting
         if (!unlockGreetingsDirty) unlockGreetingsDraft = fresh.presentation.widgetUnlockGreetings.joinToString("\n")
@@ -193,6 +208,39 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
             }
         }
     }
+    val wardrobePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val original = profile
+        if (uris.isNotEmpty() && original != null) task {
+            val result = withContext(Dispatchers.IO) {
+                val parsed = uris.map { uri ->
+                    val displayName = runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }.getOrNull()
+                    val loaded = (context.contentResolver.openInputStream(uri)?.use(CharacterArchive::read) ?: error("character_archive"))
+                        .also(::verifyCharacterDraft)
+                    require(loaded.isWidgetGallery()) { "character_archive" }
+                    val overrideName = loaded.pack.title.takeIf { it.isNotBlank() && it != "未命名角色" } ?: displayName
+                    overrideName to loaded
+                }
+                wardrobeStore.importMultipleGalleriesToWardrobe(
+                    store = store,
+                    drafts = parsed,
+                    expectedRevision = original.revision,
+                    activateFirst = true,
+                )
+            }
+            reload()
+            OrbisCharacterWidget.refresh(context)
+            val savedNote = if (result.autoSavedOriginal) "（原形象已自动存入衣柜）" else ""
+            notice = if (result.importedNames.size == 1) {
+                "已将「${result.importedNames.first()}」存入衣柜并换装$savedNote，立绘、台词与卡片背景均已保留。"
+            } else {
+                "已将 ${result.importedNames.size} 套存入衣柜$savedNote，当前已切换为「${result.activatedName}」，点衣柜卡片或长按桌宠可随时秒换。"
+            }
+        }
+    }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) task {
             withContext(Dispatchers.IO) {
@@ -230,6 +278,31 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                         onCycle = { target -> save(p.copy(presentation = p.presentation.cycle(target, System.currentTimeMillis()))) },
                     )
                     Text("点头换表情 · 点手换动作 · 长寄语点文字可翻页 · 桌面点卡片聊天", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (wardrobeState.outfits.size >= 2) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("衣柜快速换装", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                wardrobeState.outfits.forEach { outfit ->
+                                    FilterChip(
+                                        selected = wardrobeState.activeOutfitId == outfit.id,
+                                        enabled = !busy,
+                                        onClick = {
+                                            if (wardrobeState.activeOutfitId != outfit.id) task {
+                                                withContext(Dispatchers.IO) {
+                                                    wardrobeStore.activateOutfit(store, outfit.id, p.revision)
+                                                }
+                                                reload()
+                                                OrbisCharacterWidget.refresh(context)
+                                                notice = "已切换为「${outfit.name}」，立绘、台词与卡片背景均已保留。"
+                                            }
+                                        },
+                                        label = { Text(outfit.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.testTag("widget-wardrobe-quick-${outfit.id}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("外观", "人物与素材", "高级设置").forEachIndexed { index, label ->
@@ -507,6 +580,68 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                         }
                     }
                     1 -> {
+                        val hasAnyPose = p.presentation.assets.any { it.kind == CharacterAssetKind.POSE }
+                        WidgetSettingsCard(
+                            "形象衣柜 · 多套并存一键换装",
+                            "多套图库独立存放，不占 64 张上限；换装只换动作、表情与桌宠，立绘、台词、短句和卡片背景全部保留",
+                        ) {
+                            if (wardrobeState.outfits.isEmpty()) {
+                                Text(
+                                    "还没有存入套装。点下方按钮可一次多选导入多份角色包 ZIP（首次导入时会自动把你当前的形象备份为衣柜里的一套），以后点一下或长按桌宠即可秒换。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                wardrobeState.outfits.chunked(2).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        row.forEach { outfit ->
+                                            WardrobeOutfitTile(
+                                                wardrobeStore = wardrobeStore,
+                                                outfit = outfit,
+                                                selected = wardrobeState.activeOutfitId == outfit.id,
+                                                enabled = !busy,
+                                                modifier = Modifier.weight(1f),
+                                                onActivate = {
+                                                    if (wardrobeState.activeOutfitId != outfit.id) task {
+                                                        withContext(Dispatchers.IO) {
+                                                            wardrobeStore.activateOutfit(store, outfit.id, p.revision)
+                                                        }
+                                                        reload()
+                                                        OrbisCharacterWidget.refresh(context)
+                                                        notice = "已切换为「${outfit.name}」，小部件和桌宠均已同步刷新。"
+                                                    }
+                                                },
+                                                onRename = {
+                                                    outfitPendingRename = outfit
+                                                    renameOutfitDraft = outfit.name
+                                                },
+                                                onDelete = { outfitPendingDelete = outfit },
+                                            )
+                                        }
+                                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { wardrobePicker.launch(arrayOf("application/zip", "application/octet-stream")) },
+                                enabled = !busy && wardrobeState.outfits.size < CharacterWardrobeStore.MAX_OUTFITS,
+                                modifier = Modifier.fillMaxWidth().testTag("widget-wardrobe-multi-import"),
+                            ) {
+                                Text("＋ 导入套装到衣柜（可多选 ZIP）")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    saveOutfitNameDraft = p.pack?.title
+                                        ?.takeIf { it.isNotBlank() && it != "未命名角色" }
+                                        ?: CharacterWardrobeStore.DEFAULT_ORIGINAL_NAME
+                                    showSaveOutfitDialog = true
+                                },
+                                enabled = !busy && hasAnyPose && wardrobeState.outfits.size < CharacterWardrobeStore.MAX_OUTFITS,
+                                modifier = Modifier.fillMaxWidth().testTag("widget-wardrobe-save-current"),
+                            ) {
+                                Text("把当前形象存进衣柜（${wardrobeState.outfits.size}/${CharacterWardrobeStore.MAX_OUTFITS}）")
+                            }
+                        }
                         val hasBuiltinAssets = p.presentation.assets.any { it.colorModel == BuiltinCharacter.COLOR_MODEL }
                         WidgetSettingsCard("基础形象", "无需画图或导入，内置完整动作与表情；不需要时也可一键清除") {
                             Text(
@@ -571,7 +706,7 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                                     SegmentedButton(selected = kind == target, onClick = { kind = target }, shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
                                 }
                             }
-                            val assets = p.presentation.assets.filter { it.kind == kind }
+                            val assets = p.presentation.selectableSprites().filter { it.kind == kind }
                             val layers = p.presentation.widgetLayers(System.currentTimeMillis())
                             if (assets.isEmpty()) Text("还没有${if (kind == CharacterAssetKind.POSE) "动作" else "表情"}图片，可以导入透明 PNG。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             assets.chunked(3).forEach { row -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -596,6 +731,28 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                                 Text("点素材选中预览 · 点左上角 × 可单删 · 点名称可改动作/情绪标签", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (kind == CharacterAssetKind.POSE) {
+                                val automatic = p.presentation.assets.filter { it.kind == CharacterAssetKind.POSE && it !in assets }
+                                if (automatic.isNotEmpty()) {
+                                    var manageAutomatic by remember(owner) { mutableStateOf(false) }
+                                    TextButton(
+                                        onClick = { manageAutomatic = !manageAutomatic },
+                                        modifier = Modifier.testTag("widget-automatic-poses"),
+                                    ) {
+                                        Text(if (manageAutomatic) "收起桌宠自动动作" else "管理桌宠自动动作（${automatic.size}）")
+                                    }
+                                    if (manageAutomatic) {
+                                        Text("桌宠会在移动、停靠和休息时使用这些动作。", style = MaterialTheme.typography.bodySmall)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            automatic.forEach { sprite ->
+                                                OutlinedButton(
+                                                    enabled = !busy,
+                                                    onClick = { assetPendingDelete = sprite },
+                                                    modifier = Modifier.testTag("widget-tile-delete-${sprite.id}"),
+                                                ) { Text("移除 ${sprite.displayLabel()}") }
+                                            }
+                                        }
+                                    }
+                                }
                                 Text("新动作的预设名称标签", style = MaterialTheme.typography.labelLarge)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     characterPosePresets.forEach { (tagId, presetLabel) ->
@@ -786,12 +943,56 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
     }
     val current = profile
     if (faceSetup && current != null) CharacterFaceSetup(store, current, onDismiss = { faceSetup = false }, onSave = { faceSetup = false; save(it) })
-    draft?.let { imported -> AlertDialog(onDismissRequest = { if (!busy) draft = null }, title = { Text("确认导入角色包？") },
-        text = { Text(if (builtinDraft) "将替换本助手的小部件动作与表情图库；已有全屏立绘、台词、桌面短句和聊天都会保留。建议先导出当前素材包。" else "将替换本助手现有素材与包内台词，聊天不会改变。建议先导出当前素材包。") },
-        confirmButton = { TextButton(enabled = !busy && current != null, onClick = { task {
-            withContext(Dispatchers.IO) { store.install(imported, requireNotNull(current).revision) }
-            draft = null; greetingDirty = false; reload(); OrbisCharacterWidget.refresh(context)
-        } }) { Text("确认替换") } }, dismissButton = { TextButton(enabled = !busy, onClick = { draft = null }) { Text("取消") } }) }
+    draft?.let { imported ->
+        val offerGallery = !builtinDraft && imported.isWidgetGallery()
+        var onlyGallery by remember(imported) { mutableStateOf(offerGallery) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) draft = null },
+            title = { Text("确认导入角色包？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(imported.pack.title, style = MaterialTheme.typography.titleMedium)
+                    if (offerGallery) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .testTag("widget-import-gallery-only")
+                                .toggleable(onlyGallery, enabled = !busy, role = Role.Checkbox) { onlyGallery = it }
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Checkbox(checked = onlyGallery, onCheckedChange = null, enabled = !busy)
+                            Text("只换动作和表情")
+                        }
+                    }
+                    Text(
+                        if (builtinDraft || onlyGallery) {
+                            "小部件和桌宠会换成新图库并存入形象衣柜（原形象也会自动保留）；已有立绘、背景、台词和桌面短句都不会改变。"
+                        } else {
+                            "将用整包替换原有立绘、素材和台词。需要留存时，请先导出包含台词的角色包。"
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && current != null, onClick = { task {
+                    val revision = requireNotNull(current).revision
+                    withContext(Dispatchers.IO) {
+                        if (offerGallery && onlyGallery) wardrobeStore.importGalleryToWardrobe(store, imported, revision, activate = true)
+                        else {
+                            store.install(imported, revision)
+                            wardrobeStore.clearActiveSelection()
+                        }
+                    }
+                    draft = null
+                    if (!onlyGallery) greetingDirty = false
+                    reload()
+                    OrbisCharacterWidget.refresh(context)
+                } }) { Text(if (onlyGallery) "存入衣柜并换装" else "确认替换") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { draft = null }) { Text("取消") } },
+        )
+    }
     if (exportChoice) AlertDialog(onDismissRequest = { exportChoice = false }, title = { Text("导出角色包") },
         text = { Text("默认仅导出素材。若用于自己的备份，可以同时导出台词与桌面短句。") },
         confirmButton = { TextButton(onClick = { exportChoice = false; exportLines = false; exporter.launch("orbis-character.zip") }) { Text("仅素材") } },
@@ -809,7 +1010,10 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                 onClick = {
                     confirmClearBuiltin = false
                     task {
-                        withContext(Dispatchers.IO) { store.clearBuiltinAssets(current.revision) }
+                        withContext(Dispatchers.IO) {
+                            store.clearBuiltinAssets(current.revision)
+                            wardrobeStore.clearActiveSelection()
+                        }
                         reload()
                         OrbisCharacterWidget.refresh(context)
                         notice = "已清除内置知序形象，现有自制素材与设置均已保留。"
@@ -922,6 +1126,223 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
             dismissButton = { TextButton(enabled = !busy, onClick = { editingAsset = null }) { Text("取消") } },
         )
     }
+    if (showSaveOutfitDialog && current != null) {
+        val cleanName = saveOutfitNameDraft.trim()
+        val valid = cleanName.isNotEmpty() && cleanName.length <= CharacterWardrobeStore.MAX_NAME_CHARS && cleanName.none { it.isISOControl() }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showSaveOutfitDialog = false },
+            title = { Text("保存当前形象到衣柜") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("将当前正在使用的动作、表情与桌宠图库保存为衣柜里的一套，方便以后一键切回来。", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = saveOutfitNameDraft,
+                        onValueChange = { if (it.length <= CharacterWardrobeStore.MAX_NAME_CHARS) saveOutfitNameDraft = it.replace("\n", "") },
+                        singleLine = true,
+                        isError = !valid,
+                        label = { Text("套装名称（最多 ${CharacterWardrobeStore.MAX_NAME_CHARS} 字）") },
+                        placeholder = { Text("如：原形象、日常毛衣") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && valid,
+                    onClick = {
+                        showSaveOutfitDialog = false
+                        task {
+                            withContext(Dispatchers.IO) { wardrobeStore.saveCurrentAsOutfit(store, cleanName) }
+                            reload()
+                            OrbisCharacterWidget.refresh(context)
+                            notice = "已将当前形象保存为「$cleanName」。"
+                        }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { showSaveOutfitDialog = false }) { Text("取消") } },
+        )
+    }
+    outfitPendingRename?.let { target ->
+        val cleanName = renameOutfitDraft.trim()
+        val valid = cleanName.isNotEmpty() && cleanName.length <= CharacterWardrobeStore.MAX_NAME_CHARS && cleanName.none { it.isISOControl() }
+        AlertDialog(
+            onDismissRequest = { if (!busy) outfitPendingRename = null },
+            title = { Text("重命名套装") },
+            text = {
+                OutlinedTextField(
+                    value = renameOutfitDraft,
+                    onValueChange = { if (it.length <= CharacterWardrobeStore.MAX_NAME_CHARS) renameOutfitDraft = it.replace("\n", "") },
+                    singleLine = true,
+                    isError = !valid,
+                    label = { Text("套装名称（最多 ${CharacterWardrobeStore.MAX_NAME_CHARS} 字）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && valid,
+                    onClick = {
+                        outfitPendingRename = null
+                        task {
+                            withContext(Dispatchers.IO) { wardrobeStore.renameOutfit(target.id, cleanName) }
+                            reload()
+                            notice = "套装已改名为「$cleanName」。"
+                        }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { outfitPendingRename = null }) { Text("取消") } },
+        )
+    }
+    outfitPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) outfitPendingDelete = null },
+            title = { Text("从衣柜移除「${target.name}」？") },
+            text = { Text("仅从衣柜列表移除这套缓存图库，不会清空你正在使用的当前形象、立绘、台词或聊天记录。") },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        outfitPendingDelete = null
+                        task {
+                            withContext(Dispatchers.IO) { wardrobeStore.deleteOutfit(target.id) }
+                            reload()
+                            OrbisCharacterWidget.refresh(context)
+                            notice = "已从衣柜移除「${target.name}」。"
+                        }
+                    },
+                ) { Text("确认移除") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { outfitPendingDelete = null }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun WardrobeOutfitTile(
+    wardrobeStore: CharacterWardrobeStore,
+    outfit: CharacterWardrobeOutfit,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onActivate: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var bitmap by remember(outfit.id, outfit.updatedAt) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(outfit.id, outfit.updatedAt) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val asset = outfit.preferredPreviewAsset() ?: return@runCatching null
+                decodeWidgetImage(wardrobeStore.assetBytes(asset))
+            }.getOrNull()
+        }
+        val old = bitmap
+        bitmap = loaded
+        if (old !== loaded) old?.recycle()
+    }
+    DisposableEffect(outfit.id) {
+        onDispose {
+            bitmap?.recycle()
+            bitmap = null
+        }
+    }
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        onClick = onActivate,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+            .border(if (selected) 2.dp else 1.dp, borderColor, RoundedCornerShape(16.dp))
+            .testTag("widget-wardrobe-tile-${outfit.id}")
+            .semantics { this.selected = selected },
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = bitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = outfit.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(4.dp),
+                    )
+                } else {
+                    Text("加载中", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (selected) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                    ) {
+                        Text(
+                            "当前",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (outfit.hasAmbientArt) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                    ) {
+                        Text(
+                            "含桌宠",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            Text(
+                outfit.name,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${outfit.assets.size} 张素材",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onRename,
+                    enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) { Text("改名", style = MaterialTheme.typography.labelSmall) }
+                TextButton(
+                    onClick = onDelete,
+                    enabled = enabled,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) { Text("移除", style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -935,7 +1356,8 @@ private fun WidgetSettingsCard(title: String, subtitle: String, content: @Compos
     }
 }
 
-private fun decodeWidgetImage(bytes: ByteArray) = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })
+private fun decodeWidgetImage(bytes: ByteArray, maxEdge: Int = WIDGET_TILE_MAX_EDGE) =
+    decodeCharacterBounded(bytes, maxEdge)
 
 @Composable
 private fun WidgetImageTile(store: CharacterStore, p: CharacterPresentation, label: String, selected: Boolean, enabled: Boolean,
@@ -947,7 +1369,10 @@ private fun WidgetImageTile(store: CharacterStore, p: CharacterPresentation, lab
     val bitmap by produceState<Bitmap?>(null, store, asset, card, p.assets, p.colors) {
         value = if (isSpecialCard) null else withContext(Dispatchers.IO) { runCatching {
             val custom = asset ?: p.assets.firstOrNull { it.kind == CharacterAssetKind.CARD && it.tag == card }
-            if (custom != null) decodeWidgetImage(store.assetBytes(custom))?.let { original ->
+            if (custom != null) decodeWidgetImage(
+                store.assetBytes(custom),
+                if (card != null) WIDGET_CARD_MAX_EDGE else WIDGET_TILE_MAX_EDGE,
+            )?.let { original ->
                 val colored = characterColoredSprite(original, custom, p.colors)
                 if (colored !== original) original.recycle()
                 colored
@@ -1075,8 +1500,8 @@ private fun CharacterWidgetPreview(store: CharacterStore, p: CharacterPresentati
             value = withContext(Dispatchers.IO) {
                 val sprite = runCatching {
                     layers.pose?.let { pose ->
-                        var image = decodeWidgetImage(store.assetBytes(pose)) ?: return@let null
-                        layers.expression?.let { face -> decodeWidgetImage(store.assetBytes(face))?.let { expression ->
+                        var image = decodeWidgetImage(store.assetBytes(pose), WIDGET_SPRITE_MAX_EDGE) ?: return@let null
+                        layers.expression?.let { face -> decodeWidgetImage(store.assetBytes(face), WIDGET_SPRITE_MAX_EDGE)?.let { expression ->
                             val combined = characterFaceComposite(image, expression, requireNotNull(pose.faceAnchor), requireNotNull(face.faceAnchor))
                             image.recycle(); expression.recycle(); image = combined
                         } }

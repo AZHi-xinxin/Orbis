@@ -60,9 +60,11 @@ internal fun rememberChatMessageTextStyle(user: Boolean = false): TextStyle {
     val family = customFamily
         ?: themeType?.fontFamily?.takeUnless { selectedTheme?.followHumanFont != false || it == "default" }?.let { me.rerere.rikkahub.ui.pages.orbis.themeFont(it) }
         ?: LocalChatFontFamily.current ?: rememberChatFontFamily(display)
+    val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics()
+    val smallWindowFontScale = if (BuildConfig.ORBIS_ENABLED) smallWindow.chatMessageFontScale else 1f
     return LocalTextStyle.current.copy(
-        fontSize = (if (BuildConfig.ORBIS_ENABLED) 14.sp else LocalTextStyle.current.fontSize) * display.fontSizeRatio * (themeType?.fontSizeScale ?: 1f),
-        lineHeight = (if (BuildConfig.ORBIS_ENABLED) (14 * (themeType?.lineHeight ?: 1.6f)).sp else LocalTextStyle.current.lineHeight) * display.fontSizeRatio * (themeType?.fontSizeScale ?: 1f),
+        fontSize = (if (BuildConfig.ORBIS_ENABLED) 14.sp else LocalTextStyle.current.fontSize) * display.fontSizeRatio * (themeType?.fontSizeScale ?: 1f) * smallWindowFontScale,
+        lineHeight = (if (BuildConfig.ORBIS_ENABLED) (14 * (themeType?.lineHeight ?: 1.6f)).sp else LocalTextStyle.current.lineHeight) * display.fontSizeRatio * (themeType?.fontSizeScale ?: 1f) * smallWindowFontScale,
         fontFamily = family,
         fontWeight = themeType?.let { FontWeight(it.weight) } ?: LocalTextStyle.current.fontWeight,
         fontStyle = themeType?.let { if(it.italic) FontStyle.Italic else FontStyle.Normal } ?: LocalTextStyle.current.fontStyle,
@@ -113,8 +115,9 @@ internal fun OrbisChatMessageLayout(
             },
         )
     } else Modifier
+    val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics()
     val resolvedFrames = LocalAvatarFrames.current
-    val avatarSizeDp = appearance.normalized().chatAvatarSizeDp
+    val avatarSizeDp = kotlin.math.round(appearance.normalized().chatAvatarSizeDp * smallWindow.chatAvatarScale).toInt().coerceAtLeast(22)
     val baseHeaderStartDp = if (message.role != MessageRole.USER && showSideAvatar) {
         computeOrbisSideAvatarGutterDp(avatarSizeDp, resolvedFrames.forRole(false) != null).dp
     } else 0.dp
@@ -123,7 +126,7 @@ internal fun OrbisChatMessageLayout(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(
-                9.dp, if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
+                smallWindow.chatAvatarBubbleGapDp.dp, if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
             ),
             verticalAlignment = Alignment.Top,
         ) {

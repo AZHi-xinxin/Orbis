@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.ai.tools
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost
+import me.rerere.rikkahub.data.orbis.encounter.createEncounterCompanionTools
 import me.rerere.rikkahub.data.orbis.gallery.createGalleryTools
 import me.rerere.rikkahub.data.orbis.privateroom.buildPrivateRoomAssistantTools
 import me.rerere.rikkahub.data.orbis.schedule.createOrbisScheduleTools
@@ -100,8 +102,15 @@ class OrbisToolGroupCatalogTest {
         verify("community", createOrbisGroupReadTools({ _, _ -> error("groups") }, { _, _, _, _ -> error("history") }), exact = false)
     }
 
+    @Test fun encounterCompanionFactoryIsCoveredByEncounterGroup() {
+        val host = EncounterConversationHost.createForTest(dispatchWake = { _, _, _, _, _ -> })
+        val convId = "33333333-3333-3333-3333-333333333333"
+        host.openOrBind("encounter:${owner.id}", owner.id.toString(), "Owner", convId, "原聊天")
+        verify("encounter", createEncounterCompanionTools(host, owner.id.toString(), convId))
+    }
+
     @Test fun catalogueHasUnambiguousGroupsAndMixedEntrancesAreNotGuessed() {
-        assertEquals(20, orbisToolGroups.size)
+        assertEquals(21, orbisToolGroups.size)
         assertEquals(orbisToolGroups.size, orbisToolGroups.map { it.id }.distinct().size)
         assertEquals(orbisToolGroups.map { it.id }.toSet(), orbisToolGroupNames.keys)
         val names = orbisToolGroupNames.values.flatten()

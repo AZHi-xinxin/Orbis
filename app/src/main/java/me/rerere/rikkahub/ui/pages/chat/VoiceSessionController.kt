@@ -99,8 +99,11 @@ class VoiceSessionController(
         data class CaptureState(val epoch: Long, val state: ASRState, val transcribing: Boolean) : Event
         data class CaptureEnded(val epoch: Long, val state: ASRState, val acknowledged: CompletableDeferred<Unit>) : Event
         data class Utterance(val epoch: Long, val text: String) : Event
+        data class TypedUtterance(val text: String) : Event
         data class CaptureFailed(val epoch: Long, val error: Exception) : Event
         data class Reply(val id: Long, val text: String?, val error: Exception? = null) : Event
+        data class StreamReady(val id: Long) : Event
+        data class StreamLiveText(val id: Long, val text: String) : Event
         data class PlaybackEnded(val id: Long, val error: Exception? = null) : Event
         data class StopPlayback(val token: String) : Event
         data class TailEnded(val id: Long) : Event
@@ -122,13 +125,26 @@ class VoiceSessionController(
         ) : Event
     }
 
-    private class Pending(val id: Long, val reply: Deferred<String?>) {
+    private class Pending(
+        val id: Long,
+        val reply: Deferred<String?>,
+        val stream: me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel? = null,
+    ) {
         var observer: Job? = null
+        var streamObserver: Job? = null
+        var liveTextObserver: Job? = null
+        var streamReady = false
+        var streamingEnqueued = false
         var completed = false
         var text: String? = null
     }
-    private data class Playback(val id: Long, val text: String, val reply: Deferred<String?>? = null,
-        val token: String = java.util.UUID.randomUUID().toString())
+    private data class Playback(
+        val id: Long,
+        val text: String,
+        val reply: Deferred<String?>? = null,
+        val token: String = java.util.UUID.randomUUID().toString(),
+        val stream: me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel? = null,
+    )
 
     fun start(
         createAsr: () -> ASRController,
@@ -151,6 +167,9 @@ class VoiceSessionController(
         checkReplyResume: (suspend () -> Boolean)? = null,
         /** Caller accepts fresh human turns independently of old queue/tool persistence. */
         freshHumanReplies: Boolean = false,
+        streamForReply: ((Deferred<String?>) -> me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel?)? = null,
+        speakStream: (suspend (kotlinx.coroutines.channels.ReceiveChannel<String>) -> Unit)? = null,
+        allowHardwareAecDuplex: () -> Boolean = { false },
     ) {
         if (!isStopped) return
         stopRequested = false
@@ -180,7 +199,8 @@ class VoiceSessionController(
                 delay(200)
                 runSession(events, createAsr, speak, stopSpeaking, onConnected,
                     initialAssistantText, cancelPendingReply, isHeadsetConnected, requestOpening,
-                    correctTranscript, enqueueRecognizedMessage, onReplyPauseChanged, checkReplyResume, freshHumanReplies)
+                    correctTranscript, enqueueRecognizedMessage, onReplyPauseChanged, checkReplyResume,
+                    freshHumanReplies, streamForReply, speakStream, allowHardwareAecDuplex)
             } catch (e: Exception) {
                 if (e is CancellationException && !currentCoroutineContext().isActive) throw e
                 terminalError = when (e) {
@@ -215,6 +235,9 @@ class VoiceSessionController(
         onReplyPauseChanged: (Boolean) -> Unit,
         checkReplyResume: (suspend () -> Boolean)?,
         freshHumanReplies: Boolean,
+        streamForReply: ((Deferred<String?>) -> me.rerere.rikkahub.data.orbis.voice.VoiceStreamingReplyChannel?)? = null,
+        speakStream: (suspend (kotlinx.coroutines.channels.ReceiveChannel<String>) -> Unit)? = null,
+        allowHardwareAecDuplex: () -> Boolean = { false },
     ) = coroutineScope {
         val pending = linkedMapOf<Long, Pending>()
         val ready = ArrayDeque<Playback>()
@@ -332,9 +355,16 @@ class VoiceSessionController(
             if (freshHumanReplies) {
                 // A failed model/tool/save is not a microphone failure. Keep the current
                 // capture (including long speech), user mute and focus ownership intact.
-                pending.values.forEach { it.observer?.cancel() }
+                pending.values.forEach {
+                    it.observer?.cancel()
+                    it.streamObserver?.cancel()
+                    it.liveTextObserver?.cancel()
+                    it.stream?.abort()
+                }
                 pending.clear()
+                ready.forEach { it.stream?.abort() }
                 ready.clear()
+                playing?.stream?.abort()
                 if (playing != null) { stopPlayback(); if (capture == null) waitForTail() }
                 mutableState.update { it.copy(replyBlocked = false, replyResumeChecking = false,
                     replyNotice = null, pendingReplies = 0,
@@ -358,9 +388,16 @@ class VoiceSessionController(
             stopPlayback()
             // Detach local listeners only. Accepted input, generation and tools retain their
             // owners in ChatService; neither failure nor resume replays/cancels their work.
-            pending.values.forEach { it.observer?.cancel() }
+            pending.values.forEach {
+                it.observer?.cancel()
+                it.streamObserver?.cancel()
+                it.liveTextObserver?.cancel()
+                it.stream?.abort()
+            }
             pending.clear()
+            ready.forEach { it.stream?.abort() }
             ready.clear()
+            playing?.stream?.abort()
             waitForTail()
             // Failure can arrive just before ChatService finishes its exact turn. Allow
             // read-only, timeout-bounded checks for this active call. Slow safe cleanup may
@@ -382,9 +419,16 @@ class VoiceSessionController(
         suspend fun interruptReply() {
             // Cancel the selected exact voice turn, not unrelated work in the chat queue.
             val target = playing?.reply ?: pending.values.lastOrNull()?.reply ?: ready.lastOrNull()?.reply
-            pending.values.forEach { it.observer?.cancel() }
+            pending.values.forEach {
+                it.observer?.cancel()
+                it.streamObserver?.cancel()
+                it.liveTextObserver?.cancel()
+                it.stream?.abort()
+            }
             pending.clear()
+            ready.forEach { it.stream?.abort() }
             ready.clear()
+            playing?.stream?.abort()
             if (playing != null) stopPlayback()
             mutableState.update { it.copy(pendingReplies = 0) }
             target?.let { runCatching { cancelPendingReply(it) } }
@@ -425,13 +469,29 @@ class VoiceSessionController(
             connectionPersisted.await()
         }
         fun observeReply(reply: Deferred<String?>) {
-            val item = Pending(++sequence, reply)
+            val stream = if (speakStream != null) runCatching { streamForReply?.invoke(reply) }.getOrNull() else null
+            val item = Pending(++sequence, reply, stream)
             pending[item.id] = item
             item.observer = launch {
                 try { events.send(Event.Reply(item.id, item.reply.await())) }
                 catch (error: Exception) {
                     if (error is CancellationException && !isActive) throw error
                     events.send(Event.Reply(item.id, null, error))
+                }
+            }
+            if (stream != null) {
+                item.streamObserver = launch {
+                    val hasSentence = runCatching { stream.firstSentenceReady.await() }.getOrDefault(false)
+                    if (hasSentence && !stream.isAborted) {
+                        events.send(Event.StreamReady(item.id))
+                    }
+                }
+                item.liveTextObserver = launch {
+                    stream.liveText.collect { live ->
+                        if (live.isNotBlank()) {
+                            events.trySend(Event.StreamLiveText(item.id, live))
+                        }
+                    }
                 }
             }
         }
@@ -464,25 +524,43 @@ class VoiceSessionController(
                         captureMicrophoneRevision != microphoneRevision.get())) closeCapture()
                 checkAcoustics()
                 // Preserve submission order even when generations finish out of order.
+                // Start streaming playback on the head item as soon as its first spoken clause arrives.
+                pending.values.firstOrNull()?.let { head ->
+                    if (!head.streamingEnqueued && head.streamReady && head.stream != null && !head.stream.isAborted && speakStream != null) {
+                        head.streamingEnqueued = true
+                        head.stream.liveText.value.takeIf { it.isNotBlank() }?.let { live ->
+                            mutableState.update { it.copy(lastReplyText = live) }
+                        }
+                        ready.addLast(Playback(head.id, head.stream.liveText.value, head.reply, stream = head.stream))
+                    }
+                }
                 while (pending.values.firstOrNull()?.completed == true) {
                     val reply = pending.remove(pending.keys.first())!!
+                    reply.streamObserver?.cancel()
+                    reply.liveTextObserver?.cancel()
                     reply.text?.takeIf { it.isNotBlank() }?.let { text ->
                         mutableState.update { it.copy(lastReplyText = text) }
-                        if (speak != null) {
+                        if (!reply.streamingEnqueued && speak != null) {
                             ready.addLast(Playback(reply.id, text, reply.reply))
                         }
                     }
                 }
                 val humanTurnInProgress = asr?.state?.value?.voiceTurn?.itemId != null
                 if (audioAllowed() && connected && !tailWaiting && playing == null && ready.isNotEmpty() &&
-                    !humanTurnInProgress && speak != null) {
+                    !humanTurnInProgress && (speak != null || speakStream != null)) {
                     if (!duplexSafe()) closeCapture()
                     val item = ready.removeFirst()
                     playing = item
                     refreshState()
                     playback = launch {
-                        try { speak(item.text); events.send(Event.PlaybackEnded(item.id)) }
-                        catch (e: Exception) {
+                        try {
+                            if (item.stream != null && speakStream != null) {
+                                speakStream(item.stream.sentences)
+                            } else {
+                                speak?.invoke(item.text)
+                            }
+                            events.send(Event.PlaybackEnded(item.id))
+                        } catch (e: Exception) {
                             if (e is CancellationException && !isActive) throw e
                             events.send(Event.PlaybackEnded(item.id, e))
                         }
@@ -493,7 +571,8 @@ class VoiceSessionController(
                 }
                 if (audioAllowed() && !awaitingRetry && capture == null && !tailWaiting && mutableState.value.microphoneEnabled &&
                     (playing == null || (playing?.id != captureDeferredForPlayback &&
-                        runCatching(isHeadsetConnected).getOrDefault(false)))) {
+                        (runCatching(isHeadsetConnected).getOrDefault(false) ||
+                            runCatching(allowHardwareAecDuplex).getOrDefault(false))))) {
                     check(activeAsr == null) { "Previous microphone release unconfirmed" }
                     val recorder = try { createAsr() } catch (error: Exception) {
                         val failure = VoiceRecoveryPolicy.failure(VoiceFailureStage.ASR_START, error)
@@ -642,6 +721,26 @@ class VoiceSessionController(
                             recoveryNotice = "识别连接暂断，正在恢复（本轮 ${recoveryBudget.attemptsUsed}/3）；不会重发旧录音或消息。[ASR_IDLE_RECONNECT]") }
                         recoveryJob = launch { delay(retryDelay); events.send(Event.RetryCapture(revision)) }
                     }
+                    is Event.TypedUtterance -> if (connected && audioAllowed() && event.text.isNotBlank()) {
+                        interruptReply()
+                        val trimmed = event.text.trim()
+                        mutableState.update { it.copy(transcript = trimmed, originalTranscript = null) }
+                        try { observeReply(enqueueMessage(trimmed)) }
+                        catch (error: Exception) {
+                            if (error is CancellationException && !isActive) throw error
+                            pauseReplies(error)
+                        }
+                    }
+                    is Event.StreamReady -> pending[event.id]?.let {
+                        if (it.stream != null && !it.stream.isAborted && it.stream.emittedCount > 0) {
+                            it.streamReady = true
+                        }
+                    }
+                    is Event.StreamLiveText -> {
+                        if (pending.keys.firstOrNull() == event.id || playing?.id == event.id) {
+                            mutableState.update { it.copy(lastReplyText = event.text) }
+                        }
+                    }
                     is Event.Reply -> pending[event.id]?.let {
                         if (event.error != null) pauseReplies(event.error)
                         else {
@@ -652,6 +751,7 @@ class VoiceSessionController(
                     is Event.StopPlayback -> if (playing?.token == event.token) {
                         // Deliberate playback-only action. Preserve text, unrelated replies, microphone
                         // and call ownership; never cancel a chat generation or repeat any tool.
+                        playing?.stream?.abort()
                         stopPlayback()
                         if (capture == null) waitForTail()
                     }
@@ -727,7 +827,14 @@ class VoiceSessionController(
             acousticMonitor?.cancel()
             recoveryJob?.cancel()
             replyResumeJob?.cancel()
-            pending.values.forEach { it.observer?.cancel() }
+            pending.values.forEach {
+                it.observer?.cancel()
+                it.streamObserver?.cancel()
+                it.liveTextObserver?.cancel()
+                it.stream?.abort()
+            }
+            ready.forEach { it.stream?.abort() }
+            playing?.stream?.abort()
             // Leaving detaches observers; accepted chat work is not globally canceled.
         }
     }
@@ -782,6 +889,15 @@ class VoiceSessionController(
                 error("Microphone release unconfirmed [VOICE_CAPTURE_DISPOSE]")
             }
         }
+    }
+
+    /** Explicit typed input inside an active call (works even while microphone is muted). */
+    fun submitTypedUtterance(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        val current = mutableState.value
+        if (!current.isActive || current.replyBlocked || current.audioFocusSuspended) return false
+        return controls?.trySend(Event.TypedUtterance(trimmed))?.isSuccess == true
     }
 
     /** Acceptance only; the session's event owner checks this exact playback again before stopping. */

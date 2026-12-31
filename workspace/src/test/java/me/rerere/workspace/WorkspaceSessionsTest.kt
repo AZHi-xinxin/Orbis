@@ -24,6 +24,59 @@ class WorkspaceSessionsTest {
         }
     }
     private fun running(s: WorkspaceSessions,id: String) { s.launch(id); await { s.read(scope,id).state.phase=="running" } }
+    @Test fun shellStartupFailureAndRecoveryAreObservedWithoutSavingCommandOutput() {
+        val health = WorkspaceShellHealth()
+        val stderr = listOf("shell-init", "job-working-directory", "chdir").joinToString("\n") {
+            "$it: error retrieving current directory: getcwd: cannot access parent directories: Function not implemented"
+        } + "\nrikkahub: line 1: cd: /workspace: Function not implemented"
+        val result = WorkspaceCommandResult(1, "", stderr)
+        fun observe(raw: WorkspaceCommandResult): WorkspaceShellHealth.Status {
+            health.begin(scope.root)(classifyWorkspaceShellResult(raw))
+            return health.status(scope.root)
+        }
+        assertEquals(WorkspaceShellHealth.Status.UNCHECKED, observe(result.copy(timedOut = true)))
+        assertEquals(WorkspaceShellHealth.Status.UNCHECKED, observe(result.copy(exitCode = 182, stderr = "")))
+        assertEquals(WorkspaceShellHealth.Status.UNCHECKED, observe(result.copy(stderr = "cd: /workspace: Function not implemented")))
+        assertEquals(WorkspaceShellHealth.Status.CWD_UNSUPPORTED, observe(result))
+        assertEquals(WorkspaceShellHealth.Status.STARTED, observe(result.copy(exitCode = 0)))
+        assertEquals(WorkspaceShellHealth.Status.START_FAILED,
+            observe(WorkspaceCommandResult(127, "", "", capabilityError = "workspace_proot_start_failed")))
+    }
+    @Test fun startupErrorReachesHealthAndReceiptWithoutRetry() {
+        val health = WorkspaceShellHealth()
+        val dir = Files.createTempDirectory("launch-health").toFile()
+        val starts = AtomicInteger()
+        val message = "shell-init: error retrieving current directory: getcwd: cannot access parent directories: Function not implemented\n" +
+            "rikkahub: line 1: cd: /workspace: Function not implemented"
+        val sessions = WorkspaceSessions(dir, { _,cmd,_ ->
+            starts.incrementAndGet()
+            if (cmd == "missing") error("workspace_proot_missing")
+            ProcessBuilder("/bin/bash", "--noprofile", "--norc", "-c", cmd).start()
+        }, { true }, shellHealth = health)
+        try {
+            fun launch(key: String, command: String): WorkspaceSessionOutput {
+                val id = sessions.prepare(scope, key, command).sessionId
+                sessions.launch(id)
+                await { !sessions.read(scope,id).state.active }
+                return sessions.read(scope,id)
+            }
+            val failure = launch("start-1", "printf '%s' '$message' >&2; exit 1")
+            assertEquals(message, failure.text)
+            assertEquals(1, failure.state.exitCode)
+            assertEquals("workspace_proot_cwd_unsupported", failure.state.code)
+            assertEquals(WorkspaceShellHealth.Status.CWD_UNSUPPORTED, health.status(scope.root))
+            assertEquals(1, starts.get())
+            assertEquals(0, launch("start-2", "true").state.exitCode)
+            assertEquals(WorkspaceShellHealth.Status.STARTED, health.status(scope.root))
+            assertNull(launch("start-3", "printf '%s' '$message'; exit 1").state.code)
+            assertEquals(WorkspaceShellHealth.Status.STARTED, health.status(scope.root))
+            val noisy = launch("start-4", "printf '%s\n' '$message' >&2; printf '%08000d' 0 >&2; exit 1")
+            assertEquals("workspace_proot_cwd_unsupported", noisy.state.code)
+            assertEquals("workspace_proot_missing", launch("start-5", "missing").state.code)
+            assertEquals(WorkspaceShellHealth.Status.PROOT_MISSING, health.status(scope.root))
+            assertEquals(5, starts.get())
+        } finally { sessions.close(); dir.deleteRecursively() }
+    }
     @Test fun pendingDoesNotExecuteAndStartRetriesAreDeduplicated()=fixture { s,_,_,count ->
         val first=s.prepare(scope,"start-1","printf exactly-once")
         assertEquals(0,count.get()); assertEquals(first,s.prepare(scope,"start-1","printf exactly-once"))

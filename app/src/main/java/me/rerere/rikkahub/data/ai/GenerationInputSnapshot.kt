@@ -75,9 +75,15 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
         thresholdTokens: Int,
         includeCompactionReminder: Boolean,
         initialEstimate: Long? = null,
+        includeHistoryReasoningInEstimate: Boolean = false,
     ): PreparedGenerationInput {
         val frozen = checkNotNull(accepted) { "Generation input has not been prepared." }
-        val approximate = estimateCompactionTokens(frozen) + estimateCompactionTextTokens(schemaText)
+        val messagesForEstimate = if (includeHistoryReasoningInEstimate) {
+            frozen
+        } else {
+            stripUnsentHistoricalReasoningForEstimate(frozen)
+        }
+        val approximate = estimateCompactionTokens(messagesForEstimate) + estimateCompactionTextTokens(schemaText)
         val estimate = maxOf(approximate, requestEstimateFloor ?: initialEstimate ?: 0L)
         val notice = if (includeCompactionReminder && !reminderAddedThisWake) {
             compactionReminder(estimate, thresholdTokens, address)
@@ -230,6 +236,18 @@ internal class GenerationInputSnapshot(private val enableUserMessageTime: Boolea
 
     private fun sameCall(a: UIMessagePart.Tool, b: UIMessagePart.Tool): Boolean =
         a.toolCallId == b.toolCallId && a.toolName == b.toolName && a.input == b.input
+}
+
+internal fun stripUnsentHistoricalReasoningForEstimate(messages: List<UIMessage>): List<UIMessage> {
+    val lastUserIndex = messages.indexOfLast { it.role == MessageRole.USER && !it.isSynthetic }
+    if (lastUserIndex < 0) return messages
+    return messages.mapIndexed { index, msg ->
+        if (index <= lastUserIndex && msg.parts.any { it is UIMessagePart.Reasoning }) {
+            msg.copy(parts = msg.parts.filterNot { it is UIMessagePart.Reasoning })
+        } else {
+            msg
+        }
+    }
 }
 
 internal data class PreparedGenerationInput(val messages: List<UIMessage>, val estimatedTokens: Long)

@@ -33,6 +33,9 @@ class CharacterStore(base: File, owner: String) {
     private fun file(name: String): File = File(root, name).also {
         require(it.canonicalFile == it.absoluteFile && !Files.isSymbolicLink(it.toPath())) { "character_path" }
     }
+    /** Keep all reads and the final commit on the same owner revision. */
+    internal fun <T> withOwnerLock(block: () -> T): T = synchronized(lock) { block() }
+
     fun read(): CharacterProfile = synchronized(lock) {
         val f = file("profile.json")
         if (!f.exists()) CharacterProfile() else json.decodeFromString<CharacterProfile>(f.inputStream().use { it.characterReadBounded(CharacterRules.JSON_BYTES) }.toString(Charsets.UTF_8)).also(CharacterRules::validate)

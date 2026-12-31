@@ -102,6 +102,36 @@ internal fun resolveDisplayPreparedContextUsage(
     assistantId: Uuid,
     modelId: Uuid?,
     configuration: String,
+    pruningState: me.rerere.rikkahub.data.ai.contextpruning.ContextPruningState? = null,
+): ResolvedDisplayContextUsage? {
+    val base = resolveBaseDisplayPreparedContextUsage(messages, epoch, assistantId, modelId, configuration)
+        ?: return null
+    val activeAfterReceipt = pruningState?.batches
+        ?.filter { !it.restored && it.createdAtMs > base.preparedAtMillis }
+        .orEmpty()
+    if (activeAfterReceipt.isEmpty() || pruningState == null) return base
+
+    val beforeState = pruningState.copy(
+        batches = pruningState.batches.filter { !it.restored && it.createdAtMs <= base.preparedAtMillis },
+    )
+    val beforeProjected = me.rerere.rikkahub.data.ai.contextpruning.projectContextPruningForRequest(messages, beforeState)
+    val afterProjected = me.rerere.rikkahub.data.ai.contextpruning.projectContextPruningForRequest(messages, pruningState)
+    val beforeBodyTokens = me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(beforeProjected).tokens
+    val afterBodyTokens = me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(afterProjected).tokens
+    val savedTokens = (beforeBodyTokens - afterBodyTokens).coerceAtLeast(0L)
+    if (savedTokens <= 0L) return base
+    return base.copy(
+        tokens = (base.tokens - savedTokens).coerceAtLeast(afterBodyTokens),
+        approximate = true,
+    )
+}
+
+private fun resolveBaseDisplayPreparedContextUsage(
+    messages: List<UIMessage>,
+    epoch: Long,
+    assistantId: Uuid,
+    modelId: Uuid?,
+    configuration: String,
 ): ResolvedDisplayContextUsage? {
     validPreparedContextUsage(messages, epoch, assistantId, modelId, configuration)?.let { exact ->
         return ResolvedDisplayContextUsage(

@@ -352,6 +352,8 @@ class OrbisSentinels private constructor(private val context: Context) {
             !me.rerere.rikkahub.data.orbis.community.GatheringDelivery.accepts(context,event)) return false
         if(me.rerere.rikkahub.data.orbis.isTabletopEventSource(event.source))
             return me.rerere.rikkahub.data.orbis.tabletop.TabletopConversationHost.get(context).accepts(event)
+        if (me.rerere.rikkahub.data.orbis.isEncounterEventSource(event.source))
+            return me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost.get(context).accepts(event)
         if (me.rerere.rikkahub.data.orbis.isMarketEventSource(event.source) &&
             !me.rerere.rikkahub.data.orbis.market.MarketDeliveries(context).accepts(event)) return false
         if(event.source.startsWith("native_sentinel.")) {
@@ -411,7 +413,7 @@ class OrbisSentinels private constructor(private val context: Context) {
         CompanionSentinelRuntime.setPhoneObservationEnabled(context, active.any { it.type in PHONE_RULES })
         val phone = if (active.any { it.type in PHONE_RULES }) CompanionSentinelRuntime.phoneFacts(context) else null
         val deviceTimeline = me.rerere.rikkahub.data.orbis.body.OrbisBodyDeviceObserver.get(context).snapshot(now)
-        val patStore = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context)
+        val patSnapshot = me.rerere.rikkahub.data.orbis.pat.OrbisPatStore.open(context).snapshot()
         val settingsSnapshot = runCatching {
             GlobalContext.get().get<me.rerere.rikkahub.data.datastore.SettingsStore>().settingsFlow.value
         }.getOrNull()
@@ -441,9 +443,12 @@ class OrbisSentinels private constructor(private val context: Context) {
                     it.role == MessageRole.USER && it.orbisEvent == null && it.orbisPat == null &&
                         (it.orbisVoiceCallKind == null || it.orbisVoiceCallKind == "turn")
                 }?.createdAt?.toInstant(TimeZone.currentSystemDefault())?.toEpochMilliseconds() ?: conversation.createAt.toEpochMilli()
-                val patCfg = patStore.config(rule.assistantId)
+                val patCfg = patSnapshot.configs[rule.assistantId]
+                    ?: me.rerere.rikkahub.data.orbis.pat.OrbisPatAssistantConfig()
                 val lastHumanPatMs = if (patCfg.humanPatResetsSilence == true) {
-                    patStore.lastHumanPatAt(rule.assistantId, rule.conversationId) ?: 0L
+                    patSnapshot.records
+                        .filter { it.assistantId == rule.assistantId && it.conversationId == rule.conversationId && it.pat.actor == "human" && it.pat.target == "ai" }
+                        .maxOfOrNull { it.pat.createdAtMs } ?: 0L
                 } else 0L
                 val lastHuman = maxOf(lastHumanMsg, lastHumanPatMs)
                 val lastWake = chat.orbisEvents.inbox.state.value.lastWakeAt(rule.conversationId)

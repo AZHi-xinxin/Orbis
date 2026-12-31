@@ -489,7 +489,7 @@ fun validatePresentation(p: CharacterPresentation) {
     validateCharacterColors(p.colors)
     require(p.assets.size <= 64 && p.assets.map { it.id }.distinct().size == p.assets.size) { "character_assets" }
     p.assets.forEach {
-        require(it.colorModel == null || it.colorModel == BuiltinCharacter.COLOR_MODEL) { "character_assets" }
+        require(it.colorModel == null || it.colorModel in BuiltinCharacter.SUPPORTED_COLOR_MODELS) { "character_assets" }
         require(it.label == null || CharacterRules.text(it.label, 16, blank = false)) { "character_assets" }
         require(assetId(it.id) && assetId(it.tag) && it.emotion in characterEmotions &&
             it.sha256.matches(Regex("[a-f0-9]{64}")) && it.width in 1..4096 &&
@@ -520,16 +520,27 @@ private val widgetKinds = setOf(CharacterAssetKind.POSE, CharacterAssetKind.EXPR
 
 fun CharacterPresentation.allowedAssets(now: Long, kind: CharacterAssetKind? = null): List<CharacterAsset> {
     val allowed = expressionPolicy?.takeIf { now < it.expiresAt }?.allowed
-    return assets.filter { it.kind in widgetKinds && (kind == null || it.kind == kind) && (allowed == null || it.emotion in allowed) }
+    return selectableSprites().filter { (kind == null || it.kind == kind) && (allowed == null || it.emotion in allowed) }
 }
 fun CharacterPresentation.widgetAsset(now: Long): CharacterAsset? {
     return widgetLayers(now).pose
 }
 data class CharacterWidgetLayers(val pose: CharacterAsset?, val expression: CharacterAsset?)
+/** A standing pose can supply the base bitmap even when every pose is automatic. */
+internal fun CharacterPresentation.preferredWidgetPose(
+    sprites: List<CharacterAsset> = selectableSprites(),
+): CharacterAsset? = sprites.firstOrNull { it.kind == CharacterAssetKind.POSE && it.id == widgetAssetId }
+    ?: sprites.firstOrNull { it.kind == CharacterAssetKind.POSE }
+    ?: assets.firstOrNull { DragPose.of(it) == DragPose.STAND }
+
 fun CharacterPresentation.widgetLayers(now: Long): CharacterWidgetLayers {
-    val requested = assets.firstOrNull { it.id == widgetAssetId && it.kind in widgetKinds }
-        ?: assets.firstOrNull { it.kind == CharacterAssetKind.POSE }
+    val sprites = selectableSprites()
+    val requested = sprites.firstOrNull { it.id == widgetAssetId }
+        ?: preferredWidgetPose(sprites)
         ?: allowedAssets(now).firstOrNull()
+    if (requested != null && requested !in sprites &&
+        expressionPolicy?.takeIf { now < it.expiresAt }?.allowed?.contains(requested.emotion) != false
+    ) return CharacterWidgetLayers(requested, null)
     if (requested != null) {
         val expressions = compatibleExpressions(requested, now)
         val expression = expressions.firstOrNull { it.id == widgetExpressionId }
@@ -546,7 +557,7 @@ fun CharacterPresentation.compatibleExpressions(pose: CharacterAsset, now: Long)
     return allowedAssets(now, CharacterAssetKind.EXPRESSION).filter { it.faceAnchor?.group == anchor.group }
 }
 fun CharacterPresentation.selectSprite(id: String, now: Long): CharacterPresentation {
-    val selected = requireNotNull(assets.firstOrNull { it.id == id && it.kind in widgetKinds }) { "character_assets" }
+    val selected = requireNotNull(selectableSprites().firstOrNull { it.id == id }) { "character_assets" }
     if (selected.kind == CharacterAssetKind.EXPRESSION) {
         val pose = widgetAsset(now) ?: error("character_face_anchor")
         require(compatibleExpressions(pose, now).any { it.id == id }) { "character_face_anchor" }
@@ -558,11 +569,34 @@ fun CharacterPresentation.selectSprite(id: String, now: Long): CharacterPresenta
 }
 fun CharacterPresentation.cycle(kind: CharacterAssetKind, now: Long): CharacterPresentation {
     val pose = widgetAsset(now)
-    val candidates = if (kind == CharacterAssetKind.EXPRESSION) pose?.let { compatibleExpressions(it, now) }.orEmpty()
-        else assets.filter { it.kind == CharacterAssetKind.POSE && copy(widgetAssetId = it.id).widgetLayers(now).pose?.id == it.id }
+    val candidates = if (kind == CharacterAssetKind.EXPRESSION) {
+        pose?.let { compatibleExpressions(it, now) }.orEmpty()
+    } else {
+        val sprites = selectableSprites()
+        val hasLegacyGestures = sprites.any { DragPose.of(it) == DragPose.PICK } &&
+            sprites.any { DragPose.of(it) == DragPose.LAND }
+        sprites.filter {
+            it.kind == CharacterAssetKind.POSE && (!hasLegacyGestures || DragPose.of(it)?.isAmbient != false) &&
+                copy(widgetAssetId = it.id).widgetLayers(now).pose?.id == it.id
+        }
+    }
     if (candidates.isEmpty()) return this
     val index = candidates.indexOfFirst { it.id == if (kind == CharacterAssetKind.EXPRESSION) widgetLayers(now).expression?.id else pose?.id }
     return selectSprite(candidates[(index + 1) % candidates.size].id, now)
+}
+
+/**
+ * Floating-pet tap cycling: when a pack has no compatible standalone expressions (e.g. fixed-color
+ * 16-pose packs), fall back directly to cycling POSE so every tap responds cleanly.
+ */
+fun CharacterPresentation.cycleFromPetTap(kind: CharacterAssetKind, now: Long): CharacterPresentation {
+    if (kind == CharacterAssetKind.EXPRESSION) {
+        val pose = widgetAsset(now)
+        if (pose == null || compatibleExpressions(pose, now).isEmpty()) {
+            return cycle(CharacterAssetKind.POSE, now)
+        }
+    }
+    return cycle(kind, now)
 }
 
 /**
@@ -574,10 +608,12 @@ fun CharacterPresentation.removingAssets(
     suppressBuiltinDefault: Boolean = false,
 ): CharacterPresentation {
     val remaining = assets.filterNot(predicate)
+    val reduced = copy(assets = remaining)
+    val sprites = reduced.selectableSprites()
     val nextWidgetAssetId = when {
-        widgetAssetId != null && remaining.any { it.id == widgetAssetId && it.kind in widgetKinds } -> widgetAssetId
-        else -> remaining.firstOrNull { it.kind == CharacterAssetKind.POSE }?.id
-            ?: remaining.firstOrNull { it.kind == CharacterAssetKind.EXPRESSION }?.id
+        widgetAssetId != null && sprites.any { it.id == widgetAssetId } -> widgetAssetId
+        else -> reduced.preferredWidgetPose(sprites)?.id
+            ?: sprites.firstOrNull { it.kind == CharacterAssetKind.EXPRESSION }?.id
     }
     val nextPose = remaining.firstOrNull { it.id == nextWidgetAssetId }
     val nextWidgetExpressionId = widgetExpressionId?.takeIf { exprId ->

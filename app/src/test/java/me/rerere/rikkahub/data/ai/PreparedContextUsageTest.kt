@@ -177,4 +177,102 @@ class PreparedContextUsageTest {
         val unrecordedCompletedReply = base + userNext + UIMessage.assistant("done without receipt").copy(modelId = model.id, finishedAt = time)
         assertNull(resolveDisplayPreparedContextUsage(unrecordedCompletedReply, 2, assistant.id, model.id, config()))
     }
+
+    @Test fun `display resolver drops reference tokens after post-receipt batch tool pruning and avoids double subtraction`() {
+        val bulkyTool = UIMessagePart.Tool(
+            toolCallId = "call-1",
+            toolName = "workspace_read_file",
+            input = """{"path":"big.txt"}""",
+            output = listOf(UIMessagePart.Text("A".repeat(40_000))),
+        )
+        val oldAssistant = UIMessage.assistant("").copy(
+            parts = listOf(bulkyTool, UIMessagePart.Text("已读取文件")),
+            modelId = model.id,
+            finishedAt = time,
+        )
+        val turns = listOf(
+            UIMessage.user("请帮我看一下大文件"),
+            oldAssistant,
+            UIMessage.user("接下来聊聊别的"),
+            UIMessage.assistant("好的，接着聊").copy(modelId = model.id, finishedAt = time),
+            UIMessage.user("再聊一轮"),
+            UIMessage.assistant("没问题").copy(modelId = model.id, finishedAt = time),
+            UIMessage.user("最新一轮"),
+            UIMessage.assistant("收到").copy(modelId = model.id, finishedAt = time),
+        )
+        val withPrePruneReceipt = attachPreparedContextUsage(
+            messages = turns,
+            tokens = 80_000L,
+            preparedAtMillis = 5_000L,
+            epoch = 2,
+            assistantId = assistant.id,
+            modelId = model.id,
+            configuration = config(),
+        )
+        val mark = me.rerere.rikkahub.data.ai.contextpruning.ContextPruningMark(
+            messageId = oldAssistant.id.toString(),
+            contentHash = me.rerere.rikkahub.data.ai.contextpruning.contextPruningContentHash(oldAssistant),
+            toolIndexes = listOf(0),
+        )
+        val postReceiptPruning = me.rerere.rikkahub.data.ai.contextpruning.ContextPruningState(
+            assistantId = assistant.id.toString(),
+            conversationId = Uuid.random().toString(),
+            batches = listOf(
+                me.rerere.rikkahub.data.ai.contextpruning.ContextPruningBatch(
+                    id = "batch-1",
+                    planId = "plan-1",
+                    marks = listOf(mark),
+                    createdAtMs = 6_000L,
+                    restored = false,
+                )
+            ),
+        )
+
+        val adjusted = resolveDisplayPreparedContextUsage(
+            messages = withPrePruneReceipt,
+            epoch = 2,
+            assistantId = assistant.id,
+            modelId = model.id,
+            configuration = config(),
+            pruningState = postReceiptPruning,
+        )!!
+        assertTrue("Expected ring tokens to drop after batch tool pruning, got ${adjusted.tokens}", adjusted.tokens < 75_000L)
+        assertTrue(adjusted.approximate)
+
+        // Restoring the batch immediately restores the pre-pruning reference value.
+        val restoredPruning = postReceiptPruning.copy(
+            batches = postReceiptPruning.batches.map { it.copy(restored = true) },
+        )
+        val restored = resolveDisplayPreparedContextUsage(
+            messages = withPrePruneReceipt,
+            epoch = 2,
+            assistantId = assistant.id,
+            modelId = model.id,
+            configuration = config(),
+            pruningState = restoredPruning,
+        )!!
+        assertEquals(80_000L, restored.tokens)
+        assertFalse(restored.approximate)
+
+        // A newer receipt measured AFTER pruning (preparedAtMillis = 9_000L >= 6_000L) MUST NOT double-subtract!
+        val withPostPruneReceipt = attachPreparedContextUsage(
+            messages = turns,
+            tokens = 68_000L,
+            preparedAtMillis = 9_000L,
+            epoch = 2,
+            assistantId = assistant.id,
+            modelId = model.id,
+            configuration = config(),
+        )
+        val noDoubleSub = resolveDisplayPreparedContextUsage(
+            messages = withPostPruneReceipt,
+            epoch = 2,
+            assistantId = assistant.id,
+            modelId = model.id,
+            configuration = config(),
+            pruningState = postReceiptPruning,
+        )!!
+        assertEquals(68_000L, noDoubleSub.tokens)
+        assertFalse(noDoubleSub.approximate)
+    }
 }

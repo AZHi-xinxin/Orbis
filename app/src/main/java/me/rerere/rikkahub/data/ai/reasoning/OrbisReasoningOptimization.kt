@@ -52,6 +52,14 @@ enum class OrbisReasoningTargetModelFilter {
     DEEPSEEK_ONLY,
 }
 
+@Serializable
+enum class OrbisReasoningContextMode {
+    /** Default: carry full active conversation history, memories, and lorebooks. */
+    FULL_CONTEXT,
+    /** Lightweight middle option: carry only nearby turns around each target and omit bulky tool dumps/memories. */
+    LIGHTWEIGHT_NEARBY,
+}
+
 enum class OrbisReasoningOptimizeScope {
     /** Foolproof default: non-tool, non-sentinel, not-yet-edited active-context completed history across models. */
     CONVERSATION_DEFAULT,
@@ -125,6 +133,7 @@ data class OrbisReasoningUndoBatch(
     val partial: Boolean = remainingMessageCount > 0,
     val skippedConflictPartCount: Int = 0,
     val completedMessageCount: Int = optimizedMessageCount,
+    val contextMode: OrbisReasoningContextMode = OrbisReasoningContextMode.FULL_CONTEXT,
 )
 
 @Serializable
@@ -149,6 +158,7 @@ data class OrbisReasoningResumeCheckpoint(
     val updatedAtMs: Long,
     val runId: String = "",
     val skippedExternalMessageIds: List<String> = emptyList(),
+    val contextMode: OrbisReasoningContextMode = OrbisReasoningContextMode.FULL_CONTEXT,
 ) {
     val completedCount: Int get() = completedMessageIds.size
     val remainingCount: Int
@@ -634,6 +644,7 @@ internal fun mergeReasoningUndoBatches(
         optimizedPartCount = mergedEntries.size,
         skippedCount = previous.skippedCount + current.skippedCount,
         targetModelFilter = previous.targetModelFilter,
+        contextMode = previous.contextMode,
         totalPlannedMessages = mergedTotalPlanned,
         completedMessageCount = mergedCompletedCount,
         skippedConflictPartCount = mergedSkippedConflicts,
@@ -1370,3 +1381,45 @@ internal fun applyReasoningUndoEntriesToMessage(
     message: UIMessage,
     entries: List<OrbisReasoningUndoEntry>,
 ): UIMessage = applyReasoningUndoEntriesWithCas(message, entries).message
+
+internal const val ORBIS_REASONING_LIGHTWEIGHT_NEARBY_RADIUS = 2
+
+/**
+ * Builds a compact shadow history for [OrbisReasoningContextMode.LIGHTWEIGHT_NEARBY]:
+ * keeps only messages within [nearbyRadius] steps of each target in [batchTargets]
+ * (in chronological order) and collapses bulky tool outputs to short 1-line stubs
+ * so large conversations can polish selected or full turns without blowing context limits.
+ */
+internal fun buildLightweightShadowHistory(
+    conversation: Conversation,
+    batchTargets: List<OrbisReasoningOptimizeTarget>,
+    nearbyRadius: Int = ORBIS_REASONING_LIGHTWEIGHT_NEARBY_RADIUS,
+): List<UIMessage> {
+    val cleanMessages = conversation.currentMessages.filterNot { it.isSynthetic || it.orbisRecalled }
+    if (cleanMessages.isEmpty()) return emptyList()
+    val targetIds = batchTargets.map { it.messageId }.toSet()
+    val radius = nearbyRadius.coerceAtLeast(0)
+    val selectedIndices = sortedSetOf<Int>()
+    cleanMessages.forEachIndexed { idx, msg ->
+        if (msg.id in targetIds) {
+            val from = (idx - radius).coerceAtLeast(0)
+            val to = (idx + radius).coerceAtMost(cleanMessages.lastIndex)
+            for (i in from..to) selectedIndices.add(i)
+        }
+    }
+    val chosen = if (selectedIndices.isNotEmpty()) {
+        selectedIndices.map { cleanMessages[it] }
+    } else {
+        cleanMessages.takeLast((radius * 2 + 2).coerceAtLeast(2))
+    }
+    return chosen.map { message ->
+        val compactParts = message.parts.mapNotNull { part ->
+            when (part) {
+                is UIMessagePart.Text, is UIMessagePart.Reasoning -> part
+                is UIMessagePart.Tool -> UIMessagePart.Text("[已省略工具调用输出：${part.toolName}]")
+                else -> null
+            }
+        }
+        message.copy(parts = compactParts)
+    }.filter { it.parts.isNotEmpty() }
+}

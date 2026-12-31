@@ -179,6 +179,61 @@ internal fun classifySingleGatewayPreProbeFailure(
     else -> SingleGatewayRecoveryFailure.STATE_CHANGED
 }
 
+/**
+ * Classifies pre-probe blockers during explicit multi-gateway conflict review so UI never falls
+ * back to an opaque generic notice when a local hold, busy turn, pending tool, active call,
+ * unfinished recovery, or storage issue prevents probing.
+ */
+internal fun classifyReviewedGatewayPreProbeFailure(
+    gatewayHoldStatus: QueuePauseStatus,
+    queuePauseStatus: QueuePauseStatus,
+    guardStatus: QueuePauseStatus,
+    freshStatus: FreshHumanRecoveryStatus,
+    automaticHoldReason: String?,
+    acknowledgedLocalHoldReason: String?,
+    sessionInitialized: Boolean,
+    voiceRecoveryCompleted: Boolean,
+    generationRecoveryBlocked: Boolean,
+    hasActiveLocalWork: Boolean,
+    hasPendingTools: Boolean,
+    hasActiveCall: Boolean,
+    capturedOwnersMatch: Boolean,
+    routeLabel: String? = null,
+): String {
+    val explicitReason = automaticHoldReason?.takeIf(::isExplicitLocalAutomaticHoldReason)
+    if (acknowledgedLocalHoldReason != null && automaticHoldReason != acknowledgedLocalHoldReason) {
+        return "窗口的本地保护原因已变化，请关闭弹窗重新核对后再恢复。"
+    }
+    if (explicitReason != null && acknowledgedLocalHoldReason != explicitReason) {
+        return "当前窗口存在未确认或已变化的本地保护原因，请关闭弹窗重新核对后再恢复。"
+    }
+    if (!sessionInitialized) {
+        return "原聊天窗口尚未初始化完成，请稍后重试。"
+    }
+    if (!voiceRecoveryCompleted) {
+        return "本机通话状态恢复尚未完成，请稍候再点「恢复后续哨兵」。"
+    }
+    val failure = classifySingleGatewayPreProbeFailure(
+        scopeStatus = GatewayRecoveryScopeStatus.MATCH,
+        scopeSummary = GatewayRecoveryScopeSummary.SINGLE,
+        gatewayHoldStatus = gatewayHoldStatus,
+        queuePauseStatus = queuePauseStatus,
+        guardStatus = guardStatus,
+        freshStatus = freshStatus,
+        automaticHoldReason = if (acknowledgedLocalHoldReason != null && automaticHoldReason == acknowledgedLocalHoldReason) {
+            null
+        } else {
+            automaticHoldReason
+        },
+        generationRecoveryBlocked = generationRecoveryBlocked,
+        hasActiveLocalWork = hasActiveLocalWork,
+        hasPendingTools = hasPendingTools,
+        hasActiveCall = hasActiveCall,
+        capturedOwnersMatch = capturedOwnersMatch,
+    )
+    return gatewaySingleLaneRecoveryNotice(failure, routeLabel, automaticHoldReason)
+}
+
 internal val EXPLICIT_LOCAL_AUTOMATIC_HOLD_REASONS = setOf(
     "event_receipt_not_saved",
     "partial_snapshot_not_saved",

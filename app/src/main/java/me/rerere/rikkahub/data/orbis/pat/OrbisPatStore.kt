@@ -49,8 +49,10 @@ class OrbisPatStore(
     private val read: () -> String?,
     private val write: (String) -> Unit,
     private val lock: Any = LOCK,
+    private val cacheInMemory: Boolean = false,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private var cachedState: OrbisPatStoreState? = null
 
     fun snapshot(): OrbisPatStoreState = synchronized(lock) { load() }
 
@@ -144,13 +146,27 @@ class OrbisPatStore(
     }
 
     private fun load(): OrbisPatStoreState {
-        val raw = read() ?: return OrbisPatStoreState()
-        return runCatching { json.decodeFromString<OrbisPatStoreState>(raw) }.getOrDefault(OrbisPatStoreState())
+        if (cacheInMemory) {
+            cachedState?.let { return it }
+        }
+        val raw = read()
+        val parsed = if (raw == null) {
+            OrbisPatStoreState()
+        } else {
+            runCatching { json.decodeFromString<OrbisPatStoreState>(raw) }.getOrDefault(OrbisPatStoreState())
+        }
+        if (cacheInMemory) {
+            cachedState = parsed
+        }
+        return parsed
     }
 
     private fun save(state: OrbisPatStoreState) {
         val encoded = json.encodeToString(state)
         write(encoded)
+        if (cacheInMemory) {
+            cachedState = state
+        }
     }
 
     companion object {
@@ -173,6 +189,7 @@ class OrbisPatStore(
                             throw error
                         }
                     },
+                    cacheInMemory = true,
                 ).also { instance = it }
             }
         }

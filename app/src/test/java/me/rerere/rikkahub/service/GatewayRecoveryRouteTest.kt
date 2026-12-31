@@ -123,4 +123,57 @@ class GatewayRecoveryRouteTest {
             { error("different captured provider cannot be probed") },
             { error("no exact status") }, { error("no stop") }, { false }))
     }
+
+    @Test fun `reviewed multi-gateway pre-probe blockers return specific user notices`() {
+        val basePendingTool = classifyReviewedGatewayPreProbeFailure(
+            gatewayHoldStatus = QueuePauseStatus.PAUSED,
+            queuePauseStatus = QueuePauseStatus.UNPAUSED,
+            guardStatus = QueuePauseStatus.UNPAUSED,
+            freshStatus = FreshHumanRecoveryStatus.NONE,
+            automaticHoldReason = "gateway_terminal_unconfirmed",
+            acknowledgedLocalHoldReason = null,
+            sessionInitialized = true,
+            voiceRecoveryCompleted = true,
+            generationRecoveryBlocked = false,
+            hasActiveLocalWork = false,
+            hasPendingTools = true,
+            hasActiveCall = false,
+            capturedOwnersMatch = true,
+        )
+        assertTrue(basePendingTool.contains("工具仍待审批"))
+
+        val voiceNotReady = classifyReviewedGatewayPreProbeFailure(
+            gatewayHoldStatus = QueuePauseStatus.PAUSED,
+            queuePauseStatus = QueuePauseStatus.UNPAUSED,
+            guardStatus = QueuePauseStatus.UNPAUSED,
+            freshStatus = FreshHumanRecoveryStatus.NONE,
+            automaticHoldReason = "gateway_terminal_unconfirmed",
+            acknowledgedLocalHoldReason = null,
+            sessionInitialized = true,
+            voiceRecoveryCompleted = false,
+            generationRecoveryBlocked = false,
+            hasActiveLocalWork = false,
+            hasPendingTools = false,
+            hasActiveCall = false,
+            capturedOwnersMatch = true,
+        )
+        assertTrue(voiceNotReady.contains("通话状态恢复尚未完成"))
+
+        val unackedLocalHold = classifyReviewedGatewayPreProbeFailure(
+            gatewayHoldStatus = QueuePauseStatus.PAUSED,
+            queuePauseStatus = QueuePauseStatus.UNPAUSED,
+            guardStatus = QueuePauseStatus.UNPAUSED,
+            freshStatus = FreshHumanRecoveryStatus.NONE,
+            automaticHoldReason = "event_receipt_not_saved",
+            acknowledgedLocalHoldReason = null,
+            sessionInitialized = true,
+            voiceRecoveryCompleted = true,
+            generationRecoveryBlocked = false,
+            hasActiveLocalWork = false,
+            hasPendingTools = false,
+            hasActiveCall = false,
+            capturedOwnersMatch = true,
+        )
+        assertTrue(unackedLocalHold.contains("未确认或已变化的本地保护原因"))
+    }
 }

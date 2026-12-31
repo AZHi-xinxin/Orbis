@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -43,9 +44,11 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost
 import me.rerere.rikkahub.data.orbis.tabletop.TabletopConversationHost
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.ui.pages.chat.ChatPage
@@ -195,14 +198,28 @@ internal fun OrbisTransformableWindowContainer(
     onNavigateBack: (() -> Unit)? = null,
     onSwitch: (() -> Unit)? = null,
     onExpandFullscreen: (() -> Unit)? = null,
+    keepWebViewTimersAlive: Boolean = false,
     content: @Composable (floatingMode: Boolean, visible: Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
-    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
-    val imePadding = WindowInsets.ime.asPaddingValues()
-    val safeTopDp = safePadding.calculateTopPadding().value
-    val safeBottomDp = safePadding.calculateBottomPadding().value
-    val imeBottomDp = imePadding.calculateBottomPadding().value
+    val isFloating = mode == OrbisHostedContainerMode.FLOATING
+    // Only subscribe to IME / safeDrawing WindowInsets when actually in FLOATING mode;
+    // reading WindowInsets.ime while BACKGROUND or FULLSCREEN recomposes the hidden WebView
+    // container on every frame of the keyboard show/hide animation.
+    val safeTopDp: Float
+    val safeBottomDp: Float
+    val imeBottomDp: Float
+    if (isFloating) {
+        val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+        val imePadding = WindowInsets.ime.asPaddingValues()
+        safeTopDp = safePadding.calculateTopPadding().value
+        safeBottomDp = safePadding.calculateBottomPadding().value
+        imeBottomDp = imePadding.calculateBottomPadding().value
+    } else {
+        safeTopDp = 0f
+        safeBottomDp = 0f
+        imeBottomDp = 0f
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -228,9 +245,10 @@ internal fun OrbisTransformableWindowContainer(
         val latestGeom by rememberUpdatedState(activeGeom)
         val latestOnGeom by rememberUpdatedState(onGeometryChange)
 
-        val containerModifier = when (mode) {
-            OrbisHostedContainerMode.FULLSCREEN -> Modifier.fillMaxSize()
-            OrbisHostedContainerMode.FLOATING -> Modifier
+        val keepAliveInBackgroundViewport = mode == OrbisHostedContainerMode.BACKGROUND && keepWebViewTimersAlive
+        val containerModifier = when {
+            mode == OrbisHostedContainerMode.FULLSCREEN -> Modifier.fillMaxSize()
+            mode == OrbisHostedContainerMode.FLOATING -> Modifier
                 .offset {
                     IntOffset(
                         with(density) { activeGeom.xDp.dp.roundToPx() },
@@ -238,7 +256,18 @@ internal fun OrbisTransformableWindowContainer(
                     )
                 }
                 .size(activeGeom.widthDp.dp, activeGeom.heightDp.dp)
-            OrbisHostedContainerMode.BACKGROUND -> Modifier
+            keepAliveInBackgroundViewport -> Modifier
+                // Keep a 1dp on-screen clipped viewport at non-zero alpha (0.01f) while laying out
+                // the inner WebView at a compact 64x64dp surface so Android never skips onDraw() and
+                // Chromium keeps JS setTimeout / WebSocket alive WITHOUT rasterizing a full 1080x1920
+                // canvas at 60fps in Chrome_InProcGpu while hidden behind the chat page.
+                // Touch/focus interception is disabled inside the hosted WebView when visible == false.
+                .size(1.dp, 1.dp)
+                .clipToBounds()
+                .alpha(0.01f)
+                .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                .requiredSize(64.dp, 64.dp)
+            else -> Modifier
                 .offset(x = (-10000).dp, y = (-10000).dp)
                 .size(360.dp, 640.dp)
                 .alpha(0f)
@@ -290,16 +319,27 @@ internal fun OrbisTransformableWindowContainer(
                     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
 
-                val floatingInsetsModifier = if (mode == OrbisHostedContainerMode.FLOATING) {
+                val floatingInsetsModifier = if (mode != OrbisHostedContainerMode.FULLSCREEN) {
                     Modifier.consumeWindowInsets(WindowInsets.safeDrawing.union(WindowInsets.ime))
                 } else {
                     Modifier
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().then(floatingInsetsModifier)) {
-                    content(
-                        mode == OrbisHostedContainerMode.FLOATING,
-                        mode != OrbisHostedContainerMode.BACKGROUND,
-                    )
+                    val floatingContentMetrics = if (mode == OrbisHostedContainerMode.FLOATING) {
+                        computeOrbisSmallWindowMetrics(
+                            viewportWidthDp = activeGeom.widthDp,
+                            viewportHeightDp = (activeGeom.heightDp - 60f).coerceAtLeast(160f),
+                            embeddedInFloatingWindow = true,
+                        )
+                    } else null
+                    CompositionLocalProvider(
+                        LocalOrbisSmallWindowMetrics provides floatingContentMetrics,
+                    ) {
+                        content(
+                            mode == OrbisHostedContainerMode.FLOATING,
+                            mode != OrbisHostedContainerMode.BACKGROUND,
+                        )
+                    }
                 }
 
                 if (mode == OrbisHostedContainerMode.FLOATING) {
@@ -1128,7 +1168,31 @@ internal fun OrbisInAppWorkspaceHost(
     val settingsStore = koinInject<SettingsStore>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
     val tabletopHost = remember(context) { TabletopConversationHost.get(context) }
+    val encounterHost = remember(context) { EncounterConversationHost.get(context) }
+    val hostScope = rememberCoroutineScope()
     val activeTabletopRooms by tabletopHost.activeSessions.collectAsStateWithLifecycle()
+
+    // Allow EncounterConversationHost to silently mount Encounter in BACKGROUND mode whenever
+    // the AI calls encounter_join directly (so humans playing on PC never need to tap open a phone page).
+    DisposableEffect(workspace, encounterHost, hostScope) {
+        val launcher: suspend (String, String) -> Boolean = { aid, cid ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                val sid = OrbisActiveGameSession.encounterSessionId(aid)
+                workspace.mountGameInBackgroundIfAbsent(
+                    OrbisActiveGameSession.Encounter(
+                        sessionId = sid,
+                        assistantId = aid,
+                        originConversationId = cid,
+                    )
+                )
+                true
+            }
+        }
+        encounterHost.registerBackgroundLauncher(launcher)
+        onDispose {
+            encounterHost.unregisterBackgroundLauncher(launcher)
+        }
+    }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -1177,6 +1241,7 @@ internal fun OrbisInAppWorkspaceHost(
                     geometry = workspace.floatingGeometry,
                     onGeometryChange = { workspace.floatingGeometry = it },
                     onSwitch = if (availableRunningGames.size > 1) ({ workspace.openGamePicker() }) else null,
+                    keepWebViewTimersAlive = session is OrbisActiveGameSession.Encounter,
                     onMinimize = {
                         focus.clearFocus()
                         keyboard?.hide()
@@ -1199,12 +1264,13 @@ internal fun OrbisInAppWorkspaceHost(
                         workspace = workspace,
                         floatingMode = floatingMode,
                         visible = visible,
+                        onReturnToChat = onReturnToChat,
                         onExitFullscreen = {
                             val isActiveRoom = session is OrbisActiveGameSession.Tabletop &&
                                 activeTabletopRooms.any {
                                     it.assistantId == session.assistantId && it.gameKind == session.gameKind
                                 }
-                            if (isActiveRoom) {
+                            if (isActiveRoom || session is OrbisActiveGameSession.Encounter) {
                                 workspace.leaveFullscreenKeepingAlive(session.sessionId)
                             } else {
                                 workspace.closeGameSession(session.sessionId)
@@ -1363,7 +1429,14 @@ internal fun OrbisInAppWorkspaceHost(
                         workspace.openFullscreenGame(chosen)
                     },
                     onCloseGame = { chosen ->
-                        workspace.closeGameSession(chosen.sessionId)
+                        if (chosen is OrbisActiveGameSession.Encounter) {
+                            hostScope.launch {
+                                encounterHost.leaveIfSeatedBestEffort(chosen.sessionId)
+                                workspace.closeGameSession(chosen.sessionId)
+                            }
+                        } else {
+                            workspace.closeGameSession(chosen.sessionId)
+                        }
                     },
                     onDismiss = { workspace.dismissPicker() },
                 )
@@ -1379,6 +1452,7 @@ private fun HostedOrbisGameBody(
     workspace: OrbisInAppWorkspaceController,
     floatingMode: Boolean,
     visible: Boolean,
+    onReturnToChat: () -> Unit,
     onExitFullscreen: () -> Unit,
 ) {
     when (session) {
@@ -1423,6 +1497,25 @@ private fun HostedOrbisGameBody(
                     }
                 }
             }
+        }
+        is OrbisActiveGameSession.Encounter -> {
+            OrbisEncounterPage(
+                assistantId = session.assistantId,
+                originConversationId = session.originConversationId,
+                entryUrl = session.entryUrl,
+                close = onExitFullscreen,
+                useDialog = false,
+                floatingMode = floatingMode,
+                hostVisible = visible,
+                workspaceSessionId = session.sessionId,
+                onRequestFloat = {
+                    onReturnToChat()
+                    workspace.floatGame(session)
+                },
+                onRequestClosePermanently = {
+                    workspace.closeGameSession(session.sessionId)
+                },
+            )
         }
     }
 }

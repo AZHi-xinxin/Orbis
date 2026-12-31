@@ -6,6 +6,8 @@ import me.rerere.rikkahub.data.orbis.theme.ThemeAvatarFrame
 import me.rerere.rikkahub.data.orbis.theme.ThemeSticker
 import me.rerere.rikkahub.data.orbis.theme.parseAvatarFrame
 import me.rerere.rikkahub.data.orbis.theme.themeJson
+import me.rerere.rikkahub.ui.floating.LoadedPopupSkin
+import me.rerere.rikkahub.ui.floating.POPUP_SKIN_JSON_MAX_BYTES
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -86,6 +88,24 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
         parseAvatarFrame(avatarFrameFile(record.localId).readBounded(32 * 1024).toString(Charsets.UTF_8))
     }
 
+    fun popupSkinDefinition(id: String, expectedSnapshot: String): LoadedPopupSkin = library.locked {
+        val record = installationRecord(id)
+        val row = installation(record)
+        check(row.expectedSnapshot == expectedSnapshot) { "creation_local_changed" }
+        check(record.kind == "popup_skin" && row.present) { "creation_popup_skin_missing" }
+        library.popupSkins.find(record.localId) ?: error("creation_popup_skin_missing")
+    }
+
+    fun characterPetBytes(id: String, expectedSnapshot: String): ByteArray = library.locked {
+        val record = installationRecord(id)
+        val row = installation(record)
+        check(row.expectedSnapshot == expectedSnapshot) { "creation_local_changed" }
+        check(record.kind == "character_pet" && row.present) { "creation_character_pet_missing" }
+        characterPetFile(record.localId).readBounded(CREATION_PET_BYTES).also { bytes ->
+            require(creationSha(bytes) == record.fingerprint) { "creation_local_changed" }
+        }
+    }
+
     /** Human confirmed, exact-item deletion. A fresh snapshot also acknowledges any local edit. */
     fun deleteInstallation(id: String, expectedSnapshot: String): CreationLocalDeleteResult = library.locked {
         val record = installationRecord(id)
@@ -94,17 +114,26 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
             check(row.expectedSnapshot == expectedSnapshot) { "creation_local_changed" }
             check(library.state().pending.isEmpty()) { "creation_import_pending" }
             check(row.canDelete) { row.deleteReason ?: "creation_manage_existing_library" }
+            val sameOwnerShared = library.state().installations.any {
+                it.id != id && it.kind == record.kind && it.localId == record.localId
+            }
             val shared = row.sharedRecordCount > 0
-            val deleted = if (shared) false else when (record.kind) {
-                "image" -> library.themes.deleteAsset(record.localId)
-                "vector" -> vectorFile(record.localId).let { target ->
-                    if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_vector_delete_failed" }; true }
+            val deleted = when (record.kind) {
+                "popup_skin" -> if (sameOwnerShared) false else library.popupSkins.removeForOwner(record.localId, library.root.name)
+                else -> if (shared) false else when (record.kind) {
+                    "image" -> library.themes.deleteAsset(record.localId)
+                    "vector" -> vectorFile(record.localId).let { target ->
+                        if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_vector_delete_failed" }; true }
+                    }
+                    "avatar_frame" -> avatarFrameFile(record.localId).let { target ->
+                        if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_avatar_frame_delete_failed" }; true }
+                    }
+                    "character_pet" -> characterPetFile(record.localId).let { target ->
+                        if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_character_pet_delete_failed" }; true }
+                    }
+                    "font" -> library.themes.deleteFont(record.localId)
+                    else -> false // Only a stale, already removed theme/plugin record can be forgotten here.
                 }
-                "avatar_frame" -> avatarFrameFile(record.localId).let { target ->
-                    if (!target.exists()) false else { check(target.isFile && target.delete()) { "creation_avatar_frame_delete_failed" }; true }
-                }
-                "font" -> library.themes.deleteFont(record.localId)
-                else -> false // Only a stale, already removed theme/plugin record can be forgotten here.
             }
             val state = library.state()
             library.save(state.copy(installations = state.installations.filterNot { it.id == id }))
@@ -127,6 +156,10 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
         require(name.matches(Regex("[a-f0-9]{64}\\.avatar_frame\\.json"))) { "creation_avatar_frame_invalid" }
         return library.file(name)
     }
+    private fun characterPetFile(name: String): File {
+        require(name.matches(Regex("[a-f0-9]{64}\\.character_pet\\.zip"))) { "creation_character_pet_invalid" }
+        return library.file(name)
+    }
 
     private fun download(record: CreationPreparedRecord, observed: LocalFileObservation = observe(library.file("${record.sha256}.zip"), CREATION_PACKAGE_BYTES)): CreationLocalDownload {
         val valid = observed.hash == record.sha256
@@ -147,8 +180,13 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
     }
 
     private fun installation(record: CreationInstallation): CreationLocalInstallation {
-        val sharedIds = if (record.kind in setOf("image", "vector", "avatar_frame", "font")) library.state().installations
+        val sharedIds = if (record.kind in setOf("image", "vector", "avatar_frame", "font", "popup_skin", "character_pet")) library.state().installations
             .filter { it.id != record.id && it.kind == record.kind && it.localId == record.localId }.map { it.id }.sorted() else emptyList()
+        val crossOwnerPopupRefs = if (record.kind == "popup_skin") {
+            library.popupSkins.otherOwners(record.localId, library.root.name)
+        } else {
+            emptyList()
+        }
         var refs = emptyList<String>()
         var stateSignature = ""
         var exists = false
@@ -172,6 +210,15 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
             }
             "vector" -> observe(vectorFile(record.localId), 32 * 1024).also { exists = it.exists; stateSignature = it.toString() }.hash
             "avatar_frame" -> observe(avatarFrameFile(record.localId), 32 * 1024).also { exists = it.exists; stateSignature = it.toString() }.hash
+            "character_pet" -> observe(characterPetFile(record.localId), CREATION_PET_BYTES).also { exists = it.exists; stateSignature = it.toString() }.hash
+            "popup_skin" -> {
+                val loaded = library.popupSkins.find(record.localId)
+                val target = File(library.popupSkins.root, "${record.localId}.popup_skin.json")
+                observe(target, POPUP_SKIN_JSON_MAX_BYTES).also {
+                    exists = it.exists && loaded != null
+                    stateSignature = "${it}:${loaded?.frameFile?.length() ?: 0L}"
+                }.hash.takeIf { loaded != null }
+            }
             "font" -> library.themes.withLock {
                 val themes = library.themes.snapshot()
                 refs = buildList {
@@ -202,9 +249,10 @@ internal class CreationLocalManagement(private val library: CreationLocalLibrary
             action == "manage_plugin" -> "请在插件库卸载，以一并撤销授权并清理插件专属文件。"
             else -> null
         }
+        val allSharedRefs = sharedIds + crossOwnerPopupRefs.map { "owner:$it" }
         return CreationLocalInstallation(record, fingerprint, fingerprint != record.fingerprint, exists, refs, action,
-            reason == null, reason, token("installed", creationJson.encodeToString(record), stateSignature, refs.joinToString("\n"), sharedIds.joinToString("\n")),
-            sharedRecordCount = sharedIds.size)
+            reason == null, reason, token("installed", creationJson.encodeToString(record), stateSignature, refs.joinToString("\n"), allSharedRefs.joinToString("\n")),
+            sharedRecordCount = allSharedRefs.size)
     }
 
     private fun token(vararg values: String) = creationSha((library.root.absolutePath + "\n" + values.joinToString("\u0000")).toByteArray())

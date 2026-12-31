@@ -209,4 +209,24 @@ class OrbisSentinelPresentationTest {
             )
         }
     }
+
+    @Test fun recoveryWindowsOrderActiveRuleConversationsBeforeZeroRuleLegacyWindows() {
+        val activeEnabled = rule(OrbisSentinelType.RITUAL).copy(
+            id = "r-active",
+            conversationId = "chat-active",
+            enabled = true,
+        )
+        val disabledOnly = rule(OrbisSentinelType.RITUAL).copy(
+            id = "r-disabled",
+            conversationId = "chat-disabled",
+            enabled = false,
+        )
+        val activeIds = sentinelActiveRuleConversationIds(listOf(activeEnabled, disabledOnly))
+        assertEquals(setOf("chat-active"), activeIds)
+        val ordered = orderSentinelRecoveryConversationIds(
+            conversationIds = listOf("chat-legacy-binding", "chat-disabled", "chat-active"),
+            activeRuleConversationIds = activeIds,
+        )
+        assertEquals(listOf("chat-active", "chat-legacy-binding", "chat-disabled"), ordered)
+    }
 }

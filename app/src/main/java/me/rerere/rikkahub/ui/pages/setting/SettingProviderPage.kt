@@ -1,6 +1,21 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import android.content.ContentValues
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
+import java.io.File
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowDownDouble
@@ -116,6 +131,7 @@ fun SettingProviderPage(vm: SettingVM = koinViewModel()) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var reorderMode by rememberSaveable { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var dragOrder by remember { mutableStateOf<List<ProviderSetting>>(emptyList()) }
     var isDraggingList by remember { mutableStateOf(false) }
 
@@ -190,6 +206,9 @@ fun SettingProviderPage(vm: SettingVM = koinViewModel()) {
                 subtitle = { Text("已有连接与自定义接口") },
                 navigationIcon = { BackButton() },
                 actions = {
+                    TextButton(onClick = { showDiagnosticsDialog = true }) {
+                        Text("诊断")
+                    }
                     // Import remains explicit; hidden presets are never removed from storage.
                     ImportProviderButton { imported ->
                         scope.launch {
@@ -541,7 +560,139 @@ fun SettingProviderPage(vm: SettingVM = koinViewModel()) {
             }
         }
     }
+    if (showDiagnosticsDialog) {
+        OrbisSettingsDiagnosticsDialog(
+            store = store,
+            onDismiss = { showDiagnosticsDialog = false },
+        )
+    }
 }
+
+@Composable
+private fun OrbisSettingsDiagnosticsDialog(
+    store: me.rerere.rikkahub.data.datastore.SettingsStore,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val toaster = LocalToaster.current
+    var reportText by remember { mutableStateOf(store.buildDiagnosticsReport()) }
+    val defaultFileName = remember {
+        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
+            .format(Instant.now())
+        "Orbis-settings-diag-$stamp.txt"
+    }
+    val saveTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(reportText.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: error("无法打开目标文件")
+        }.onSuccess {
+            toaster.show("已保存诊断 TXT（不含密钥和聊天内容）", type = ToastType.Success)
+        }.onFailure {
+            toaster.show("系统选择器保存失败，可点「直接保存到下载」或「复制诊断」", type = ToastType.Error)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("模型与设置写入诊断") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "纯文本零隐私诊断：仅含读写状态、错误代码、数量与字节规模，绝不含 API Key、接口地址或聊天内容。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = reportText,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { reportText = store.buildDiagnosticsReport() },
+                    ) { Text("刷新") }
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(reportText))
+                            toaster.show("已复制诊断文本", type = ToastType.Success)
+                        },
+                    ) { Text("复制诊断") }
+                    Button(
+                        onClick = { saveTxtLauncher.launch(defaultFileName) },
+                    ) { Text("保存诊断 TXT") }
+                    TextButton(
+                        onClick = {
+                            val savedPath = saveDiagnosticsTxtToDownloads(context, defaultFileName, reportText)
+                            if (savedPath != null) {
+                                toaster.show("已保存到下载目录：$savedPath", type = ToastType.Success)
+                            } else {
+                                toaster.show("直接保存到下载失败，请使用「复制诊断」", type = ToastType.Error)
+                            }
+                        },
+                    ) { Text("直接保存到下载") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+private fun saveDiagnosticsTxtToDownloads(
+    context: android.content.Context,
+    fileName: String,
+    content: String,
+): String? = runCatching {
+    val bytes = content.toByteArray(Charsets.UTF_8)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return null
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+            out.flush()
+        } ?: return null
+        fileName
+    } else {
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        dir.mkdirs()
+        val outFile = File(dir, fileName)
+        outFile.writeBytes(bytes)
+        outFile.name
+    }
+}.getOrNull()
 
 @Composable
 private fun ImportProviderButton(

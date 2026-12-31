@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.data.orbis.agentwork
 
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -14,6 +18,17 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.mcp.mcpModelName
 import me.rerere.rikkahub.data.model.OrbisToolFoldingConfig
+
+private class FoldingCatalog(val tools: List<Tool>) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<FoldingCatalog>
+}
+
+/** Include late context tools and restored definitions, scoped to this generation. */
+internal fun bindToolFoldingCatalog(tools: List<Tool>): List<Tool> = tools.map { tool ->
+    if (tool.name != TOOL_FOLDING_TOOL) tool else tool.copy(execute = { args ->
+        withContext(FoldingCatalog(tools)) { tool.execute(args) }
+    })
+}
 
 internal data class OrbisToolFoldingSnapshot(
     val enabled: Boolean,
@@ -175,7 +190,8 @@ internal fun createOrbisToolFoldingTool(
             }
             require(args.keys.all { it in allowedKeys }) { "invalid_parameters" }
             val current = readState() ?: error("assistant_unavailable")
-            val liveCatalog = catalogProvider().filter { it.isSelected() }.distinctBy { it.name }.sortedBy { it.name }
+            val catalog = currentCoroutineContext()[FoldingCatalog]?.tools ?: catalogProvider()
+            val liveCatalog = catalog.filter { it.isSelected() }.distinctBy { it.name }.sortedBy { it.name }
 
             when (action) {
                 "status" -> {

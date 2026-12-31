@@ -96,7 +96,11 @@ import me.rerere.rikkahub.data.ai.compaction.estimateCurrentContext
 import me.rerere.rikkahub.data.ai.compaction.CompactionContextEstimate
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.snapshotFlow
 import me.rerere.rikkahub.ui.pages.orbis.OrbisCompactionUiState
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.rikkahub.ui.pages.orbis.OrbisHeaderIconButton
@@ -290,8 +294,38 @@ fun ChatPage(
     }
 
     val inputState = vm.inputState
-    DisposableEffect(vm) {
-        onDispose { inputState.orbisQuote = null }
+    val chatLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(vm) {
+        var sawInitialEmission = false
+        snapshotFlow {
+            Triple(
+                inputState.isEditing(),
+                inputState.textContent.text.toString(),
+                inputState.humanThoughtContent.text.toString(),
+            )
+        }.distinctUntilChanged().collectLatest { (editing, draftText, draftThought) ->
+            if (!sawInitialEmission) {
+                sawInitialEmission = true
+                return@collectLatest
+            }
+            if (!editing) {
+                delay(350)
+                vm.saveInputDraft(draftText, draftThought)
+            }
+        }
+    }
+    DisposableEffect(vm, chatLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                vm.syncInputDraftNow()
+            }
+        }
+        chatLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            chatLifecycleOwner.lifecycle.removeObserver(observer)
+            vm.syncInputDraftNow()
+            inputState.orbisQuote = null
+        }
     }
 
     // 初始化输入状态（处理传入的 files 和 text 参数）
@@ -608,47 +642,74 @@ private fun ChatPageContent(
     }
     var patNoteDialogTarget by remember(conversation.id) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(conversation.id, conversation.messageNodes, loadingJob != null, patEffectsEnabled, patCustomKeywords) {
-        if (!BuildConfig.ORBIS_ENABLED || conversation.isConsultation) return@LaunchedEffect
-        val tz = kotlinx.datetime.TimeZone.currentSystemDefault()
-        val isGenerating = loadingJob != null
+    val patEffectTriggerKey = remember(conversation.id, conversation.messageNodes, loadingJob != null) {
         val nodes = conversation.messageNodes
-        val candidates = ArrayList<Pair<Long, String?>>(nodes.size)
-        nodes.forEachIndexed { idx, node ->
-            val msg = node.currentMessage
-            if (msg.orbisRecalled) return@forEachIndexed
-            val pat = msg.orbisPat
-            if (pat != null) {
-                candidates += pat.createdAtMs to pat.effectId
-                return@forEachIndexed
-            }
-            if (msg.orbisEvent != null) return@forEachIndexed
-            if (msg.role !in setOf(me.rerere.ai.core.MessageRole.USER, me.rerere.ai.core.MessageRole.ASSISTANT)) return@forEachIndexed
-            if (isGenerating && idx == nodes.lastIndex && msg.role == me.rerere.ai.core.MessageRole.ASSISTANT) return@forEachIndexed
-            val msgMs = (msg.finishedAt ?: msg.createdAt).toInstant(tz).toEpochMilliseconds()
-            val matched = me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.match(msg.toText(), patCustomKeywords)
-            candidates += msgMs to matched?.spec?.id
+        val isGen = loadingJob != null
+        val lastCompletedIdx = if (isGen && nodes.lastOrNull()?.currentMessage?.role == me.rerere.ai.core.MessageRole.ASSISTANT) {
+            nodes.lastIndex - 1
+        } else {
+            nodes.lastIndex
         }
+        val tail = nodes.getOrNull(lastCompletedIdx)?.currentMessage
+        val prev = nodes.getOrNull(lastCompletedIdx - 1)?.currentMessage
+        listOf(
+            conversation.id,
+            (lastCompletedIdx + 1).coerceAtLeast(0),
+            tail?.id,
+            tail?.finishedAt,
+            tail?.orbisPat?.createdAtMs,
+            tail?.orbisRecalled == true,
+            prev?.id,
+            prev?.orbisPat?.createdAtMs,
+        )
+    }
+
+    LaunchedEffect(patEffectTriggerKey, patEffectsEnabled, patReducedMotion, patCustomKeywords) {
+        if (!BuildConfig.ORBIS_ENABLED || conversation.isConsultation) return@LaunchedEffect
+        val isGenerating = loadingJob != null
+        val nodesSnapshot = conversation.messageNodes
         val convKey = conversation.id.toString()
-        val savedWatermark = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.get(screenShareContext, convKey)
-        val latestTime = candidates.maxOfOrNull { it.first }
-        if (savedWatermark == null) {
-            me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.set(screenShareContext, convKey, latestTime ?: System.currentTimeMillis())
-            return@LaunchedEffect
-        }
-        val newer = candidates.filter { it.first > savedWatermark }
-        if (newer.isNotEmpty()) {
-            val newMax = newer.maxOf { it.first }
-            me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.set(screenShareContext, convKey, newMax)
-            if (patEffectsEnabled && !patReducedMotion) {
-                val latestEffect = newer.lastOrNull { it.second != null }?.second
-                if (latestEffect != null) {
-                    activeEffectRequest = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectPlaybackRequest(
-                        playId = System.nanoTime(),
-                        effectId = latestEffect,
+        val evaluation = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val savedWatermark = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.get(screenShareContext, convKey)
+            val tz = kotlinx.datetime.TimeZone.currentSystemDefault()
+            val scanItems = ArrayList<me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.EffectScanItem>(nodesSnapshot.size)
+            nodesSnapshot.forEachIndexed { idx, node ->
+                val msg = node.currentMessage
+                if (msg.orbisRecalled) return@forEachIndexed
+                val pat = msg.orbisPat
+                if (pat != null) {
+                    scanItems += me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.EffectScanItem(
+                        timestampMs = pat.createdAtMs,
+                        precomputedEffectId = pat.effectId,
                     )
+                    return@forEachIndexed
                 }
+                if (msg.orbisEvent != null) return@forEachIndexed
+                if (msg.role != me.rerere.ai.core.MessageRole.USER && msg.role != me.rerere.ai.core.MessageRole.ASSISTANT) return@forEachIndexed
+                if (isGenerating && idx == nodesSnapshot.lastIndex && msg.role == me.rerere.ai.core.MessageRole.ASSISTANT) return@forEachIndexed
+                val msgMs = (msg.finishedAt ?: msg.createdAt).toInstant(tz).toEpochMilliseconds()
+                scanItems += me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.EffectScanItem(
+                    timestampMs = msgMs,
+                    needsTextMatch = true,
+                    readText = { msg.toText() },
+                )
             }
+            me.rerere.rikkahub.data.orbis.pat.OrbisPatEffects.evaluatePendingWatermarkEffect(
+                items = scanItems,
+                savedWatermark = savedWatermark,
+                effectsEnabled = patEffectsEnabled,
+                reducedMotion = patReducedMotion,
+                customKeywords = patCustomKeywords,
+            )
+        }
+        evaluation.newWatermarkMs?.let { newMax ->
+            me.rerere.rikkahub.ui.pages.orbis.OrbisEffectWatermarkStore.set(screenShareContext, convKey, newMax)
+        }
+        evaluation.effectIdToPlay?.let { latestEffect ->
+            activeEffectRequest = me.rerere.rikkahub.ui.pages.orbis.OrbisEffectPlaybackRequest(
+                playId = System.nanoTime(),
+                effectId = latestEffect,
+            )
         }
     }
 
@@ -697,6 +758,9 @@ private fun ChatPageContent(
     var optimizeDialogIncludeAll by remember(conversation.id) { mutableStateOf(false) }
     var optimizeDialogModelFilter by remember(conversation.id) {
         mutableStateOf(me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS)
+    }
+    var optimizeDialogContextMode by remember(conversation.id) {
+        mutableStateOf(me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT)
     }
     var optimizeDialogPlan by remember(conversation.id) {
         mutableStateOf<me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizePlan?>(null)
@@ -858,6 +922,7 @@ private fun ChatPageContent(
                         onRequestOneTapReasoningOptimize = {
                             optimizeDialogIncludeAll = false
                             optimizeDialogModelFilter = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
+                            optimizeDialogContextMode = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT
                             pendingOptimizeRequest = PendingReasoningOptimizeRequest(
                                 title = "一键优化本窗口思考链",
                                 scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
@@ -901,6 +966,7 @@ private fun ChatPageContent(
                                 toaster.show("所选消息中没有可优化的思考链", type = ToastType.Warning)
                             } else {
                                 optimizeDialogIncludeAll = false
+                                optimizeDialogContextMode = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT
                                 pendingOptimizeRequest = PendingReasoningOptimizeRequest(
                                     title = "优化已选 ${ids.size} 条思考链",
                                     scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES,
@@ -1038,7 +1104,8 @@ private fun ChatPageContent(
                             navController.navigate(Screen.SettingProvider)
                             return@ChatInput
                         }
-                        if (inputState.isEditing()) {
+                        val wasEditing = inputState.isEditing()
+                        if (wasEditing) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
@@ -1051,13 +1118,15 @@ private fun ChatPageContent(
                         }
                         inputState.clearInput(preserveHumanThought = !inputState.hasExistingHumanThought &&
                             composerAssistant?.let { it.allowHumanThought && it.humanThoughtEnabled } != true)
+                        if (!wasEditing) vm.syncInputDraftNow()
                     },
                     onLongSendClick = {
                         if (reasoningOptState.isRunning) {
                             toaster.show("正在整理思考链，请稍候或先取消。", type = ToastType.Warning)
                             return@ChatInput
                         }
-                        if (inputState.isEditing()) {
+                        val wasEditing = inputState.isEditing()
+                        if (wasEditing) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
@@ -1070,6 +1139,7 @@ private fun ChatPageContent(
                         }
                         inputState.clearInput(preserveHumanThought = !inputState.hasExistingHumanThought &&
                             composerAssistant?.let { it.allowHumanThought && it.humanThoughtEnabled } != true)
+                        if (!wasEditing) vm.syncInputDraftNow()
                     },
                     onUpdateChatModel = {
                         vm.setChatModel(ownerId = conversation.assistantId, model = it)
@@ -1211,6 +1281,7 @@ private fun ChatPageContent(
                     ownerAssistantId = conversation.assistantId.toString(),
                     conversationId = conversation.id.toString(),
                     dockVisible = !WindowInsets.isImeVisible,
+                    dockWindowInsets = if (embeddedInFloatingWindow) WindowInsets(0, 0, 0, 0) else null,
                 )
                 }
                 }
@@ -1228,6 +1299,7 @@ private fun ChatPageContent(
                     onOpenReasoningOptimize = {
                         optimizeDialogIncludeAll = false
                         optimizeDialogModelFilter = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
+                        optimizeDialogContextMode = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT
                         pendingOptimizeRequest = PendingReasoningOptimizeRequest(
                             title = "一键优化本窗口思考链",
                             scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.CONVERSATION_DEFAULT,
@@ -1247,10 +1319,18 @@ private fun ChatPageContent(
             CompositionLocalProvider(
                 me.rerere.rikkahub.ui.components.message.LocalOrbisChatActionCallbacks provides chatActionCallbacks,
             ) {
+            val pendingNotifications = remember(
+                eventInbox.events,
+                conversation.id,
+                conversation.assistantId,
+                conversation.messageNodes.size,
+            ) {
+                orbisPendingConversationNotifications(eventInbox.events, conversation)
+            }
             ChatList(
                 innerPadding = innerPadding,
                 conversation = conversation,
-                notifications = orbisPendingConversationNotifications(eventInbox.events, conversation),
+                notifications = pendingNotifications,
                 onDismissNotification = vm::dismissOrbisNotification,
                 state = chatListState,
                 bottomFollowState = bottomFollowState,
@@ -1353,6 +1433,7 @@ private fun ChatPageContent(
                 },
                 onOptimizeMessageReasoning = { message ->
                     optimizeDialogIncludeAll = false
+                    optimizeDialogContextMode = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningContextMode.FULL_CONTEXT
                     pendingOptimizeRequest = PendingReasoningOptimizeRequest(
                         title = "优化本条消息思考链",
                         scope = me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningOptimizeScope.SPECIFIC_MESSAGES,
@@ -1487,6 +1568,8 @@ private fun ChatPageContent(
                 onIncludeAllHistoryChange = { optimizeDialogIncludeAll = it },
                 targetModelFilter = optimizeDialogModelFilter,
                 onTargetModelFilterChange = { optimizeDialogModelFilter = it },
+                contextMode = optimizeDialogContextMode,
+                onContextModeChange = { optimizeDialogContextMode = it },
                 plan = optimizeDialogPlan,
                 loadingPlan = optimizeDialogLoadingPlan,
                 planError = optimizeDialogPlanError,
@@ -1497,6 +1580,7 @@ private fun ChatPageContent(
                     } else {
                         me.rerere.rikkahub.data.ai.reasoning.OrbisReasoningTargetModelFilter.ALL_MODELS
                     }
+                    val chosenContextMode = optimizeDialogContextMode
                     pendingOptimizeRequest = null
                     if (req.exitMultiSelectOnConfirm) {
                         selectionState = selectionState.exit()
@@ -1506,6 +1590,7 @@ private fun ChatPageContent(
                         includeAllHistory = includeAll,
                         specificMessageIds = req.specificMessageIds,
                         targetModelFilter = modelFilter,
+                        contextMode = chosenContextMode,
                     ).onFailure { err ->
                         toaster.show(err.message ?: "无法启动思考链优化", type = ToastType.Warning)
                     }
@@ -1925,20 +2010,44 @@ private fun TopBar(
                 conversation.customSystemPrompt, conversation.orbisPrompt, conversation.modeInjectionIds,
                 conversation.lorebookIds, conversation.workspaceCwd)
         }
+        val topBarContext = LocalContext.current
+        val topBarPruningRepo = remember(conversation.id, assistant.id) {
+            me.rerere.rikkahub.data.ai.contextpruning.AndroidContextPruning.open(
+                topBarContext,
+                assistant.id,
+                conversation.id,
+            )
+        }
+        var topBarPruningState by remember(topBarPruningRepo) {
+            mutableStateOf<me.rerere.rikkahub.data.ai.contextpruning.ContextPruningState?>(null)
+        }
+        LaunchedEffect(topBarPruningRepo) {
+            try {
+                withContext(Dispatchers.IO) { topBarPruningRepo.snapshot() }
+                topBarPruningRepo.states.collect { topBarPruningState = it }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                topBarPruningState = null
+            }
+        }
         // Key the async value itself too: produceState retains its old value until its effect runs.
         val estimateKey = listOf(conversation.id, conversation.compactionEpoch, usageConfiguration,
-            isGenerating, if (isGenerating) null else conversation.messageNodes)
+            isGenerating, topBarPruningState, if (isGenerating) null else conversation.messageNodes)
         val estimation by produceState<Pair<List<Any?>, Triple<CompactionContextEstimate, me.rerere.rikkahub.data.ai.ResolvedDisplayContextUsage?, me.rerere.rikkahub.data.ai.compaction.OrbisContextBreakdown>>?>(null,
-            conversation.id, conversation.compactionEpoch, usageConfiguration, isGenerating,
+            conversation.id, conversation.compactionEpoch, usageConfiguration, isGenerating, topBarPruningState,
             if (isGenerating) null else conversation.messageNodes) {
             value = null
             if (!isGenerating) value = withContext(Dispatchers.Default) {
-                val messages = conversation.currentMessages
+                val rawMessages = conversation.currentMessages
+                val effectiveMessages = topBarPruningState?.let {
+                    me.rerere.rikkahub.data.ai.contextpruning.projectContextPruningForRequest(rawMessages, it)
+                } ?: rawMessages
                 estimateKey to Triple(
-                    me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(messages),
-                    me.rerere.rikkahub.data.ai.resolveDisplayPreparedContextUsage(messages, conversation.compactionEpoch,
-                        assistant.id, model?.id, usageConfiguration),
-                    me.rerere.rikkahub.data.ai.compaction.estimateActiveContextBreakdown(messages),
+                    me.rerere.rikkahub.data.ai.compaction.estimateActiveMessageBodies(effectiveMessages),
+                    me.rerere.rikkahub.data.ai.resolveDisplayPreparedContextUsage(rawMessages, conversation.compactionEpoch,
+                        assistant.id, model?.id, usageConfiguration, pruningState = topBarPruningState),
+                    me.rerere.rikkahub.data.ai.compaction.estimateActiveContextBreakdown(effectiveMessages),
                 )
             }
         }
@@ -1965,6 +2074,7 @@ private fun TopBar(
             )
         }
         val headerOpacity = settings.displaySetting.appearanceForStyle(LocalOrbisDeepSeekStyle.current).headerOpacity
+        val smallWindow = me.rerere.rikkahub.ui.pages.orbis.rememberOrbisSmallWindowMetrics(embeddedInFloatingWindow)
         // Photos affect system status-icon contrast, not the selected day/night control palette.
         OrbisVisualTheme {
         Column {
@@ -1974,15 +2084,24 @@ private fun TopBar(
                 } else {
                     Modifier.fillMaxWidth().statusBarsPadding()
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = if (smallWindow.isCompact) 8.dp else 10.dp)
                 },
+                maxActionScale = smallWindow.topBarActionMaxScale,
+                minimumRowHeightDp = smallWindow.topBarRowMinHeightDp,
                 title = {
-                    Box(Modifier.heightIn(min = 48.dp).clickable { openTitleEditor() },
+                    Box(Modifier.heightIn(min = smallWindow.topBarTitleMinHeightDp.dp).clickable { openTitleEditor() },
                         contentAlignment = Alignment.CenterStart) {
                         OrbisHeaderControlSurface(headerOpacity) {
-                            Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
+                            Column(
+                                Modifier.padding(
+                                    horizontal = smallWindow.topBarTitleHorizontalPaddingDp.dp,
+                                    vertical = smallWindow.topBarTitleVerticalPaddingDp.dp,
+                                ),
+                            ) {
                                 Text(assistant.name.ifBlank { "AI" },
-                                    fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
+                                    fontSize = smallWindow.topBarTitleFontSizeSp.sp,
+                                    lineHeight = smallWindow.topBarTitleLineHeightSp.sp,
+                                    maxLines = 1,
                                     color = OrbisTheme.colors.ink, overflow = TextOverflow.Ellipsis)
                                 if (conversation.title.isNotBlank() && conversation.title != assistant.name)
                                     Text(conversation.title, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1,
@@ -2025,9 +2144,14 @@ private fun TopBar(
                                 budgetSegState = null
                             }
                         }
-                        val budgetSegItems = remember(budgetSegState, conversation.messageNodes) {
+                        val budgetSegItems = remember(
+                            budgetSegState,
+                            if (isGenerating) conversation.messageNodes.size else conversation.messageNodes,
+                        ) {
+                            val archives = budgetSegState?.archives.orEmpty()
+                            if (archives.isEmpty()) return@remember emptyList()
                             val live = conversation.currentMessages
-                            budgetSegState?.archives.orEmpty().reversed().map { record ->
+                            archives.reversed().map { record ->
                                 record to me.rerere.rikkahub.data.ai.segmentarchive.segmentArchiveProjectionStatus(live, record)
                             }
                         }

@@ -24,8 +24,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -41,7 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Connect
@@ -253,6 +257,15 @@ internal fun OrbisActionCard(
         return
     }
 
+    if (card.kind == OrbisActionCardKind.QUICK_FIX && card.fixKind == "safe_storage_cleanup") {
+        OrbisStorageCleanupActionCard(
+            card = card,
+            onOpenStorageDetail = { navigateByDestinationId("tool_attachments") },
+            modifier = modifier,
+        )
+        return
+    }
+
     // Live status badges for CONNECTION_SETUP & QUICK_FIX
     val liveProposal = remember(card.proposalId, settings.connectionProposals, ownerId) {
         card.proposalId?.let { pid ->
@@ -275,6 +288,37 @@ internal fun OrbisActionCard(
                 targetKey = card.targetKey,
                 desiredEnabled = card.desiredEnabled,
                 ownerAssistantId = card.ownerAssistantId,
+            )
+        } else null
+    }
+    val appearanceNeedsPopupSkin = card.kind == OrbisActionCardKind.APPEARANCE &&
+        card.appearanceTarget == "floating_popup_skin"
+    val appearanceNeedsThemeStore = card.kind == OrbisActionCardKind.APPEARANCE &&
+        card.appearanceTarget in setOf("chat_material_preset", "chat_theme")
+    val popupSkinStore = remember(context, appearanceNeedsPopupSkin) {
+        if (appearanceNeedsPopupSkin) me.rerere.rikkahub.ui.floating.PopupSkinStore(context.applicationContext) else null
+    }
+    val popupSkinSignal = popupSkinStore?.changes?.collectAsState()?.value ?: 0L
+    val livePopupSkinName by produceState<String?>(null, popupSkinStore, card.appearanceValue, popupSkinSignal) {
+        value = if (popupSkinStore == null || card.appearanceValue.isNullOrBlank()) null
+        else withContext(Dispatchers.IO) { runCatching { popupSkinStore.find(card.appearanceValue)?.definition?.name }.getOrNull() }
+    }
+    val themeStore = remember(context, ownerId, appearanceNeedsThemeStore) {
+        if (appearanceNeedsThemeStore) me.rerere.rikkahub.data.orbis.theme.openThemes(context.applicationContext, ownerId) else null
+    }
+    val themeStoreSignal = themeStore?.changes?.collectAsState()?.value ?: 0L
+    val liveThemeState by produceState<me.rerere.rikkahub.data.orbis.theme.ThemeState?>(null, themeStore, themeStoreSignal) {
+        value = if (themeStore == null) null
+        else withContext(Dispatchers.IO) { runCatching { themeStore.snapshot() }.getOrNull() }
+    }
+    val liveAppearance = remember(card, settings, ownerId, livePopupSkinName, liveThemeState) {
+        if (card.kind == OrbisActionCardKind.APPEARANCE && !card.appearanceTarget.isNullOrBlank()) {
+            resolveOrbisAppearancePreview(
+                card = card,
+                settings = settings,
+                currentOwnerAssistantId = ownerId,
+                installedPopupSkinName = livePopupSkinName,
+                themeState = liveThemeState,
             )
         } else null
     }
@@ -301,9 +345,11 @@ internal fun OrbisActionCard(
             else -> "待确认"
         }
         liveQuickFix != null -> liveQuickFix.statusLabel
+        liveAppearance != null -> liveAppearance.statusLabel
         else -> null
     }
-    val statusIsDone = techHubMatchesPrefill || liveProposalVerified || liveQuickFix?.alreadySatisfied == true
+    val statusIsDone = techHubMatchesPrefill || liveProposalVerified ||
+        liveQuickFix?.alreadySatisfied == true || liveAppearance?.alreadySatisfied == true
 
     val icon = when (card.kind) {
         OrbisActionCardKind.MINI_GAME -> HugeIcons.Puzzle
@@ -313,27 +359,34 @@ internal fun OrbisActionCard(
         OrbisActionCardKind.QUICK_FIX -> HugeIcons.Wrench01
         OrbisActionCardKind.COMPANION_SETUP -> HugeIcons.Settings01
         OrbisActionCardKind.APK_INSTALL -> HugeIcons.Wrench01
+        OrbisActionCardKind.APPEARANCE -> HugeIcons.Sparkles
         OrbisActionCardKind.PORTAL -> HugeIcons.Settings01
     }
 
+    val displayTitle = liveAppearance?.title ?: card.title
     val displaySubtitle = when {
-        // Security invariant: QUICK_FIX always renders host-computed live description, never AI prose.
+        // Security invariant: QUICK_FIX & APPEARANCE always render host-computed live descriptions, never AI prose.
         liveQuickFix != null -> liveQuickFix.description
+        liveAppearance != null -> liveAppearance.description
         else -> card.subtitle
     }
     val effectivePrimaryLabel = when {
         isTechHubCard && techHubMatchesPrefill -> "打开 TechHub"
         isTechHubCard -> card.primaryLabel
         liveQuickFix != null -> liveQuickFix.actionButtonLabel
+        liveAppearance != null -> liveAppearance.actionButtonLabel
         liveProposal != null && liveProposalVerified -> "查看配置"
         else -> card.primaryLabel
     }
     val effectiveSecondaryLabel = when {
         isTechHubCard && techHubMatchesPrefill -> "修改连接"
         isTechHubCard && techHubState.available -> "打开当前 TechHub"
+        liveAppearance != null -> liveAppearance.secondaryLabel
         else -> card.secondaryLabel
     }
-    val primaryEnabled = !busy && (liveQuickFix == null || liveQuickFix.actionable)
+    val primaryEnabled = !busy &&
+        (liveQuickFix == null || liveQuickFix.actionable) &&
+        (liveAppearance == null || liveAppearance.actionable)
 
     Surface(
         modifier = modifier
@@ -397,7 +450,7 @@ internal fun OrbisActionCard(
                         }
                     }
                     Text(
-                        text = card.title,
+                        text = displayTitle,
                         color = colors.ink,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -582,6 +635,46 @@ internal fun OrbisActionCard(
                             }
                             OrbisActionCardKind.COMPANION_SETUP -> Unit
                             OrbisActionCardKind.APK_INSTALL -> Unit
+                            OrbisActionCardKind.APPEARANCE -> {
+                                val target = card.appearanceTarget ?: return@Button
+                                if (target == "floating_popup_enabled" &&
+                                    (card.desiredEnabled ?: !settings.displaySetting.enableFloatingChatWindow) &&
+                                    !AndroidSettings.canDrawOverlays(context)
+                                ) {
+                                    feedback = "请先在下方设置页授予「显示在其他应用上层」系统权限，已为你打开悬浮窗设置页。"
+                                    navigateByDestinationId("setting_notification")
+                                    return@Button
+                                }
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        if (target in setOf("chat_material_preset", "chat_theme")) {
+                                            val msg = withContext(Dispatchers.IO) {
+                                                applyOrbisChatThemeAction(context, ownerId, card)
+                                            }
+                                            feedback = msg
+                                        } else {
+                                            var note = ""
+                                            settingsStore.update { current ->
+                                                val (next, msg) = applyOrbisAppearanceSettingsChange(
+                                                    settings = current,
+                                                    card = card,
+                                                    installedPopupSkinName = livePopupSkinName,
+                                                )
+                                                note = msg
+                                                next
+                                            }
+                                            feedback = note.ifBlank { "已完成切换。" }
+                                        }
+                                    } catch (c: CancellationException) {
+                                        throw c
+                                    } catch (_: Exception) {
+                                        feedback = "应用外观失败，原设置保持不变。"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
                             OrbisActionCardKind.PORTAL -> {
                                 val dest = card.destinationId
                                 if (dest == null || !navigateByDestinationId(dest)) {
@@ -631,6 +724,12 @@ internal fun OrbisActionCard(
                                         if (dest == null || !navigateByDestinationId(dest)) {
                                             feedback = "该入口当前不可用，可从北斗导航进入。"
                                         }
+                                    }
+                                }
+                                OrbisActionCardKind.APPEARANCE -> {
+                                    val dest = liveAppearance?.secondaryDestinationId ?: card.destinationId ?: "appearance_diy"
+                                    if (!navigateByDestinationId(dest)) {
+                                        feedback = "该设置页当前不可用，可从北斗导航进入。"
                                     }
                                 }
                                 else -> Unit

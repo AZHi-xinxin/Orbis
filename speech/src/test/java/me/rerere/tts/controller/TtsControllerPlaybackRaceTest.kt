@@ -339,4 +339,51 @@ class TtsControllerPlaybackRaceTest {
             controller.dispose()
         }
     }
+
+    @Test
+    fun speakStreamAndAwaitPlaysFillerImmediatelyThenAppendsPostToolSentencesAcrossIdleGap() = runBlocking {
+        val played = CopyOnWriteArrayList<String>()
+        val firstPlayed = CompletableDeferred<Unit>()
+        val backend = FakeAudioBackend { response, _ ->
+            val text = String(response.audioData ?: ByteArray(0))
+            played.add(text)
+            if (text == "我想一下，我查一下。") firstPlayed.complete(Unit)
+        }
+        val controller = TtsController(
+            audio = backend,
+            synthesizeChunk = { _, chunk ->
+                TTSResponse(audioData = chunk.text.toByteArray(), format = AudioFormat.PCM)
+            },
+            workerDispatcher = Dispatchers.Default,
+            synthesisDispatcher = Dispatchers.Unconfined,
+            systemInputLimitProvider = { 4_000 },
+        )
+        try {
+            controller.setProvider(testProvider())
+            val sentences = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val streamJob = async {
+                controller.speakStreamAndAwait(sentences)
+            }
+            // Filler sentence arrives BEFORE the lookup tool finishes.
+            sentences.send("我想一下，我查一下。")
+            withTimeout(2_000) { firstPlayed.await() }
+            // Simulate a brief pause while the lookup tool executes and playback finishes the filler.
+            delay(80)
+            assertTrue("Stream playback must remain open until channel closes", streamJob.isActive)
+
+            // Post-tool reply sentences arrive and append seamlessly.
+            sentences.send("查到了，上周三咱们去吃过火锅。")
+            sentences.send("你还说汤底挺香的。")
+            sentences.close()
+
+            withTimeout(3_000) { streamJob.await() }
+            assertEquals(
+                listOf("我想一下，我查一下。", "查到了，上周三咱们去吃过火锅。", "你还说汤底挺香的。"),
+                played.toList(),
+            )
+            assertFalse(controller.isSpeaking.value)
+        } finally {
+            controller.dispose()
+        }
+    }
 }

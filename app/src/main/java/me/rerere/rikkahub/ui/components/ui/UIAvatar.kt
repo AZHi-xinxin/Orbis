@@ -184,30 +184,15 @@ fun UIAvatar(
     }
 
     Box(modifier = modifier.then(Modifier.size(32.dp))) {
-        val shape = rememberAvatarShape(loading)
-        if (onClick != null || onUpdate != null) {
-            Surface(
-                shape = shape,
-                modifier = Modifier.fillMaxSize(),
-                onClick = {
-                    onClick?.invoke()
-                    if (onUpdate != null) showPickOption = true
-                },
-                tonalElevation = 4.dp,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                content = avatarBody,
-            )
-        } else {
-            // Non-interactive display avatar must not install a no-op click handler that
-            // steals double-tap / long-press gestures (such as chat avatar pat) from parents.
-            Surface(
-                shape = shape,
-                modifier = Modifier.fillMaxSize(),
-                tonalElevation = 4.dp,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                content = avatarBody,
-            )
-        }
+        UIAvatarClippedSurface(
+            loading = loading,
+            interactive = onClick != null || onUpdate != null,
+            onClick = {
+                onClick?.invoke()
+                if (onUpdate != null) showPickOption = true
+            },
+            content = avatarBody,
+        )
 
         // Show edit icon when editable
         if (onUpdate != null) {
@@ -396,6 +381,36 @@ private fun hslToColor(h: Float, s: Float, l: Float): Color {
     }
     val m = l - c / 2f
     return Color(r1 + m, g1 + m, b1 + m)
+}
+
+@Composable
+private fun UIAvatarClippedSurface(
+    loading: Boolean,
+    interactive: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val shape = rememberAvatarShape(loading)
+    if (interactive) {
+        Surface(
+            shape = shape,
+            modifier = Modifier.fillMaxSize(),
+            onClick = onClick,
+            tonalElevation = 4.dp,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            content = content,
+        )
+    } else {
+        // Non-interactive display avatar must not install a no-op click handler that
+        // steals double-tap / long-press gestures (such as chat avatar pat) from parents.
+        Surface(
+            shape = shape,
+            modifier = Modifier.fillMaxSize(),
+            tonalElevation = 4.dp,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            content = content,
+        )
+    }
 }
 
 @Preview(showBackground = true)

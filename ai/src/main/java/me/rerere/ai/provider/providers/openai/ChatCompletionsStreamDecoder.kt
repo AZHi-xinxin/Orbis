@@ -32,6 +32,7 @@ import kotlin.time.Clock
 internal class ChatCompletionsStreamDecoder(
     private val onUsage: ((TokenUsage, JsonObject) -> Unit)? = null,
 ) : StreamChunkDecoder {
+    internal var explicitPrefixReceipt: OpenAiExplicitPrefixCache.Receipt? = null
     private val streamState = ChatCompletionsStreamState()
     private val thoughtTagFilter = PairedThoughtTagStreamFilter()
     private val toolIdsByIndex = mutableMapOf<Int, String>()
@@ -48,6 +49,7 @@ internal class ChatCompletionsStreamDecoder(
         val chunks = buildList {
             event.data.trim().split("\n").filter(String::isNotBlank).forEach { line ->
                 val payload = json.parseToJsonElement(line).jsonObject
+                explicitPrefixReceipt?.observe(payload["usage"])
                 val first = payload["choices"]?.jsonArrayOrNull?.firstOrNull()?.jsonObjectOrNull
                 val message = first?.get("delta")?.jsonObjectOrNull ?: first?.get("message")?.jsonObjectOrNull
                 val error = payload["error"]
