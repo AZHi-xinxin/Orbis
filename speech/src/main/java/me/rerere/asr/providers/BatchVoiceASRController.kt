@@ -29,6 +29,7 @@ import me.rerere.asr.BatchVoiceTurnSession
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
+import me.rerere.asr.toMediaRecorderAudioSource
 import okhttp3.OkHttpClient
 
 /**
@@ -41,6 +42,7 @@ class BatchVoiceASRController(
     client: OkHttpClient,
     provider: ASRProviderSetting,
     private val dictationMode: Boolean = false,
+    private val audioSource: me.rerere.asr.ASRAudioCaptureSource = me.rerere.asr.ASRAudioCaptureSource.AUTO,
 ) : ASRController {
     private val sampleRate = when (provider) {
         is ASRProviderSetting.MiMo -> provider.sampleRate
@@ -150,7 +152,7 @@ class BatchVoiceASRController(
                 val minimum = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(minimum > 0)
                 val bufferSize = maxOf(minimum, sampleRate / 10 * 2, 4096)
-                val device = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate,
+                val device = AudioRecord(audioSource.toMediaRecorderAudioSource(), sampleRate,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferSize * 2)
                 ownedRecorder = device
                 synchronized(lock) {

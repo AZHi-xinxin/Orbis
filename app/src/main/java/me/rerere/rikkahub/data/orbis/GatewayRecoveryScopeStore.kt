@@ -129,6 +129,25 @@ class GatewayRecoveryScopeStore(private val storage: OrbisQueuePauseStore) {
         }
     }
 
+    /**
+     * Explicit human cleanup ONLY after verifying the conversation is permanently deleted from Room,
+     * has no active sentinel rules, and has no live generation or voice call.
+     */
+    @Synchronized
+    internal fun clearDeletedConversationScope(conversationId: String) {
+        val cid = conflictId(conversationId)
+        val oid = key("owner", conversationId)
+        storage.editScopeEntries(conversationId, cid) { entries ->
+            val count = runCatching { snapshot(conversationId, entries)?.fingerprints?.size ?: 0 }.getOrDefault(0)
+            entries.remove(conversationId)
+            entries.remove(cid)
+            entries.remove(oid)
+            for (index in 1 until maxOf(count, 16)) {
+                entries.remove(key("target-$index", conversationId))
+            }
+        }
+    }
+
     private fun decode(value: String): String {
         check(value.startsWith(PREFIX))
         return value.removePrefix(PREFIX).also(::validate)

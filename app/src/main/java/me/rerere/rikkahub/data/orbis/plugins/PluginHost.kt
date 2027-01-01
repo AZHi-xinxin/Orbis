@@ -96,11 +96,13 @@ internal class PluginHost(
         repository.locked {
             repository.delete(id,revision); grants.revoke(id)
             PluginFiles(File(repository.root,"data/$id")).deleteAll()
+            PluginAssets(File(repository.root,"assets/$id")).deleteAll()
             PluginSecrets(context,owner,id).deleteAll()
             PluginLocalDiagnostics.open(context,owner,id).deleteAll()
         }
         disablePluginMcpConnection(context,owner,id,settings,remove=true)
     }
+    fun assets(id: String): PluginAssets = PluginAssets(File(repository.root,"assets/$id"))
     fun localDiagnostics(id: String): List<PluginLocalFailureDiagnostic> = PluginLocalDiagnostics.open(context,owner,id).readAll()
     private suspend fun checkWorkspace(id: String?) {
         check(id!=null && assistant()?.workspaceId?.toString()==id) { "plugin_workspace_changed" }

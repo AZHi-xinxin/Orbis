@@ -62,6 +62,10 @@ data class VoiceSessionState(
     val humanTurnInProgress: Boolean = false,
     /** Real microphone reported by AudioRecord.routedDevice while actively recording; null if inactive or unreported. */
     val routedInputDevice: ASRInputDeviceInfo? = null,
+    /** Normalized RMS microphone input level (0f..1f) while actively capturing; 0f when inactive. */
+    val inputLevel: Float = 0f,
+    /** Recent normalized RMS microphone levels (up to 12 frames) for the live call input meter. */
+    val recentInputLevels: List<Float> = emptyList(),
 ) {
     val isActive: Boolean get() = phase != VoicePhase.Off && phase != VoicePhase.Error
 }
@@ -506,14 +510,21 @@ class VoiceSessionController(
                 asr?.state?.value?.status == ASRStatus.Connecting -> VoicePhase.Connecting
                 else -> VoicePhase.Listening
             }
-            val activeInputDevice = if (audioAllowed() && mutableState.value.microphoneEnabled && capture != null) {
+            val activeCapture = audioAllowed() && mutableState.value.microphoneEnabled && capture != null
+            val activeInputDevice = if (activeCapture) {
                 asr?.state?.value?.routedInputDevice
             } else null
+            val activeAmplitudes = if (activeCapture) {
+                asr?.state?.value?.amplitudes.orEmpty().takeLast(12)
+            } else emptyList()
+            val activeInputLevel = me.rerere.asr.latestInputLevel(activeAmplitudes)
             mutableState.update { it.copy(phase = phase, canInterruptPlayback = duplexSafe(),
                 playbackToken = playing?.token,
                 pendingReplies = pending.values.count { reply -> !reply.completed },
                 humanTurnInProgress = asr?.state?.value?.voiceTurn?.itemId != null,
-                routedInputDevice = activeInputDevice) }
+                routedInputDevice = activeInputDevice,
+                inputLevel = activeInputLevel,
+                recentInputLevels = activeAmplitudes) }
         }
         try {
             // Muted acceptance is a connected call without even constructing a recorder.

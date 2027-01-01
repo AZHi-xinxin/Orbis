@@ -33,6 +33,18 @@ class GatewayRecoveryOwnerAdmissionTest {
     ) = gatewayRecoveryOwnersMatch(currentSession, currentAssistant, expectedModel,
         expectedProvider, currentModel, currentProvider, owners)
 
+    @Test fun `only the original unsettled owner survives idle eviction until recovery`() {
+        val captured = owner()
+        fun retain(current: Session, id: String, settled: Boolean) =
+            retainGatewaySessionForRecovery(current, id, captured.session, captured.assistantId, settled)
+        assertTrue(retain(session, assistant, settled = false))
+        assertFalse(retain(session.copy(), assistant, settled = false))
+        assertFalse(retain(session, "different-assistant", settled = false))
+        assertFalse(retain(session, assistant, settled = true))
+        // Retaining the session gives no authority to clear an owner on a different route.
+        assertFalse(admits(listOf(captured), currentModel = Model("replacement")))
+    }
+
     @Test fun `same live owner and equal copied route are admitted`() {
         assertTrue(admits(listOf(owner(model = model.copy(), provider = provider.copy())),
             currentModel = model.copy(), currentProvider = provider.copy()))

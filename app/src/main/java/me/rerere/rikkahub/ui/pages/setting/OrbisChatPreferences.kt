@@ -16,6 +16,7 @@ internal suspend fun persistOrbisPreferenceChange(write: suspend () -> Unit) {
 internal enum class OrbisChatPreference(val title: String, val description: String) {
     USAGE("消息用量", "在消息下方显示用量摘要"),
     ENTER("回车发送", "键盘回车发送；关闭时回车换行"),
+    QUEUE_SEND("回复中排队发送", "AI 回复中发新消息先排队等说完再发；关闭则立即插话打断"),
     JUMPER("消息定位条", "快速跳到聊天中的其他消息"),
     JUMPER_LEFT("定位条靠左", "点亮放在左侧；关闭放在右侧"),
     AUTO_SCROLL("跟随新回复", "生成回复时自动向下滚动"),
@@ -30,6 +31,7 @@ internal enum class OrbisChatPreference(val title: String, val description: Stri
 internal fun DisplaySetting.orbisPreferenceValue(preference: OrbisChatPreference): Boolean = when (preference) {
     OrbisChatPreference.USAGE -> showTokenUsage
     OrbisChatPreference.ENTER -> sendOnEnter
+    OrbisChatPreference.QUEUE_SEND -> queueSendWhileGenerating
     OrbisChatPreference.JUMPER -> showMessageJumper
     OrbisChatPreference.JUMPER_LEFT -> messageJumperOnLeft
     OrbisChatPreference.AUTO_SCROLL -> enableAutoScroll
@@ -44,6 +46,7 @@ internal fun DisplaySetting.orbisPreferenceValue(preference: OrbisChatPreference
 internal fun DisplaySetting.withOrbisPreference(preference: OrbisChatPreference, checked: Boolean): DisplaySetting = when (preference) {
     OrbisChatPreference.USAGE -> copy(showTokenUsage = checked)
     OrbisChatPreference.ENTER -> copy(sendOnEnter = checked)
+    OrbisChatPreference.QUEUE_SEND -> copy(queueSendWhileGenerating = checked)
     OrbisChatPreference.JUMPER -> copy(showMessageJumper = checked)
     OrbisChatPreference.JUMPER_LEFT -> copy(messageJumperOnLeft = checked)
     OrbisChatPreference.AUTO_SCROLL -> copy(enableAutoScroll = checked)

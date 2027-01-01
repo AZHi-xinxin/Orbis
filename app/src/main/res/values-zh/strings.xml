@@ -964,6 +964,12 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_page_provider_override_desc">为此特定模型配置自定义提供商设置。将从父提供商继承通用属性。</string>
   <string name="setting_provider_page_qr_decode_failed">解析二维码失败：%s</string>
   <string name="setting_provider_page_reasoning">推理</string>
+  <string name="setting_provider_page_responses56_history">GPT-5.6 Responses 历史断点（实验）</string>
+  <string name="setting_provider_page_responses56_history_detail">仅用于官方流式 API，标记历史纯文本消息。沿用所选缓存时长，缓存写入会计费。</string>
+  <string name="setting_provider_page_openai_56_cache_ttl">GPT-5.6 缓存保留时长</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_detail">仅在官方 GPT-5.6 流式 API 生效。30 分钟写入 1.25×，12 小时写入 2.5×（约翻倍），读取价相同；日常连续聊天推荐保持 30 分钟。</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_30m">30 分钟（默认）</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_12h">12 小时（写入 2.5×）</string>
   <string name="setting_provider_page_response_api">Response API</string>
   <string name="setting_provider_page_response_api_warning">Response API是OpenAI新一代API，大部分提供商并不支持，如果你不知道这是什么，不要开启</string>
   <string name="setting_provider_page_save">保存</string>

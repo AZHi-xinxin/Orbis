@@ -31,6 +31,7 @@ import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
+import me.rerere.asr.toMediaRecorderAudioSource
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -60,7 +61,8 @@ private const val MAX_SEGMENT_BYTES = 6 * 1024 * 1024
 class MiMoASRController(
     private val context: Context,
     private val httpClient: OkHttpClient,
-    private val provider: ASRProviderSetting.MiMo
+    private val provider: ASRProviderSetting.MiMo,
+    private val audioSource: me.rerere.asr.ASRAudioCaptureSource = me.rerere.asr.ASRAudioCaptureSource.AUTO,
 ) : ASRController {
     private val pcmObserver = ASRPcmObserver()
     override fun setPcmObserver(observer: ((ByteArray, Int) -> Unit)?) = pcmObserver.set(observer)
@@ -162,7 +164,7 @@ class MiMoASRController(
                 .coerceAtLeast(4096)
 
             val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                audioSource.toMediaRecorderAudioSource(),
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,

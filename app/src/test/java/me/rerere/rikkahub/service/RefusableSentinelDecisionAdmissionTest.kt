@@ -89,6 +89,48 @@ class RefusableSentinelDecisionAdmissionTest {
     }
 
     @Test
+    fun memoryOnlyGatewayBlocksJudgmentAndOffersOnlyTheAffectedWindowAnExplicitCheck() {
+        val stores = StoreHarness()
+        val other = "44444444-4444-4444-8444-444444444444"
+        val unsettled = mutableSetOf(conversationId)
+        fun protection(id: String) = FutureWakeGatewayProtection(
+            hold = stores.gatewayDisk.store.status(id),
+            scope = stores.scopeStore.summary(id),
+            sessionBlocked = false,
+            hasUnsettledEndedGateway = id in unsettled,
+        )
+        fun restrictions(id: String) = stores.evalRestrictions(
+            id, assistantId, readHasEndedGateway = { id in unsettled },
+        )
+
+        assertEquals(listOf("decision_gateway_unsettled"), restrictions(conversationId))
+        val pending = protection(conversationId)
+        assertTrue(pending.needsReview)
+        assertTrue(pending.needsIdleCheck)
+        assertTrue(pending.reasonLabel.orEmpty().contains("尚未确认结束"))
+        assertFalse(protection(other).needsReview)
+        assertFalse(protection(other).needsIdleCheck)
+        assertTrue(restrictions(other).isEmpty())
+
+        val scope = stores.scopeStore.status(conversationId, scopeA)
+        assertEquals(GatewayRecoveryScopeStatus.LEGACY, scope)
+        fun canProbe(human: Boolean, ready: Boolean) = mayRefreshAutomaticWakeTransport(
+            scope, human, ready, FreshHumanRecoveryStatus.NONE, automaticReason = null,
+        )
+        assertFalse(canProbe(human = false, ready = true))
+        assertFalse(canProbe(human = true, ready = false))
+        assertTrue(canProbe(human = true, ready = true))
+        assertTrue(protection(conversationId).needsReview)
+        assertEquals(0, stores.totalWrites())
+
+        unsettled.remove(conversationId)
+        assertFalse(protection(conversationId).needsReview)
+        assertFalse(protection(conversationId).needsIdleCheck)
+        assertNull(protection(conversationId).reasonLabel)
+        assertTrue(restrictions(conversationId).isEmpty())
+    }
+
+    @Test
     fun candidateCheckEightAdversarialProbesAllEnforceStrictFailClosedInvariants() {
         // 1. Completely clear stores + settled live site -> allowed (cold and hot paths).
         val clean = StoreHarness()

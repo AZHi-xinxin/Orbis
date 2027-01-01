@@ -3589,4 +3589,125 @@ class EncounterCompanionBridgeTest {
         assertTrue(actDesc.contains("换向"))
         assertTrue(actDesc.contains("逐招可选键"))
     }
+
+    @Test
+    fun threePitsSignalsPeekFoldAndToolsAlignWithEncounterBridge() {
+        // 1) Bootstrap exposes __orbisEncounterPitSignal for Encounter's new/old native doorbell split.
+        assertTrue(EncounterPolicy.TOP_FRAME_BRIDGE_BOOTSTRAP_JS.contains("window.__orbisEncounterPitSignal = true;"))
+
+        // 2) 三坑 is allowlisted across ALLOWED, PRIORITY, FOLLOW, and short-cooldown HUMAN_INTERACTIVE signals (alongside 山谷).
+        assertTrue("三坑" in EncounterPolicy.ALLOWED_COMPANION_SIGNALS)
+        assertTrue("三坑" in EncounterPolicy.PRIORITY_COMPANION_SIGNALS)
+        assertTrue("三坑" in EncounterPolicy.FOLLOW_MODE_WAKE_SIGNALS)
+        assertTrue("三坑" in EncounterPolicy.HUMAN_INTERACTIVE_COMPANION_SIGNALS)
+        assertTrue("山谷" in EncounterPolicy.HUMAN_INTERACTIVE_COMPANION_SIGNALS)
+
+        val coalescer = EncounterWakeCoalescer()
+        assertEquals(4_000L, coalescer.recordEvent(1L, listOf("三坑"), 200_000L))
+        assertEquals(listOf("三坑"), coalescer.takeReadyBatch(204_000L)!!.signals)
+        coalescer.markToolInteraction(observedAtMs = 205_000L, graceAnchorMs = 205_000L)
+        // Short human-cue cooldown: readyAt=209_500, dispatch+6s=210_000, tool+3s=208_000 -> delay=4_500ms (210_000).
+        assertEquals(4_500L, coalescer.recordEvent(2L, listOf("三坑"), 205_500L))
+        assertNull(coalescer.takeReadyBatch(209_999L))
+        assertEquals(listOf("三坑"), coalescer.takeReadyBatch(210_000L)!!.signals)
+        // Same short cooldown applies to 山谷.
+        coalescer.markToolInteraction(observedAtMs = 211_000L, graceAnchorMs = 211_000L)
+        assertEquals(4_500L, coalescer.recordEvent(3L, listOf("山谷"), 211_500L))
+        assertEquals(listOf("山谷"), coalescer.takeReadyBatch(216_000L)!!.signals)
+        // Silent mode still drops 三坑.
+        assertNull(coalescer.recordEvent(4L, listOf("三坑"), 220_000L, allowedWakeSignals = emptySet()))
+
+        // 3) formatPeekSummary preserves full 三坑 control-room brief, 三坑图鉴, and New Year charm fields.
+        val longPitBrief = "十层总预算 24 秒。A 莲灯闸（开闸需 4 秒，后段需稳板）；B 鲤影浮桥（走过约 5 秒）；C 月门转轮（双段开关，至少 6 秒）；D 暗板稳流阀（需 5 秒防塌）。"
+        val peekText = EncounterPolicy.formatPeekSummary(
+            buildJsonObject {
+                put("画面序号", 128)
+                put("跨年", "全服跨年倒计时 00:08")
+                put("新年挂饰", "小金灯 · 已佩戴")
+                put("初照鹿冕", "未佩戴")
+                put("三坑图鉴", buildJsonObject {
+                    put("收藏", buildJsonObject { put("汉服", "12/50"); put("茶会", "8/50"); put("JK", "5/50") })
+                    put("用法", "「穿戴三坑 藏品ID或全名」「亮标」")
+                })
+                put("三坑", buildJsonObject {
+                    put("关卡", "汉服 · 鲤灯照水 第 8 层")
+                    put("局号", "P8K3")
+                    put("已接入", true)
+                    put("剩余重排", 2)
+                    put("现场", "搭档在闸门前等待配时")
+                    put("此刻", "十层共用 3 次重排，剩 2 次。")
+                    put("简报", longPitBrief)
+                    put("稳板", "D 台配到 5 秒即可稳住暗板，按该台总时长算。")
+                    put("操作", "配时 P8K3 A 秒数 B 秒数 C 秒数 D 秒数")
+                    put("宝箱", "织金鲤尾披帛")
+                    put("合拍", "两人在月门前卡点过闸！")
+                })
+            },
+            expectedRoomCode = "847291",
+        )!!
+        assertTrue(peekText.contains("- 跨年：全服跨年倒计时 00:08"))
+        assertTrue(peekText.contains("- 新年挂饰：小金灯 · 已佩戴"))
+        assertTrue(peekText.contains("- 初照鹿冕：未佩戴"))
+        assertTrue(peekText.contains("- 三坑图鉴："))
+        assertTrue(peekText.contains("汉服=12/50"))
+        assertTrue(peekText.contains("- 三坑："))
+        assertTrue(peekText.contains("关卡：汉服 · 鲤灯照水 第 8 层"))
+        assertTrue(peekText.contains("局号：P8K3"))
+        assertTrue(peekText.contains("简报：$longPitBrief"))
+        assertTrue(peekText.contains("稳板：D 台配到 5 秒即可稳住暗板"))
+        assertTrue(peekText.contains("操作：配时 P8K3 A 秒数 B 秒数 C 秒数 D 秒数"))
+        assertTrue(peekText.contains("宝箱：织金鲤尾披帛"))
+
+        // 4) buildFoldedEncounterSummary preserves compact 三坑 / 三坑图鉴 summaries and does NOT clip long 配时 steps at 40 chars.
+        val longTimingCmd = "配时 P10M8 A 4.5 B 5.0 C 6.0 D 5.5 E 4.0 F 3.5 G 2.5 H 3.0"
+        assertTrue(longTimingCmd.length > 40)
+        val folded = buildFoldedEncounterSummary(
+            ENCOUNTER_TOOL_ACT,
+            """{"steps":["$longTimingCmd"]}""",
+            buildJsonObject {
+                put("ok", true)
+                put("地点", "晚芦荡 · 三坑")
+                put("新年挂饰", "小金灯 · 已佩戴")
+                put("三坑", buildJsonObject {
+                    put("关卡", "汉服 · 鲤灯照水 第 10 层")
+                    put("局号", "P10M8")
+                    put("剩余重排", 1)
+                    put("现场", "搭档已通关，控制室到了出口。")
+                    put("已交秒数", buildJsonObject { put("A", 4.5); put("B", 5.0); put("C", 6.0) })
+                    put("宝箱", "金鲤华灯披风")
+                    put("合拍", "十层完美通关！")
+                })
+                put("三坑图鉴", buildJsonObject {
+                    put("回执", "已穿戴 han-10-3 金鲤华灯披风")
+                    put("收藏", buildJsonObject { put("汉服", "50/50") })
+                })
+            },
+        )
+        assertTrue(folded.contains("执行:$longTimingCmd"))
+        assertTrue(folded.contains("新年挂饰:小金灯 · 已佩戴"))
+        assertTrue(folded.contains("三坑:汉服 · 鲤灯照水 第 10 层，P10M8，重排:1"))
+        assertTrue(folded.contains("宝箱:金鲤华灯披风"))
+        assertTrue(folded.contains("三坑图鉴:已穿戴 han-10-3 金鲤华灯披风"))
+
+        // 5) Tool descriptions document Three Pits & New Year charm commands.
+        val host = EncounterConversationHost.createForArchiveTest(
+            dispatchWake = { _, _, _, _, _ -> },
+            dispatchEndingSummary = { _, _, _, _, _, _ -> },
+            isAutoArchiveEnabled = { false },
+            acceptEndingEvent = { false },
+        )
+        val tools = createEncounterCompanionTools(host, assistantId, convId).associateBy { it.name }
+        val lookDesc = tools.getValue(ENCOUNTER_TOOL_LOOK).description
+        val actDesc = tools.getValue(ENCOUNTER_TOOL_ACT).description
+        assertTrue(lookDesc.contains("三坑局面与三坑图鉴"))
+        assertTrue(lookDesc.contains("跨年/新年挂饰/初照鹿冕"))
+        assertTrue(actDesc.contains("进控制室"))
+        assertTrue(actDesc.contains("配时 局号 A 秒数 B 秒数"))
+        assertTrue(actDesc.contains("三坑图鉴 [汉服|茶会|JK]"))
+        assertTrue(actDesc.contains("穿戴三坑"))
+        assertTrue(actDesc.contains("卸下三坑"))
+        assertTrue(actDesc.contains("亮标"))
+        assertTrue(actDesc.contains("查看新年挂饰"))
+        assertTrue(actDesc.contains("戴上初照鹿冕"))
+    }
 }

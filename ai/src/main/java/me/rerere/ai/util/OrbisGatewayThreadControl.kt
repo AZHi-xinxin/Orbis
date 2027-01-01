@@ -135,14 +135,82 @@ class OrbisGatewayThreadControl private constructor(private val transport: Gatew
     }
 }
 
+private val UNSAFE_THREAD_RECOVERY_HEADERS = setOf(
+    "authorization",
+    "proxy-authorization",
+    "host",
+    "x-st-thread-id",
+    "x-session-id",
+    "x-st-request-id",
+    "x-st-client-id",
+    "x-st-execution-profile",
+    "x-st-source-kind",
+    "x-request-id",
+    "idempotency-key",
+)
+
+private val SAFE_THREAD_RECOVERY_BODY_KEYS = setOf(
+    // Standard sampling / output length controls
+    "temperature",
+    "top_p",
+    "top_k",
+    "top_a",
+    "min_p",
+    "typical_p",
+    "tfs_z",
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "presence_penalty",
+    "frequency_penalty",
+    "repetition_penalty",
+    "seed",
+    "stop",
+    "n",
+    // Standard reasoning / verbosity / format / tier / cache-lifetime controls
+    // (never alter thread identity, routing target, messages, tools, or server-side store)
+    "reasoning_effort",
+    "reasoning",
+    "thinking",
+    "enable_thinking",
+    "thinking_budget",
+    "include_reasoning",
+    "verbosity",
+    "service_tier",
+    "response_format",
+    "parallel_tool_calls",
+    "prompt_cache_retention",
+    "prompt_cache_options",
+)
+
+private fun sanitizeCustomFieldName(raw: String): String =
+    raw.filterNot(Char::isISOControl).trim().take(64).ifBlank { "(空白字段名)" }
+
+/**
+ * Returns ONLY the sanitized names (never values) of custom headers/body keys that violate
+ * ST-gateway thread recovery safety. Empty list means all customizations are safe.
+ */
+fun orbisThreadRecoveryUnsafeCustomFields(
+    headers: List<CustomHeader>,
+    bodies: List<CustomBody>,
+): List<String> {
+    val bad = LinkedHashSet<String>()
+    headers.forEach { header ->
+        if (header.name.trim().lowercase() in UNSAFE_THREAD_RECOVERY_HEADERS) {
+            bad += "请求头: ${sanitizeCustomFieldName(header.name)}"
+        }
+    }
+    bodies.forEach { body ->
+        if (body.key !in SAFE_THREAD_RECOVERY_BODY_KEYS) {
+            bad += "请求体: ${sanitizeCustomFieldName(body.key)}"
+        }
+    }
+    return bad.toList()
+}
+
 /** Preserve common generation tuning; reject request routing/identity/body overrides. */
 fun orbisThreadRecoveryCustomizationsSafe(headers: List<CustomHeader>, bodies: List<CustomBody>): Boolean =
-    headers.none { it.name.lowercase() in setOf("authorization", "proxy-authorization", "host",
-        "x-st-thread-id", "x-session-id", "x-st-request-id", "x-st-client-id", "x-st-execution-profile",
-        "x-st-source-kind", "x-request-id", "idempotency-key") } && bodies.all {
-        it.key in setOf("temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens", "max_output_tokens",
-            "presence_penalty", "frequency_penalty", "repetition_penalty", "reasoning_effort", "thinking", "min_p", "seed")
-    }
+    orbisThreadRecoveryUnsafeCustomFields(headers, bodies).isEmpty()
 
 private class ThreadScope(val endpoint: HttpUrl, val authorization: String, val thread: String) {
     override fun toString() = "ThreadScope(redacted)"

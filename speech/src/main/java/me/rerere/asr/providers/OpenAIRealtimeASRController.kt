@@ -33,6 +33,7 @@ import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.attachRoutedInputObserver
 import me.rerere.asr.calculateRmsAmplitude
+import me.rerere.asr.toMediaRecorderAudioSource
 import me.rerere.asr.EchoCancellationSession
 import me.rerere.asr.nativeEchoCancellation
 import okhttp3.OkHttpClient
@@ -53,6 +54,7 @@ class OpenAIRealtimeASRController(
     private val provider: ASRProviderSetting.OpenAIRealtime,
     private val enableEchoCancellation: Boolean = false,
     private val capturedInput: CapturedVoiceInput? = null,
+    private val audioSource: me.rerere.asr.ASRAudioCaptureSource = me.rerere.asr.ASRAudioCaptureSource.AUTO,
 ) : ASRController {
     private val pcmObserver = ASRPcmObserver()
     override fun setPcmObserver(observer: ((ByteArray, Int) -> Unit)?) = pcmObserver.set(observer)
@@ -209,7 +211,7 @@ class OpenAIRealtimeASRController(
                 .coerceAtLeast(4096)
 
             val recorder = try { AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                audioSource.toMediaRecorderAudioSource(),
                 provider.sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,

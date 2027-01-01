@@ -24,6 +24,7 @@ object BodyAutoTrigger {
         .joinToString("") { "%02x".format(it) }
     /** Longest matches claim their span so a keyword and its longer alias cannot double count. */
     fun portions(sentence: String, rule: BodyRule): Int {
+        if (rule.fuzzyMatch) return BodyFuzzyMatcher.countMatches(sentence, rule)
         val taken = BooleanArray(sentence.length); var count = 0
         (rule.keywords + rule.synonyms).map(::normalized).filter { it.isNotEmpty() }.distinct()
             .sortedByDescending { it.length }.forEach { word ->

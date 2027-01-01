@@ -17,7 +17,8 @@ import kotlin.math.pow
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class BodyRule(val event: String, val deltas: Map<String, Double>, val keywords: List<String> = emptyList(),
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val synonyms: List<String> = emptyList(),
-    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val weight: Double = 1.0)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val weight: Double = 1.0,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val fuzzyMatch: Boolean = false)
 @Serializable data class BodyAbsence(val graceMinutes: Int = 30, val capHours: Int = 24,
     val perHour: Map<String, Double> = emptyMap(), val returnEvent: String? = null)
 /** Optional author-defined calming cues. No built-in vocabulary, affected dimensions or valence. */

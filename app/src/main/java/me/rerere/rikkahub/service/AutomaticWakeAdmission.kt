@@ -274,9 +274,22 @@ internal fun gatewaySingleLaneRecoveryNotice(
     failure: SingleGatewayRecoveryFailure,
     routeLabel: String? = null,
     automaticHoldReason: String? = null,
+    unsafeCustomFields: List<String> = emptyList(),
 ): String {
     val name = routeLabel?.filterNot(Char::isISOControl)?.trim()?.take(48)
         ?.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
+    val unsafeFieldsSummary = unsafeCustomFields
+        .map { it.filterNot(Char::isISOControl).trim().take(72) }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .take(6)
+        .let { list ->
+            if (list.isEmpty()) ""
+            else {
+                val extra = if (unsafeCustomFields.distinct().size > list.size) " 等 ${unsafeCustomFields.distinct().size} 项" else ""
+                "（触发字段：${list.joinToString("、")}$extra）"
+            }
+        }
     return when (failure) {
         SingleGatewayRecoveryFailure.CONFLICT -> GATEWAY_SCOPE_CONFLICT_GUIDANCE
         SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE ->
@@ -284,7 +297,7 @@ internal fun gatewaySingleLaneRecoveryNotice(
         SingleGatewayRecoveryFailure.ASSISTANT_OR_MODEL_MISSING ->
             "找不到当前窗口对应的助手、模型或服务商配置，请先在助手设置中核对模型与服务商后再重试。"
         SingleGatewayRecoveryFailure.CUSTOM_OPTIONS_UNSAFE ->
-            "当前连接$name 的助手或模型包含不在安全核对白名单内的自定义请求头或请求体参数，影响连接核对；请先检查自定义请求设置，或用同一助手新建聊天并让助手把内置哨兵迁过去。"
+            "当前连接$name 的助手或模型包含不在安全核对白名单内的自定义请求头或请求体参数$unsafeFieldsSummary，影响连接核对；请先检查对应自定义请求设置，或用同一助手新建聊天并让助手把内置哨兵迁过去。"
         SingleGatewayRecoveryFailure.ROUTE_UNAVAILABLE ->
             "当前连接$name 无法用于 ST 网关空闲核对（可能已切换到非 ST 网关模型、服务商未启用，或地址与密钥配置不符合核对条件）。请切回原 ST 网关连接并核对服务商开关、地址与单密钥后重试；如不再使用旧网关，也可用同一助手新建聊天并让助手把内置哨兵迁过去。"
         SingleGatewayRecoveryFailure.SCOPE_MISMATCH ->

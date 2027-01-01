@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -19,9 +23,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import me.rerere.asr.ASRAudioCaptureSource
 import me.rerere.asr.ASRInputDeviceInfo
 import me.rerere.asr.ASRInputDeviceKind
+import me.rerere.asr.ASRInputSignalStatus
+import me.rerere.asr.classifyInputSignal
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.service.OrbisVoiceCallRuntime
 import me.rerere.rikkahub.service.OrbisVoiceCallState
 import me.rerere.rikkahub.service.VoiceCallAudioDevice
@@ -101,6 +112,43 @@ internal fun formatCallInputMicSummary(voice: VoiceSessionState): String = when 
         voice.phase == VoicePhase.Transcribing ||
         voice.phase == VoicePhase.Speaking -> "未知（系统未上报）"
     else -> "未录音"
+}
+
+internal fun formatCallAudioCaptureSourceLabel(source: ASRAudioCaptureSource): String = when (source) {
+    ASRAudioCaptureSource.AUTO -> "自动（默认 · 通话音源）"
+    ASRAudioCaptureSource.MIC -> "普通麦克风（MIC）"
+    ASRAudioCaptureSource.VOICE_RECOGNITION -> "语音识别（VOICE_RECOGNITION）"
+}
+
+internal fun formatCallAudioCaptureSourceShortLabel(source: ASRAudioCaptureSource): String = when (source) {
+    ASRAudioCaptureSource.AUTO -> "自动"
+    ASRAudioCaptureSource.MIC -> "MIC"
+    ASRAudioCaptureSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+}
+
+internal fun formatCallAudioCaptureSourceDescription(source: ASRAudioCaptureSource): String = when (source) {
+    ASRAudioCaptureSource.AUTO -> "使用 VOICE_COMMUNICATION，优先系统回声消除与通话蓝牙通道"
+    ASRAudioCaptureSource.MIC -> "排查蓝牙无声/压缩用：走系统通用 MIC 录音通道"
+    ASRAudioCaptureSource.VOICE_RECOGNITION -> "排查蓝牙兼容性用：部分机型与耳机在此音源下收音更稳定"
+}
+
+internal fun isCallInputMeterActive(voice: VoiceSessionState): Boolean =
+    voice.microphoneEnabled &&
+        !voice.replyBlocked &&
+        !voice.audioFocusSuspended &&
+        (voice.phase == VoicePhase.Listening ||
+            voice.phase == VoicePhase.Transcribing ||
+            voice.phase == VoicePhase.Speaking)
+
+internal fun formatCallInputSignalSummary(voice: VoiceSessionState): String {
+    val active = isCallInputMeterActive(voice)
+    val levels = if (voice.recentInputLevels.isNotEmpty()) voice.recentInputLevels else listOf(voice.inputLevel)
+    return when (classifyInputSignal(active = active, amplitudes = levels)) {
+        ASRInputSignalStatus.INACTIVE -> if (!voice.microphoneEnabled) "已关麦" else "待收音"
+        ASRInputSignalStatus.SILENT -> "未检测到声音"
+        ASRInputSignalStatus.LOW -> "音量偏弱"
+        ASRInputSignalStatus.ACTIVE -> "收音正常"
+    }
 }
 
 internal data class UiVoiceRecoveryNotice(
@@ -275,8 +323,18 @@ internal fun OrbisCallAudioDeviceBar(
     modifier: Modifier = Modifier,
 ) {
     var pickerOpen by remember(callId) { mutableStateOf(false) }
+    val settingsStore = remember {
+        org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<SettingsStore>()
+    }
+    val liveSettings by (settingsStore?.settingsFlow?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(Settings.dummy()) })
+    val captureSource = liveSettings.displaySetting.voiceCallAudioSource
+    val scope = rememberCoroutineScope()
     val outputText = formatCallOutputSummary(call.audioRoute, call.audioRouteSwitching)
     val micText = formatCallInputMicSummary(voice)
+    val sourceTag = if (captureSource != ASRAudioCaptureSource.AUTO) {
+        " · 音源：${formatCallAudioCaptureSourceShortLabel(captureSource)}"
+    } else ""
 
     Surface(
         modifier = modifier
@@ -292,7 +350,7 @@ internal fun OrbisCallAudioDeviceBar(
                 .clickable(
                     enabled = !call.audioRouteSwitching,
                     role = Role.Button,
-                    onClickLabel = "切换通话声音输出设备",
+                    onClickLabel = "切换通话声音输出与收音音源",
                 ) { pickerOpen = true }
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -300,7 +358,7 @@ internal fun OrbisCallAudioDeviceBar(
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = "输出：$outputText",
@@ -311,12 +369,16 @@ internal fun OrbisCallAudioDeviceBar(
                     modifier = Modifier.testTag("orbis-call-output-device"),
                 )
                 Text(
-                    text = "收音：$micText",
+                    text = "收音：$micText$sourceTag",
                     color = foreground.copy(alpha = .7f),
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("orbis-call-input-mic"),
+                )
+                OrbisCallInputLevelMeterRow(
+                    voice = voice,
+                    foreground = foreground,
                 )
             }
             Surface(
@@ -338,6 +400,14 @@ internal fun OrbisCallAudioDeviceBar(
         OrbisCallAudioOutputPickerDialog(
             call = call,
             voice = voice,
+            captureSource = captureSource,
+            onSelectCaptureSource = { next ->
+                scope.launch {
+                    settingsStore?.update { current ->
+                        current.copy(displaySetting = current.displaySetting.copy(voiceCallAudioSource = next))
+                    }
+                }
+            },
             onDismiss = { pickerOpen = false },
             onRestoreAuto = {
                 pickerOpen = false
@@ -356,9 +426,71 @@ internal fun OrbisCallAudioDeviceBar(
 }
 
 @Composable
+private fun OrbisCallInputLevelMeterRow(
+    voice: VoiceSessionState,
+    foreground: Color,
+) {
+    val active = isCallInputMeterActive(voice)
+    val bars = remember(voice.recentInputLevels, voice.inputLevel, active) {
+        if (!active) List(12) { 0f }
+        else {
+            val raw = if (voice.recentInputLevels.isNotEmpty()) voice.recentInputLevels else listOf(voice.inputLevel)
+            val padded = List((12 - raw.size).coerceAtLeast(0)) { 0f } + raw.takeLast(12)
+            padded.map { it.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f }
+        }
+    }
+    val statusText = formatCallInputSignalSummary(voice)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("orbis-call-input-level-meter"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Canvas(
+            modifier = Modifier
+                .width(68.dp)
+                .height(12.dp),
+        ) {
+            val count = bars.size
+            val gap = 2.dp.toPx()
+            val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1f)
+            val minHeight = 2.dp.toPx()
+            for (i in 0 until count) {
+                val amp = bars[i]
+                val h = (minHeight + (size.height - minHeight) * amp).coerceIn(minHeight, size.height)
+                val x = i * (barWidth + gap)
+                val y = (size.height - h) / 2f
+                val alpha = when {
+                    !active -> 0.2f
+                    amp >= 0.14f -> 0.92f
+                    amp >= 0.03f -> 0.58f
+                    else -> 0.25f
+                }
+                drawRoundRect(
+                    color = foreground.copy(alpha = alpha),
+                    topLeft = Offset(x, y),
+                    size = Size(barWidth, h),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                )
+            }
+        }
+        Text(
+            text = "电平：$statusText",
+            color = foreground.copy(alpha = if (active) .72f else .48f),
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun OrbisCallAudioOutputPickerDialog(
     call: OrbisVoiceCallState,
     voice: VoiceSessionState,
+    captureSource: ASRAudioCaptureSource,
+    onSelectCaptureSource: (ASRAudioCaptureSource) -> Unit,
     onDismiss: () -> Unit,
     onRestoreAuto: () -> Unit,
     onSelectModernDevice: (Int) -> Unit,
@@ -461,6 +593,27 @@ private fun OrbisCallAudioOutputPickerDialog(
                         accent = accent,
                         tag = "orbis-call-output-legacy-earpiece",
                         onClick = { onSelectLegacySpeaker(false) },
+                    )
+                }
+
+                HorizontalDivider(color = ink.copy(alpha = .12f))
+                Text("收音音源对照（蓝牙排查）", color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "切换后将在重新开麦或下一句收音时生效；默认「自动」保留原有回声消除与通话蓝牙策略。",
+                    color = mutedInk,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+                ASRAudioCaptureSource.entries.forEach { source ->
+                    CallAudioOptionRow(
+                        title = formatCallAudioCaptureSourceLabel(source),
+                        subtitle = formatCallAudioCaptureSourceDescription(source),
+                        selected = captureSource == source,
+                        enabled = true,
+                        ink = ink,
+                        accent = accent,
+                        tag = "orbis-call-audio-source-${source.name.lowercase()}",
+                        onClick = { onSelectCaptureSource(source) },
                     )
                 }
 

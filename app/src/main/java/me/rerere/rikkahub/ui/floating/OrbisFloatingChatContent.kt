@@ -140,6 +140,7 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.MessageQueueState
+import me.rerere.rikkahub.ui.context.LocalSettings
 import java.io.File
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -766,10 +767,11 @@ internal fun OrbisFloatingPanel(
 
                 Spacer(modifier = Modifier.height(bodyBottomGap))
 
-                // 5. 44dp Quick Reply Bar + Stop & Queue/Send Dual Buttons styled by controlStyle
+                // 5. 44dp Quick Reply Bar + Stop & Queue/Interrupt Send Dual Buttons styled by controlStyle
                 ReplyBar(
                     conversationId = state.conversationId,
                     generating = state.generating,
+                    queueSendWhileGenerating = LocalSettings.current.displaySetting.queueSendWhileGenerating,
                     style = style,
                     onSend = onSend,
                     onStop = onStop,
@@ -1748,6 +1750,7 @@ private fun PopupActionPill(
 private fun ReplyBar(
     conversationId: Uuid,
     generating: Boolean,
+    queueSendWhileGenerating: Boolean,
     style: ResolvedFloatingCardStyle,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
@@ -1969,7 +1972,7 @@ private fun ReplyBar(
         ) {
             if (text.isEmpty()) {
                 Text(
-                    text = if (generating) "排队发送一句…" else "回一句…",
+                    text = floatingReplyPlaceholder(generating, queueSendWhileGenerating),
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                     color = style.fieldPlaceholder,
@@ -2015,12 +2018,26 @@ private fun ReplyBar(
             isPrimary = true,
             icon = HugeIcons.ArrowUp02,
             iconSize = 18.dp,
-            contentDescription = if (generating) "排队发送" else "发送",
+            contentDescription = floatingReplySendDescription(generating, queueSendWhileGenerating),
             enabled = sendEnabled,
             onClick = ::send,
         )
     }
 }
+
+internal fun floatingReplyPlaceholder(generating: Boolean, queueSendWhileGenerating: Boolean): String =
+    when {
+        !generating -> "回一句…"
+        queueSendWhileGenerating -> "排队发送一句…"
+        else -> "插话发送（将打断当前回复）…"
+    }
+
+internal fun floatingReplySendDescription(generating: Boolean, queueSendWhileGenerating: Boolean): String =
+    when {
+        !generating -> "发送"
+        queueSendWhileGenerating -> "排队发送"
+        else -> "插话发送"
+    }
 
 @Composable
 private fun ControlActionButton(

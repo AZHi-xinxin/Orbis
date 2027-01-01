@@ -14,6 +14,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OrbisSentinelPresentationTest {
+    @Test fun unsettledGatewayShowsThePerWindowRecoveryAction() {
+        val outcome = OrbisSentinelDecisionOutcome(
+            1L, SentinelDecisionOutcomeKind.PROTECTION_BLOCKED, "decision_gateway_unsettled",
+        )
+        val summary = formatSentinelDecisionOutcomeSummary(outcome)
+        assertTrue(summary.contains("判断时网关请求尚未确认结束"))
+        assertTrue(summary.contains("此窗口"))
+        assertTrue(summary.contains("恢复后续哨兵"))
+        assertTrue(summary.contains(outcome.code))
+    }
+
     @Test fun conflictingConnectionsExplainRuleMigrationWithinOneAssistant() {
         val message = orbisSentinelDecisionOutcomeCodeLabel("decision_gateway_scope_conflict")
         assertTrue(message.contains("同一助手"))

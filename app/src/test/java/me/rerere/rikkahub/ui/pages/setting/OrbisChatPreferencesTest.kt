@@ -56,8 +56,8 @@ class OrbisChatPreferencesTest {
     }
 
     @Test fun preferenceIdentityAndLabelsAreUnique() {
-        assertEquals(11, OrbisChatPreference.entries.size)
-        assertEquals(11, OrbisChatPreference.entries.map { it.title }.toSet().size)
+        assertEquals(12, OrbisChatPreference.entries.size)
+        assertEquals(12, OrbisChatPreference.entries.map { it.title }.toSet().size)
         assertTrue(OrbisChatPreference.entries.all { it.title.isNotBlank() && it.description.isNotBlank() })
     }
 

@@ -96,4 +96,32 @@ class OrbisChatAnimationVisibilityTest {
             )
         )
     }
+
+    @Test
+    fun onlyMainChatIsSuspendedWhenCoveredByFullscreenGame() {
+        assertTrue(
+            resolveOrbisChatCoveredByFullscreenGame(
+                embeddedInFloatingWindow = false,
+                hasFullscreenGame = true,
+            )
+        )
+        assertFalse(
+            resolveOrbisChatCoveredByFullscreenGame(
+                embeddedInFloatingWindow = false,
+                hasFullscreenGame = false,
+            )
+        )
+        assertFalse(
+            resolveOrbisChatCoveredByFullscreenGame(
+                embeddedInFloatingWindow = true,
+                hasFullscreenGame = true,
+            )
+        )
+        assertFalse(
+            resolveOrbisChatCoveredByFullscreenGame(
+                embeddedInFloatingWindow = true,
+                hasFullscreenGame = false,
+            )
+        )
+    }
 }

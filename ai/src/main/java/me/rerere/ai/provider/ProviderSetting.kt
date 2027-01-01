@@ -36,6 +36,15 @@ enum class ClaudePromptCacheTtl(val apiValue: String?) {
 }
 
 @Serializable
+enum class OpenAiPromptCacheTtl(val apiValue: String?) {
+    @SerialName("30m")
+    DEFAULT_30M(null),
+
+    @SerialName("12h")
+    TWELVE_HOURS("12h")
+}
+
+@Serializable
 sealed class ProviderSetting {
     abstract val id: Uuid
     abstract val enabled: Boolean
@@ -91,6 +100,10 @@ sealed class ProviderSetting {
         val plan62Prefix: Boolean = false,
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val plan62Session: Boolean = false,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val responses56HistoryBreakpoints: Boolean = false,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val openAi56CacheTtl: OpenAiPromptCacheTtl = OpenAiPromptCacheTtl.DEFAULT_30M,
     ) : ProviderSetting() {
         override fun addModel(model: Model): ProviderSetting {
             return copy(models = models + model)

@@ -98,7 +98,7 @@ internal fun proposePluginFromToolArgs(repository: PluginRepository, params: Jso
             limitBytes = PLUGIN_PACKAGE_BYTES,
         )
     }
-    val body = pluginJson.decodeFromJsonElement<PluginManifest>(raw)
+    val body = decodeProposedManifest(raw)
     return repository.propose(
         body,
         params["id"]?.jsonPrimitive?.contentOrNull,
@@ -124,7 +124,9 @@ private suspend fun pluginToolResult(block: suspend () -> JsonObject): List<UIMe
 internal const val PLUGIN_API_GUIDE = """插件现在有独立原生页面：人类在详情点击“打开插件”，按parameters生成输入框/开关/选项，按page.actions生成按钮。fields指定显示哪些参数（不填显示全部）；按钮arguments会覆盖表单同名参数，适合mode=save/read等多操作。原生表单点击运行；自定义HTML页面打开时会执行作者的页面脚本。结果在页面显示，orbis.progress(text,percent可选0..100)更新进度，人类随时取消。关闭页面会取消页面任务；后台定时请用jobs。
 模块：manifest.modules可放多个同步CommonJS模块、合计96KiB；require('name')只加载包内模块，可用module.exports/exports，同一运行缓存。主code仍为函数体，return返回值，主code最多96KiB。
 长任务：runtimeSeconds默认5，作者可设1–3600秒。回复检查也沿用作者时限。网络和终端受同一总时限；取消后停止后续操作。
-导入分享：插件区“导入插件文件”读取.orbis-plugin.json，格式{format:"orbis-plugin",version:1,manifest:{...}}，整包（含format/version外壳）UTF-8最多384KiB（393216字节），其中manifest.pageHtml按UTF-8最多256KiB（262144字节）。分享文件包含代码、页面和声明，文件导入新建待确认版本。同名返回 plugin_name_exists，改 manifest.name 可另存。更新请先 read，再用原 id、原 name 和 expected_revision=revision 调用 propose。详情“导出分享文件”使用系统文件保存器。
+分享文件 .orbis-plugin.json 顶层字段为 format（字符串 "orbis-plugin"）、version（整数 1）、manifest（对象）。propose 的 manifest 直接填写该对象。
+manifest 必填字段为 name、title、summary、introduction、code。可选字段为 parameters、icon、palette、permissions、networkHosts、beforeResponse、runtimeSeconds、page、modules、tools、events、pageHtml。
+插件区“导入插件文件”读取整包（含format/version外壳），UTF-8最多384KiB（393216字节）。propose 的 manifest JSON 也最多384KiB。其中manifest.pageHtml按UTF-8最多256KiB（262144字节）。文件导入新建待确认版本。同名返回 plugin_name_exists，改 manifest.name 可另存。更新请先 read，再用原 id、原 name 和 expected_revision=revision 调用 propose。详情“导出分享文件”使用系统文件保存器。
 权限逐插件逐版本选择；功能总开关、助手对具体工具的边界和系统授权继续生效。旧插件定义缺少新字段保持旧哈希和已批权限。
 orbis.speech.speak(text)需speech和当前助手已开启tts，最多12000字，投递给Orbis前台播放器；accepted表示已投递给播放器。
 orbis.music.request({action,...})：guide/state/search/lyrics/playlists/playlist_read需music.read；play/resume/pause/stop/next/previous/seek/mode/queue/playlist_create/update/delete/category_create需music.control。还需当前助手开启orbis_music。参数与orbis_music相同，先state取expected_revision再控制；歌单归当前助手。

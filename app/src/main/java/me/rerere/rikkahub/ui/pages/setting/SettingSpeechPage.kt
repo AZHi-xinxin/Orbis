@@ -30,6 +30,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import me.rerere.rikkahub.ui.pages.setting.OrbisSettingsTopBar as LargeFlexibleTopAppBar
@@ -62,7 +63,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
+import me.rerere.asr.ASRAudioCaptureSource
 import me.rerere.asr.ASRProviderSetting
+import me.rerere.rikkahub.ui.pages.orbis.formatCallAudioCaptureSourceDescription
+import me.rerere.rikkahub.ui.pages.orbis.formatCallAudioCaptureSourceShortLabel
 import me.rerere.rikkahub.data.datastore.DEFAULT_SYSTEM_TTS_ID
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -160,6 +164,17 @@ fun SettingSpeechPage(vm: SettingVM = koinViewModel()) {
                     value = settings.asrCorrections,
                     onSave = { vm.updateSettings(settings.copy(asrCorrections = it)) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                VoiceCallAudioSourceConfigure(
+                    value = settings.displaySetting.voiceCallAudioSource,
+                    onSelect = { source ->
+                        vm.updateSettings(
+                            settings.copy(
+                                displaySetting = settings.displaySetting.copy(voiceCallAudioSource = source),
+                            ),
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
                 ASRProviderList(
                     settings = settings,
@@ -928,6 +943,47 @@ private fun ASRProviderItem(
                             }
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceCallAudioSourceConfigure(
+    value: ASRAudioCaptureSource,
+    onSelect: (ASRAudioCaptureSource) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CustomColors.cardColorsOnSurfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "通话收音音源（蓝牙排查对照）",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = formatCallAudioCaptureSourceDescription(value),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ASRAudioCaptureSource.entries.forEach { option ->
+                    FilterChip(
+                        selected = value == option,
+                        onClick = { onSelect(option) },
+                        label = { Text(formatCallAudioCaptureSourceShortLabel(option), maxLines = 1) },
+                    )
                 }
             }
         }

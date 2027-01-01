@@ -79,6 +79,7 @@ internal fun OrbisSentinelSettingsPanel() {
     val ruleAssistantIds = remember(state.rules) { state.rules.map { it.assistantId }.distinct() }
     var primaryConversationByAssistant by remember { mutableStateOf(emptyMap<String, String>()) }
     var conversationNames by remember { mutableStateOf(emptyMap<String, String>()) }
+    var deletedConversationIds by remember { mutableStateOf(emptySet<String>()) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var migratingAssistantId by remember { mutableStateOf<String?>(null) }
@@ -110,7 +111,9 @@ internal fun OrbisSentinelSettingsPanel() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(targetIds, inbox.events, recoveringConversationId, resumeRefreshTick) {
+    // A blocked judgment can update the rule without creating an inbox event.
+    val decisionOutcomes = remember(state.rules) { state.rules.map { it.lastDecisionOutcome } }
+    LaunchedEffect(targetIds, decisionOutcomes, inbox.events, recoveringConversationId, resumeRefreshTick) {
         if (recoveringConversationId == null) {
             val inspections = withContext(Dispatchers.IO) {
                 targetIds.associateWith { id ->
@@ -170,15 +173,27 @@ internal fun OrbisSentinelSettingsPanel() {
     val allConversationIds = remember(targetIds, primaryConversationByAssistant) {
         (targetIds + primaryConversationByAssistant.values).distinct()
     }
-    LaunchedEffect(allConversationIds) {
-        conversationNames = withContext(Dispatchers.IO) {
-            allConversationIds.mapNotNull { id ->
+    LaunchedEffect(allConversationIds, resumeRefreshTick) {
+        val loaded = withContext(Dispatchers.IO) {
+            val names = mutableMapOf<String, String>()
+            val deleted = mutableSetOf<String>()
+            allConversationIds.forEach { id ->
                 try {
-                    repository.getConversationById(Uuid.parse(id))?.let { id to it.title.ifBlank { "未命名会话" } }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { null }
-            }.toMap()
+                    val conv = repository.getConversationById(Uuid.parse(id))
+                    if (conv != null) {
+                        names[id] = conv.title.ifBlank { "未命名会话" }
+                    } else {
+                        deleted += id
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                }
+            }
+            names to deleted
         }
+        conversationNames = loaded.first
+        deletedConversationIds = loaded.second
     }
     fun recover(
         id: String,
@@ -345,11 +360,41 @@ internal fun OrbisSentinelSettingsPanel() {
         saving = saving,
         notice = notice,
         recoveryConversationIds = recoveryConversationIds,
+        deletedRecoveryConversationIds = deletedConversationIds.intersect(recoveryConversationIds),
         recoveryReasonLabels = recoveryReasonLabels,
         recoveryNotices = recoveryNotices,
         recoveryNoticeResolved = recoveryNoticeResolved,
         recoveringConversationId = recoveringConversationId,
         onRecoverFutureAutomaticWakes = { id -> recover(id) },
+        onClearDeletedConversationRecovery = { id ->
+            if (!saving && recoveringConversationId == null && id in recoveryConversationIds && id in deletedConversationIds) {
+                recoveringConversationId = id
+                recoveryNotices = recoveryNotices - id
+                recoveryNoticeResolved = recoveryNoticeResolved - id
+                scope.launch {
+                    try {
+                        val result = withContext(NonCancellable) {
+                            chat.clearDeletedConversationProtectionRecords(Uuid.parse(id))
+                        }
+                        recoveryNotices = recoveryNotices + (id to result.message)
+                        if (result.phase == QueueRecoveryPhase.SUCCESS) {
+                            recoveryNoticeResolved = recoveryNoticeResolved + id
+                            recoveryConversationIds = recoveryConversationIds - id
+                            recoveryReasonLabels = recoveryReasonLabels - id
+                        } else {
+                            recoveryNoticeResolved = recoveryNoticeResolved - id
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        recoveryNotices = recoveryNotices + (id to "清理未确认完成，请稍后刷新核对。")
+                        recoveryNoticeResolved = recoveryNoticeResolved - id
+                    } finally {
+                        recoveringConversationId = null
+                    }
+                }
+            }
+        },
         onHumanMasterChange = { enabled ->
             if (!saving && recoveringConversationId == null && pendingReview == null) {
                 saving = true

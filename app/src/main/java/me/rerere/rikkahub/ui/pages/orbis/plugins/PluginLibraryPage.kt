@@ -7,6 +7,7 @@ import kotlinx.serialization.json.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,7 +41,11 @@ import me.rerere.rikkahub.data.model.appearanceForStyle
 import me.rerere.rikkahub.data.orbis.plugins.*
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.pages.orbis.*
+import me.rerere.workspace.WorkspaceFileEntry
+import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.compose.koinInject
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,8 +67,11 @@ import java.util.Locale
     var showRecords by remember { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
     var workbench by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf<PluginManifest?>(null) }
+    var importing by remember { mutableStateOf<DecodedPluginImport?>(null) }
     var exportBody by remember { mutableStateOf<PluginManifest?>(null) }
+    var exportZipEntry by remember { mutableStateOf<PluginEntry?>(null) }
+    var showAssetsManager by remember { mutableStateOf(false) }
+    var assetRefreshTick by remember { mutableIntStateOf(0) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showMarket by rememberSaveable(owner) { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
@@ -90,7 +98,7 @@ import java.util.Locale
         if(uri!=null) perform {
             importing=withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    decodePluginPackage(input)
+                    decodePluginImport(input)
                 } ?: error("plugin_package_invalid")
             }
         }
@@ -100,6 +108,15 @@ import java.util.Locale
         if(uri!=null && body!=null) perform { withContext(Dispatchers.IO) {
             context.contentResolver.openOutputStream(uri,"wt")?.use {it.write(encodePluginPackage(body).toByteArray(Charsets.UTF_8))} ?: error("plugin_package_invalid")
         }; exportBody=null }
+    }
+    val zipExporter=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val target=exportZipEntry
+        if(uri!=null && target!=null) perform { withContext(Dispatchers.IO) {
+            val latest=target.latest()
+            val bundled=host.assets(target.id).exportForVersion(latest.number)
+            val zipped=encodePluginZip(latest.body,bundled)
+            context.contentResolver.openOutputStream(uri,"wt")?.use { it.write(zipped) } ?: error("plugin_package_invalid")
+        }; exportZipEntry=null }
     }
     val entry=data?.entries?.firstOrNull { it.id==opened }
     if (showMarket) me.rerere.rikkahub.ui.pages.orbis.market.OrbisMarketPage(
@@ -152,7 +169,7 @@ import java.util.Locale
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                                         ) { Text("去市场找插件", maxLines = 1) }
                                         FilledTonalButton(
-                                            onClick = { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                                            onClick = { importer.launch(arrayOf("application/json", "application/zip", "application/x-zip-compressed", "application/octet-stream", "text/plain")) },
                                             enabled = !busy,
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(16.dp),
@@ -162,7 +179,7 @@ import java.util.Locale
                                             ),
                                             border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                                        ) { Text("导入插件文件", maxLines = 1) }
+                                        ) { Text("导入插件包", maxLines = 1) }
                                     }
                                 }
                                 item("sort") {
@@ -246,7 +263,17 @@ import java.util.Locale
                                     FilledTonalButton(onClick={workbench=true},enabled=enabled && entry.enabled && entry.id in approved,
                                         modifier=Modifier.fillMaxWidth().testTag("plugin-open-page")) {Text("打开插件")}
                                 }
-                                item("export") { PluginRow("导出分享文件") {exportBody=entry.latest().body;exporter.launch("${entry.latest().body.name}.orbis-plugin.json")} }
+                                item("assets") {
+                                    var assetCount by remember(entry.id, entry.revision, assetRefreshTick) { mutableIntStateOf(0) }
+                                    LaunchedEffect(entry.id, entry.revision, assetRefreshTick) {
+                                        assetCount = withContext(Dispatchers.IO) {
+                                            runCatching { host.assets(entry.id).listForVersion(entry.latest().number).size }.getOrDefault(0)
+                                        }
+                                    }
+                                    PluginRow("静态资源（$assetCount 项）· 从工作区导入") { showAssetsManager = true }
+                                }
+                                item("export") { PluginRow("导出分享文件（JSON）") {exportBody=entry.latest().body;exporter.launch("${entry.latest().body.name}.orbis-plugin.json")} }
+                                item("export_zip") { PluginRow("导出完整包（ZIP，含静态资源）") {exportZipEntry=entry;zipExporter.launch("${entry.latest().body.name}.orbis-plugin.zip")} }
                                 item("statistics") {
                                     Surface(shape=RoundedCornerShape(20.dp),color=colors.tintedPanel) {
                                         Row(Modifier.fillMaxWidth().padding(vertical=18.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
@@ -290,14 +317,145 @@ import java.util.Locale
                 if(entry.active()?.body?.pageHtml!=null) PluginWebPage(host,entry) {workbench=false}
                 else PluginWorkbench(host,entry) {workbench=false}
             }
-            importing?.let { body -> AlertDialog(onDismissRequest={importing=null},title={Text("导入 ${body.title}？")},text={
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(body.introduction)
-                    Text("需要的能力："+body.permissions.joinToString("、") { pluginPermissions.getValue(it) }.ifEmpty {"只计算传入数据"})
-                    Text("导入只保存待确认版本，不执行代码、不带入他人的授权和私人数据。同名插件需由原作者更新或修改名称再导入。")
+            importing?.let { pack ->
+                val existing = data?.entries?.firstOrNull { it.latest().body.name == pack.manifest.name }
+                val existingNames = remember(data) { data?.entries?.map { it.latest().body.name }.orEmpty().toSet() }
+                val copyName = remember(pack.manifest.name, existingNames) {
+                    if (existing != null) suggestPluginCopyName(pack.manifest.name, existingNames) else pack.manifest.name
                 }
-            },confirmButton={TextButton(onClick={perform { val e=withContext(Dispatchers.IO) {host.repository.propose(body,null,0)};importing=null;opened=e.id }},enabled=!busy) {Text("保存待确认版本")}},
-                dismissButton={TextButton(onClick={importing=null}) {Text("取消")}}) }
+                val copyTitle = remember(pack.manifest.title, existing) {
+                    if (existing != null) "${pack.manifest.title}（副本）" else pack.manifest.title
+                }
+                var conflictMode by remember(pack, existing?.id) { mutableStateOf(PluginImportConflictMode.UPDATE_EXISTING) }
+                var localFileCount by remember(existing?.id, existing?.revision) { mutableIntStateOf(0) }
+                var sharedAssetCount by remember(existing?.id, existing?.revision) { mutableIntStateOf(0) }
+                LaunchedEffect(existing?.id, existing?.revision) {
+                    if (existing != null) {
+                        val counts = withContext(Dispatchers.IO) {
+                            val filesCount = runCatching { PluginFiles(File(host.repository.root, "data/${existing.id}")).list().size }.getOrDefault(0)
+                            val sharedCount = runCatching { host.assets(existing.id).listShared().size }.getOrDefault(0)
+                            filesCount to sharedCount
+                        }
+                        localFileCount = counts.first
+                        sharedAssetCount = counts.second
+                    }
+                }
+                AlertDialog(
+                    onDismissRequest = { importing = null },
+                    title = { Text("导入 ${pack.manifest.title}？") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(pack.manifest.introduction, fontSize = 13.sp)
+                            Text(
+                                "需要的能力：" + pack.manifest.permissions.joinToString("、") { pluginPermissions.getValue(it) }.ifEmpty { "只计算传入数据" },
+                                fontSize = 12.sp,
+                            )
+                            if (pack.assets.isNotEmpty()) {
+                                Text(
+                                    "随包静态资源：${pack.assets.size} 项（${formatPluginByteSize(pack.totalAssetBytes)}），页面可通过 /assets/ 只读加载。",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            if (existing != null) {
+                                HorizontalDivider()
+                                Text("检测到同名插件（${pack.manifest.name}），请选择处理方式：", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (conflictMode == PluginImportConflictMode.UPDATE_EXISTING) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    } else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth().clickable { conflictMode = PluginImportConflictMode.UPDATE_EXISTING },
+                                ) {
+                                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        RadioButton(
+                                            selected = conflictMode == PluginImportConflictMode.UPDATE_EXISTING,
+                                            onClick = { conflictMode = PluginImportConflictMode.UPDATE_EXISTING },
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("更新为新版本 v${existing.latest().number + 1}（保留本机数据）", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                            Text(
+                                                "保留本机数据文件 $localFileCount 项、共享静态资源 $sharedAssetCount 项、累计使用 ${existing.totalUses} 次与历史版本（${existing.activeVersion?.let { "当前运行 v$it" } ?: "尚未启用"}，可回退）。",
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (conflictMode == PluginImportConflictMode.SAVE_AS_COPY) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    } else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth().clickable { conflictMode = PluginImportConflictMode.SAVE_AS_COPY },
+                                ) {
+                                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        RadioButton(
+                                            selected = conflictMode == PluginImportConflictMode.SAVE_AS_COPY,
+                                            onClick = { conflictMode = PluginImportConflictMode.SAVE_AS_COPY },
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("另存为独立副本（$copyName）", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                            Text(
+                                                "新建独立插件「$copyTitle」，使用全新空白数据目录，不共用也不改动原插件数据与授权。",
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                                Text("无论选择哪一项，都仅保存为待确认版本，不执行代码、不继承他人授权或私人数据。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Text("导入只保存待确认版本，不执行代码、不带入他人的授权和私人数据。", fontSize = 12.sp)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                perform {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        val entryResult = when {
+                                            existing != null && conflictMode == PluginImportConflictMode.UPDATE_EXISTING ->
+                                                host.repository.propose(pack.manifest, existing.id, existing.revision)
+                                            existing != null && conflictMode == PluginImportConflictMode.SAVE_AS_COPY ->
+                                                host.repository.propose(pack.manifest.copy(name = copyName, title = copyTitle), null, 0)
+                                            else -> host.repository.propose(pack.manifest, null, 0)
+                                        }
+                                        if (pack.assets.isNotEmpty()) {
+                                            host.assets(entryResult.id).writeVersionAssets(entryResult.latest().number, pack.assets)
+                                        }
+                                        entryResult
+                                    }
+                                    importing = null
+                                    opened = saved.id
+                                    assetRefreshTick++
+                                }
+                            },
+                            enabled = !busy,
+                        ) {
+                            Text(
+                                when {
+                                    existing != null && conflictMode == PluginImportConflictMode.UPDATE_EXISTING -> "保存更新（保留数据）"
+                                    existing != null && conflictMode == PluginImportConflictMode.SAVE_AS_COPY -> "保存为独立副本"
+                                    else -> "保存待确认版本"
+                                },
+                            )
+                        }
+                    },
+                    dismissButton = { TextButton(onClick = { importing = null }) { Text("取消") } },
+                )
+            }
+            if (showAssetsManager && entry != null) {
+                PluginAssetsManagerDialog(
+                    host = host,
+                    entry = entry,
+                    workspaceId = selected?.workspaceId?.toString(),
+                    workspaces = workspaces,
+                    onChanged = { assetRefreshTick++ },
+                    onDismiss = { showAssetsManager = false },
+                )
+            }
             if(showRecords && entry!=null) PluginRecords(entry,owner) {showRecords=false}
             if(showVersions && entry!=null) AlertDialog(onDismissRequest={showVersions=false},title={Text("权限与版本")},text={
                 Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -433,4 +591,221 @@ internal fun pluginDate(time: Long)=SimpleDateFormat("MM月dd日 HH:mm",Locale.g
             item {Text("展示最近 100 次执行；累计次数保留。失败不会自动重试。",fontSize=11.sp)}
         }
     },confirmButton={TextButton(onClick=close) {Text("完成")}})
+}
+
+private enum class PluginImportConflictMode {
+    UPDATE_EXISTING,
+    SAVE_AS_COPY,
+}
+
+private fun formatPluginByteSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.ROOT, "%.1f KiB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+@Composable
+private fun PluginAssetsManagerDialog(
+    host: PluginHost,
+    entry: PluginEntry,
+    workspaceId: String?,
+    workspaces: WorkspaceRepository,
+    onChanged: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val latestVersion = entry.latest().number
+    var bundledAssets by remember(entry.id, latestVersion) { mutableStateOf<List<String>>(emptyList()) }
+    var sharedAssets by remember(entry.id) { mutableStateOf<List<String>>(emptyList()) }
+    var currentDir by remember(workspaceId) { mutableStateOf("") }
+    var workspaceEntries by remember(workspaceId, currentDir) { mutableStateOf<List<WorkspaceFileEntry>>(emptyList()) }
+    var selectedPaths by remember(workspaceId) { mutableStateOf<Set<String>>(emptySet()) }
+    var busy by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+
+    fun reloadAssets() {
+        scope.launch {
+            val pair = withContext(Dispatchers.IO) {
+                val store = host.assets(entry.id)
+                store.listVersionAssets(latestVersion) to store.listShared()
+            }
+            bundledAssets = pair.first
+            sharedAssets = pair.second
+        }
+    }
+
+    LaunchedEffect(entry.id, latestVersion) { reloadAssets() }
+
+    LaunchedEffect(workspaceId, currentDir) {
+        if (workspaceId == null) {
+            workspaceEntries = emptyList()
+            return@LaunchedEffect
+        }
+        workspaceEntries = withContext(Dispatchers.IO) {
+            runCatching {
+                workspaces.listFiles(workspaceId, WorkspaceStorageArea.FILES, currentDir)
+                    .sortedWith(compareByDescending<WorkspaceFileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("插件静态资源") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "页面内可通过 /assets/<路径> 或 orbis.assets.url('<路径>') 只读访问（单文件 ≤ 8 MiB，最多 120 项）。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                feedback?.let { msg ->
+                    Text(msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                if (bundledAssets.isNotEmpty()) {
+                    Text("v$latestVersion 随包资源（${bundledAssets.size}）", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    bundledAssets.forEach { path ->
+                        Text("• $path", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                Text("从工作区导入的共享资源（${sharedAssets.size}）", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                if (sharedAssets.isEmpty()) {
+                    Text("暂无手动导入的共享资源。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    sharedAssets.forEach { path ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("• $path", Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            withContext(Dispatchers.IO) { host.assets(entry.id).removeSharedAsset(path) }
+                                            reloadAssets()
+                                            onChanged()
+                                            feedback = "已移除共享资源：$path"
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            feedback = pluginErrorText(e)
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) { Text("移除", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Text("从当前助手工作区导入", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                if (workspaceId == null) {
+                    Text("当前助手尚未绑定工作区；你仍可通过导入 .zip 插件包随包携带 assets/ 静态资源。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = if (currentDir.isEmpty()) "/workspace/" else "/workspace/$currentDir",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (currentDir.isNotEmpty()) {
+                            TextButton(
+                                enabled = !busy,
+                                onClick = { currentDir = currentDir.substringBeforeLast('/', "") },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) { Text("返回上级", fontSize = 11.sp) }
+                        }
+                    }
+                    if (workspaceEntries.isEmpty()) {
+                        Text("此目录为空。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        workspaceEntries.forEach { item ->
+                            if (item.isDirectory) {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(enabled = !busy) { currentDir = item.path }.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("📁 ${item.name}", Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("›", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            } else {
+                                val checked = item.path in selectedPaths
+                                val oversized = item.sizeBytes > PLUGIN_ASSET_FILE_BYTES
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(enabled = !busy && !oversized) {
+                                        selectedPaths = if (checked) selectedPaths - item.path else selectedPaths + item.path
+                                    }.padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        enabled = !busy && !oversized,
+                                        onCheckedChange = { yes ->
+                                            selectedPaths = if (yes) selectedPaths + item.path else selectedPaths - item.path
+                                        },
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(item.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = if (oversized) "${formatPluginByteSize(item.sizeBytes)}（超过 8 MiB 上限）" else formatPluginByteSize(item.sizeBytes),
+                                            fontSize = 10.sp,
+                                            color = if (oversized) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (selectedPaths.isNotEmpty()) {
+                        FilledTonalButton(
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val toImport = selectedPaths.toList()
+                                scope.launch {
+                                    busy = true
+                                    feedback = null
+                                    try {
+                                        val importedNames = withContext(Dispatchers.IO) {
+                                            val store = host.assets(entry.id)
+                                            val imported = mutableListOf<String>()
+                                            toImport.forEachIndexed { idx, relPath ->
+                                                val size = workspaces.fileSize(workspaceId, WorkspaceStorageArea.FILES, relPath)
+                                                require(size in 0..PLUGIN_ASSET_FILE_BYTES.toLong()) { "plugin_file_size" }
+                                                val out = ByteArrayOutputStream()
+                                                workspaces.exportFile(workspaceId, WorkspaceStorageArea.FILES, relPath, out)
+                                                val safeName = sanitizeWorkspaceAssetName(relPath, idx + 1)
+                                                store.writeSharedAsset(safeName, out.toByteArray())
+                                                imported += safeName
+                                            }
+                                            imported
+                                        }
+                                        selectedPaths = emptySet()
+                                        reloadAssets()
+                                        onChanged()
+                                        feedback = "已导入 ${importedNames.size} 项资源：${importedNames.take(3).joinToString("、")}${if (importedNames.size > 3) " 等" else ""}"
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        feedback = pluginErrorText(e)
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) { Text(if (busy) "正在导入…" else "确认导入所选（${selectedPaths.size} 项）") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("完成") } },
+    )
 }

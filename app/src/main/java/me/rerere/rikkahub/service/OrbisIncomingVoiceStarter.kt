@@ -82,7 +82,10 @@ internal suspend fun startIncomingVoice(context: Context, lifecycle: Lifecycle, 
         }
         if (!runtime.start(callId = call.id, conversationId = conversationId, title = assistant.name,
             assistantId = call.assistantId,
-            createAsr = { createVoiceAsr(app, koin.get<OkHttpClient>(), provider) },
+            createAsr = {
+                val source = koin.get<SettingsStore>().settingsFlow.value.displaySetting.voiceCallAudioSource
+                createVoiceAsr(app, koin.get<OkHttpClient>(), provider, audioSource = source)
+            },
             enqueueMessage = { chat.enqueueVoiceCallUtterance(conversationId, call.id, it) },
             correctTranscript = { correctDeviceAsrTranscript(it, settings.asrCorrections) },
             enqueueRecognizedMessage = { transcript ->

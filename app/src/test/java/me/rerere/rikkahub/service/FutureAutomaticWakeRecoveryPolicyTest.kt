@@ -6,16 +6,49 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.data.orbis.FreshHumanRecoveryStatus
 import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStore
+import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeSummary
 import me.rerere.rikkahub.data.orbis.OrbisEventBinding
 import me.rerere.rikkahub.data.orbis.OrbisEventInbox
 import me.rerere.rikkahub.data.orbis.OrbisIncomingEvent
 import me.rerere.rikkahub.data.orbis.OrbisQueuePauseStore
+import me.rerere.rikkahub.data.orbis.QueuePauseStatus
 import org.junit.Assert.*
 import org.junit.Test
 
 class FutureAutomaticWakeRecoveryPolicyTest {
     private val conversation = "11111111-1111-4111-8111-111111111111"
     private val assistant = "22222222-2222-4222-8222-222222222222"
+
+    @Test fun `unsettled requests preserve durable conflict and storage review precedence`() {
+        for (hasUnsettled in listOf(false, true)) {
+            fun read(
+                hold: QueuePauseStatus = QueuePauseStatus.UNPAUSED,
+                scope: GatewayRecoveryScopeSummary = GatewayRecoveryScopeSummary.NONE,
+                sessionBlocked: Boolean = false,
+            ) = FutureWakeGatewayProtection(hold, scope, sessionBlocked, hasUnsettled)
+            for (single in listOf(
+                read(hold = QueuePauseStatus.PAUSED),
+                read(scope = GatewayRecoveryScopeSummary.SINGLE),
+                read(sessionBlocked = true),
+            )) {
+                assertTrue(single.needsReview)
+                assertTrue(single.needsIdleCheck)
+                assertNotNull(single.reasonLabel)
+            }
+            val conflict = read(scope = GatewayRecoveryScopeSummary.CONFLICT)
+            assertTrue(conflict.needsReview)
+            assertFalse(conflict.needsIdleCheck)
+            assertTrue(conflict.reasonLabel.orEmpty().contains("逐条核对"))
+            for (unavailable in listOf(
+                read(hold = QueuePauseStatus.UNAVAILABLE),
+                read(scope = GatewayRecoveryScopeSummary.UNAVAILABLE),
+            )) {
+                assertTrue(unavailable.needsReview)
+                assertFalse(unavailable.needsIdleCheck)
+                assertTrue(unavailable.reasonLabel.orEmpty().contains("不可读"))
+            }
+        }
+    }
 
     @Test fun `future only reset refuses a live controller without cancelling its work`() = runTest {
         val control = InterruptibleQueueControl<String>()

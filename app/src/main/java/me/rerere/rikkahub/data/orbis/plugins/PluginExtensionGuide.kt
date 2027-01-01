@@ -15,6 +15,7 @@ internal const val PLUGIN_EXTENSION_GUIDE="""Orbis 外置功能插件 SDK
 
 自定义界面：pageHtml是完整HTML/CSS/JS（manifest.pageHtml按UTF-8最多256KiB/262144字节；整个.orbis-plugin.json包与propose提交的manifest JSON按UTF-8最多384KiB/393216字节）。页面可自行布局、展示图表、表单、audio/video/img。window.orbis.run(args)调用主入口；orbis.call(toolName,args)调用包内具名工具；orbis.request('宿主方法',params)调用通用宿主接口。它们均返回Promise，可await。页面联网用orbis.network.request/download/upload。
 HTML文件交互：await orbis.files.pick()由人类选择文件并保存到此插件，返回{name,bytes,mime}，取消返回null；await orbis.files.save(name)由人类选择导出位置；orbis.files.url(name)返回页面可用的本地资源URL，可赋给audio/video/img的src。页面关掉会停止页面中的任务；需继续的业务放events/jobs，状态存文件。HTML可在打开时自动调用已授权接口。
+静态资源包与全屏：可分发.zip插件包（根目录放单个.orbis-plugin.json或manifest.json，静态图片/音频/CSS/JS放assets/目录，单文件≤8MiB、总计≤32MiB、最多120个），人类也可在插件详情从工作区导入共享静态资源。页面内用orbis.assets.url('路径')或/assets/路径只读引用，orbis.assets.list()列出可用资源。页面支持人类一键全屏，也提供orbis.ui.isFullscreen()/orbis.ui.setFullscreen(bool)协作接口（退出控制始终归人类）。
 
 事件：events:[{event:"timer",intervalSeconds:60,code:"..."},{event:"message.human",code:"..."}]，需要events；定时/设备后台运行另需background.run，all已包含。args含event、time及事件数据。已有事件：message.human（手工人类消息）、message.assistant（完成的普通AI回复）、chat.result（外部投递完成后的对应结果）、voice.wake（语音唤醒输入）、screen.on、screen.off、power.connected、power.disconnected、app.start（插件后台服务启动）、timer（作者自定间隔秒）。消息含message_id、conversation_id、text；超过40000字会给text_truncated=true，可按ID用宿主查询完整记录。身体驱动隐形回复不作为公开消息事件。
 作者可用orbis.events.emit('custom.名字',data)向同一助手已启用且订阅该事件的插件发自定义事件。定时事件用Date.now()与自己的lastUpdated计算自然变化。代码自己决定通知、唤醒或保持安静。Android会延迟休眠时的定时任务。

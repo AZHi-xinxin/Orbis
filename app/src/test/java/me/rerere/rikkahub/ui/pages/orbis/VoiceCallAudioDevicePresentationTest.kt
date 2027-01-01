@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.orbis
 
+import me.rerere.asr.ASRAudioCaptureSource
 import me.rerere.asr.ASRInputDeviceInfo
 import me.rerere.asr.ASRInputDeviceKind
 import me.rerere.rikkahub.service.VoiceCallAudioDevice
@@ -180,5 +181,33 @@ class VoiceCallAudioDevicePresentationTest {
 
         assertEquals(null, formatVideoCallNoticeForUi("  "))
         assertEquals(null, formatVideoCallNoticeForUi(null))
+    }
+
+    @Test
+    fun inputLevelMeterAndAudioSourceLabelsReflectLiveSignalAndOptions() {
+        val muted = VoiceSessionState(phase = VoicePhase.Listening, microphoneEnabled = false, inputLevel = 0.8f)
+        assertFalse(isCallInputMeterActive(muted))
+        assertEquals("已关麦", formatCallInputSignalSummary(muted))
+
+        val silent = VoiceSessionState(
+            phase = VoicePhase.Listening,
+            microphoneEnabled = true,
+            inputLevel = 0.005f,
+            recentInputLevels = listOf(0.0f, 0.01f, 0.005f),
+        )
+        assertTrue(isCallInputMeterActive(silent))
+        assertEquals("未检测到声音", formatCallInputSignalSummary(silent))
+
+        val weak = silent.copy(inputLevel = 0.08f, recentInputLevels = listOf(0.05f, 0.08f))
+        assertEquals("音量偏弱", formatCallInputSignalSummary(weak))
+
+        val active = silent.copy(inputLevel = 0.45f, recentInputLevels = listOf(0.12f, 0.45f))
+        assertEquals("收音正常", formatCallInputSignalSummary(active))
+
+        assertEquals("自动", formatCallAudioCaptureSourceShortLabel(ASRAudioCaptureSource.AUTO))
+        assertEquals("MIC", formatCallAudioCaptureSourceShortLabel(ASRAudioCaptureSource.MIC))
+        assertEquals("VOICE_RECOGNITION", formatCallAudioCaptureSourceShortLabel(ASRAudioCaptureSource.VOICE_RECOGNITION))
+        assertTrue(formatCallAudioCaptureSourceLabel(ASRAudioCaptureSource.AUTO).contains("自动"))
+        assertTrue(formatCallAudioCaptureSourceDescription(ASRAudioCaptureSource.AUTO).contains("VOICE_COMMUNICATION"))
     }
 }

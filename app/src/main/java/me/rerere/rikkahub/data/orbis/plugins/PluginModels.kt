@@ -423,6 +423,7 @@ internal class PluginLocalDiagnostics(private val file: java.io.File) {
 
 internal fun pluginErrorText(error: Throwable): String = when (error) {
     is PluginSizeLimitException -> pluginSizeLimitErrorText(error)
+    is PluginFormatException -> error.explanation
     else -> pluginErrorText(pluginError(error))
 }
 
@@ -447,6 +448,7 @@ internal fun pluginErrorText(code: String): String = when (code) {
     "plugin_page_html_size" -> "manifest.pageHtml 超出体积上限（UTF-8 最多 256 KiB / 262144 字节），请精简页面代码或资源后重试。"
     "plugin_package_size" -> "插件整包或传入的 manifest JSON 体积超出上限（UTF-8 最多 384 KiB / 393216 字节；其中 manifest.pageHtml 单独上限为 256 KiB / 262144 字节），请精简页面、脚本或模块后重试。"
     "plugin_package_invalid" -> "插件包格式无效，请确认文件为有效的 .orbis-plugin.json（format 为 \"orbis-plugin\"、version 为 1）。"
+    "plugin_manifest_required" -> "请在 manifest 中填写插件定义对象。"
     "plugin_name_exists" -> "已存在同 name 的插件。直接导入文件不会覆盖已有同名插件，请修改 manifest.name 后作为新插件导入；若要更新已有插件，请先 read 获取原 id 与 revision，再调用 propose 提交新版本。"
     "plugin_name_immutable" -> "更新已有插件时不能修改 manifest.name；请保持原 name，或新建一个插件。"
     "plugin_module_disabled" -> "请先在当前助手设置中开启对应的朗读或音乐功能。"

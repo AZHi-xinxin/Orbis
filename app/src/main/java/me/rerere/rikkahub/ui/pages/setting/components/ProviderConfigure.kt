@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.dokar.sonner.ToastType
 import me.rerere.ai.provider.ApiKeyPoolMode
 import me.rerere.ai.provider.ClaudePromptCacheTtl
+import me.rerere.ai.provider.OpenAiPromptCacheTtl
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.rikkahub.R
@@ -494,6 +495,58 @@ private fun ProviderConfigureOpenAI(
                 }
             }
         )
+    }
+
+    val isOfficialOpenAiApiKey = BuildConfig.ORBIS_ENABLED &&
+        provider.chatGptAccountId == null &&
+        provider.baseUrl.toHttpUrlOrNull()?.host.equals("api.openai.com", ignoreCase = true)
+    if (isOfficialOpenAiApiKey && provider.useResponseApi) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.setting_provider_page_responses56_history))
+                Text(
+                    stringResource(R.string.setting_provider_page_responses56_history_detail),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = provider.responses56HistoryBreakpoints,
+                onCheckedChange = { onEdit(provider.copy(responses56HistoryBreakpoints = it)) },
+            )
+        }
+    }
+    if (isOfficialOpenAiApiKey) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.setting_provider_page_openai_56_cache_ttl))
+            Text(
+                stringResource(R.string.setting_provider_page_openai_56_cache_ttl_detail),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                OpenAiPromptCacheTtl.entries.forEachIndexed { index, ttl ->
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = OpenAiPromptCacheTtl.entries.size,
+                        ),
+                        label = {
+                            Text(
+                                when (ttl) {
+                                    OpenAiPromptCacheTtl.DEFAULT_30M ->
+                                        stringResource(R.string.setting_provider_page_openai_56_cache_ttl_30m)
+                                    OpenAiPromptCacheTtl.TWELVE_HOURS ->
+                                        stringResource(R.string.setting_provider_page_openai_56_cache_ttl_12h)
+                                }
+                            )
+                        },
+                        selected = provider.openAi56CacheTtl == ttl,
+                        onClick = { onEdit(provider.copy(openAi56CacheTtl = ttl)) },
+                    )
+                }
+            }
+        }
     }
 
     Row(

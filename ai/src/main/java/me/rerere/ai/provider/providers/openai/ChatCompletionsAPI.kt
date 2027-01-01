@@ -394,7 +394,13 @@ class ChatCompletionsAPI internal constructor(
             callerOwnedMessages = prepared.callerOwnedMessages,
             body = prepared.body,
         )
-        val requestBody = explicitPrefixAttempt?.body ?: prepared.body
+        val requestBody = Response56HistoryCache.applyCacheTtlOption(
+            body = explicitPrefixAttempt?.body ?: prepared.body,
+            endpoint = prepared.endpoint,
+            ttl = providerSetting.openAi56CacheTtl,
+            isPlan = providerSetting.chatGptAccountId != null,
+            customKeys = params.customBody.map { it.key },
+        )
         val prefixObservation = observePrefix(providerSetting, params, requestBody, messages, prepared.attachmentMaterialPolicy)
         val request = Request.Builder()
             .url(prepared.endpoint)

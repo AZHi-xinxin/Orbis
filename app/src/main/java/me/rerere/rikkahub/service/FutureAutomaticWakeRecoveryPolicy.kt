@@ -1,6 +1,29 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.orbis.FreshHumanRecoveryStatus
+import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeSummary
+import me.rerere.rikkahub.data.orbis.QueuePauseStatus
+
+/** One conversation's live and durable evidence. Selection for review never authorizes release. */
+internal class FutureWakeGatewayProtection(
+    hold: QueuePauseStatus,
+    scope: GatewayRecoveryScopeSummary,
+    sessionBlocked: Boolean,
+    hasUnsettledEndedGateway: Boolean,
+) {
+    val needsReview = hold != QueuePauseStatus.UNPAUSED || scope != GatewayRecoveryScopeSummary.NONE ||
+        sessionBlocked || hasUnsettledEndedGateway
+    val needsIdleCheck = needsReview && hold != QueuePauseStatus.UNAVAILABLE &&
+        scope != GatewayRecoveryScopeSummary.UNAVAILABLE && scope != GatewayRecoveryScopeSummary.CONFLICT
+    val reasonLabel = when {
+        !needsReview -> null
+        hold == QueuePauseStatus.UNAVAILABLE || scope == GatewayRecoveryScopeSummary.UNAVAILABLE ->
+            "连接保护记录暂时不可读"
+        scope == GatewayRecoveryScopeSummary.CONFLICT -> "存在多条旧连接记录，需逐条核对"
+        hasUnsettledEndedGateway -> "此窗口的网关请求尚未确认结束"
+        else -> "旧 ST 网关连接尚未确认结束"
+    }
+}
 
 /** Explicit human acknowledgement, not remote-idle evidence or permission to retry old work. */
 internal fun mayRecoverFutureAutomaticWakes(

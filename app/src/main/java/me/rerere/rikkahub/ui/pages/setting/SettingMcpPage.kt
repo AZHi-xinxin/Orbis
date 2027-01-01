@@ -923,56 +923,157 @@ private fun McpCommonOptionsConfigure(
     }
 }
 
+internal fun filterMcpTools(tools: List<McpTool>, query: String): List<McpTool> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return tools
+    return tools.filter { tool ->
+        tool.name.contains(trimmed, ignoreCase = true) ||
+            tool.description.orEmpty().contains(trimmed, ignoreCase = true)
+    }
+}
+
+internal fun setMcpToolsEnabled(
+    tools: List<McpTool>,
+    targetNames: Set<String>,
+    enabled: Boolean,
+): List<McpTool> {
+    if (targetNames.isEmpty()) return tools
+    return tools.map { tool ->
+        if (tool.name in targetNames) tool.copy(enable = enabled) else tool
+    }
+}
+
 @Composable
 private fun McpToolsConfigure(
     config: McpServerConfig,
     update: (McpServerConfig) -> Unit,
 ) {
     val mcpManager = koinInject<McpManager>()
-    LazyColumn(
+    val allTools = config.commonOptions.tools
+    var searchQuery by rememberSaveable(config.id.toString()) { mutableStateOf("") }
+    val filteredTools = remember(allTools, searchQuery) {
+        filterMcpTools(allTools, searchQuery)
+    }
+    val totalEnabledCount = remember(allTools) { allTools.count { it.enable } }
+    val targetEnabledCount = remember(filteredTools) { filteredTools.count { it.enable } }
+    val isFiltering = searchQuery.isNotBlank()
+
+    Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (mcpManager.getClient(config) == null) {
-            item {
-                Text(stringResource(R.string.setting_mcp_page_tools_unavailable_message))
+        if (allTools.isNotEmpty()) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("按关键词筛选工具（名称/说明，共 ${allTools.size} 项）") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(HugeIcons.Cancel01, contentDescription = "清空筛选")
+                        }
+                    }
+                },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (isFiltering) {
+                        "已启用 $totalEnabledCount/${allTools.size} · 筛选命中 ${filteredTools.size} 项"
+                    } else {
+                        "已启用 $totalEnabledCount/${allTools.size} 项"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    enabled = filteredTools.isNotEmpty() && targetEnabledCount < filteredTools.size,
+                    onClick = {
+                        val names = filteredTools.mapTo(mutableSetOf()) { it.name }
+                        update(
+                            config.clone(
+                                commonOptions = config.commonOptions.copy(
+                                    tools = setMcpToolsEnabled(allTools, names, enabled = true),
+                                )
+                            )
+                        )
+                    },
+                ) {
+                    Text(if (isFiltering) "开启筛选(${filteredTools.size})" else "全开")
+                }
+                TextButton(
+                    enabled = filteredTools.isNotEmpty() && targetEnabledCount > 0,
+                    onClick = {
+                        val names = filteredTools.mapTo(mutableSetOf()) { it.name }
+                        update(
+                            config.clone(
+                                commonOptions = config.commonOptions.copy(
+                                    tools = setMcpToolsEnabled(allTools, names, enabled = false),
+                                )
+                            )
+                        )
+                    },
+                ) {
+                    Text(if (isFiltering) "关闭筛选(${filteredTools.size})" else "全关")
+                }
             }
         }
-        items(config.commonOptions.tools) { tool ->
-            McpToolCard(
-                tool = tool,
-                onEnableChange = { newVal ->
-                    update(
-                        config.clone(
-                            commonOptions = config.commonOptions.copy(
-                                tools = config.commonOptions.tools.map {
-                                    if (tool.name == it.name) {
-                                        it.copy(enable = newVal)
-                                    } else {
-                                        it
-                                    }
-                                }
-                            )
-                        )
-                    )
-                },
-                onNeedsApprovalChange = { newVal ->
-                    update(
-                        config.clone(
-                            commonOptions = config.commonOptions.copy(
-                                tools = config.commonOptions.tools.map {
-                                    if (tool.name == it.name) {
-                                        it.copy(needsApproval = newVal)
-                                    } else {
-                                        it
-                                    }
-                                }
-                            )
-                        )
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (mcpManager.getClient(config) == null) {
+                item(key = "mcp_tools_unavailable") {
+                    Text(stringResource(R.string.setting_mcp_page_tools_unavailable_message))
+                }
+            }
+            if (allTools.isNotEmpty() && filteredTools.isEmpty()) {
+                item(key = "mcp_tools_no_match") {
+                    Text(
+                        text = "未找到包含「${searchQuery.trim()}」的工具",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            )
+            }
+            items(filteredTools, key = { it.name }) { tool ->
+                McpToolCard(
+                    tool = tool,
+                    onEnableChange = { newVal ->
+                        update(
+                            config.clone(
+                                commonOptions = config.commonOptions.copy(
+                                    tools = setMcpToolsEnabled(allTools, setOf(tool.name), enabled = newVal)
+                                )
+                            )
+                        )
+                    },
+                    onNeedsApprovalChange = { newVal ->
+                        update(
+                            config.clone(
+                                commonOptions = config.commonOptions.copy(
+                                    tools = allTools.map {
+                                        if (tool.name == it.name) {
+                                            it.copy(needsApproval = newVal)
+                                        } else {
+                                            it
+                                        }
+                                    }
+                                )
+                            )
+                        )
+                    }
+                )
+            }
         }
     }
 }

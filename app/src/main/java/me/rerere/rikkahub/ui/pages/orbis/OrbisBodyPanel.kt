@@ -209,7 +209,7 @@ private data class BodyDisplayUi(val visible: Boolean, val ready: Boolean, val c
                     Text("暂停、修改规则和继续运行由 AI 自己完成。你可以关闭整个模块，或选择是否查看私密层。", fontSize = 12.sp, lineHeight = 18.sp, color = p.muted)
                 var showExplanation by remember { mutableStateOf(false) }
                 TextButton(onClick = { showExplanation = !showExplanation }) { Text(if (showExplanation) "收起说明" else "了解规则与隐私") }
-                if (showExplanation) Text("AI 定义规则；自动模式由系统匹配新消息中的关键词、近义说法并计算浓度，AI 不能手动加事件。冷静词和反应也由规则配置。AI 改规则前先暂停，发布后自己继续。私密层须 AI 愿意公开且你选择查看；查看开关只存本机，隐藏不停止计算。关闭模块会冻结，此模块不依赖 ST。", fontSize = 12.sp, lineHeight = 18.sp, color = p.muted)
+                if (showExplanation) Text("AI 定义规则；自动模式由系统匹配新消息中的关键词、近义说法并计算浓度（AI 也可按规则单独开启本机近义表达扩展与否定词守卫，避免「不要/别/没」类否定句误触），AI 不能手动加事件。冷静词和反应也由规则配置。AI 改规则前先暂停，发布后自己继续。私密层须 AI 愿意公开且你选择查看；查看开关只存本机，隐藏不停止计算。关闭模块会冻结，此模块不依赖 ST。", fontSize = 12.sp, lineHeight = 18.sp, color = p.muted)
                     }
                     }
                 }
@@ -431,7 +431,8 @@ private fun BodyStaleDriveMigrationBanner(owner: String, conversation: String) {
     if (version != null) Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (state.running) "● 正在运行" else "○ 已暂停", Modifier.weight(1f),
             fontSize = 12.sp, color = if (state.running) Color(0xFF4B9C82) else p.muted)
-        Text("第 ${version.version} 版 · ${if (version.definition.triggerMode == "auto") "自动感应" else "手动事件"}", fontSize = 11.sp, color = p.muted)
+        val fuzzyTag = if (version.definition.triggerMode == "auto" && version.definition.rules.any { it.fuzzyMatch }) " · 含近义匹配" else ""
+        Text("第 ${version.version} 版 · ${if (version.definition.triggerMode == "auto") "自动感应" else "手动事件"}$fuzzyTag", fontSize = 11.sp, color = p.muted)
     }
     BodySetup.notice(state)?.let { notice ->
         val context = LocalContext.current

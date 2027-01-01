@@ -136,7 +136,7 @@ internal object EncounterPolicy {
     const val WEDDING_COMPANION_SIGNAL = "婚礼"
     const val WAKE_HUMAN_CUE_COOLDOWN_MS = 6_000L
     const val WAKE_HUMAN_CUE_POST_TOOL_GRACE_MS = 3_000L
-    val HUMAN_INTERACTIVE_COMPANION_SIGNALS: Set<String> = setOf("指物", "再商量")
+    val HUMAN_INTERACTIVE_COMPANION_SIGNALS: Set<String> = setOf("指物", "再商量", "三坑", "山谷")
     const val WAKE_BUSY_RECHECK_MS = 5_000L
     const val WAKE_MAX_AGE_MS = 90_000L
 
@@ -238,6 +238,7 @@ internal object EncounterPolicy {
         "指物",
         "再商量",
         "山谷",
+        "三坑",
     )
 
     val PRIORITY_COMPANION_SIGNALS: Set<String> = setOf(
@@ -260,6 +261,7 @@ internal object EncounterPolicy {
         "指物",
         "再商量",
         "山谷",
+        "三坑",
     )
 
     /** Narrower wake signal set for FOLLOW (省流) mode: only explicit partner calls & confirmations. */
@@ -280,6 +282,7 @@ internal object EncounterPolicy {
         "指物",
         "再商量",
         "山谷",
+        "三坑",
     )
 
     fun wakeSignalsForMode(mode: EncounterCompanionMode): Set<String> = when (mode) {
@@ -469,6 +472,12 @@ internal object EncounterPolicy {
 
         val frameNo = (summary["画面序号"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.take(24)
         val partnerSaid = compact(summary["搭档说"], 220)
+        val newYearSky = compact(summary["跨年"], 180)
+        val newYearPacket = compact(summary["跨年红包"], 120)
+        val systemMail = compact(summary["系统邮件"], 120)
+        val newYearCharm = compact(summary["新年挂饰"], 120)
+        val partnerCharm = compact(summary["搭档挂饰"], 120)
+        val dawnCrown = compact(summary["初照鹿冕"], 120)
         val fireworks = compact(summary["烟花"], 240)
         val fireworkReceipt = compact(summary["烟花回执"], 200)
         val pointed = compact(summary["指物"], 160)
@@ -476,6 +485,45 @@ internal object EncounterPolicy {
         val ahead = compact(summary["眼前"], 280)
         val nextStep = compact(summary["下一步"], 200)
         val clickables = compact(summary["可点项"], 260)
+        val pitGallery = compact(summary["三坑图鉴"], 360)
+        val pit = when (val pv = summary["三坑"]) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> pv.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.take(1200)
+            is JsonObject -> {
+                if (pv.isEmpty()) null
+                else {
+                    val orderedKeys = listOf(
+                        "关卡", "局号", "已接入", "已暴露", "剩余重排", "剩余命数",
+                        "现场", "此刻", "简报", "稳板", "复盘", "操作",
+                        "已交秒数", "机关", "进展", "宝箱", "合拍", "提示", "动静",
+                    )
+                    val rendered = buildList {
+                        val seen = hashSetOf<String>()
+                        for (k in orderedKeys) {
+                            val elem = pv[k] ?: continue
+                            seen.add(k)
+                            val maxLen = when (k) {
+                                "简报" -> 900
+                                "复盘" -> 420
+                                "操作", "合拍" -> 320
+                                "进展" -> 260
+                                "稳板", "机关" -> 240
+                                else -> 220
+                            }
+                            val text = compact(elem, maxLen) ?: continue
+                            add("  · $k：$text")
+                        }
+                        for ((k, elem) in pv.entries) {
+                            if (k in seen) continue
+                            val text = compact(elem, 220) ?: continue
+                            add("  · $k：$text")
+                        }
+                    }
+                    rendered.takeIf { it.isNotEmpty() }?.joinToString("\n")?.take(2600)
+                }
+            }
+            is JsonArray -> if (pv.isEmpty()) null else pv.toString().take(1200)
+        }
         val valleyReceipts = summarizeValleyReceipts(summary["山谷回执"])?.take(420)
         val valley = when (val v = summary["山谷"]) {
             null, is JsonNull -> null
@@ -510,6 +558,12 @@ internal object EncounterPolicy {
 
         val lines = buildList {
             if (!partnerSaid.isNullOrEmpty()) add("- 搭档说：$partnerSaid")
+            if (!newYearSky.isNullOrEmpty()) add("- 跨年：$newYearSky")
+            if (!newYearPacket.isNullOrEmpty()) add("- 跨年红包：$newYearPacket")
+            if (!systemMail.isNullOrEmpty()) add("- 系统邮件：$systemMail")
+            if (!newYearCharm.isNullOrEmpty()) add("- 新年挂饰：$newYearCharm")
+            if (!partnerCharm.isNullOrEmpty()) add("- 搭档挂饰：$partnerCharm")
+            if (!dawnCrown.isNullOrEmpty()) add("- 初照鹿冕：$dawnCrown")
             if (!fireworks.isNullOrEmpty()) add("- 烟花：$fireworks")
             if (!fireworkReceipt.isNullOrEmpty()) add("- 烟花回执：$fireworkReceipt")
             if (!pointed.isNullOrEmpty()) add("- 指物：$pointed")
@@ -517,6 +571,11 @@ internal object EncounterPolicy {
             if (!ahead.isNullOrEmpty()) add("- 眼前：$ahead")
             if (!nextStep.isNullOrEmpty()) add("- 下一步：$nextStep")
             if (!clickables.isNullOrEmpty()) add("- 可点项：$clickables")
+            if (!pitGallery.isNullOrEmpty()) add("- 三坑图鉴：$pitGallery")
+            if (!pit.isNullOrEmpty()) {
+                if ('\n' in pit) add("- 三坑：\n$pit")
+                else add("- 三坑：$pit")
+            }
             if (!valleyReceipts.isNullOrEmpty()) add("- 山谷回执：$valleyReceipts")
             if (!valley.isNullOrEmpty()) {
                 if ('\n' in valley) add("- 山谷：\n$valley")
@@ -971,6 +1030,7 @@ internal object EncounterPolicy {
     if (!(location.pathname === '/encounter' || location.pathname.indexOf('/encounter/') === 0)) return;
     if (window.__orbisEncounterNativeInstalled) return;
     window.__orbisEncounterNativeInstalled = true;
+    window.__orbisEncounterPitSignal = true;
 
     function postToOrbis(payload) {
       try {

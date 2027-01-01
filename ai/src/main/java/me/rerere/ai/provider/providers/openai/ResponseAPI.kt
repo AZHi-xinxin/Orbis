@@ -180,11 +180,15 @@ class ResponseAPI(
         params: TextGenerationParams
     ): Flow<StreamChunk> {
         me.rerere.ai.provider.requireModelAccess(params.model)
+        // Record source eligibility during the real projection. One flag per emitted
+        // user item, independent of assistant/tool fan-out and dropped messages.
+        val historyFlags = mutableListOf<Boolean>()
         val requestBody = buildRequestBody(
             providerSetting = providerSetting,
             messages = messages,
             params = params,
             stream = true,
+            historyFlags = if (providerSetting.responses56HistoryBreakpoints) historyFlags else null,
         )
         return streamWithOrderedKeyFailover(
             keyPoolMode = providerSetting.keyPoolMode,
@@ -194,7 +198,7 @@ class ResponseAPI(
             allowFailover = allowOrderedKeyFailover(providerSetting, params),
             pinnedKey = resolvePinnedStGatewayKey(providerSetting),
         ) { selectedKey ->
-            streamTextOnce(providerSetting, messages, params, requestBody, selectedKey)
+            streamTextOnce(providerSetting, messages, params, requestBody, selectedKey, historyFlags)
         }
     }
 
@@ -205,6 +209,7 @@ class ResponseAPI(
         params: TextGenerationParams,
         requestBody: JsonObject,
         selectedKey: String,
+        historyFlags: List<Boolean>,
     ): Flow<StreamChunk> = callbackFlow {
         val cancelled = AtomicBoolean(false)
         fun isStreamLive(): Boolean = !cancelled.get() && !isClosedForSend && isActive
@@ -212,15 +217,26 @@ class ResponseAPI(
             awaitClose { cancelled.set(true) }
             return@callbackFlow
         }
-        val prefixObservation = observePrefix(providerSetting, params, requestBody, messages)
+        val endpoint = "${providerSetting.baseUrl}${providerSetting.responsesPath}".toHttpUrl()
+        val history = projectResponse56History(providerSetting, params, requestBody, endpoint, historyFlags)
+        val wireBody = applyResponse56CacheTtl(
+            provider = providerSetting,
+            params = params,
+            body = history?.body ?: requestBody,
+            endpoint = endpoint,
+        )
+        // Compare source items before our own string-to-block conversion and marker rotation.
+        val prefixObservation = observePrefix(
+            providerSetting, params, requestBody, messages, history?.indices.orEmpty()
+        )
         if (!isStreamLive()) {
             awaitClose { cancelled.set(true) }
             return@callbackFlow
         }
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}${providerSetting.responsesPath}")
+            .url(endpoint)
             .headers(params.orbisSourceHeaders())
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+            .post(json.encodeToString(wireBody).toRequestBody("application/json".toMediaType()))
             .addHeader("Authorization", "Bearer $selectedKey")
             .configureReferHeaders(providerSetting.baseUrl)
             .build().observeOrbisGatewayRequest(params, requestBody["model"]?.jsonPrimitive?.contentOrNull)
@@ -301,7 +317,8 @@ class ResponseAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-        stream: Boolean
+        stream: Boolean,
+        historyFlags: MutableList<Boolean>? = null,
     ): JsonObject {
         me.rerere.ai.util.checkDeepSeekFilesTarget(messages, providerSetting.baseUrl,
             params.customBody.lastOrNull { it.key == "model" }?.value?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId)
@@ -335,6 +352,7 @@ class ResponseAPI(
                     targetModelId = params.model.modelId,
                     targetModelUuid = params.model.id,
                     modelIdByUuid = params.modelIdByUuid,
+                    historyFlags = historyFlags,
                 )
             )
 
@@ -404,18 +422,52 @@ class ResponseAPI(
         }.mergeCustomBody(params.customBody)
     }
 
+    internal fun projectResponse56History(
+        provider: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+        body: JsonObject,
+        endpoint: okhttp3.HttpUrl,
+        historyFlags: List<Boolean>,
+    ): Response56HistoryCache.Projection? {
+        if (!provider.useResponseApi || !provider.responses56HistoryBreakpoints) return null
+        return Response56HistoryCache.project(
+            body = body,
+            endpoint = endpoint,
+            enabled = provider.responses56HistoryBreakpoints,
+            isPlan = provider.chatGptAccountId != null,
+            conversationId = params.orbisConversationId,
+            customKeys = params.customBody.map { it.key },
+            historyFlags = historyFlags,
+        )
+    }
+
+    internal fun applyResponse56CacheTtl(
+        provider: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+        body: JsonObject,
+        endpoint: okhttp3.HttpUrl,
+    ): JsonObject = Response56HistoryCache.applyCacheTtlOption(
+        body = body,
+        endpoint = endpoint,
+        ttl = provider.openAi56CacheTtl,
+        isPlan = provider.chatGptAccountId != null,
+        customKeys = params.customBody.map { it.key },
+    )
+
     private fun observePrefix(
         provider: ProviderSetting.OpenAI,
         params: TextGenerationParams,
         body: JsonObject,
         messages: List<UIMessage>,
+        historyIndices: List<Int> = emptyList(),
     ): PrefixObservation? = observeResponsesPrefix(
         provider = provider,
         params = params,
         body = body,
         messages = messages,
         protocol = "openai_responses",
-        slotSuffix = "responses",
+        slotSuffix = if (provider.responses56HistoryBreakpoints) "responses_h56" else "responses",
+        historyIndices = historyIndices,
     )
 
     private fun reportPrefixUsage(
@@ -440,6 +492,7 @@ class ResponseAPI(
         targetModelId: String? = null,
         targetModelUuid: kotlin.uuid.Uuid? = null,
         modelIdByUuid: Map<kotlin.uuid.Uuid, String> = emptyMap(),
+        historyFlags: MutableList<Boolean>? = null,
     ) = buildJsonArray {
         val filtered = messages.projectCompactionPairsForProvider(native = false)
             .filter { message ->
@@ -471,7 +524,28 @@ class ResponseAPI(
                     requireOpenAiMetadata = targetModelId != null && isHistorical,
                 )
             } else {
-                addUserItems(message)
+                if (addUserItems(message) && message.role == MessageRole.USER) {
+                    historyFlags?.add(
+                        idx < activeTurnUserIndex && !message.isSynthetic && !message.orbisRecalled &&
+                            message.orbisEvent == null &&
+                            message.parts.any { part ->
+                                part is UIMessagePart.Text &&
+                                    part.text.isNotBlank() &&
+                                    part.metadata?.get("request_only") != JsonPrimitive(true) &&
+                                    part.metadata?.get("human_authored") != JsonPrimitive(false) &&
+                                    part.metadata?.get("source") != JsonPrimitive("orbis_prompt_injection")
+                            } &&
+                            message.parts.all { part ->
+                                part is UIMessagePart.Text && part.text.isNotBlank() && (
+                                    (part.metadata?.get("orbis_user_message_time_projection") == JsonPrimitive(true) &&
+                                        part.metadata?.get("source") == JsonPrimitive("orbis_user_message_time")) ||
+                                    (part.metadata?.get("request_only") != JsonPrimitive(true) &&
+                                        part.metadata?.get("human_authored") != JsonPrimitive(false) &&
+                                        part.metadata?.get("source") != JsonPrimitive("orbis_prompt_injection"))
+                                )
+                            }
+                    )
+                }
             }
         }
     }
@@ -662,11 +736,11 @@ class ResponseAPI(
         })
     }
 
-    private fun JsonArrayBuilder.addUserItems(message: UIMessage) {
+    private fun JsonArrayBuilder.addUserItems(message: UIMessage): Boolean {
         val contentParts = message.parts.filter { it is UIMessagePart.Text || it is UIMessagePart.Image || it.deepSeekFileId() != null }
-        if (contentParts.isNotEmpty()) {
-            addContentItem(message.role, contentParts)
-        }
+        if (contentParts.isEmpty()) return false
+        addContentItem(message.role, contentParts)
+        return true
     }
 
     private fun JsonArrayBuilder.addContentItem(role: MessageRole, parts: List<UIMessagePart>) {
@@ -931,6 +1005,7 @@ internal fun observeResponsesPrefix(
     probe: DeepSeekPrefixProbe = DeepSeekPrefixProbe.shared,
     plan62Projected: Boolean = false,
     plan62Session: Boolean = false,
+    historyIndices: List<Int> = emptyList(),
 ): PrefixObservation? {
     if (!provider.cacheDiagnostics) return null
     val callback = params.onPrefixObservation ?: return null
@@ -990,7 +1065,7 @@ internal fun observeResponsesPrefix(
                 body = normalizedBody,
                 indexedSourceHints = indexedSourceHints,
             )
-            .copy(protocol = protocol, plan62Wire = wire)
+            .copy(protocol = protocol, plan62Wire = wire, responses56HistoryIndices = historyIndices)
             .withTurnContext(params)
         try {
             callback(observation)

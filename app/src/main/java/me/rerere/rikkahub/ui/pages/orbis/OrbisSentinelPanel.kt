@@ -147,10 +147,12 @@ internal fun OrbisSentinelPanel(
     saving: Boolean = false,
     notice: String? = null,
     recoveryConversationIds: Set<String> = emptySet(),
+    deletedRecoveryConversationIds: Set<String> = emptySet(),
     recoveryNotices: Map<String, String> = emptyMap(),
     recoveryNoticeResolved: Set<String> = emptySet(),
     recoveringConversationId: String? = null,
     onRecoverFutureAutomaticWakes: (String) -> Unit = {},
+    onClearDeletedConversationRecovery: ((String) -> Unit)? = null,
     onHumanMasterChange: (Boolean) -> Unit,
     addressSaving: Boolean = false,
     addressNotice: String? = null,
@@ -171,6 +173,7 @@ internal fun OrbisSentinelPanel(
     var recordLimit by rememberSaveable { mutableIntStateOf(10) }
     var receiptLimit by rememberSaveable { mutableIntStateOf(10) }
     var pendingMigration by remember { mutableStateOf<SentinelStaleWindowSummary?>(null) }
+    var pendingDeletedCleanupId by remember { mutableStateOf<String?>(null) }
     var showBatchCleanDialog by remember { mutableStateOf(false) }
     var selectedCleanIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val sortedRecords = remember(records) { records.sortedByDescending { it.updatedAtMs } }
@@ -262,6 +265,30 @@ internal fun OrbisSentinelPanel(
             },
             dismissButton = {
                 TextButton(onClick = { showBatchCleanDialog = false }) { Text("取消") }
+            },
+        )
+    }
+    pendingDeletedCleanupId?.let { targetId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletedCleanupId = null },
+            title = { Text("清理已删除会话的残留保护记录") },
+            text = {
+                Text(
+                    "该会话已从本机聊天列表中删除，且当前没有启用中的哨兵规则绑定在它上面。\n\n确认后将清除这条已删除会话的历史保护标记，不再在此页重复提示；不会补发任何旧提醒，也不会影响任何现有聊天。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !controlsBusy,
+                    onClick = {
+                        pendingDeletedCleanupId = null
+                        onClearDeletedConversationRecovery?.invoke(targetId)
+                    },
+                ) { Text("确认清理") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletedCleanupId = null }) { Text("取消") }
             },
         )
     }
@@ -518,23 +545,33 @@ internal fun OrbisSentinelPanel(
             }
             orderedRecoveryIds.forEach { conversationId ->
                 val hasActiveRule = conversationId in activeRuleConversationIds
+                val isDeletedConversation = conversationId in deletedRecoveryConversationIds && !hasActiveRule
                 Column(Modifier.fillMaxWidth().testTag("sentinel-recovery-$conversationId"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        if (hasActiveRule) "${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对"
-                        else "${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对（无启用中哨兵）",
+                        when {
+                            hasActiveRule -> "${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对"
+                            isDeletedConversation -> "已删除会话 · 残留旧状态核对"
+                            else -> "${conversationNames[conversationId] ?: "固定会话"} · 旧状态核对（无启用中哨兵）"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                     )
                     if (!hasActiveRule && conversationId in recoveryConversationIds) {
                         Text(
-                            "该旧窗口当前没有启用中的哨兵规则，不会影响现有主窗的定时或主动唤醒；如需清理历史保护记录可按需核对。",
+                            if (isDeletedConversation) {
+                                "原聊天窗口已删除且无启用中哨兵规则，不会影响现有主窗；确认后可直接清理此残留保护记录。"
+                            } else {
+                                "该旧窗口当前没有启用中的哨兵规则，不会影响现有主窗的定时或主动唤醒；如需清理历史保护记录可按需核对。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (conversationId in recoveryConversationIds) {
-                        Text("这里保留旧轮的保护记录，供你核对；「必须回复」的新通知仍会独立投递，但「拍一拍回复 / 可以拒绝」需先解除旧连接冲突。旧积压提醒不补发，未知工具不重做，旧通话不重连。",
-                            style = MaterialTheme.typography.bodySmall)
+                        if (!isDeletedConversation) {
+                            Text("这里保留旧轮的保护记录，供你核对；「必须回复」的新通知仍会独立投递，但「拍一拍回复 / 可以拒绝」需先解除旧连接冲突。旧积压提醒不补发，未知工具不重做，旧通话不重连。",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         recoveryReasonLabels[conversationId].orEmpty().takeIf { it.isNotEmpty() }?.let { reasons ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
@@ -551,10 +588,22 @@ internal fun OrbisSentinelPanel(
                                 }
                             }
                         }
-                        TextButton(onClick = { onRecoverFutureAutomaticWakes(conversationId) },
-                            enabled = !saving && recoveringConversationId == null,
-                            modifier = Modifier.testTag("sentinel-recover-future-$conversationId")) {
-                            Text(if (recoveringConversationId == conversationId) "正在检查并保存…" else "恢复后续哨兵")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isDeletedConversation && onClearDeletedConversationRecovery != null) {
+                                TextButton(
+                                    onClick = { pendingDeletedCleanupId = conversationId },
+                                    enabled = !saving && recoveringConversationId == null,
+                                    modifier = Modifier.testTag("sentinel-clear-deleted-$conversationId"),
+                                ) {
+                                    Text(if (recoveringConversationId == conversationId) "正在清理…" else "清理残留保护记录")
+                                }
+                            } else {
+                                TextButton(onClick = { onRecoverFutureAutomaticWakes(conversationId) },
+                                    enabled = !saving && recoveringConversationId == null,
+                                    modifier = Modifier.testTag("sentinel-recover-future-$conversationId")) {
+                                    Text(if (recoveringConversationId == conversationId) "正在检查并保存…" else "恢复后续哨兵")
+                                }
+                            }
                         }
                     }
                     recoveryNotices[conversationId]?.let { msg ->
@@ -962,6 +1011,7 @@ internal fun orbisSentinelDecisionOutcomeCodeLabel(code: String): String = when 
     "post_judgment_context_changed" -> "判断完成后会话上下文已变化，放弃投递"
     "post_judgment_rule_changed" -> "判断完成后规则或总开关已变化，放弃投递"
     "decision_gateway_scope_conflict" -> me.rerere.rikkahub.service.GATEWAY_SCOPE_CONFLICT_GUIDANCE
+    "decision_gateway_unsettled" -> "判断时网关请求尚未确认结束。若此窗口仍显示「旧状态核对」，请在回复结束后点「恢复后续哨兵」"
     "decision_mixed_queue_pause_protected",
     "decision_queue_pause_protected",
     "decision_memory_queue_paused" -> "会话当前处于队列暂停保护状态"

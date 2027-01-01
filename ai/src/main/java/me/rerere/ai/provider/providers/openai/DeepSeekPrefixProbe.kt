@@ -33,7 +33,10 @@ import me.rerere.ai.core.TokenUsage
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val tailBytes:Int? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    val plan62Wire:Plan62WireCounts? = null)
+    val plan62Wire:Plan62WireCounts? = null,
+    // Positions in the outgoing Responses input array. Not evidence of a server cache hit.
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val responses56HistoryIndices:List<Int> = emptyList())
 
 /** Only allowlisted numeric usage fields leave the process; no response body or provider IDs. */
 @Serializable data class PrefixUsageSnapshot(
@@ -55,6 +58,15 @@ internal fun prefixUsageSnapshot(usage:JsonObject, native:Boolean = false):Prefi
         ?.intOrNull?.let { fields["input_tokens_details.cached_tokens"]=it }
     ((usage["input_tokens_details"] as? JsonObject)?.get("cache_write_tokens") as? JsonPrimitive)
         ?.intOrNull?.let { fields["input_tokens_details.cache_write_tokens"]=it }
+    for (detailParent in listOf("input_tokens_details", "prompt_tokens_details")) {
+        val writeDetails = (usage[detailParent] as? JsonObject)
+            ?.get("cache_write_tokens_details") as? JsonObject
+        for (key in listOf("ttl_30m_tokens", "ttl_12h_tokens")) {
+            (writeDetails?.get(key) as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 }?.let {
+                fields["$detailParent.cache_write_tokens_details.$key"] = it
+            }
+        }
+    }
     for(key in listOf("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")) {
         ((usage["cache_creation"] as? JsonObject)?.get(key) as? JsonPrimitive)?.intOrNull
             ?.let { fields["cache_creation.$key"]=it }

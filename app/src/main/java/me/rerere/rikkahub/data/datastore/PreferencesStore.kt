@@ -982,9 +982,13 @@ data class DisplaySetting(
     val ttsOnlyReadQuoted: Boolean = false,
     val ttsOnlyReadOutsideBrackets: Boolean = false,
     val autoPlayTTSAfterGeneration: Boolean = false,
+    /** Manual AudioRecord audio source override for voice-call Bluetooth diagnostics; AUTO keeps VOICE_COMMUNICATION. */
+    val voiceCallAudioSource: me.rerere.asr.ASRAudioCaptureSource = me.rerere.asr.ASRAudioCaptureSource.AUTO,
     val pasteLongTextAsFile: Boolean = false,
     val pasteLongTextThreshold: Int = 1000,
     val sendOnEnter: Boolean = false,
+    /** When true, sending a message while AI is generating queues it behind the current reply instead of interrupting. */
+    val queueSendWhileGenerating: Boolean = false,
     val enableAutoScroll: Boolean = true,
     val enableLatexRendering: Boolean = true,
     val enableBlurEffect: Boolean = false,

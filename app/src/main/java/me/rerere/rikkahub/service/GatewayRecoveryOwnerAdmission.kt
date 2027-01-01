@@ -1,5 +1,14 @@
 package me.rerere.rikkahub.service
 
+/** Pin only the original owner across normal idle eviction. A retained session still needs a fresh idle probe. */
+internal fun <S : Any, A> retainGatewaySessionForRecovery(
+    currentSession: S,
+    currentAssistantId: A,
+    capturedSession: S,
+    capturedAssistantId: A,
+    settled: Boolean,
+): Boolean = !settled && capturedSession === currentSession && capturedAssistantId == currentAssistantId
+
 /** Ephemeral ownership only; never log the captured model or provider configuration. */
 internal class GatewayRecoveryCapturedOwner<S : Any, A, M : Any, P : Any>(
     val session: S,

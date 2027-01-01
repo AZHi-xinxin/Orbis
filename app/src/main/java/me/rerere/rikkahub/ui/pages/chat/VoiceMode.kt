@@ -138,7 +138,10 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
                             callId = call.id, conversationId = conversation.id,
                             title = assistant?.name?.ifBlank { "语音通话" } ?: "语音通话",
                             assistantId = call.assistantId,
-                            createAsr = { createVoiceAsr(context, client, checkNotNull(provider)) },
+                            createAsr = {
+                                val source = settingsStore.settingsFlow.value.displaySetting.voiceCallAudioSource
+                                createVoiceAsr(context, client, checkNotNull(provider), audioSource = source)
+                            },
                             enqueueMessage = { chatService.enqueueVoiceCallUtterance(conversation.id, call.id, it) },
                             // One immutable settings snapshot for live display, accepted text and audit.
                             correctTranscript = { correctDeviceAsrTranscript(it, settings.asrCorrections) },
@@ -218,20 +221,26 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings, video: Boolean = fa
     return start
 }
 
-internal fun createVoiceAsr(context: Context, client: OkHttpClient, provider: ASRProviderSetting): ASRController {
+internal fun createVoiceAsr(
+    context: Context,
+    client: OkHttpClient,
+    provider: ASRProviderSetting,
+    audioSource: me.rerere.asr.ASRAudioCaptureSource = me.rerere.asr.ASRAudioCaptureSource.AUTO,
+): ASRController {
     // A call uses its own immutable copy. Dictation and the saved provider keep their settings.
     val callProvider = provider.forVoiceCallSilence()
     val delegate = when (callProvider) {
         is ASRProviderSetting.OpenAIRealtime -> {
-            OpenAIRealtimeASRController(context, client, callProvider, enableEchoCancellation = true)
+            OpenAIRealtimeASRController(context, client, callProvider, enableEchoCancellation = true, audioSource = audioSource)
         }
         is ASRProviderSetting.DashScope -> {
-            DashScopeASRController(context, client, callProvider, enableEchoCancellation = true)
+            DashScopeASRController(context, client, callProvider, enableEchoCancellation = true, audioSource = audioSource)
         }
         is ASRProviderSetting.Volcengine -> {
-            VolcengineASRController(context, client, callProvider, enableEchoCancellation = true)
+            VolcengineASRController(context, client, callProvider, enableEchoCancellation = true, audioSource = audioSource)
         }
-        is ASRProviderSetting.MiMo, is ASRProviderSetting.Step, is ASRProviderSetting.SiliconFlow, is ASRProviderSetting.DeepSeek -> BatchVoiceASRController(context, client, callProvider)
+        is ASRProviderSetting.MiMo, is ASRProviderSetting.Step, is ASRProviderSetting.SiliconFlow, is ASRProviderSetting.DeepSeek ->
+            BatchVoiceASRController(context, client, callProvider, audioSource = audioSource)
     }
     // Audio focus and communication mode belong to the whole call, not each ASR turn.
     return delegate

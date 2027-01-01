@@ -307,6 +307,18 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
                             )
                         },
                     )
+                    item(
+                        headlineContent = { Text("回复中排队发送（不打断当前回复）") },
+                        supportingContent = { Text("开启后，在聊天页或悬浮窗中趁 AI 回复时发新消息会先排入队列，等当前回复说完再自动发出；关闭时（默认）会立即插话并打断当前回复。") },
+                        trailingContent = {
+                            Switch(
+                                checked = displaySetting.queueSendWhileGenerating,
+                                onCheckedChange = { enabled ->
+                                    updateDisplaySetting(displaySetting.copy(queueSendWhileGenerating = enabled))
+                                },
+                            )
+                        },
+                    )
                     if (displaySetting.enableFloatingChatWindow && !canDrawOverlays) {
                         item(
                             onClick = { openOverlayPermissionSettings() },

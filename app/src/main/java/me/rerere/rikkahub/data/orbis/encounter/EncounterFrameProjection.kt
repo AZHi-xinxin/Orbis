@@ -199,6 +199,22 @@ internal fun buildFoldedEncounterSummary(
     if (!bellNight.isNullOrBlank()) {
         segments.add("风铃夜:$bellNight")
     }
+    val newYearSky = extractReadableField(obj["跨年"])
+    if (!newYearSky.isNullOrBlank()) {
+        segments.add("跨年:${newYearSky.take(120)}")
+    }
+    val newYearPacket = extractReadableField(obj["跨年红包"])
+    if (!newYearPacket.isNullOrBlank()) {
+        segments.add("跨年红包:${newYearPacket.take(80)}")
+    }
+    val newYearCharm = extractReadableField(obj["新年挂饰"])
+    if (!newYearCharm.isNullOrBlank()) {
+        segments.add("新年挂饰:${newYearCharm.take(80)}")
+    }
+    val dawnCrown = extractReadableField(obj["初照鹿冕"])
+    if (!dawnCrown.isNullOrBlank()) {
+        segments.add("初照鹿冕:${dawnCrown.take(80)}")
+    }
     val fireworks = extractReadableField(obj["烟花"])
     if (!fireworks.isNullOrBlank()) {
         segments.add("烟花:${fireworks.take(200)}")
@@ -234,6 +250,14 @@ internal fun buildFoldedEncounterSummary(
     val valleyStatus = extractValleyStatusSummary(obj["山谷"])
     if (!valleyStatus.isNullOrBlank()) {
         segments.add("山谷:$valleyStatus")
+    }
+    val pitStatus = extractPitStatusSummary(obj["三坑"])
+    if (!pitStatus.isNullOrBlank()) {
+        segments.add("三坑:$pitStatus")
+    }
+    val pitGallery = extractPitGallerySummary(obj["三坑图鉴"])
+    if (!pitGallery.isNullOrBlank()) {
+        segments.add("三坑图鉴:$pitGallery")
     }
     val signals = extractStringList(obj["动静"])
     if (signals.isNotEmpty()) {
@@ -305,8 +329,10 @@ private fun extractActStepsFromArgs(argumentsJson: String): List<String> {
     val arr = obj["steps"] as? JsonArray ?: return emptyList()
     return arr.mapNotNull { elem ->
         val s = (elem as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        // Never truncate in-game speech (`说 ...` / `留话 ...`); cap other commands moderately
-        if (s.startsWith("说 ") || s.startsWith("留话 ")) s else if (s.startsWith("布阵 ")) s.take(140) else s.take(40)
+        // Never truncate in-game speech (`说 ...` / `留话 ...`); preserve longer Valley/Three-Pits timing commands
+        if (s.startsWith("说 ") || s.startsWith("留话 ")) s
+        else if (s.startsWith("布阵 ") || s.startsWith("配时 ")) s.take(140)
+        else s.take(40)
     }
 }
 
@@ -375,6 +401,38 @@ private fun extractValleyStatusSummary(element: kotlinx.serialization.json.JsonE
         ?: (obj["note"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     if (note != null) parts.add(note.take(48))
     return parts.takeIf { it.isNotEmpty() }?.joinToString("，")
+}
+
+private fun extractPitStatusSummary(element: kotlinx.serialization.json.JsonElement?): String? {
+    if (element == null) return null
+    if (element is JsonPrimitive) {
+        return element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.take(100)
+    }
+    val obj = element as? JsonObject ?: return null
+    val parts = mutableListOf<String>()
+    (obj["关卡"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it.take(24)) }
+    (obj["局号"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it.take(16)) }
+    (obj["剩余重排"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add("重排:$it") }
+    (obj["现场"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it.take(48)) }
+    extractReadableField(obj["已交秒数"])?.let { parts.add("已交:${it.take(48)}") }
+    (obj["进展"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it.take(48)) }
+    (obj["复盘"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add("复盘:${it.take(48)}") }
+    (obj["宝箱"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add("宝箱:${it.take(24)}") }
+    (obj["合拍"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it.take(40)) }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString("，")?.take(240)
+}
+
+private fun extractPitGallerySummary(element: kotlinx.serialization.json.JsonElement?): String? {
+    if (element == null) return null
+    if (element is JsonPrimitive) {
+        return element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.take(100)
+    }
+    val obj = element as? JsonObject ?: return null
+    val parts = mutableListOf<String>()
+    (obj["回执"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it.take(64)) }
+    extractReadableField(obj["收藏"])?.let { parts.add("收藏:${it.take(64)}") }
+    extractReadableField(obj["穿戴"])?.let { parts.add("穿戴:${it.take(64)}") }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString("，")?.take(180)
 }
 
 private fun extractReadableField(element: kotlinx.serialization.json.JsonElement?): String? = when (element) {

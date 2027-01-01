@@ -77,6 +77,7 @@ import me.rerere.ai.util.OrbisGatewayTurnControl
 import me.rerere.ai.util.OrbisGatewayThreadControl
 import me.rerere.ai.util.OrbisGatewayThreadState
 import me.rerere.ai.util.orbisThreadRecoveryCustomizationsSafe
+import me.rerere.ai.util.orbisThreadRecoveryUnsafeCustomFields
 import me.rerere.ai.util.OrbisGatewayState
 import me.rerere.ai.util.OrbisGatewayStopResult
 import me.rerere.ai.util.OrbisGatewayStopPermit
@@ -565,6 +566,9 @@ class ChatService(
         val settled: Boolean get() = remotelyConfirmed || locallyConfirmed
     }
     private val endedGatewayRecoveries = ConcurrentHashMap<Uuid, List<EndedGatewayRecovery>>()
+    private fun hasUnsettledEndedGateway(conversationId: Uuid): Boolean =
+        endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled }
+
     private val freshHumanInputGates = ConcurrentHashMap<Uuid, FreshHumanInputGate>()
     private fun freshHumanStatus(session: ConversationSession): FreshHumanRecoveryStatus =
         freshHumanRecoveryStore.status(session.id.toString(), session.state.value.assistantId.toString())
@@ -1670,7 +1674,7 @@ class ChatService(
                     coldBusy = reasoningBusy,
                     readSessionState = null,
                     readHasUnsettledCheckpoint = { generationJournal.hasCheckpoint(conversationId) },
-                    readHasUnsettledEndedGateway = { endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled } },
+                    readHasUnsettledEndedGateway = { hasUnsettledEndedGateway(conversationId) },
                     readResettingOrStoppingGateway = {
                         queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)
                     },
@@ -1721,7 +1725,7 @@ class ChatService(
                     )
                 },
                 readHasUnsettledCheckpoint = { generationJournal.hasCheckpoint(conversationId) },
-                readHasUnsettledEndedGateway = { endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled } },
+                readHasUnsettledEndedGateway = { hasUnsettledEndedGateway(conversationId) },
                 readResettingOrStoppingGateway = {
                     queueControls.isResetting(conversationId) || gatewayStopInFlight.contains(conversationId)
                 },
@@ -2697,7 +2701,11 @@ class ChatService(
 
     private fun removeSession(conversationId: Uuid) {
         val session = sessions[conversationId] ?: return
-        if (session.isInUse) {
+        // Idle eviction would replace the exact owner required for a later gateway IDLE check.
+        if (session.isInUse || endedGatewayRecoveries[conversationId].orEmpty().any { owner ->
+                retainGatewaySessionForRecovery(session, session.state.value.assistantId,
+                    owner.session, owner.assistantId, owner.settled)
+            }) {
             Log.d(TAG, "removeSession: skipped $conversationId (still in use)")
             return
         }
@@ -3397,6 +3405,16 @@ class ChatService(
         val hasTransportHold: Boolean = false,
     )
 
+    private fun futureWakeGatewayProtection(conversationId: Uuid): FutureWakeGatewayProtection {
+        val id = conversationId.toString()
+        return FutureWakeGatewayProtection(
+            hold = gatewayRecoveryHoldStore.status(id),
+            scope = gatewayRecoveryScopeStore.summary(id),
+            sessionBlocked = sessions[conversationId]?.gatewayRecoveryBlocked == true,
+            hasUnsettledEndedGateway = hasUnsettledEndedGateway(conversationId),
+        )
+    }
+
     /** Presentation only. Read-only inspection of why a conversation requires recovery review. */
     internal fun inspectFutureAutomaticWakeRecovery(conversationId: Uuid): FutureAutomaticWakeRecoveryInspection = try {
         val id = conversationId.toString()
@@ -3404,20 +3422,9 @@ class ChatService(
         val freshReason = freshHumanRecoveryStorage.pauseReason(id)
         val autoEvidence = automaticWakeHoldStore.readStrictEvidence(id)
         val guardStatus = futureAutomaticWakeRecoveryGuard.status(id)
-        val gatewayHoldStatus = gatewayRecoveryHoldStore.status(id)
-        val unresolvedScope = gatewayRecoveryScopeStore.hasUnresolvedScope(id)
-        val sessionGatewayBlocked = sessions[conversationId]?.gatewayRecoveryBlocked == true
-        val hasTransportHold = gatewayHoldStatus != QueuePauseStatus.UNPAUSED ||
-            unresolvedScope != false ||
-            sessionGatewayBlocked
-        if (hasTransportHold) {
-            val summary = gatewayRecoveryScopeStore.summary(id)
-            labels += when (summary) {
-                GatewayRecoveryScopeSummary.CONFLICT -> "存在多条旧连接记录，需逐条核对"
-                GatewayRecoveryScopeSummary.UNAVAILABLE -> "连接保护记录暂时不可读"
-                else -> "旧 ST 网关连接尚未确认结束"
-            }
-        }
+        val gateway = futureWakeGatewayProtection(conversationId)
+        val hasTransportHold = gateway.needsReview
+        gateway.reasonLabel?.let { labels += it }
         val explicitLocalHoldReason = when (autoEvidence) {
             StrictPauseEvidence.Clear -> null
             StrictPauseEvidence.UncertainOrUnavailable -> {
@@ -3455,15 +3462,8 @@ class ChatService(
     }
 
     /** Presentation only. Do not create an uninitialized session with the current UI's assistant. */
-    fun futureAutomaticWakeRecoveryNeeded(conversationId: Uuid): Boolean = try {
-        val id = conversationId.toString()
-        freshHumanRecoveryStorage.pauseReason(id) != null ||
-            automaticWakeHoldStore.status(id) != QueuePauseStatus.UNPAUSED ||
-            futureAutomaticWakeRecoveryGuard.status(id) != QueuePauseStatus.UNPAUSED ||
-            gatewayRecoveryHoldStore.status(id) != QueuePauseStatus.UNPAUSED ||
-            gatewayRecoveryScopeStore.hasUnresolvedScope(id) != false ||
-            sessions[conversationId]?.gatewayRecoveryBlocked == true
-    } catch (_: Exception) { true }
+    fun futureAutomaticWakeRecoveryNeeded(conversationId: Uuid): Boolean =
+        inspectFutureAutomaticWakeRecovery(conversationId).needed
 
     /** Caller owns a local admission barrier. Only fresh authenticated IDLE evidence is accepted.
      * No legacy queue recovery, stop endpoint, human queue resume, model or tool is called here.
@@ -3479,8 +3479,9 @@ class ChatService(
             failure: SingleGatewayRecoveryFailure,
             routeLabel: String? = null,
             automaticHoldReason: String? = null,
+            unsafeCustomFields: List<String> = emptyList(),
         ) {
-            val notice = gatewaySingleLaneRecoveryNotice(failure, routeLabel, automaticHoldReason)
+            val notice = gatewaySingleLaneRecoveryNotice(failure, routeLabel, automaticHoldReason, unsafeCustomFields)
             if (review == null && onSingleLaneFailure != null) {
                 onSingleLaneFailure(notice)
             } else if (review != null && onReviewFailure != null) {
@@ -3519,10 +3520,16 @@ class ChatService(
         }
         val routeLabel = ReviewRoute(provider, model).label()
         val fingerprint = threadRecoveryFingerprint(session.id, assistant, model, provider) ?: run {
-            val failure = if (!orbisThreadRecoveryCustomizationsSafe(assistant.customHeaders, assistant.customBodies) ||
-                !orbisThreadRecoveryCustomizationsSafe(model.customHeaders, model.customBodies)
-            ) SingleGatewayRecoveryFailure.CUSTOM_OPTIONS_UNSAFE else SingleGatewayRecoveryFailure.ROUTE_UNAVAILABLE
-            reportSingleLaneFailure(failure, routeLabel)
+            val unsafeFields = (
+                orbisThreadRecoveryUnsafeCustomFields(assistant.customHeaders, assistant.customBodies) +
+                    orbisThreadRecoveryUnsafeCustomFields(model.customHeaders, model.customBodies)
+                ).distinct()
+            val failure = if (unsafeFields.isNotEmpty()) {
+                SingleGatewayRecoveryFailure.CUSTOM_OPTIONS_UNSAFE
+            } else {
+                SingleGatewayRecoveryFailure.ROUTE_UNAVAILABLE
+            }
+            reportSingleLaneFailure(failure, routeLabel, unsafeCustomFields = unsafeFields)
             return false
         }
         val scopeBefore = gatewayRecoveryScopeStore.status(id, fingerprint)
@@ -3564,6 +3571,18 @@ class ChatService(
         }
         val guardBefore = futureAutomaticWakeRecoveryGuard.status(id)
         val endedBefore = endedGatewayRecoveries[session.id]
+        // A session kept alive for a pending check may since have been deleted or moved.
+        val checkStoredOwner = explicitHuman && endedBefore.orEmpty().any { !it.settled }
+        suspend fun storedOwnerMatches(): Boolean {
+            if (!checkStoredOwner) return true
+            return try {
+                conversationRepo.getConversationSummaryOfAssistant(session.id, before.assistantId) != null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
         val humanBefore = session.messageQueue.state.value
         val voiceRevision = voiceCalls.revision.value
         val calls = voiceCalls.list(conversationId = id, limit = 1000)
@@ -3684,6 +3703,10 @@ class ChatService(
             reportSingleLaneFailure(SingleGatewayRecoveryFailure.UNFINISHED_CHECKPOINT, routeLabel)
             return false
         }
+        if (!storedOwnerMatches() || !stillOwner()) {
+            reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
+            return false
+        }
         val idle = try {
             if (review != null && reviewedRoutes != null) {
                 val labels = reviewedRoutes.mapValues { it.value.label() } + (fingerprint to ReviewRoute(provider, model).label())
@@ -3723,6 +3746,10 @@ class ChatService(
                 reportSingleLaneFailure(SingleGatewayRecoveryFailure.UNFINISHED_CHECKPOINT, routeLabel)
                 return@withLock false
             }
+            if (!storedOwnerMatches()) {
+                reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
+                return@withLock false
+            }
             val committed = synchronized(session) {
                 commitRecoveredGatewayLane(stillOwner = ::stillOwner,
                     establishTransportGuard = {
@@ -3752,7 +3779,7 @@ class ChatService(
                     }, releaseMemory = {
                         session.gatewayRecoveryBlocked = false
                         freshHumanInputGates.remove(session.id)
-                        endedGatewayRecoveries.remove(session.id)
+                        if (endedBefore != null) endedGatewayRecoveries.remove(session.id, endedBefore)
                     })
             }
             if (!committed) reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
@@ -3785,6 +3812,79 @@ class ChatService(
         acknowledgedLocalHoldReason: String? = null,
     ): QueueRecoveryResult =
         recoverFutureAutomaticWakes(conversationId, null, acknowledgedLocalHoldReason)
+
+    /**
+     * Explicit human-confirmed cleanup for residual protection holds belonging to a conversation
+     * that has already been permanently deleted from local storage and has no active sentinel rules.
+     * Refuses to clear living conversations, active sessions, active voice calls, or active rules.
+     */
+    suspend fun clearDeletedConversationProtectionRecords(conversationId: Uuid): QueueRecoveryResult =
+        withContext(Dispatchers.Main.immediate) {
+            fun result(phase: QueueRecoveryPhase, text: String) = QueueRecoveryState(phase, text)
+            val id = conversationId.toString()
+            if (gatewayStopInFlight.contains(conversationId) || !queueControls.beginLocalResetIfIdle(conversationId)) {
+                return@withContext result(QueueRecoveryPhase.PENDING, "当前仍有核对或收尾在进行，请稍后再试。")
+            }
+            try {
+                val existingSession = sessions[conversationId]
+                if (existingSession != null && (existingSession.hasUnfinishedJobs() ||
+                        existingSession.submittingMessage != null || existingSession.manualContextWriteInProgress)
+                ) {
+                    return@withContext result(QueueRecoveryPhase.PENDING, "该会话仍有未完成的操作，暂不能清理。")
+                }
+                val stillInDb = withContext(Dispatchers.IO) {
+                    conversationRepo.getConversationById(conversationId) != null
+                }
+                if (stillInDb) {
+                    return@withContext result(
+                        QueueRecoveryPhase.PENDING,
+                        "该会话仍存在于聊天列表中，未执行残留清理；请使用「恢复后续哨兵」按正常流程核对。",
+                    )
+                }
+                val hasEnabledRule = withContext(Dispatchers.IO) {
+                    runCatching {
+                        me.rerere.rikkahub.data.orbis.sentinel.OrbisSentinels.open(context).rules.state.value.rules
+                            .any { it.enabled && it.conversationId == id }
+                    }.getOrDefault(true)
+                }
+                if (hasEnabledRule) {
+                    return@withContext result(
+                        QueueRecoveryPhase.PENDING,
+                        "该已删除会话下仍有启用中的哨兵规则，请先迁移或停用相关规则后再清理残留记录。",
+                    )
+                }
+                val calls = withContext(Dispatchers.IO) { voiceCalls.list(conversationId = id, limit = 1000) }
+                if (calls.size == 1000 || calls.any {
+                        it.status in setOf(OrbisVoiceCallStatus.CONNECTING, OrbisVoiceCallStatus.ACTIVE) ||
+                            it.archiveStatus == OrbisVoiceArchiveStatus.GENERATING
+                    }
+                ) {
+                    return@withContext result(QueueRecoveryPhase.PENDING, "该会话关联通话尚未结束，暂不能清理。")
+                }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    gatewayRecoveryHoldStore.resume(id)
+                    gatewayRecoveryScopeStore.clearDeletedConversationScope(id)
+                    automaticWakeHoldStore.resume(id)
+                    futureAutomaticWakeRecoveryGuard.resume(id)
+                    freshHumanRecoveryStorage.resume(id)
+                    queuePauseStore.resume(id)
+                }
+                endedGatewayRecoveries.remove(conversationId)
+                existingSession?.let { sess ->
+                    synchronized(sess) {
+                        sess.gatewayRecoveryBlocked = false
+                        sess.generationRecoveryBlocked = false
+                    }
+                }
+                result(QueueRecoveryPhase.SUCCESS, "已清理该已删除会话的历史保护残留记录；未补发旧提醒，也不影响现有聊天。")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                result(QueueRecoveryPhase.PENDING, "清理未确认完成，请检查本机存储后重试。")
+            } finally {
+                queueControls.endLocalReset(conversationId)
+            }
+        }
 
     private suspend fun recoverFutureAutomaticWakes(
         conversationId: Uuid,
@@ -3840,10 +3940,7 @@ class ChatService(
                         failureNotice ?: "连接或窗口状态有变化，或仍有连接未确认空闲。请结束正在进行的任务，检查网关后重新核对。")
                 }
                 var transportFailureNotice: String? = null
-                val transportRefreshed = if (session.gatewayRecoveryBlocked ||
-                    gatewayRecoveryHoldStore.status(conversationId.toString()) == QueuePauseStatus.PAUSED ||
-                    gatewayRecoveryScopeStore.hasUnresolvedScope(conversationId.toString()) == true
-                ) {
+                val transportRefreshed = if (futureWakeGatewayProtection(conversationId).needsIdleCheck) {
                     refreshIdleGatewayForAutomaticWake(
                         session,
                         explicitHuman = true,
@@ -3915,10 +4012,7 @@ class ChatService(
                 var expectedFresh = freshBefore
                 var expectedAutomatic = automaticBefore
                 var expectedGuard = guardBefore
-                fun transportClear(): Boolean = !session.gatewayRecoveryBlocked &&
-                    gatewayRecoveryHoldStore.status(id) == QueuePauseStatus.UNPAUSED &&
-                    gatewayRecoveryScopeStore.hasUnresolvedScope(id) == false &&
-                    endedGatewayRecoveries[conversationId].orEmpty().all { it.settled }
+                fun transportClear(): Boolean = !futureWakeGatewayProtection(conversationId).needsReview
                 if (!transportClear()) {
                     val scopeSummary = gatewayRecoveryScopeStore.summary(id)
                     val gatewayHoldStatus = gatewayRecoveryHoldStore.status(id)
@@ -3929,8 +4023,8 @@ class ChatService(
                         scopeSummary == GatewayRecoveryScopeSummary.CONFLICT ->
                             GATEWAY_SCOPE_CONFLICT_GUIDANCE
                         transportFailureNotice != null -> transportFailureNotice!!
-                        endedGatewayRecoveries[conversationId].orEmpty().any { !it.settled } ->
-                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.CAPTURED_OWNER_MISMATCH)
+                        hasUnsettledEndedGateway(conversationId) ->
+                            gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STATE_CHANGED)
                         else -> gatewayWakeRecoveryNotice(scopeSummary)
                     }
                     return@withContext result(QueueRecoveryPhase.PENDING, notice)
@@ -4981,7 +5075,21 @@ class ChatService(
                     conversationId, title = "消息未发送，草稿保留")
                 return false
             }
-            if (orbisQuote != null && !needsHumanContinuation(session, freshHumanInput = true)) {
+            val queueInsteadOfInterrupt = shouldQueueHumanSendWhileGenerating(
+                queueSendEnabled = settingsStore.settingsFlow.value.displaySetting.queueSendWhileGenerating,
+                hasUnfinishedJobs = session.hasUnfinishedJobs(),
+                hasSubmittingMessage = session.submittingMessage != null,
+                humanContinuationActive = session.humanContinuation.value != null,
+                manualContextWriteInProgress = session.manualContextWriteInProgress,
+                generationRecoveryBlocked = session.generationRecoveryBlocked,
+                queuePaused = session.messageQueue.state.value.paused,
+                queueResetting = queueControls.isResetting(session.id),
+                gatewayBlocked = gatewaySubmissionBlocked(session.id),
+                hasUnexecutedTools = session.state.value.currentMessages.any {
+                    it.getTools().any { tool -> !tool.isExecuted }
+                },
+            )
+            if (orbisQuote != null && (!needsHumanContinuation(session, freshHumanInput = true) || queueInsteadOfInterrupt)) {
                 check(session.isInitialized) { "聊天尚未读完，请稍后发送引用。" }
                 session.state.value.requireCurrentQuote(orbisQuote)
             }
@@ -4993,7 +5101,7 @@ class ChatService(
                 )
                 return false
             }
-            if (needsHumanContinuation(session, freshHumanInput = true)) {
+            if (needsHumanContinuation(session, freshHumanInput = true) && !queueInsteadOfInterrupt) {
                 startHumanContinuation(session, QueuedMessage(parts = content.toList(), answer = answer,
                     orbisQuote = orbisQuote, orbisUserMessageTime = captureHumanMessageTime(session),
                     audioAnalysisConfig = captureAudioAnalysisConfig(session, content)))

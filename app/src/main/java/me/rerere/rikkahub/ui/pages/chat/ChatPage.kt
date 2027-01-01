@@ -160,12 +160,22 @@ import org.koin.core.parameter.parametersOf
 import kotlin.uuid.Uuid
 
 @Composable
+private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStatePaused(
+    paused: Boolean,
+): androidx.compose.runtime.State<T> = if (paused) {
+    remember(this) { mutableStateOf(value) }
+} else {
+    collectAsStateWithLifecycle()
+}
+
+@Composable
 fun ChatPage(
     id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null,
     draftId: String? = null,
     onDrawerVisibilityChange: (Boolean) -> Unit = {},
     onStartupReady: (() -> Unit)? = null,
     embeddedInFloatingWindow: Boolean = false,
+    coveredByFullscreenGame: Boolean = false,
 ) {
     val vm: ChatVM = koinViewModel(
         parameters = {
@@ -177,8 +187,9 @@ fun ChatPage(
     val navController = LocalNavController.current
     val scope = rememberCoroutineScope()
 
-    val setting by vm.settings.collectAsStateWithLifecycle()
-    val conversation by vm.conversation.collectAsStateWithLifecycle()
+    val suspendHiddenUi = coveredByFullscreenGame && !embeddedInFloatingWindow
+    val setting by vm.settings.collectAsStatePaused(suspendHiddenUi)
+    val conversation by vm.conversation.collectAsStatePaused(suspendHiddenUi)
     val archiveContext=LocalContext.current
 
     if (conversation.isConsultation) {
@@ -187,13 +198,13 @@ fun ChatPage(
         else "正在开发，暂未开放")
         return
     }
-    val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    val loadingJob by vm.conversationJob.collectAsStatePaused(suspendHiddenUi)
     if (!embeddedInFloatingWindow) {
         ReportForegroundChat(conversation.id.toString(), BuildConfig.ORBIS_ENABLED && !setting.init)
         ObserveChatPresence(BuildConfig.ORBIS_ENABLED && !setting.init && setting.aiGlobalObservation,
             conversation.id.toString())
     }
-    val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
+    val processingStatus by vm.processingStatus.collectAsStatePaused(suspendHiddenUi)
     val processingToaster = LocalToaster.current
     LaunchedEffect(processingStatus) {
         val status = processingStatus ?: return@LaunchedEffect
@@ -204,7 +215,7 @@ fun ChatPage(
     val composerScope = conversationComposerScope(setting, conversation.assistantId)
     val currentChatModel = composerScope?.model
     val enableWebSearch = composerScope?.assistant?.enableWebSearch == true
-    val errors by vm.errors.collectAsStateWithLifecycle()
+    val errors by vm.errors.collectAsStatePaused(suspendHiddenUi)
 
     var manualContextOpen by remember(id) { mutableStateOf(false) }
     var manualSummaryOpen by remember(id) { mutableStateOf(false) }
@@ -361,6 +372,32 @@ fun ChatPage(
             }
             vm.chatListInitialized = true
         }
+    }
+
+    if (suspendHiddenUi) {
+        // When a fullscreen game (e.g. Encounter WebView) completely covers the main ChatPage,
+        // detach the heavy visual tree (ChatList Markdown layout, hazeSource blur layers,
+        // ChatDrawerContent, and imePadding relayouts) so streaming AI replies and WebView IME
+        // input never contend with hidden Compose redraws on the UI/RenderThread.
+        // ViewModel, scroll/bottom-follow state, draft sync, voice call, TTS auto-play, and MCP
+        // approval hosts remain alive and resume synchronously the instant the game exits.
+        val mcpManager: me.rerere.rikkahub.data.ai.mcp.McpManager = koinInject()
+        val batchVoiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
+        me.rerere.rikkahub.ui.components.ai.McpElicitationHost(
+            mcpManager.elicitationBroker, conversation.assistantId.toString(), conversation.id.toString(),
+        )
+        if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.components.ai.StSelfModelAuthHost(
+            mcpManager = mcpManager,
+            assistantId = conversation.assistantId,
+            conversationId = conversation.id.toString(),
+        )
+        if (BuildConfig.ORBIS_ENABLED) me.rerere.rikkahub.ui.pages.orbis.OrbisConnectionSetupPrompt(
+            conversation.assistantId.toString(), conversation.id.toString(), setting,
+            inCall = batchVoiceState.phase != VoicePhase.Off,
+        )
+        TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
+        Box(Modifier.fillMaxSize())
+        return
     }
 
     me.rerere.rikkahub.ui.pages.orbis.AssistantThemeProvider(conversation.assistantId.toString(),

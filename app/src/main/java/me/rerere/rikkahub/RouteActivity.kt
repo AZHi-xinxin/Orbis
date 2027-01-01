@@ -673,6 +673,11 @@ internal fun OrbisFloatingNavHost(
     }
 }
 
+internal fun resolveOrbisChatCoveredByFullscreenGame(
+    embeddedInFloatingWindow: Boolean,
+    hasFullscreenGame: Boolean,
+): Boolean = !embeddedInFloatingWindow && hasFullscreenGame
+
 internal fun resolveOrbisChatAnimationVisible(
     embeddedInFloatingWindow: Boolean,
     isCurrentTopRoute: Boolean,
@@ -701,6 +706,10 @@ private fun orbisAppEntryProvider(
             + NavDisplay.popTransitionSpec { fadeIn() togetherWith fadeOut() }
     ) { key ->
         val startupShown = startupVisible()
+        val coveredByFullscreenGame = resolveOrbisChatCoveredByFullscreenGame(
+            embeddedInFloatingWindow = embeddedInFloatingWindow,
+            hasFullscreenGame = hasFullscreenGame(),
+        )
         CompositionLocalProvider(
             LocalOrbisChatAnimationVisible provides resolveOrbisChatAnimationVisible(
                 embeddedInFloatingWindow = embeddedInFloatingWindow,
@@ -728,6 +737,7 @@ private fun orbisAppEntryProvider(
                 onStartupReady = if (!embeddedInFloatingWindow && startupShown && key == startScreen)
                     ({ onStartupReady(key.id) }) else null,
                 embeddedInFloatingWindow = embeddedInFloatingWindow,
+                coveredByFullscreenGame = coveredByFullscreenGame,
             )
         }
     }

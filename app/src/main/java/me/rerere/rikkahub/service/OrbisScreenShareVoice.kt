@@ -61,7 +61,15 @@ internal suspend fun startScreenShareVoice(context: Context) {
         }
         check(share.state.value.sessionId == current.sessionId)
         check(voice.start(call.id, conversation, assistant?.name.orEmpty(),
-            createAsr = { createVoiceAsr(context.applicationContext, koin.get<OkHttpClient>(), checkNotNull(settings.getSelectedASRProvider())) },
+            createAsr = {
+                val live = koin.get<SettingsStore>().settingsFlow.value
+                createVoiceAsr(
+                    context.applicationContext,
+                    koin.get<OkHttpClient>(),
+                    checkNotNull(live.getSelectedASRProvider() ?: settings.getSelectedASRProvider()),
+                    audioSource = live.displaySetting.voiceCallAudioSource,
+                )
+            },
             enqueueMessage = { chat.enqueueVoiceCallUtterance(conversation, call.id, it) },
             speak = { text ->
                 val spoken = text.stripMarkdown()
