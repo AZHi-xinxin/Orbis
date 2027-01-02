@@ -7,10 +7,12 @@ import android.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
+import me.rerere.rikkahub.data.orbis.community.CommunityScreenCache
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -62,13 +64,18 @@ internal fun marketAtomic(file: File, bytes: ByteArray) {
 
 /** Credentials are Keystore-encrypted and excluded from all ordinary app backups. */
 internal class MarketClient(context: Context) {
-    private val root = File(context.noBackupFilesDir, "orbis-market").apply { mkdirs() }
-    private val stickerCacheDir = File(context.cacheDir, "orbis-market-stickers").apply { mkdirs() }
-    private val session = File(root, "session.enc")
-    private val pending = File(root, "pending.json")
-    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .callTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
-    private val creationDownloadRoots = listOf(context.cacheDir, context.noBackupFilesDir).map { it.canonicalFile }
+    private val appContext = context.applicationContext ?: context
+    private val root: File by lazy { File(appContext.noBackupFilesDir, "orbis-market") }
+    private val stickerCacheDir: File by lazy { File(appContext.cacheDir, "orbis-market-stickers") }
+    private val session: File by lazy { File(root, "session.enc") }
+    private val pending: File by lazy { File(root, "pending.json") }
+    private val creationDownloadRoots: List<File> by lazy {
+        listOf(appContext.cacheDir, appContext.noBackupFilesDir).map { it.canonicalFile }
+    }
+    private val uiSnapshotKey: String = runCatching { appContext.packageName }.getOrDefault("")
+    private fun publishUiSnapshot(creds: JsonObject?) {
+        uiSnapshots[uiSnapshotKey] = MarketSessionUiState.fromCredentials(creds)
+    }
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return store.getKey("orbis-market-session-v1", null) as? SecretKey ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
@@ -76,12 +83,24 @@ internal class MarketClient(context: Context) {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build()); generateKey()
         }
     }
-    private fun credentials(): JsonObject? = synchronized(lock) {
-        if (!session.exists()) return@synchronized null
-        val bytes = AtomicFile(session).readFully()
+    private fun decryptSessionFile(file: File): JsonObject? {
+        if (!file.exists()) return null
+        val bytes = AtomicFile(file).readFully()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-        Json.parseToJsonElement(cipher.doFinal(bytes.copyOfRange(12, bytes.size)).decodeToString()).jsonObject
+        return Json.parseToJsonElement(cipher.doFinal(bytes.copyOfRange(12, bytes.size)).decodeToString()).jsonObject
+    }
+    private fun credentials(forceRefresh: Boolean = false): JsonObject? = synchronized(lock) {
+        sessionCache.getOrLoad(session, forceRefresh = forceRefresh, loader = ::decryptSessionFile)
+            .also(::publishUiSnapshot)
+    }
+    /** Pure lock-free, filesystem-free in-memory snapshot for first-frame UI preview. */
+    fun peekSessionUiState(): MarketSessionUiState? = uiSnapshots[uiSnapshotKey]
+    suspend fun loadSessionUiState(): MarketSessionUiState = withContext(Dispatchers.IO) {
+        runCatching { MarketSessionUiState.fromCredentials(credentials()) }.getOrDefault(MarketSessionUiState.SIGNED_OUT)
+    }
+    suspend fun loadCommunityOwner(): String? = withContext(Dispatchers.IO) {
+        runCatching { communityOwner() }.getOrNull()
     }
     fun hasSession(): Boolean = runCatching { credentials()?.ms("token")?.isNotBlank() == true }.getOrDefault(false)
     internal fun communityOwner(): String? = credentials()?.takeIf { it.ms("token").isNotBlank() }?.ms("owner")
@@ -126,7 +145,7 @@ internal class MarketClient(context: Context) {
                     }
                 }
             }).build()
-        val call = http.newCall(request).also { it.timeout().timeout(180, TimeUnit.SECONDS) }
+        val call = sharedWriteHttp.newCall(request).also { it.timeout().timeout(180, TimeUnit.SECONDS) }
         call.execute().use { response ->
             val source = response.body?.source() ?: error("服务未返回内容")
             source.request(512 * 1024L + 1)
@@ -153,7 +172,7 @@ internal class MarketClient(context: Context) {
             .header("Authorization", "Bearer ${identity.ms("token")}").get().build()
         val temporary = File.createTempFile("creation-download-", ".tmp", target.parentFile)
         try {
-            http.newCall(request).also { it.timeout().timeout(120, TimeUnit.SECONDS) }.execute().use { response ->
+            sharedReadHttp.newCall(request).also { it.timeout().timeout(120, TimeUnit.SECONDS) }.execute().use { response ->
                 val body = response.body ?: error("服务未返回内容")
                 if (!response.isSuccessful) {
                     val source = body.source(); source.request(32769)
@@ -223,8 +242,9 @@ internal class MarketClient(context: Context) {
         else require(method == "GET")
         // Ten drawing seats may queue behind the isolated single-browser renderer.
         val drawingRequest=path=="/api/drawguess/script_pass" && body?.ms("action")=="canvas"
+        val baseHttp=httpClientFor(method)
         val requestHttp=if(drawingRequest)
-            http.newBuilder().readTimeout(48,TimeUnit.SECONDS).build() else http
+            baseHttp.newBuilder().readTimeout(48,TimeUnit.SECONDS).build() else baseHttp
         // The optional ending recap/receipt must not inherit the normal 40-second blocking call.
         val call=requestHttp.newCall(builder.build());call.timeout().timeout(if(quickEnding) 2 else if(upload!=null) 120 else if(drawingRequest) 50 else 40,TimeUnit.SECONDS)
         call.execute().use { response ->
@@ -264,18 +284,25 @@ internal class MarketClient(context: Context) {
         if (pending.exists()) Json.parseToJsonElement(AtomicFile(pending).readFully().decodeToString()).jsonObject else null
     }
     private fun storeSession(value: JsonObject) = synchronized(lock) {
+        val previousOwner = runCatching { credentials()?.ms("owner") }.getOrNull()
         val user = value["user"]!!.jsonObject
+        val nextOwner = user.ms("id")
         val saved = buildJsonObject {
             put("token", value.ms("token"))
-            put("owner", user.ms("id"))
+            put("owner", nextOwner)
             user.ms("login").takeIf { it.isNotBlank() }?.let { put("login", it) }
             value["recovery_code"]?.let { put("recovery_code", it) }
         }
         seal(saved)
+        if (!previousOwner.isNullOrBlank() && previousOwner != nextOwner) {
+            CommunityScreenCache.clear(previousOwner)
+        }
     }
     private fun seal(saved: JsonObject) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key())
         marketAtomic(session, cipher.iv + cipher.doFinal(saved.toString().toByteArray()))
+        sessionCache.recordWrite(session, saved)
+        publishUiSnapshot(saved)
     }
     suspend fun get(path: String): JsonObject = request("GET", path)
     internal suspend fun authorGet(owner: String, path: String): JsonObject {
@@ -411,7 +438,7 @@ internal class MarketClient(context: Context) {
             .header("Authorization", "Bearer $token")
             .get()
             .build()
-        http.newCall(req).execute().use { response ->
+        sharedReadHttp.newCall(req).execute().use { response ->
             val body = response.body ?: error("表情图片加载失败")
             if (!response.isSuccessful) {
                 val raw = body.source().let { s -> s.request(16385); s.readByteArray(minOf(s.buffer.size, 16385)) }
@@ -453,7 +480,12 @@ internal class MarketClient(context: Context) {
             }
         }
         synchronized(lock) {
-            if (marketLogoutShouldClearSession(before, credentials())) AtomicFile(session).delete()
+            if (marketLogoutShouldClearSession(before, credentials(forceRefresh = true))) {
+                AtomicFile(session).delete()
+                sessionCache.recordWrite(session, null)
+                publishUiSnapshot(null)
+                before?.ms("owner")?.takeIf { it.isNotBlank() }?.let(CommunityScreenCache::clear)
+            }
         }
     }
     private suspend fun request(method: String, path: String, body: JsonObject? = null, id: String? = null, authenticated: Boolean = true, tokenOverride: String? = null, quick: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
@@ -464,20 +496,56 @@ internal class MarketClient(context: Context) {
         sentToken?.let { builder.header("Authorization", "Bearer $it") }
         id?.let { builder.header("Idempotency-Key", it) }
         if (method == "POST") builder.post((body ?: buildJsonObject {}).toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-        val call = http.newCall(builder.build())
+        val call = httpClientFor(method).newCall(builder.build())
         if (quick) call.timeout().timeout(1200, TimeUnit.MILLISECONDS)
         call.execute().use { response ->
             val raw = response.body?.source()?.let { source -> source.request(512 * 1024L + 1); source.readByteArray(minOf(source.buffer.size, 512 * 1024L + 1)) } ?: error("服务未返回内容")
             check(raw.size <= 512 * 1024) { "服务返回内容过大" }
             val result = runCatching { Json.parseToJsonElement(raw.decodeToString()).jsonObject }.getOrElse { error("服务返回格式异常，请保留待核对请求。") }
             if (response.code == 401 && authenticated) synchronized(lock) {
-                credentials()?.takeIf { it.ms("token") == sentToken }?.let { seal(JsonObject(it - "token")) }
+                credentials(forceRefresh = true)?.takeIf { it.ms("token") == sentToken }?.let {
+                    seal(JsonObject(it - "token"))
+                    it.ms("owner").takeIf { owner -> owner.isNotBlank() }?.let(CommunityScreenCache::clear)
+                }
             }
             if (!response.isSuccessful) throw MarketProblem(response.code, result)
             result
         }
     }
-    companion object { private val lock = Any() }
+    companion object {
+        private val lock = Any()
+        private val sessionCache = MarketSessionCache()
+        private val uiSnapshots = java.util.concurrent.ConcurrentHashMap<String, MarketSessionUiState>()
+        /**
+         * Process-wide shared OkHttp pool for consult.azhi-xinxin.cn (community, market, tabletop).
+         * Read (GET) and write (POST) clients share the exact same ConnectionPool and Dispatcher:
+         * - Idle keep-alive is bounded to 12s (safely below the server's 15s keep-alive timeout) so
+         *   single-attempt POSTs never pick up an already FIN-closed socket while active 7s polling
+         *   and burst UI navigations still enjoy full TCP/TLS reuse.
+         * - GET enables retryOnConnectionFailure(true) to recover transparently from idle resets.
+         * - POST keeps retryOnConnectionFailure(false) so side-effecting requests strictly remain single-attempt.
+         */
+        internal const val SHARED_KEEP_ALIVE_SECONDS = 12L
+        internal val sharedWriteHttp: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectionPool(ConnectionPool(8, SHARED_KEEP_ALIVE_SECONDS, TimeUnit.SECONDS))
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(25, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false)
+                .build()
+        }
+        internal val sharedReadHttp: OkHttpClient by lazy {
+            sharedWriteHttp.newBuilder()
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+        internal fun httpClientFor(method: String): OkHttpClient =
+            if (method.equals("GET", ignoreCase = true)) sharedReadHttp else sharedWriteHttp
+    }
 }
 internal class MarketProblem(val status: Int, val details: JsonObject) : Exception(details.ms("message"))
 internal data class MarketBinaryReceipt(val mediaType: String, val bytes: Long, val sha256: String)

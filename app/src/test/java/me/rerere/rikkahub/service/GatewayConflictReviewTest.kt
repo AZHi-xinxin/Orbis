@@ -166,4 +166,106 @@ class GatewayConflictReviewTest {
         }
         assertTrue(reviewedGatewayFailureNotice(unsupportedCurrent).contains("同一助手新建聊天"))
     }
+
+    @Test fun unsupportedDirectRoutesCanBeExplicitlyAcknowledgedWhileRealStBusyOrUnconfirmedStillBlocks() = runTest {
+        val review = setup()
+        val labels = mapOf(first to "DeepSeek · deepseek-flash", second to "ST 网关 · 主模型")
+
+        // 1. Without ack: ST IDLE + direct UNSUPPORTED returns UnsupportedRoutes (not RouteNotIdle).
+        val firstPass = reviewedGatewaysProbeOutcome(review, labels, { true }) { fp ->
+            if (fp == first) OrbisGatewayThreadState.UNSUPPORTED else OrbisGatewayThreadState.IDLE
+        }
+        assertTrue(firstPass is ReviewedGatewayProbeOutcome.UnsupportedRoutes)
+        val routes = (firstPass as ReviewedGatewayProbeOutcome.UnsupportedRoutes).routes
+        assertEquals(listOf(first), routes.map { it.fingerprint })
+        assertTrue(routes.single().displayLabel().contains("DeepSeek · deepseek-flash"))
+        assertFalse(routes.single().toString().contains(first))
+
+        // 2. With exact fingerprint ack: ST IDLE + direct UNSUPPORTED succeeds as AllIdle.
+        val ackPass = reviewedGatewaysProbeOutcome(
+            review = review,
+            labels = labels,
+            stillOwner = { true },
+            acknowledgedUnsupportedFingerprints = setOf(first),
+        ) { fp ->
+            if (fp == first) OrbisGatewayThreadState.UNSUPPORTED else OrbisGatewayThreadState.IDLE
+        }
+        assertEquals(ReviewedGatewayProbeOutcome.AllIdle, ackPass)
+
+        // 3. Even WITH ack on direct route, if real ST gateway is BUSY or UNCONFIRMED, it MUST still block!
+        for (hardBlocker in listOf(
+            OrbisGatewayThreadState.BUSY,
+            OrbisGatewayThreadState.OWNED_BUSY,
+            OrbisGatewayThreadState.UNCONFIRMED,
+        )) {
+            val blocked = reviewedGatewaysProbeOutcome(
+                review = review,
+                labels = labels,
+                stillOwner = { true },
+                acknowledgedUnsupportedFingerprints = setOf(first),
+            ) { fp ->
+                if (fp == second) hardBlocker else OrbisGatewayThreadState.UNSUPPORTED
+            }
+            assertTrue("Expected RouteNotIdle for $hardBlocker", blocked is ReviewedGatewayProbeOutcome.RouteNotIdle)
+            assertEquals(hardBlocker, (blocked as ReviewedGatewayProbeOutcome.RouteNotIdle).state)
+        }
+
+        // 4. Even if the acknowledged route itself returns BUSY/UNCONFIRMED on re-probe, ack MUST NOT bypass it!
+        val changedToBusy = reviewedGatewaysProbeOutcome(
+            review = review,
+            labels = labels,
+            stillOwner = { true },
+            acknowledgedUnsupportedFingerprints = setOf(first),
+        ) { fp ->
+            if (fp == first) OrbisGatewayThreadState.BUSY else OrbisGatewayThreadState.IDLE
+        }
+        assertTrue(changedToBusy is ReviewedGatewayProbeOutcome.RouteNotIdle)
+        assertEquals(OrbisGatewayThreadState.BUSY, (changedToBusy as ReviewedGatewayProbeOutcome.RouteNotIdle).state)
+
+        // 5. If historical route is UNSUPPORTED and current route is BUSY, BUSY takes precedence over UnsupportedRoutes!
+        val unsupportedThenBusy = reviewedGatewaysProbeOutcome(
+            review = review,
+            labels = labels,
+            stillOwner = { true },
+        ) { fp ->
+            if (fp == second) OrbisGatewayThreadState.UNSUPPORTED else OrbisGatewayThreadState.BUSY
+        }
+        assertTrue(unsupportedThenBusy is ReviewedGatewayProbeOutcome.RouteNotIdle)
+        assertEquals(OrbisGatewayThreadState.BUSY, (unsupportedThenBusy as ReviewedGatewayProbeOutcome.RouteNotIdle).state)
+
+        // 6. Both routes UNSUPPORTED: requires ack for BOTH fingerprints; partial ack still returns remaining route.
+        val bothUnsupported = reviewedGatewaysProbeOutcome(review, labels, { true }) {
+            OrbisGatewayThreadState.UNSUPPORTED
+        }
+        assertTrue(bothUnsupported is ReviewedGatewayProbeOutcome.UnsupportedRoutes)
+        assertEquals(setOf(first, second), (bothUnsupported as ReviewedGatewayProbeOutcome.UnsupportedRoutes).routes.map { it.fingerprint }.toSet())
+        val partialAck = reviewedGatewaysProbeOutcome(
+            review = review,
+            labels = labels,
+            stillOwner = { true },
+            acknowledgedUnsupportedFingerprints = setOf(second),
+        ) { OrbisGatewayThreadState.UNSUPPORTED }
+        assertTrue(partialAck is ReviewedGatewayProbeOutcome.UnsupportedRoutes)
+        assertEquals(listOf(first), (partialAck as ReviewedGatewayProbeOutcome.UnsupportedRoutes).routes.map { it.fingerprint })
+        val fullAck = reviewedGatewaysProbeOutcome(
+            review = review,
+            labels = labels,
+            stillOwner = { true },
+            acknowledgedUnsupportedFingerprints = setOf(first, second),
+        ) { OrbisGatewayThreadState.UNSUPPORTED }
+        assertEquals(ReviewedGatewayProbeOutcome.AllIdle, fullAck)
+    }
+
+    @Test fun singleScopeSnapshotReadsSingleOnlyAndClearsCleanly() {
+        val localStore = open()
+        localStore.record(id, first, owner.toString())
+        val single = checkNotNull(localStore.singleSnapshot(id))
+        assertTrue(single.isSingleScope)
+        assertEquals(listOf(first), single.fingerprints)
+        assertNull(localStore.conflict(id))
+        // Recording a second distinct route promotes to CONFLICT and invalidates singleSnapshot.
+        localStore.record(id, second, owner.toString())
+        assertNull(localStore.singleSnapshot(id))
+        assertNotNull(localStore.conflict(id))
+    }
 }

@@ -98,6 +98,12 @@ interface CustomTtsState {
     /** Stops the current speech and clears the queue. */
     fun stop()
 
+    /**
+     * Monotonic generation incremented whenever [stop] is called.
+     * Lets streaming auto-read detect an explicit mid-reply user stop without breaking existing implementers.
+     */
+    fun currentStopGeneration(): Int = 0
+
     /** Pauses the current playback. */
     fun pause()
 
@@ -130,6 +136,7 @@ private class CustomTtsStateImpl(
 
     private val scope = CoroutineScope(Dispatchers.Main)
     private var currentJob: Job? = null
+    private val stopGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
     override val isAvailable: StateFlow<Boolean> get() = controller.isAvailable
     override val isSpeaking: StateFlow<Boolean> get() = controller.isSpeaking
@@ -150,8 +157,11 @@ private class CustomTtsStateImpl(
     }
 
     override fun stop() {
+        stopGeneration.incrementAndGet()
         controller.stop()
     }
+
+    override fun currentStopGeneration(): Int = stopGeneration.get()
 
     override fun pause() {
         controller.pause()

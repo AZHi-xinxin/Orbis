@@ -137,6 +137,7 @@ internal fun createOrbisToolFoldingTool(
     readState: () -> OrbisToolFoldingSnapshot?,
     saveState: suspend (enabled: Boolean, config: OrbisToolFoldingConfig) -> Boolean,
     catalogProvider: () -> List<Tool>,
+    discoveryStore: OrbisToolDiscoveryStore? = null,
 ): Tool = Tool(
     name = TOOL_FOLDING_TOOL,
     description = "自定义本助手的工具折叠与精简模式（与人类后台勾选权限完全一致，下一轮对话生效）。action=status 查看当前折叠开关、全部精简开关及各工具状态；action=set 可开关折叠(enabled)、开关全部精简(compact_direct：未折叠工具仅发名称与一句话定义)、应用一键预设(preset=default/all_direct/fold_all)，或自定义把常用工具放直出(unfold)、把低频工具折叠(fold)。不会修改工具权限或其他助手。",
@@ -167,7 +168,8 @@ internal fun createOrbisToolFoldingTool(
                     put("maxItems", 200)
                     put("description", "仅 set：要保留常用直出（不折叠）的工具名列表。")
                 })
-                put("query", agentProperty("string", "仅 status：按工具名或本地备注筛选，最多80字。"))
+                put("query", agentProperty("string", "仅 status：按工具名、中文分类、自定义别名或本地备注筛选，最多80字。"))
+                put("category", agentProperty("string", "仅 status：按中文分类筛选（如外观与互动、日程与生活、MCP等，最多40字）。"))
                 put("filter", buildJsonObject {
                     put("type", "string")
                     put("enum", JsonArray(listOf("all", "folded", "direct").map(::JsonPrimitive)))
@@ -184,7 +186,7 @@ internal fun createOrbisToolFoldingTool(
             val args = rawInput as? JsonObject ?: error("invalid_parameters")
             val action = agentString(args, "action")
             val allowedKeys = when (action) {
-                "status" -> setOf("action", "query", "filter", "offset")
+                "status" -> setOf("action", "query", "category", "filter", "offset")
                 "set" -> setOf("action", "enabled", "compact_direct", "preset", "fold", "unfold")
                 else -> error("invalid_action")
             }
@@ -197,6 +199,8 @@ internal fun createOrbisToolFoldingTool(
                 "status" -> {
                     val query = agentString(args, "query").trim()
                     require(query.length <= 80) { "invalid_parameters" }
+                    val categoryFilter = agentString(args, "category").trim()
+                    require(categoryFilter.length <= 40) { "invalid_parameters" }
                     val filter = agentString(args, "filter", "all")
                     require(filter in setOf("all", "folded", "direct")) { "invalid_parameters" }
                     val offset = if ("offset" !in args) 0 else args["offset"]?.jsonPrimitive
@@ -207,7 +211,9 @@ internal fun createOrbisToolFoldingTool(
                         val name: String,
                         val originalName: String?,
                         val approvalLabel: String?,
+                        val category: String,
                         val remark: String?,
+                        val aliases: List<String>,
                         val folded: Boolean,
                         val locked: Boolean,
                     )
@@ -218,7 +224,9 @@ internal fun createOrbisToolFoldingTool(
                             name = tool.name,
                             originalName = tool.originalMcpName,
                             approvalLabel = tool.hostApproval?.label,
+                            category = orbisToolCategory(tool),
                             remark = orbisLocalToolRemark(tool.name),
+                            aliases = discoveryStore?.aliasesFor(tool).orEmpty(),
                             folded = folded,
                             locked = locked,
                         )
@@ -229,12 +237,16 @@ internal fun createOrbisToolFoldingTool(
                             "direct" -> !item.folded
                             else -> true
                         }
+                        val matchCategory = categoryFilter.isEmpty() ||
+                            item.category.contains(categoryFilter, ignoreCase = true)
                         val matchQuery = query.isEmpty() ||
                             item.name.contains(query, ignoreCase = true) ||
                             (item.originalName?.contains(query, ignoreCase = true) == true) ||
                             (item.approvalLabel?.contains(query, ignoreCase = true) == true) ||
-                            (item.remark?.contains(query, ignoreCase = true) == true)
-                        matchFilter && matchQuery
+                            item.category.contains(query, ignoreCase = true) ||
+                            (item.remark?.contains(query, ignoreCase = true) == true) ||
+                            item.aliases.any { it.contains(query, ignoreCase = true) }
+                        matchFilter && matchCategory && matchQuery
                     }
                     val page = filtered.drop(offset).take(60)
                     agentReply(buildJsonObject {
@@ -249,13 +261,29 @@ internal fun createOrbisToolFoldingTool(
                         put("folded_count", allItems.count { it.folded })
                         put("matched", filtered.size)
                         put("offset", offset)
+                        if (query.isEmpty() && categoryFilter.isEmpty()) {
+                            val grouped = allItems.groupBy { it.category }.toSortedMap()
+                            put("categories", buildJsonArray {
+                                for ((cat, items) in grouped) {
+                                    add(buildJsonObject {
+                                        put("category", cat)
+                                        put("total", items.size)
+                                        put("folded", items.count { it.folded })
+                                    })
+                                }
+                            })
+                        }
                         put("tools", buildJsonArray {
                             for (item in page) {
                                 add(buildJsonObject {
                                     put("name", item.name)
+                                    put("category", item.category)
                                     item.originalName?.let { put("original_name", it) }
                                     // Local Orbis tools only: never invent remarks for MCP/external tools.
                                     item.remark?.let { put("remark", it) }
+                                    if (item.aliases.isNotEmpty()) {
+                                        put("aliases", JsonArray(item.aliases.map(::JsonPrimitive)))
+                                    }
                                     put("folded", item.folded)
                                     if (item.locked) put("locked_direct", true)
                                 })

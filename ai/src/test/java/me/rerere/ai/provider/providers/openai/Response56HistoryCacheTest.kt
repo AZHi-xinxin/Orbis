@@ -27,6 +27,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -392,5 +393,190 @@ class Response56HistoryCacheTest {
         assertEquals(listOf(0), plan.indices)
         assertTrue("fixed timestamp" in plan.body.toString())
         assertTrue("conditional" in plan.body.toString())
+    }
+
+    @Test
+    fun hybridModeLocksOnlyFirstHistoricalBreakpointTo12hAndOmitsTopLevelOptions() {
+        val hybridProvider = provider.copy(openAi56CacheTtl = OpenAiPromptCacheTtl.HYBRID_12H_30M)
+        val messages = listOf(
+            UIMessage.system("stable-system"),
+            UIMessage.user("turn-1"),
+            UIMessage.assistant("reply-1"),
+            UIMessage.user("turn-2"),
+            UIMessage.assistant("reply-2"),
+            UIMessage.user("turn-3"),
+            UIMessage.assistant("reply-3"),
+            UIMessage.user("turn-4-active"),
+        )
+        val flags = mutableListOf<Boolean>()
+        var coldStart: Response56HistoryCache.ColdStartPrefixMeta? = null
+        val raw = api.buildRequestBody(hybridProvider, messages, params, true, flags) { coldStart = it }
+        assertNull(coldStart)
+        val projected = checkNotNull(api.projectResponse56History(hybridProvider, params, raw, endpoint, flags, coldStart))
+        val wired = api.applyResponse56CacheTtl(hybridProvider, params, projected.body, endpoint)
+
+        // Never emits top-level prompt_cache_options in hybrid mode (nor on Chat Completions).
+        assertFalse("prompt_cache_options" in wired)
+        assertEquals(two, Response56HistoryCache.applyCacheTtlOption(two, chatUrl.toHttpUrl(), OpenAiPromptCacheTtl.HYBRID_12H_30M, false, emptyList()))
+
+        assertEquals(listOf(0, 2, 4), projected.indices)
+        val input = wired.getValue("input").jsonArray
+        val firstBp = input[0].jsonObject.getValue("content").jsonArray.last().jsonObject.getValue(marker).jsonObject
+        val secondBp = input[2].jsonObject.getValue("content").jsonArray.last().jsonObject.getValue(marker).jsonObject
+        val thirdBp = input[4].jsonObject.getValue("content").jsonArray.last().jsonObject.getValue(marker).jsonObject
+        assertEquals(JsonPrimitive("explicit"), firstBp["mode"])
+        assertEquals(JsonPrimitive("12h"), firstBp["ttl"])
+        assertEquals(JsonPrimitive("explicit"), secondBp["mode"])
+        assertFalse("ttl" in secondBp)
+        assertEquals(JsonPrimitive("explicit"), thirdBp["mode"])
+        assertFalse("ttl" in thirdBp)
+        // Current active turn stays untouched (inherits implicit 30m).
+        assertEquals(raw.getValue("input").jsonArray.last(), input.last())
+    }
+
+    @Test
+    fun hybridColdStartSplitsReplayablePrefixFromTrailingTransientRecallAndMatchesTurn2Prefix() {
+        val hybridProvider = provider.copy(openAi56CacheTtl = OpenAiPromptCacheTtl.HYBRID_12H_30M)
+        val human = UIMessagePart.Text("你好呀，帮我规划一下")
+        val time = UIMessagePart.Text(
+            "[2027-01-01 15:00]",
+            buildJsonObject {
+                put("source", "orbis_user_message_time")
+                put("request_only", true)
+                put("human_authored", false)
+                put("orbis_user_message_time_projection", true)
+            },
+        )
+        val recall = UIMessagePart.Text(
+            "[temporary_local_recall]",
+            buildJsonObject {
+                put("source", "orbis_local_memory")
+                put("request_only", true)
+                put("human_authored", false)
+            },
+        )
+
+        // Turn 1 cold start (step 0): human + fixed time + trailing transient recall
+        val turn1Messages = listOf(
+            UIMessage.system("stable-system"),
+            UIMessage.user("").copy(parts = listOf(human, time, recall)),
+        )
+        val flags1 = mutableListOf<Boolean>()
+        var cold1: Response56HistoryCache.ColdStartPrefixMeta? = null
+        val raw1 = api.buildRequestBody(hybridProvider, turn1Messages, params.copy(orbisStepIndex = 0), true, flags1) { cold1 = it }
+        assertNotNull(cold1)
+        assertFalse(cold1.toString().contains("你好呀"))
+        val proj1 = checkNotNull(api.projectResponse56History(hybridProvider, params.copy(orbisStepIndex = 0), raw1, endpoint, flags1, cold1))
+        assertEquals(listOf(0), proj1.indices)
+        val blocks1 = proj1.body.getValue("input").jsonArray[0].jsonObject.getValue("content").jsonArray
+        assertEquals(3, blocks1.size)
+        assertFalse(marker in blocks1[0].jsonObject)
+        assertEquals(JsonPrimitive("12h"), blocks1[1].jsonObject[marker]?.jsonObject?.get("ttl"))
+        assertEquals(JsonPrimitive("explicit"), blocks1[1].jsonObject[marker]?.jsonObject?.get("mode"))
+        assertFalse(marker in blocks1[2].jsonObject)
+
+        // Turn 2: Turn 1 becomes historical WITHOUT the transient recall block; prefix matches Turn 1 up to 12h breakpoint byte-for-byte!
+        val turn2Messages = listOf(
+            UIMessage.system("stable-system"),
+            UIMessage.user("").copy(parts = listOf(human, time)),
+            UIMessage.assistant("好的，我来安排"),
+            UIMessage.user("第二步呢"),
+        )
+        val flags2 = mutableListOf<Boolean>()
+        var cold2: Response56HistoryCache.ColdStartPrefixMeta? = null
+        val raw2 = api.buildRequestBody(hybridProvider, turn2Messages, params.copy(orbisStepIndex = 0), true, flags2) { cold2 = it }
+        assertNull(cold2)
+        val proj2 = checkNotNull(api.projectResponse56History(hybridProvider, params.copy(orbisStepIndex = 0), raw2, endpoint, flags2, cold2))
+        val blocks2 = proj2.body.getValue("input").jsonArray[0].jsonObject.getValue("content").jsonArray
+        assertEquals(blocks1.take(2), blocks2)
+    }
+
+    @Test
+    fun hybridColdStartConservativelyFallsBackOnLeadingDynamicMediaStepGt0AndNonHybridModes() {
+        val hybridProvider = provider.copy(openAi56CacheTtl = OpenAiPromptCacheTtl.HYBRID_12H_30M)
+        val human = UIMessagePart.Text("你好")
+        val leadingInjected = UIMessagePart.Text(
+            "[prompt_injection]",
+            buildJsonObject {
+                put("source", "orbis_prompt_injection")
+                put("request_only", true)
+                put("human_authored", false)
+            },
+        )
+
+        // 1. Leading transient block before human -> must NOT mark 12h
+        run {
+            val flags = mutableListOf<Boolean>()
+            var cold: Response56HistoryCache.ColdStartPrefixMeta? = null
+            val raw = api.buildRequestBody(
+                hybridProvider,
+                listOf(UIMessage.system("s"), UIMessage.user("").copy(parts = listOf(leadingInjected, human))),
+                params.copy(orbisStepIndex = 0),
+                true,
+                flags,
+            ) { cold = it }
+            assertNull(cold)
+            assertNull(api.projectResponse56History(hybridProvider, params.copy(orbisStepIndex = 0), raw, endpoint, flags, cold))
+        }
+
+        // 2. Interleaved transient between two human blocks -> must NOT mark 12h
+        run {
+            val flags = mutableListOf<Boolean>()
+            var cold: Response56HistoryCache.ColdStartPrefixMeta? = null
+            val raw = api.buildRequestBody(
+                hybridProvider,
+                listOf(UIMessage.system("s"), UIMessage.user("").copy(parts = listOf(human, leadingInjected, human))),
+                params.copy(orbisStepIndex = 0),
+                true,
+                flags,
+            ) { cold = it }
+            assertNull(cold)
+            assertNull(api.projectResponse56History(hybridProvider, params.copy(orbisStepIndex = 0), raw, endpoint, flags, cold))
+        }
+
+        // 3. Synthetic worldbook before real user -> input.size != 1, must NOT mark 12h
+        run {
+            val flags = mutableListOf<Boolean>()
+            var cold: Response56HistoryCache.ColdStartPrefixMeta? = null
+            val raw = api.buildRequestBody(
+                hybridProvider,
+                listOf(UIMessage.system("s"), UIMessage.user("wb").copy(isSynthetic = true), UIMessage.user("hi")),
+                params.copy(orbisStepIndex = 0),
+                true,
+                flags,
+            ) { cold = it }
+            assertNull(cold)
+            assertNull(api.projectResponse56History(hybridProvider, params.copy(orbisStepIndex = 0), raw, endpoint, flags, cold))
+        }
+
+        // 4. Tool continuation stepIndex > 0 -> must NOT mark cold-start 12h
+        run {
+            val flags = mutableListOf<Boolean>()
+            var cold: Response56HistoryCache.ColdStartPrefixMeta? = null
+            val raw = api.buildRequestBody(
+                hybridProvider,
+                listOf(UIMessage.system("s"), UIMessage.user("hi")),
+                params.copy(orbisStepIndex = 1),
+                true,
+                flags,
+            ) { cold = it }
+            assertNotNull(cold)
+            assertNull(api.projectResponse56History(hybridProvider, params.copy(orbisStepIndex = 1), raw, endpoint, flags, cold))
+        }
+
+        // 5. Pure 30m or pure 12h modes do NOT trigger cold-start split
+        for (nonHybrid in listOf(OpenAiPromptCacheTtl.DEFAULT_30M, OpenAiPromptCacheTtl.TWELVE_HOURS)) {
+            val p = provider.copy(openAi56CacheTtl = nonHybrid)
+            val flags = mutableListOf<Boolean>()
+            var cold: Response56HistoryCache.ColdStartPrefixMeta? = null
+            val raw = api.buildRequestBody(p, listOf(UIMessage.system("s"), UIMessage.user("hi")), params.copy(orbisStepIndex = 0), true, flags) { cold = it }
+            assertNull(api.projectResponse56History(p, params.copy(orbisStepIndex = 0), raw, endpoint, flags, cold))
+        }
+
+        // 6. HYBRID_12H_30M serialization round-trip
+        val encoded = Json.encodeToString(ProviderSetting.OpenAI.serializer(), hybridProvider)
+        assertTrue(encoded.contains("hybrid_12h_30m"))
+        val decoded = Json.decodeFromString(ProviderSetting.OpenAI.serializer(), encoded)
+        assertEquals(OpenAiPromptCacheTtl.HYBRID_12H_30M, decoded.openAi56CacheTtl)
     }
 }

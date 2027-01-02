@@ -490,6 +490,33 @@ class OrbisCompanionSpacesStore internal constructor(
         commit(state.copy(photos = state.photos + photo)); photo
     }
 
+    /** Deduplicate the game’s JPEG bytes across imports, preserving the existing note and album. */
+    internal fun importEncounterPhoto(
+        bytes: ByteArray,
+        note: String,
+        albumId: String?,
+        verifySeat: () -> Unit,
+    ): Pair<SpacePhoto, Boolean> = synchronized(lock) {
+        CompanionSpaceLimits.text(note, 10_000)
+        val state = read()
+        require(albumId == null || state.albums.any { it.id == albumId }) { "space_album_not_found" }
+        verifySeat()
+        val hash = sha256(bytes)
+        val existing = state.media.firstOrNull { it.sha256 == hash }
+        if (existing != null) {
+            state.photos.firstOrNull { !it.isVideo && it.mediaId == existing.id }?.let { return@synchronized it to true }
+        }
+        require(state.photos.size < CompanionSpaceLimits.ITEMS) { "space_media_full" }
+        val media = existing ?: addMedia(bytes, "image/jpeg")
+        try {
+            verifySeat()
+            addPhoto(media.id, note, albumId) to false
+        } catch (failure: Exception) {
+            if (existing == null) runCatching { pruneUnusedMedia(listOf(media.id)) }
+            throw failure
+        }
+    }
+
     /** Store an independent copy. Replaying the same selection never adds another photo or overwrites its note. */
     internal fun importChatPhoto(bytes: ByteArray, imageCode: String, note: String, albumId: String? = null): Pair<SpacePhoto, Boolean> = synchronized(lock) {
         require(imageCode.matches(Regex("orbisimg_[0-9a-f]{64}"))) { "space_arguments_invalid" }
@@ -795,7 +822,24 @@ fun validateCompanionSpaceBackup(root: File) {
     }
 }
 
-fun companionSpaceError(failure: Exception): String = me.rerere.rikkahub.data.orbis.text.exactTextEditError(failure) ?: when (failure.message) {
+fun companionSpaceError(failure: Exception): String = me.rerere.rikkahub.data.orbis.text.exactTextEditError(failure) ?: run {
+    val msg = failure.message.orEmpty()
+    if (msg.startsWith("space_arguments_invalid:")) {
+        val parts = msg.removePrefix("space_arguments_invalid:").split("|", limit = 2)
+        val unexpected = parts.getOrNull(0).orEmpty()
+        val allowed = parts.getOrNull(1).orEmpty()
+        return@run "不支持参数 [$unexpected]；当前操作可用参数：$allowed。"
+    }
+    when (failure.message) {
+        "space_limit_invalid" -> "limit 须为 1–50 之间的整数。"
+        "space_sort_invalid" -> "sort 仅支持 default、created_desc、created_asc、updated_desc、updated_asc。"
+        "space_date_filter_invalid" -> "时间筛选格式无效，请使用 YYYY-MM-DD（如 2026-12-01）或 ISO-8601 时间。"
+        else -> null
+    }
+} ?: when (failure.message) {
+    "space_encounter_seat" -> "请从当前对话进入《相遇》蓝席后再选照片。"
+    "space_encounter_source" -> "请刷新《相遇》页面后用 encounter_photos 重新选图。"
+    "space_encounter_busy" -> "正在收藏一张《相遇》照片，请等这张完成后再选下一张。"
     "space_chat_unavailable" -> "当前没有可用的聊天图片来源，请在所属助手的普通对话里使用。"
     "space_chat_image_unknown" -> "这不是当前对话可收藏的图片码，请用 chat_images 重新选图；视频帧仍请用视频保留工具。"
     "space_chat_video_unknown" -> "这不是当前对话可收藏的视频码，请先用 chat_videos 重新查询当前对话的短视频。"

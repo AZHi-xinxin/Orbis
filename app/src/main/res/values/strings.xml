@@ -996,9 +996,11 @@
   <string name="setting_provider_page_responses56_history">GPT-5.6 Responses history breakpoints (experimental)</string>
   <string name="setting_provider_page_responses56_history_detail">Official streaming API only. Marks completed text turns. Uses selected cache lifetime; cache writes are billed.</string>
   <string name="setting_provider_page_openai_56_cache_ttl">GPT-5.6 prompt cache lifetime</string>
-  <string name="setting_provider_page_openai_56_cache_ttl_detail">Official GPT-5.6 streaming API only. 30m writes at 1.25x, 12h writes at 2.5x (~2x write cost); read price is unchanged. Keep 30m for regular active chats.</string>
-  <string name="setting_provider_page_openai_56_cache_ttl_30m">30 min (default)</string>
-  <string name="setting_provider_page_openai_56_cache_ttl_12h">12 hr (2.5x write)</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_detail">Official GPT-5.6 streaming API only. 30m writes at 1.25x, 12h writes at 2.5x; read price is unchanged. Hybrid 12h/30m requires Response API and history breakpoints: locks stable prefix for 12h while newer turns write at 30m.</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_30m">30 min</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_hybrid">Hybrid 12h/30m</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_12h">12 hr</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_hybrid_requires_breakpoints">Note: Hybrid 12h/30m takes effect only when Response API and history breakpoints above are both enabled; otherwise it safely falls back to 30m.</string>
   <string name="setting_provider_page_response_api">Response API</string>
   <string name="setting_provider_page_response_api_warning">Response API is OpenAI\'s next-generation API. Most providers do not support it. If you don\'t know what this is, don\'t enable it.</string>
   <string name="setting_provider_page_save">Save</string>

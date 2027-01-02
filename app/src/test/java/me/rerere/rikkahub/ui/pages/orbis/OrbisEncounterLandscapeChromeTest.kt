@@ -21,6 +21,8 @@ class OrbisEncounterLandscapeChromeTest {
         assertFalse(state.applyPortraitHeaderInsets)
         assertFalse(state.applyPortraitWebSlotInsets)
         assertTrue(state.stripWebViewSafeAreaInsets)
+        assertFalse(state.renderHeaderChrome)
+        assertTrue(state.renderErrorBanner)
     }
 
     @Test
@@ -36,6 +38,8 @@ class OrbisEncounterLandscapeChromeTest {
         assertTrue(state.applyPortraitHeaderInsets)
         assertTrue(state.applyPortraitWebSlotInsets)
         assertTrue(state.stripWebViewSafeAreaInsets)
+        assertTrue(state.renderHeaderChrome)
+        assertTrue(state.renderErrorBanner)
     }
 
     @Test
@@ -52,6 +56,8 @@ class OrbisEncounterLandscapeChromeTest {
             assertFalse(floating.applyPortraitHeaderInsets)
             assertFalse(floating.applyPortraitWebSlotInsets)
             assertTrue(floating.stripWebViewSafeAreaInsets)
+            assertTrue(floating.renderHeaderChrome)
+            assertTrue(floating.renderErrorBanner)
 
             val hidden = resolveEncounterViewportChrome(
                 isLandscape = landscape,
@@ -63,6 +69,17 @@ class OrbisEncounterLandscapeChromeTest {
             assertFalse(hidden.applyPortraitHeaderInsets)
             assertFalse(hidden.applyPortraitWebSlotInsets)
             assertTrue(hidden.stripWebViewSafeAreaInsets)
+            // Background keep-alive MUST collapse header and error banner to 0dp so the 64x64dp WebView never shrinks to 0px height.
+            assertFalse(hidden.renderHeaderChrome)
+            assertFalse(hidden.renderErrorBanner)
+
+            val hiddenFloating = resolveEncounterViewportChrome(
+                isLandscape = landscape,
+                floatingMode = true,
+                hostVisible = false,
+            )
+            assertFalse(hiddenFloating.renderHeaderChrome)
+            assertFalse(hiddenFloating.renderErrorBanner)
         }
     }
 

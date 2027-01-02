@@ -13,6 +13,35 @@ class VoiceCallReasoningLevelTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
+    fun syntheticOpeningAndCameraNeverReuseThePreviousHumanSource() {
+        val user = UIMessage.user("现在可以聊聊了")
+        val voice = user.copy(orbisVoiceCallId = "call-1", orbisVoiceCallKind = "turn")
+        val opening = user.copy(role = me.rerere.ai.core.MessageRole.SYSTEM, isSynthetic = true,
+            orbisVoiceCallId = "call-1", orbisVoiceCallKind = "opening")
+        val frame = user.copy(isSynthetic = true, orbisVoiceCallId = "call-1", orbisVoiceCallKind = "visual")
+        assertEquals("event", resolveOrbisWakeSource(listOf(user, opening), null))
+        assertEquals("event", resolveOrbisWakeSource(listOf(voice, frame), null))
+        assertEquals("voice", resolveOrbisWakeSource(listOf(frame, voice), null))
+        assertEquals("human", resolveOrbisWakeSource(listOf(opening, user), null))
+        assertEquals("hidden_decision", resolveOrbisWakeSource(listOf(user, opening), null, true))
+    }
+
+    @Test
+    fun postCallArchiveIsAHostEventAndRealSpeechKeepsVoiceSource() {
+        val voice = UIMessage.user("今天回来了").copy(orbisVoiceCallId = "call-1", orbisVoiceCallKind = "turn")
+        val event = OrbisEventMetadata("ev-1", "voice_archive.call-1", "event-1", 1000L)
+        val archive = UIMessage.user("整理本次通话").copy(
+            orbisVoiceCallId = "call-1", orbisVoiceCallKind = "summary_wake", orbisEvent = event,
+        )
+        assertEquals("voice", resolveOrbisWakeSource(listOf(voice), null))
+        assertEquals("event", resolveOrbisWakeSource(listOf(voice, archive), null))
+        assertEquals("event", resolveOrbisWakeSource(listOf(archive.copy(orbisEvent = null)), null))
+        assertEquals("event", resolveOrbisWakeSource(listOf(UIMessage.user("整理").copy(orbisEvent = event)), null))
+        assertEquals("voice", resolveOrbisWakeSource(listOf(archive, voice), null))
+        assertEquals("human", resolveOrbisWakeSource(listOf(archive, UIMessage.user("回来啦")), null))
+    }
+
+    @Test
     fun `disableThinkingInVoiceCall defaults to false and leaves all turns unchanged`() {
         val assistant = Assistant(reasoningLevel = ReasoningLevel.HIGH)
         assertFalse(assistant.disableThinkingInVoiceCall)

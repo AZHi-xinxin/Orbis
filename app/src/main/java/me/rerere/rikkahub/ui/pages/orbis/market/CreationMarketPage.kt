@@ -14,6 +14,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -28,12 +29,15 @@ import kotlinx.serialization.json.*
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.orbis.character.CharacterArchive
 import me.rerere.rikkahub.data.orbis.character.CharacterWardrobeBatchResult
+import me.rerere.rikkahub.data.orbis.character.OrbisPetPromptTemplate
 import me.rerere.rikkahub.data.orbis.character.isWidgetGallery
 import me.rerere.rikkahub.data.orbis.character.openCharacterStore
 import me.rerere.rikkahub.data.orbis.character.openCharacterWardrobe
 import me.rerere.rikkahub.data.orbis.character.verifyCharacterDraft
 import me.rerere.rikkahub.data.orbis.market.*
 import me.rerere.rikkahub.data.orbis.theme.openThemes
+import me.rerere.rikkahub.ui.pages.orbis.character.CharacterPetPromptDialog
+import me.rerere.rikkahub.ui.pages.orbis.character.copyOrbisPetCreationPrompt
 import me.rerere.rikkahub.ui.pages.orbis.plugins.PluginLibraryPage
 import me.rerere.rikkahub.ui.widget.OrbisCharacterWidget
 import org.koin.core.context.GlobalContext
@@ -84,6 +88,8 @@ internal fun creationStatusLabel(status: String) = when (status) {
     var selected by remember(account) { mutableStateOf<Pair<String, Int>?>(null) }
     var downloads by remember(account) { mutableStateOf(false) }
     var submissions by remember(account) { mutableStateOf(false) }
+    var showPetPromptDialog by remember(account) { mutableStateOf(false) }
+    var petPromptNotice by remember(account) { mutableStateOf("") }
     var reload by remember(account) { mutableIntStateOf(0) }
     LaunchedEffect(api, selectedKind, mode, query, page, refresh, reload) {
         busy = true; error = ""; data = null
@@ -106,6 +112,35 @@ internal fun creationStatusLabel(status: String) = when (status) {
     }
     Column(Modifier.fillMaxWidth().testTag("creation-catalog"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(when (kind) { "plugin" -> "插件市场"; "font" -> "字体市场"; "popup_skin" -> "弹窗美化市场"; "character_pet" -> "桌宠与小部件市场"; "" -> "美化与插件"; else -> "贴纸与美化" }, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+        if (!preview && kind == "character_pet") {
+            LetterSheet {
+                Text("想做自家 TA 的专属 16 动作桌宠？", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "一键复制内置规范提示词发给支持生图与打包的 AI（如 ChatGPT），附上一张角色参考图即可生成可直接导入 Orbis 形象衣柜的标准 ZIP。",
+                    fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = {
+                            val ok = copyOrbisPetCreationPrompt(context, OrbisPetPromptTemplate.buildPrompt())
+                            petPromptNotice = if (ok) {
+                                "已复制 AI 制作专属桌宠提示词（完整 16 动作规范），快去发给 AI 试试吧。"
+                            } else {
+                                "复制失败，请点「自定义 / 预览」手动复制。"
+                            }
+                        },
+                        modifier = Modifier.weight(1.35f).testTag("market-pet-prompt-quick-copy"),
+                    ) { Text("✦ 一键复制制作提示词", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    OutlinedButton(
+                        onClick = { showPetPromptDialog = true },
+                        modifier = Modifier.weight(0.95f).testTag("market-pet-prompt-open"),
+                    ) { Text("自定义 / 预览", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                if (petPromptNotice.isNotEmpty()) {
+                    Text(petPromptNotice, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
         if (preview) TextButton(showAll) { Text("查看全部贴纸美化 ›") }
         else {
             OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth(), label = { Text("搜索作品") }, singleLine = true,
@@ -153,6 +188,12 @@ internal fun creationStatusLabel(status: String) = when (status) {
         close = { selected = null; reload++ }, authorLine = authorLine, publish = publish) }
     if (downloads) CreationDownloadsPage(owner, close = { downloads = false })
     if (submissions) CreationSubmissionsPage(api, initialKind = if (kind == "font") "font" else "", close = { submissions = false })
+    if (showPetPromptDialog) CharacterPetPromptDialog(
+        onDismiss = { showPetPromptDialog = false },
+        onCopied = { copiedMode ->
+            petPromptNotice = "已复制「${copiedMode.label}」桌宠制作提示词；生成 ZIP 后可在小部件设置「形象衣柜 → ＋ 导入套装到衣柜」一键换装。"
+        },
+    )
 }
 
 @Composable internal fun CreationOverview(api: CreationMarketApi, descriptor: JsonObject, description: String) {

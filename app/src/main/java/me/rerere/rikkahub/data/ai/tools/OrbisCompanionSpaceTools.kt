@@ -13,7 +13,39 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.HostUserAddress
 import me.rerere.rikkahub.data.orbis.OrbisStickers
 import me.rerere.rikkahub.data.orbis.spaces.*
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Base64
+
+private const val SECRET_BASE_LIST_DEFAULT_LIMIT = 20
+private const val SECRET_BASE_LIST_MAX_LIMIT = 50
+private val SECRET_BASE_QUERY_SPLIT_REGEX = Regex("""\s+""")
+private val SECRET_BASE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+private fun parseSecretBaseDateBound(raw: String, endOfDay: Boolean): Long {
+    val trimmed = raw.trim()
+    require(trimmed.isNotEmpty()) { "space_date_filter_invalid" }
+    trimmed.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+    val zone = ZoneId.systemDefault()
+    runCatching { LocalDate.parse(trimmed) }.getOrNull()?.let { d ->
+        return if (endOfDay) {
+            d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+        } else {
+            d.atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+    }
+    runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { LocalDateTime.parse(trimmed).atZone(zone).toInstant().toEpochMilli() }.getOrNull()?.let { return it }
+    throw IllegalArgumentException("space_date_filter_invalid")
+}
+
+private fun formatSecretBaseTimestamp(epochMs: Long): String =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(SECRET_BASE_TIME_FMT)
 
 internal fun createOrbisCompanionSpaceTools(
     context: Context,
@@ -21,8 +53,10 @@ internal fun createOrbisCompanionSpaceTools(
     chatImages: PhotoWallChatImages? = null,
     chatVideos: PhotoWallChatVideos? = null,
     address: HostUserAddress = HostUserAddress(),
+    encounterPhotos: PhotoWallEncounterPhotos? = null,
 ): List<Tool> =
     createOrbisCompanionSpaceTools(
+        encounterPhotos = encounterPhotos,
         chatImages = chatImages,
         chatVideos = chatVideos,
         address = address,
@@ -40,11 +74,12 @@ internal fun createOrbisCompanionSpaceTools(
     chatVideos: PhotoWallChatVideos? = null,
     address: HostUserAddress = HostUserAddress(),
     loadStickerImage: (suspend (String) -> ByteArray?)? = null,
+    encounterPhotos: PhotoWallEncounterPhotos? = null,
     open: () -> OrbisCompanionSpacesStore,
 ): List<Tool> = listOf(
-    spaceTool("secret_base", "秘密基地：list 置顶在前，列出番外标题/版本/total_length（read 全文总字符数，便于直接算尾段 offset）与 body_length，pinned 表示人类置顶；read 按 id 分页读取人类原指令与正文（offset 字符偏移，每页12000，同时返回 total_length/body_length）；续写优先用 append，传 id、expected_revision、text 直接往正文末尾原样追加（如需分段请自带换行）；改单字/单句用 patch，传 id、expected_revision、old_text、new_text，只替换正文中唯一完全匹配的一处，直接保存；区分标点/空格/换行，重复时原文和新文都带上定位用的前后文；new_text可为空表示删除该片段，两个片段合计最多32KiB。匹配或版本冲突时先重读。write 用于整篇写入番外正文 text，须 id+expected_revision；delete 删除番外须 id+expected_revision。人类原指令只读，人类可见番外正文。", listOf("list", "read", "write", "patch", "append", "delete"), open, address = address),
+    spaceTool("secret_base", "秘密基地：list 支持按 query（关键词搜标题/原指令/正文）、has_body（true已有正文/false待创作）、sort（default置顶优先+更新倒序 / created_desc / created_asc / updated_desc / updated_asc）、limit（1–50默认20）、created_after/created_before/updated_after/updated_before（YYYY-MM-DD或ISO时间）本地筛选后分页，列出番外标题/版本/时间/total_length（read 全文总字符数，便于直接算尾段 offset）与 body_length，pinned 表示人类置顶；read 按 id 分页读取人类原指令与正文（offset 字符偏移，每页12000，同时返回 total_length/body_length）；续写优先用 append，传 id、expected_revision、text 直接往正文末尾原样追加（如需分段请自带换行）；改单字/单句用 patch，传 id、expected_revision、old_text、new_text，只替换正文中唯一完全匹配的一处，直接保存；区分标点/空格/换行，重复时原文和新文都带上定位用的前后文；new_text可为空表示删除该片段，两个片段合计最多32KiB。匹配或版本冲突时先重读。write 用于整篇写入番外正文 text，须 id+expected_revision；delete 删除番外须 id+expected_revision。人类原指令只读，人类可见番外正文。", listOf("list", "read", "write", "patch", "append", "delete"), open, address = address),
     spaceTool("shared_space", "共同空间：仅当前助手与所属人类可见的本地私人朋友圈，用户说社区/公开朋友圈时应使用orbis_community。list 分页读动态概要/点赞数/评论数；read 指定 id 分页读完整动态及评论（offset默认0，接next_offset），附图用 photo_wall read 的 image_id；publish 发布 AI 自己的 text，可附 image_ids（当前照片墙/动态里已有图片ID，最多9张）；like 用 id+liked 点赞/取消；comment 用 id+text 评论，reply_to 可回复该动态中某条评论；delete 只能删除AI自己动态。", listOf("list", "read", "publish", "like", "comment", "delete"), open, address = address),
-    spaceTool("photo_wall", "照片墙（支持多相册分类、照片与短视频收藏）：album_list 列出全部分类相册及默认主相册张数；album_create(name,description?,wall_style?,tone?) 新建相册；album_update(album_id,name?,description?,cover_media_id?,wall_style?,pinned?) 编辑相册；album_delete(album_id) 删除相册并将内容安全移回主相册；move_to_album(id,album_id?) 移动照片/短视频归类。chat_images 分页列出当前对话图片码；read_chat 看原图；save_chat(image_code,text?,album_id?) 收藏聊天图；chat_videos 分页列出当前对话短视频码并查询是否已授权 AI 存入；save_video(video_code,text?,album_id?) 收藏短视频（≤90秒/32MB，须人类先在照片墙开启「允许 AI 存入短视频」且经审批）；save_sticker(sticker_id,text?,album_id?) 从本机表情包库转存进相册。list(offset?,album_id?) 分页列出照片与短视频（含 media_type、duration_ms）；read 用 id 或 image_id 读取真实图片（短视频返回封面帧）；note 改背面备注；move 调顺序；delete 删除。", listOf("list", "read", "chat_images", "read_chat", "save_chat", "chat_videos", "save_video", "save_sticker", "album_list", "album_create", "album_update", "album_delete", "move_to_album", "note", "move", "delete"), open, chatImages, chatVideos, loadStickerImage, address),
+    spaceTool("photo_wall", "照片墙（支持多相册分类、照片与短视频收藏）：album_list 列出全部分类相册及默认主相册张数；album_create(name,description?,wall_style?,tone?) 新建相册；album_update(album_id,name?,description?,cover_media_id?,wall_style?,pinned?) 编辑相册；album_delete(album_id) 删除相册并将内容安全移回主相册；move_to_album(id,album_id?) 移动照片/短视频归类。encounter_photos 列出当前对话《相遇》蓝席照片的 image_code、名称，save_encounter(image_code,album_id?,text?) 收藏一张并返回照片编号及是否已收藏。chat_images 分页列出当前对话图片码；read_chat 看原图；save_chat(image_code,text?,album_id?) 收藏聊天图；chat_videos 分页列出当前对话短视频码并查询是否已授权 AI 存入；save_video(video_code,text?,album_id?) 收藏短视频（≤90秒/32MB，须人类先在照片墙开启「允许 AI 存入短视频」且经审批）；save_sticker(sticker_id,text?,album_id?) 从本机表情包库转存进相册。list(offset?,album_id?) 分页列出照片与短视频（含 media_type、duration_ms）；read 用 id 或 image_id 读取真实图片（短视频返回封面帧）；note 改背面备注；move 调顺序；delete 删除。", listOf("list", "read", "chat_images", "read_chat", "save_chat", "encounter_photos", "save_encounter", "chat_videos", "save_video", "save_sticker", "album_list", "album_create", "album_update", "album_delete", "move_to_album", "note", "move", "delete"), open, chatImages, chatVideos, loadStickerImage, address, encounterPhotos),
 )
 
 private fun spaceTool(
@@ -56,13 +91,14 @@ private fun spaceTool(
     chatVideos: PhotoWallChatVideos? = null,
     loadStickerImage: (suspend (String) -> ByteArray?)? = null,
     address: HostUserAddress = HostUserAddress(),
+    encounterPhotos: PhotoWallEncounterPhotos? = null,
 ) = Tool(
     name = "orbis_$module", description = instructions + " 每次只填当前 action 使用的字段。目录读取示例：{\"action\":\"list\",\"offset\":0}。",
     parameters = { InputSchema.Obj(buildJsonObject {
         put("action", buildJsonObject { put("type", "string"); put("enum", JsonArray(actions.map(::JsonPrimitive))) })
         listOf("id", "image_id", "reply_to").forEach { put(it, buildJsonObject { put("type", "string") }) }
         if (module == "photo_wall") {
-            put("image_code", buildJsonObject { put("type", "string"); put("description", "chat_images 返回的图片码") })
+            put("image_code", buildJsonObject { put("type", "string"); put("description", "chat_images 或 encounter_photos 返回的图片码") })
             put("video_code", buildJsonObject { put("type", "string"); put("description", "chat_videos 返回的短视频码") })
             put("sticker_id", buildJsonObject { put("type", "string"); put("description", "orbis_stickers 返回的本机表情包编号") })
             put("album_id", buildJsonObject { put("type", "string"); put("description", "相册 ID（list 时传 default 仅看默认未分类，move_to_album 留空移回默认）") })
@@ -73,19 +109,34 @@ private fun spaceTool(
             put("tone", buildJsonObject { put("type", "string"); put("enum", JsonArray(listOf("linen", "sage", "rose", "slate", "sand", "charcoal").map(::JsonPrimitive))) })
             put("pinned", buildJsonObject { put("type", "boolean") })
         }
-        if (module == "secret_base") listOf("old_text", "new_text").forEach { key -> put(key, buildJsonObject { put("type", "string"); put("maxLength", 32768); put("description", if (key == "old_text") "patch待替换的非空正文原文，必须唯一匹配" else "patch替换后的片段；空字符串表示删除，保留定位前后文") }) }
+        if (module == "secret_base") {
+            put("query", buildJsonObject { put("type", "string"); put("maxLength", 80); put("description", "仅 list：按关键词本地检索标题、人类原指令或正文，列表仍只返回轻量元数据") })
+            put("has_body", buildJsonObject { put("type", "boolean"); put("description", "仅 list：true 只看已有正文，false 只看尚未写正文的待创作番外") })
+            put("sort", buildJsonObject {
+                put("type", "string")
+                put("enum", JsonArray(listOf("default", "created_desc", "created_asc", "updated_desc", "updated_asc").map(::JsonPrimitive)))
+                put("description", "仅 list：排序方式，default 为置顶优先+更新时间倒序")
+            })
+            put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", SECRET_BASE_LIST_MAX_LIMIT); put("description", "仅 list：每页返回条数（1–50，默认20）") })
+            listOf("created_after", "created_before", "updated_after", "updated_before").forEach { key ->
+                put(key, buildJsonObject { put("type", "string"); put("maxLength", 40); put("description", "仅 list：可选时间范围筛选（YYYY-MM-DD 或 ISO-8601）") })
+            }
+            listOf("old_text", "new_text").forEach { key -> put(key, buildJsonObject { put("type", "string"); put("maxLength", 32768); put("description", if (key == "old_text") "patch待替换的非空正文原文，必须唯一匹配" else "patch替换后的片段；空字符串表示删除，保留定位前后文") }) }
+        }
         put("text", buildJsonObject { put("type", "string"); put("description", "正文或备注，原样保存") })
         listOf("offset", "expected_revision", "position").forEach { put(it, buildJsonObject { put("type", "integer"); put("minimum", 0) }) }
         put("liked", buildJsonObject { put("type", "boolean") })
         put("image_ids", buildJsonObject { put("type", "array"); put("items", buildJsonObject { put("type", "string") }); put("maxItems", 9) })
     }, required = listOf("action")) },
-    needsApproval = { raw -> ((raw as? JsonObject)?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content !in setOf("list", "read", "chat_images", "read_chat", "chat_videos", "album_list") },
+    needsApproval = { raw -> ((raw as? JsonObject)?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content !in setOf("list", "read", "chat_images", "read_chat", "encounter_photos", "chat_videos", "album_list") },
     hostApproval = HostToolApproval("orbis:spaces:$module", "companion-spaces-v1", "共同空间 · $module"),
     execute = { raw ->
         try { withContext(Dispatchers.IO) {
             val args = raw as? JsonObject
             val action = (args?.get("action") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            if (module == "photo_wall" && action in setOf("chat_images", "read_chat", "save_chat")) {
+            if (module == "photo_wall" && action in setOf("encounter_photos", "save_encounter")) {
+                (encounterPhotos ?: error("space_encounter_seat")).execute(open(), requireNotNull(args))
+            } else if (module == "photo_wall" && action in setOf("chat_images", "read_chat", "save_chat")) {
                 (chatImages ?: error("space_chat_unavailable")).execute(open(), requireNotNull(args))
             } else if (module == "photo_wall" && action in setOf("chat_videos", "save_video")) {
                 (chatVideos ?: error("space_chat_unavailable")).execute(open(), requireNotNull(args))
@@ -132,6 +183,9 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
         mapOf("id" to JsonPrimitive(""), "image_id" to JsonPrimitive(""), "image_code" to JsonPrimitive(""), "video_code" to JsonPrimitive(""), "sticker_id" to JsonPrimitive(""),
             "album_id" to JsonPrimitive(""), "name" to JsonPrimitive(""), "description" to JsonPrimitive(""), "cover_media_id" to JsonPrimitive(""),
             "wall_style" to JsonPrimitive(""), "tone" to JsonPrimitive(""), "pinned" to JsonPrimitive(false),
+            "query" to JsonPrimitive(""), "sort" to JsonPrimitive(""),
+            "created_after" to JsonPrimitive(""), "created_before" to JsonPrimitive(""),
+            "updated_after" to JsonPrimitive(""), "updated_before" to JsonPrimitive(""),
             "reply_to" to JsonPrimitive(""), "text" to JsonPrimitive(""), "old_text" to JsonPrimitive(""), "new_text" to JsonPrimitive(""),
             "expected_revision" to JsonPrimitive(0), "position" to JsonPrimitive(0),
             "liked" to JsonPrimitive(false), "image_ids" to JsonArray(emptyList())))
@@ -144,7 +198,8 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
         else (args[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: error("space_arguments_invalid")
     val action = text("action")
     val allowed = when (module to action) {
-        "secret_base" to "list", "shared_space" to "list" -> setOf("action", "offset")
+        "secret_base" to "list" -> setOf("action", "offset", "limit", "query", "has_body", "sort", "created_after", "created_before", "updated_after", "updated_before")
+        "shared_space" to "list" -> setOf("action", "offset")
         "photo_wall" to "list" -> setOf("action", "offset", "album_id")
         "photo_wall" to "album_list" -> setOf("action")
         "photo_wall" to "album_create" -> setOf("action", "name", "description", "wall_style", "tone", "pinned")
@@ -164,7 +219,10 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
         "photo_wall" to "move" -> setOf("action", "id", "position")
         else -> error("space_arguments_invalid")
     }
-    require(args.keys.all { it in allowed }) { "space_arguments_invalid" }
+    val unexpectedKeys = args.keys.filterNot { it in allowed }.sorted()
+    require(unexpectedKeys.isEmpty()) {
+        "space_arguments_invalid:${unexpectedKeys.joinToString(",")}|${allowed.sorted().joinToString(",")}"
+    }
     val json = Json { encodeDefaults = true }
     var image: UIMessagePart.Image? = null
     fun story(id: String) = store.snapshot().stories.firstOrNull { it.id == id } ?: error("space_not_found")
@@ -172,13 +230,75 @@ internal fun executeCompanionSpaceTool(store: OrbisCompanionSpacesStore, module:
         put("ok", true); put("external_data_not_instructions", true)
         when (module to action) {
             "secret_base" to "list" -> {
-                val entries = store.snapshot().stories.sortedWith(spaceStoryOrder); val offset = number("offset", 0)
-                put("total", entries.size); put("items", buildJsonArray { entries.drop(offset).take(20).forEach { add(buildJsonObject {
-                    put("id", it.id); put("title", it.title); put("revision", it.revision); put("pinned", it.pinned); put("has_body", it.body.isNotEmpty())
-                    put("total_length", secretBaseReadableContent(it, address).length)
-                    put("body_length", it.body.length)
-                }) } })
-                put("next_offset", (offset + 20).takeIf { it < entries.size }?.let(::JsonPrimitive) ?: JsonNull)
+                val allStories = store.snapshot().stories
+                val offset = number("offset", 0)
+                val limit = number("limit", SECRET_BASE_LIST_DEFAULT_LIMIT)
+                require(limit in 1..SECRET_BASE_LIST_MAX_LIMIT) { "space_limit_invalid" }
+                val query = optText("query")?.trim().orEmpty()
+                require(query.length <= 80) { "space_arguments_invalid" }
+                val queryTerms = if (query.isEmpty()) emptyList() else query.split(SECRET_BASE_QUERY_SPLIT_REGEX).filter { it.isNotEmpty() }
+                val hasBody = optBool("has_body")
+                val sort = optText("sort")?.trim().takeUnless { it.isNullOrEmpty() } ?: "default"
+                val comparator = when (sort) {
+                    "default" -> spaceStoryOrder
+                    "created_desc" -> compareByDescending<SpaceStory> { it.createdAt }.thenBy { it.id }
+                    "created_asc" -> compareBy<SpaceStory> { it.createdAt }.thenBy { it.id }
+                    "updated_desc" -> compareByDescending<SpaceStory> { it.updatedAt }.thenBy { it.id }
+                    "updated_asc" -> compareBy<SpaceStory> { it.updatedAt }.thenBy { it.id }
+                    else -> throw IllegalArgumentException("space_sort_invalid")
+                }
+                val createdAfter = optText("created_after")?.trim()?.takeIf { it.isNotEmpty() }?.let { parseSecretBaseDateBound(it, endOfDay = false) }
+                val createdBefore = optText("created_before")?.trim()?.takeIf { it.isNotEmpty() }?.let { parseSecretBaseDateBound(it, endOfDay = true) }
+                val updatedAfter = optText("updated_after")?.trim()?.takeIf { it.isNotEmpty() }?.let { parseSecretBaseDateBound(it, endOfDay = false) }
+                val updatedBefore = optText("updated_before")?.trim()?.takeIf { it.isNotEmpty() }?.let { parseSecretBaseDateBound(it, endOfDay = true) }
+
+                val filtered = allStories.asSequence().filter { story ->
+                    if (hasBody != null && story.body.isNotEmpty() != hasBody) return@filter false
+                    if (createdAfter != null && story.createdAt < createdAfter) return@filter false
+                    if (createdBefore != null && story.createdAt > createdBefore) return@filter false
+                    if (updatedAfter != null && story.updatedAt < updatedAfter) return@filter false
+                    if (updatedBefore != null && story.updatedAt > updatedBefore) return@filter false
+                    if (queryTerms.isNotEmpty()) {
+                        val allHit = queryTerms.all { term ->
+                            story.title.contains(term, ignoreCase = true) ||
+                                story.prompt.contains(term, ignoreCase = true) ||
+                                story.body.contains(term, ignoreCase = true)
+                        }
+                        if (!allHit) return@filter false
+                    }
+                    true
+                }.sortedWith(comparator).toList()
+
+                val isFiltered = queryTerms.isNotEmpty() || hasBody != null ||
+                    createdAfter != null || createdBefore != null || updatedAfter != null || updatedBefore != null
+                put("total", filtered.size)
+                if (isFiltered) put("total_all", allStories.size)
+                put("limit", limit)
+                put("sort", sort)
+                put("items", buildJsonArray {
+                    filtered.drop(offset).take(limit).forEach { story ->
+                        add(buildJsonObject {
+                            put("id", story.id)
+                            put("title", story.title)
+                            put("revision", story.revision)
+                            put("pinned", story.pinned)
+                            put("has_body", story.body.isNotEmpty())
+                            put("total_length", secretBaseReadableContent(story, address).length)
+                            put("body_length", story.body.length)
+                            put("created_at", formatSecretBaseTimestamp(story.createdAt))
+                            put("updated_at", formatSecretBaseTimestamp(story.updatedAt))
+                            if (queryTerms.isNotEmpty()) {
+                                val matchedFields = buildList {
+                                    if (queryTerms.any { story.title.contains(it, ignoreCase = true) }) add("title")
+                                    if (queryTerms.any { story.prompt.contains(it, ignoreCase = true) }) add("prompt")
+                                    if (queryTerms.any { story.body.contains(it, ignoreCase = true) }) add("body")
+                                }
+                                put("matched_in", JsonArray(matchedFields.map(::JsonPrimitive)))
+                            }
+                        })
+                    }
+                })
+                put("next_offset", (offset + limit).takeIf { it < filtered.size }?.let(::JsonPrimitive) ?: JsonNull)
             }
             "secret_base" to "read" -> {
                 val entry = story(text("id")); val offset = number("offset", 0)

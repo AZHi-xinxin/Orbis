@@ -26,4 +26,19 @@ class GatewayConflictDialogTest {
         assertFalse(gatewayReviewComplete(rows, setOf(0), requireLocalHoldAck = true, localHoldChecked = true))
         assertTrue(gatewayReviewComplete(rows, setOf(0, 1), requireLocalHoldAck = true, localHoldChecked = true))
     }
+
+    @Test fun unsupportedGatewayAckRequiresNonEmptyRoutesAndExplicitCheck() {
+        val route = me.rerere.rikkahub.service.UnsupportedGatewayRoute(
+            fingerprint = "a".repeat(64),
+            label = "DeepSeek · deepseek-flash",
+            isCurrent = true,
+        )
+        assertFalse(unsupportedGatewayAckComplete(emptyList(), checked = true))
+        assertFalse(unsupportedGatewayAckComplete(listOf(route), checked = false))
+        assertFalse(unsupportedGatewayAckComplete(listOf(route.copy(fingerprint = " ")), checked = true))
+        assertTrue(unsupportedGatewayAckComplete(listOf(route), checked = true))
+        assertTrue(route.displayLabel().contains("DeepSeek · deepseek-flash"))
+        assertTrue(route.displayLabel().contains("当前"))
+        assertFalse(route.toString().contains("a".repeat(64)))
+    }
 }

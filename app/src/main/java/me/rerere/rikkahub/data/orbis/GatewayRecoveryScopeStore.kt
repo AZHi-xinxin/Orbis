@@ -12,6 +12,7 @@ internal data class GatewayConflictSnapshot(
     val fingerprints: List<String>,
     val legacyRemainder: Boolean,
     val revision: String,
+    val isSingleScope: Boolean = false,
 ) {
     override fun toString() = "GatewayConflictSnapshot(redacted)"
 }
@@ -86,6 +87,27 @@ class GatewayRecoveryScopeStore(private val storage: OrbisQueuePauseStore) {
     internal fun conflict(conversationId: String): GatewayConflictSnapshot? {
         var result: GatewayConflictSnapshot? = null
         storage.editScopeEntries(conversationId, conflictId(conversationId)) { result = snapshot(conversationId, it) }
+        return result
+    }
+
+    /** Read-only snapshot of a single recorded scope (when no multi-route conflict exists). */
+    @Synchronized
+    internal fun singleSnapshot(conversationId: String): GatewayConflictSnapshot? {
+        var result: GatewayConflictSnapshot? = null
+        storage.editScopeEntries(conversationId, conflictId(conversationId)) { entries ->
+            if (conflictId(conversationId) in entries) return@editScopeEntries
+            val raw = entries[conversationId] ?: return@editScopeEntries
+            val fp = decode(raw)
+            val owner = entries[key("owner", conversationId)]
+            result = GatewayConflictSnapshot(
+                conversationId = conversationId,
+                owner = owner,
+                fingerprints = listOf(fp),
+                legacyRemainder = false,
+                revision = raw,
+                isSingleScope = true,
+            )
+        }
         return result
     }
 

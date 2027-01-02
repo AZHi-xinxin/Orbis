@@ -891,6 +891,18 @@ internal class EncounterConversationHost private constructor(
         )
     }
 
+    @Synchronized
+    internal fun photoChannel(assistantId: String, conversationId: String): EncounterPhotoChannel? {
+        val seat = currentSeatedBinding(assistantId, conversationId) ?: return null
+        val bridge = attachedBridge?.takeIf { attachedSessionId == seat.sessionId && it.isAlive } ?: return null
+        return EncounterPhotoChannel(seat, bridge) {
+            synchronized(this) {
+                currentSeatedBinding(assistantId, conversationId) == seat &&
+                    attachedSessionId == seat.sessionId && attachedBridge === bridge && bridge.isAlive
+            }
+        }
+    }
+
     /**
      * Acquires a ref-counted real-running-state thinking lease for `(assistantId, conversationId)`
      * and returns an idempotent release lambda. Pushes `setThinking(true/false, assistant, room)`
@@ -2310,7 +2322,13 @@ internal class EncounterConversationHost private constructor(
                 clearLastSeatLocked()
             }
             resetToolDiagnosticsLocked()
-            bindingStore.clear(ending.assistantId, ending.conversationId, roomCode = ending.roomCode)
+            // Closing the Encounter UI page disconnects the active WebView session, but durable
+            // keep-ticket cabins retain their return ticket on the webpage so the AI can silently
+            // resume for solo mining, errands, or co-play even while the game page is closed.
+            val existingBinding = ending.roomCode?.let { bindingStore.getByRoom(ending.assistantId, it) }
+            if (existingBinding?.keepTicket != true) {
+                bindingStore.clear(ending.assistantId, ending.conversationId, roomCode = ending.roomCode)
+            }
             activeSession?.takeIf { it.sessionId == sessionId }?.let {
                 val next = it.copy(seated = false, following = null, roomCode = null, archiveRunId = null)
                 activeSession = next

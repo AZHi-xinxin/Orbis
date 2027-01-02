@@ -219,3 +219,98 @@ internal fun orbisLocalToolRemark(toolName: String): String? {
     if (normalized.startsWith("plugin_", ignoreCase = true)) return null
     return ORBIS_LOCAL_TOOL_REMARKS[normalized]
 }
+
+/**
+ * Unified, lightweight Chinese category label for every selected tool (built-in local tools,
+ * personal plugins, cloud tools, and MCP servers) used strictly in on-demand discovery / folding
+ * status queries. External MCP tools keep their actual server name (`MCP·<server>`) without
+ * inventing capabilities.
+ */
+internal fun orbisToolCategory(tool: me.rerere.ai.core.Tool): String =
+    orbisToolCategoryByName(tool.originalMcpName ?: tool.name)
+
+internal fun orbisToolCategoryByName(rawName: String): String {
+    val name = rawName.trim()
+    if (name.startsWith("mcp__", ignoreCase = true)) {
+        val server = name.substring(5).substringBefore("__")
+            .filter { it.isLetterOrDigit() || it in "_.- " }.trim().take(36)
+        return if (server.isNotEmpty()) "MCP·$server" else "MCP外部工具"
+    }
+    if (name.startsWith("plugin_", ignoreCase = true)) return "个人插件"
+    if (name.startsWith("cloud_", ignoreCase = true)) return "云端扩展"
+    if (name.startsWith("encounter_", ignoreCase = true)) return "相遇同游"
+    return when {
+        name in setOf(
+            DISCOVERY_TOOL, DEFERRED_CALL_TOOL, TOOL_FOLDING_TOOL, TASK_TOOL,
+            "orbis_help", "orbis_self_check", "orbis_configure", "orbis_propose_connection",
+            "ask_user", "orbis_offer_action", "use_skill", "orbis_skill_register",
+            "orbis_personal_plugins", "orbis_st_runtime", "orbis_st_self_model_authorize",
+        ) -> "核心与配置"
+
+        name in setOf(
+            "compact", "context_compaction_status", "context_compaction_history",
+            "orbis_context_prune", "orbis_segment_archive", "orbis_history_reasoning",
+            "orbis_reasoning_optimize", "orbis_memory", "recent_chats",
+            "conversation_search", "conversation_read", "orbis_list_windows",
+            "orbis_return_to_chat", "orbis_current_history", "orbis_recall_message",
+            "orbis_conversation_settings", "orbis_list_current_images", "orbis_read_chat_image",
+            "orbis_human_thought", "orbis_model_timeline", "orbis_atlas_snapshot",
+            "companion_read_memory", "companion_save_memory",
+        ) -> "记忆与对话"
+
+        name.startsWith("orbis_sentinel_") ||
+            name.startsWith("orbis_boundary") ||
+            name.startsWith("orbis_private_room_") ||
+            name.startsWith("companion_") ||
+            name in setOf("orbis_external_wake_display", "orbis_body", "orbis_desire", "orbis_pat") -> "哨兵与陪伴"
+
+        name.startsWith("orbis_call_") ||
+            name.startsWith("orbis_video_") ||
+            name in setOf(
+                "orbis_voice_note", "orbis_send_audio", "text_to_speech",
+                "start_voice_call", "end_voice_call", "start_video_call",
+                "orbis_incoming_call_records", "orbis_screen_peek_now",
+                "orbis_music", "orbis_song_draft",
+            ) -> "语音与媒体"
+
+        name.startsWith("orbis_kaomoji_") ||
+            name.startsWith("orbis_gallery_") ||
+            name.startsWith("orbis_market_") ||
+            name.startsWith("orbis_pet") ||
+            name.startsWith("orbis_font") ||
+            name.startsWith("orbis_bubble_note") ||
+            name in setOf(
+                "orbis_stickers", "orbis_sticker_compress", "orbis_photo_wall", "orbis_avatar",
+                "orbis_shared_space", "orbis_secret_base", "orbis_theme",
+                "orbis_image_workshop", "orbis_character", "orbis_topics", "orbis_web_shortcuts",
+            ) -> "外观与互动"
+
+        name.startsWith("orbis_schedule_") ||
+            name.startsWith("orbis_reading_") ||
+            name.startsWith("orbis_garden_") ||
+            name.startsWith("calendar_") ||
+            name in setOf("orbis_study", "orbis_health", "get_time_info", "get_screen_time") -> "日程与生活"
+
+        name.startsWith("orbis_soup_") ||
+            name.startsWith("orbis_games_") ||
+            name.startsWith("orbis_game_") ||
+            name.startsWith("orbis_tabletop_") ||
+            name.endsWith("_lobby") ||
+            name == "orbis_undercover" -> "游戏与桌游"
+
+        name.startsWith("workspace_") ||
+            name.startsWith("orbis_workspace_") ||
+            name.startsWith("orbis_zip_") ||
+            name in setOf(
+                "orbis_pdf_read", "orbis_backup", "eval_javascript",
+                "search_web", "scrape_web", "clipboard_tool",
+            ) -> "工作区与文件"
+
+        name.startsWith("orbis_group_") || name == "orbis_community" -> "社区与群聊"
+
+        name.startsWith("toy_") ||
+            name in setOf("orbis_device", "orbis_phone", "orbis_shizuku", "orbis_root") -> "设备与系统"
+
+        else -> "内置与扩展"
+    }
+}

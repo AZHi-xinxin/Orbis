@@ -328,6 +328,74 @@ class OrbisDeferredToolsTest {
     }
 
     @Test
+    fun legacyProxyCallAfterFoldingDisabledOrAllDirectStillUnwrapsSafely() {
+        val shell = sampleTool("workspace_shell", label = "工作区终端", needsApproval = true)
+        val time = sampleTool("get_time_info", label = "获取当前时间", needsApproval = false)
+        val disabled = Tool(
+            name = "mcp__AzhiVPS__disabled",
+            description = "已停用工具",
+            isSelected = { false },
+            execute = { emptyList() },
+        )
+        val allTools = listOf(shell, time, disabled)
+
+        // Case 1: Folding turned off (`enabled = false`) -> `orbis_tool_call` is not advertised.
+        val offPartition = partitionDeferredTools(allTools, enabled = false)
+        assertFalse(offPartition.advertised.any { it.name == DEFERRED_CALL_TOOL })
+
+        val resolvedShell = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c_shell", DEFERRED_CALL_TOOL, """{"name":"workspace_shell","arguments":{"cmd":"ls"}}"""),
+            offPartition.advertised,
+            offPartition.fullCatalog,
+            json,
+        )
+        assertTrue(resolvedShell is ResolvedToolInvocation.Target)
+        assertEquals("workspace_shell", (resolvedShell as ResolvedToolInvocation.Target).definition.name)
+        assertTrue(resolvedShell.isDeferredProxy)
+
+        // Case 2: Folding enabled with `useDefaultPreset = false` and 0 folded tools (all-direct).
+        val allDirectPartition = partitionDeferredTools(
+            allTools,
+            enabled = true,
+            foldingConfig = OrbisToolFoldingConfig(useDefaultPreset = false),
+        )
+        assertFalse(allDirectPartition.advertised.any { it.name == DEFERRED_CALL_TOOL })
+        val resolvedTime = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c_time", DEFERRED_CALL_TOOL, """{"name":"get_time_info","arguments":{}}"""),
+            allDirectPartition.advertised,
+            allDirectPartition.fullCatalog,
+            json,
+        )
+        assertTrue(resolvedTime is ResolvedToolInvocation.Target)
+        assertEquals("get_time_info", (resolvedTime as ResolvedToolInvocation.Target).definition.name)
+
+        // Guardrails remain intact: disabled/unknown tools, private room, compact, and empty-tool turns are blocked.
+        val disabledRes = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c_dis", DEFERRED_CALL_TOOL, """{"name":"mcp__AzhiVPS__disabled","arguments":{}}"""),
+            offPartition.advertised,
+            offPartition.fullCatalog,
+            json,
+        )
+        assertTrue(disabledRes is ResolvedToolInvocation.ProxyError)
+
+        val privateRes = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c_priv", DEFERRED_CALL_TOOL, """{"name":"orbis_private_room_write","arguments":{}}"""),
+            offPartition.advertised,
+            offPartition.fullCatalog,
+            json,
+        )
+        assertTrue(privateRes is ResolvedToolInvocation.ProxyError)
+
+        val emptyTurnRes = resolveEffectiveToolInvocation(
+            UIMessagePart.Tool("c_empty", DEFERRED_CALL_TOOL, """{"name":"get_time_info","arguments":{}}"""),
+            emptyList(),
+            emptyList(),
+            json,
+        )
+        assertTrue(emptyTurnRes is ResolvedToolInvocation.NotProvided)
+    }
+
+    @Test
     fun settingsAndAssistantDeserializeCleanlyWithBackwardCompatibleDefaults() {
         val display = json.decodeFromString(DisplaySetting.serializer(), "{}")
         assertTrue(display.enableInAppGlobalFloatingChat)

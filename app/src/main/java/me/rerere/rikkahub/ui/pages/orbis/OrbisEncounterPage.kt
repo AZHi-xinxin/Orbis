@@ -120,13 +120,16 @@ internal data class EncounterViewportChromeState(
     val applyPortraitHeaderInsets: Boolean,
     val applyPortraitWebSlotInsets: Boolean,
     val stripWebViewSafeAreaInsets: Boolean,
+    val renderHeaderChrome: Boolean = true,
+    val renderErrorBanner: Boolean = true,
 )
 
 /**
  * Pure chrome & safe-area layout decision for Encounter across portrait fullscreen,
  * landscape fullscreen, floating small-window, and hidden background keep-alive states.
- * Guarantees safe-area insets are applied at most once on any edge and never subscribed
- * while hidden in background keep-alive mode.
+ * Guarantees safe-area insets are applied at most once on any edge, never subscribes
+ * to insets while hidden in background keep-alive mode, and collapses header/error chrome
+ * to 0dp when hidden so the 64x64dp keep-alive WebView never shrinks to 0px height.
  */
 internal fun resolveEncounterViewportChrome(
     isLandscape: Boolean,
@@ -141,6 +144,8 @@ internal fun resolveEncounterViewportChrome(
             applyPortraitHeaderInsets = false,
             applyPortraitWebSlotInsets = false,
             stripWebViewSafeAreaInsets = true,
+            renderHeaderChrome = hostVisible,
+            renderErrorBanner = hostVisible,
         )
     }
     if (isLandscape) {
@@ -151,6 +156,8 @@ internal fun resolveEncounterViewportChrome(
             applyPortraitHeaderInsets = false,
             applyPortraitWebSlotInsets = false,
             stripWebViewSafeAreaInsets = true,
+            renderHeaderChrome = false,
+            renderErrorBanner = hostVisible,
         )
     }
     return EncounterViewportChromeState(
@@ -160,6 +167,8 @@ internal fun resolveEncounterViewportChrome(
         applyPortraitHeaderInsets = hostVisible,
         applyPortraitWebSlotInsets = hostVisible,
         stripWebViewSafeAreaInsets = true,
+        renderHeaderChrome = hostVisible,
+        renderErrorBanner = hostVisible,
     )
 }
 
@@ -321,6 +330,7 @@ internal object EncounterBackgroundRafThrottle {
 private class EncounterWebViewBridgeController(
     private val sessionId: String,
     private val host: EncounterConversationHost,
+    initialHostVisible: Boolean = true,
 ) : EncounterWebBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val aliveFlag = AtomicBoolean(true)
@@ -330,7 +340,7 @@ private class EncounterWebViewBridgeController(
     @Volatile
     private var lastSaveCompletedAtMs: Long = 0L
     @Volatile
-    private var hostVisibleFlag: Boolean = true
+    private var hostVisibleFlag: Boolean = initialHostVisible
     private val activeCallsCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val idleThrottleRunnable = Runnable {
         applyBackgroundThrottleOnMain()
@@ -573,6 +583,7 @@ private class EncounterWebViewBridgeController(
         val response = try {
             withTimeoutOrNull(timeoutMs) { deferred.await() }
         } finally {
+            pending.remove(reqId) // Also release a cancelled caller before a late image part arrives.
             if (activeCallsCount.decrementAndGet() <= 0 && !hostVisibleFlag) {
                 mainHandler.removeCallbacks(idleThrottleRunnable)
                 mainHandler.postDelayed(
@@ -582,7 +593,6 @@ private class EncounterWebViewBridgeController(
             }
         }
         if (response == null) {
-            pending.remove(reqId)
             return EncounterBridgeCallResponse(failJson("等待《相遇》页面回应超时，请确认网络畅通且游戏页面已完成加载。"), null)
         }
         return response
@@ -667,6 +677,9 @@ private fun createEncounterWebView(
     context: Context,
     entryUrl: String,
     bridge: EncounterWebViewBridgeController,
+    initialHostVisible: Boolean,
+    initialKeepAlive: Boolean,
+    initialStripSafeArea: Boolean,
     onLoadingChanged: (Boolean) -> Unit,
     onNetworkError: (String?) -> Unit,
     onPageStartedReset: () -> Unit,
@@ -677,6 +690,11 @@ private fun createEncounterWebView(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
     )
+    allowTouchInput = initialHostVisible
+    isFocusable = initialHostVisible
+    isFocusableInTouchMode = initialHostVisible
+    keepAliveInBackground = initialKeepAlive
+    hostConsumedSafeArea = initialStripSafeArea
     runCatching {
         setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
     }
@@ -872,6 +890,13 @@ private fun createEncounterWebView(
     }
 
     bridge.bindWebView(this)
+    if (initialKeepAlive) {
+        runCatching {
+            onResume()
+            resumeTimers()
+            if (!initialHostVisible) postInvalidateOnAnimation()
+        }
+    }
     val safeUrl = entryUrl.takeIf { EncounterPolicy.isAllowedEncounterUrl(it) } ?: ENCOUNTER_DEFAULT_ENTRY_URL
     loadUrl(safeUrl)
 }
@@ -1009,7 +1034,9 @@ private fun OrbisEncounterBody(
     }
 
     val webViewHolder = remember(resolvedSessionId) { arrayOfNulls<EncounterKeepAliveWebView>(1) }
-    val bridge = remember(resolvedSessionId, reloadNonce, host) { EncounterWebViewBridgeController(resolvedSessionId, host) }
+    val bridge = remember(resolvedSessionId, reloadNonce, host) {
+        EncounterWebViewBridgeController(resolvedSessionId, host, initialHostVisible = hostVisible)
+    }
     val safeEntryUrl = remember(entryUrl) {
         entryUrl.takeIf { EncounterPolicy.isAllowedEncounterUrl(it) } ?: ENCOUNTER_DEFAULT_ENTRY_URL
     }
@@ -1354,10 +1381,12 @@ private fun OrbisEncounterBody(
                 )
             Box(modifier = rootBoxModifier) {
                 Column(Modifier.fillMaxSize()) {
-                    // Slot 0: Header / floating strip container (0dp in landscape compact mode so the
-                    // WebView slot at index 2 never changes composition identity on rotation).
+                    // Slot 0: Header / floating strip container (0dp when hidden in background keep-alive or
+                    // in landscape compact mode so the WebView slot at index 2 keeps a non-zero 64x64dp
+                    // viewport while hidden and never changes composition identity across mode switches).
                     Box(Modifier.fillMaxWidth()) {
-                        when (chromeState.mode) {
+                        if (chromeState.renderHeaderChrome) {
+                            when (chromeState.mode) {
                             EncounterChromeMode.PORTRAIT_FULL_HEADER -> {
                                 Surface(
                                     color = Color(0xFF1A312D),
@@ -1538,12 +1567,14 @@ private fun OrbisEncounterBody(
                                 }
                             }
                             EncounterChromeMode.LANDSCAPE_COMPACT_OVERLAY -> Unit
+                            }
                         }
                     }
 
-                    // Slot 1: Network error strip
+                    // Slot 1: Network error strip (0dp while hidden in background keep-alive)
                     Box(Modifier.fillMaxWidth()) {
-                        networkError?.let { err ->
+                        if (chromeState.renderErrorBanner) {
+                            networkError?.let { err ->
                             Surface(
                                 color = Color(0xFF42211C),
                                 contentColor = Color(0xFFFFE4DE),
@@ -1566,6 +1597,7 @@ private fun OrbisEncounterBody(
                                         Text("重试", fontSize = 12.sp)
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -1611,6 +1643,9 @@ private fun OrbisEncounterBody(
                                             context = ctx,
                                             entryUrl = entryUrl,
                                             bridge = activeBridge,
+                                            initialHostVisible = hostVisible,
+                                            initialKeepAlive = !rendererCrashed,
+                                            initialStripSafeArea = chromeState.stripWebViewSafeAreaInsets,
                                             onLoadingChanged = { loading = it },
                                             onNetworkError = { networkError = it },
                                             onPageStartedReset = { host.onMainDocumentReloaded(resolvedSessionId) },
@@ -1669,7 +1704,7 @@ private fun OrbisEncounterBody(
                                 )
                             }
                         }
-                        if (loading && !rendererCrashed) {
+                        if (hostVisible && loading && !rendererCrashed) {
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()

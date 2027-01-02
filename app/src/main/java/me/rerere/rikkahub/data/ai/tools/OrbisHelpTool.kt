@@ -350,7 +350,7 @@ internal fun createOrbisHelpTool(registeredNames: List<String>, build: OrbisHelp
     return Tool(
         name = ORBIS_HELP_TOOL_NAME,
         concurrencySafe = true,
-        description = "Orbis自带锁应用/看屏幕/哨兵/桌宠/相遇/游戏/换字/工作区/图鉴；需人类开开关或页面第一反应先调orbis_offer_action弹卡，别先让人翻菜单！说“没有”前先查本工具。ST指StillerBrain(非SillyTavern)。",
+        description = "查询 Orbis 锁应用、看屏幕、哨兵、桌宠、相遇、游戏、换字、工作区和图鉴。需要人类打开开关或页面时先用 orbis_offer_action 弹卡。ST指StillerBrain，查 guide/st_overview 了解功能与惦记，查 guide/st_readme 阅读原文。",
         parameters = { InputSchema.Obj(properties = buildJsonObject {
             put("topic", buildJsonObject {
                 put("type", "string")

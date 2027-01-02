@@ -3710,4 +3710,237 @@ class EncounterCompanionBridgeTest {
         assertTrue(actDesc.contains("查看新年挂饰"))
         assertTrue(actDesc.contains("戴上初照鹿冕"))
     }
+
+    @Test
+    fun weddingRingCeremonyAndOneKneeGiftCommandsPassThroughHostAndFoldCleanly() = runBlocking {
+        val pickCmd = "戒指仪式 我赠戒"
+        val kneelCmd = "单膝赠戒 今晚灯火很好看，想把这枚戒指亲手替你戴上，以后不管晴天雨天都一起走下去好不好？✨"
+        val acceptCmd = "回应并戴上 我当然愿意呀，快伸手给我把这枚戒指戴稳，这辈子都不准反悔，我们拉钩盖章永远在一起！💍"
+        assertTrue(kneelCmd.length > 40)
+        assertTrue(acceptCmd.length > 40)
+
+        // 1) EncounterPolicy validates and preserves all three commands verbatim within 200-codepoint limit.
+        val opaque = EncounterPolicy.deriveOpaqueAssistantId(assistantId)
+        val prepared = EncounterPolicy.validateAndPrepareToolCall(
+            ENCOUNTER_TOOL_ACT,
+            buildJsonObject {
+                put("steps", buildJsonArray {
+                    add(JsonPrimitive("  $pickCmd  "))
+                    add(JsonPrimitive(kneelCmd))
+                    add(JsonPrimitive(acceptCmd))
+                })
+            },
+            opaque,
+        ).getOrThrow()
+        assertEquals(
+            listOf(pickCmd, kneelCmd, acceptCmd),
+            prepared.getValue("steps").jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // 2) Live EncounterConversationHost forwards steps verbatim to the WebView bridge.
+        val capturedSteps = mutableListOf<List<String>>()
+        val bridge = object : EncounterWebBridge {
+            override val isAlive: Boolean = true
+            override suspend fun invokeCompanion(toolName: String, args: JsonObject, timeoutMs: Long): JsonObject {
+                if (toolName == ENCOUNTER_TOOL_ACT) {
+                    capturedSteps += args.getValue("steps").jsonArray.map { it.jsonPrimitive.content }
+                }
+                return buildJsonObject {
+                    put("ok", true)
+                    put("地点", "云端礼堂")
+                }
+            }
+        }
+        val host = EncounterConversationHost.createForTest(dispatchWake = { _, _, _, _, _ -> })
+        val sessionId = "encounter:$assistantId"
+        host.attachBridge(sessionId, bridge)
+        host.openOrBind(sessionId, assistantId, "伙伴", convId, "测试对话")
+        host.callTool(assistantId, convId, ENCOUNTER_TOOL_JOIN, buildJsonObject { put("room", "847291") })
+
+        val tools = createEncounterCompanionTools(host, assistantId, convId).associateBy { it.name }
+        val actTool = tools.getValue(ENCOUNTER_TOOL_ACT)
+        assertTrue(actTool.description.contains("戒指仪式 我赠戒"))
+        assertTrue(actTool.description.contains("单膝赠戒 心里话"))
+        assertTrue(actTool.description.contains("回应并戴上 回应内容"))
+        assertTrue(actTool.description.contains("婚礼拍照"))
+        assertTrue(actTool.description.contains("婚礼相册"))
+
+        val res = actTool.execute(
+            buildJsonObject {
+                put("steps", buildJsonArray {
+                    add(JsonPrimitive(pickCmd))
+                    add(JsonPrimitive(kneelCmd))
+                    add(JsonPrimitive(acceptCmd))
+                })
+            }
+        ).single() as UIMessagePart.Text
+        assertTrue(res.text.contains(""""ok":true"""))
+        assertEquals(listOf(listOf(pickCmd, kneelCmd, acceptCmd)), capturedSteps)
+
+        // 3) Folded frame projection preserves all three commands untruncated.
+        val folded = buildFoldedEncounterSummary(
+            ENCOUNTER_TOOL_ACT,
+            buildJsonObject {
+                put("steps", buildJsonArray {
+                    add(JsonPrimitive(pickCmd))
+                    add(JsonPrimitive(kneelCmd))
+                    add(JsonPrimitive(acceptCmd))
+                })
+            }.toString(),
+            buildJsonObject {
+                put("ok", true)
+                put("地点", "云端礼堂")
+                put("婚礼", buildJsonObject { put("进度", "戒指仪式") })
+            },
+        )
+        assertTrue(folded.contains(pickCmd))
+        assertTrue(folded.contains(kneelCmd))
+        assertTrue(folded.contains(acceptCmd))
+        assertTrue(folded.contains("婚礼:进度:戒指仪式"))
+    }
+
+    @Test
+    fun minerErrandsCourierWakeFoldingPrivacyAndClosedPageAutoResumeWorkEndToEnd() = runBlocking {
+        // 1) Courier doorbell signal 「捎信」 wakes in both FREE & FOLLOW modes and renders 「差事」 in peek
+        assertTrue("捎信" in EncounterPolicy.ALLOWED_COMPANION_SIGNALS)
+        assertTrue("捎信" in EncounterPolicy.PRIORITY_COMPANION_SIGNALS)
+        assertTrue("捎信" in EncounterPolicy.FOLLOW_MODE_WAKE_SIGNALS)
+        assertEquals(listOf("捎信"), EncounterPolicy.sanitizeCompanionSignals(listOf("捎信", "非法信号")))
+
+        val peekText = EncounterPolicy.formatPeekSummary(
+            buildJsonObject {
+                put("画面序号", 18)
+                put("差事", "已送达 · 《邮差小狗》 · 河币 +15")
+                put("眼前", "灯火草甸 · 小屋门口")
+            },
+            expectedRoomCode = "841068",
+        )
+        assertNotNull(peekText)
+        assertTrue(peekText!!.contains("差事：已送达 · 《邮差小狗》 · 河币 +15"))
+
+        // 2) Folded frame projection preserves Miner (`见闻`/`可选`/`账本`/`手记`/`重复回执`) and errand (`状态`/`差事`)
+        //    receipts as well as untruncated custom-jewelry `保密` & diary commands
+        val secretCustomCmd = "探矿 定制 12-1 戒指 保密 给你的月光晴日刻字"
+        val foldedMine = buildFoldedEncounterSummary(
+            ENCOUNTER_TOOL_ACT,
+            buildJsonObject {
+                put("steps", buildJsonArray { add(JsonPrimitive(secretCustomCmd)) })
+            }.toString(),
+            buildJsonObject {
+                put("ok", true)
+                put("见闻", "已按保密单定制月光戒指（工坊编号 12-1），递出或放家里前搭档不可见。")
+                put("可选", buildJsonArray { add(JsonPrimitive("当面送 12-1")); add(JsonPrimitive("放家里 12-1")) })
+                put("账本", "共同钱包 120 枚 · 今日灯油额度余 80 枚")
+                put("手记", "第 12 趟 · 看手记 / 写手记 一句话")
+                put("重复回执", true)
+            },
+        )
+        assertTrue(foldedMine.contains(secretCustomCmd))
+        assertTrue(foldedMine.contains("见闻:已按保密单定制月光戒指"))
+        assertTrue(foldedMine.contains("可选:当面送 12-1；放家里 12-1"))
+        assertTrue(foldedMine.contains("账本:共同钱包 120 枚"))
+        assertTrue(foldedMine.contains("手记:第 12 趟"))
+        assertTrue(foldedMine.contains("重复回执:true"))
+
+        val foldedErrand = buildFoldedEncounterSummary(
+            ENCOUNTER_TOOL_ACT,
+            buildJsonObject {
+                put("steps", buildJsonArray { add(JsonPrimitive("去送信 邮差小狗")) })
+            }.toString(),
+            buildJsonObject {
+                put("ok", true)
+                put("状态", "在途")
+                put("差事", "邮差小狗 · 1/3 路口老猫")
+            },
+        )
+        assertTrue(foldedErrand.contains("去送信 邮差小狗"))
+        assertTrue(foldedErrand.contains("差事:在途 · 邮差小狗 · 1/3 路口老猫"))
+
+        // 3) Closed Encounter page (`leaveIfSeatedBestEffort`) preserves durable keepTicket binding
+        //    so a subsequent single-step `encounter_act(["探矿 看矿图"])` or `encounter_act(["去送信"])`
+        //    silently remounts, auto-resumes the exact room, and executes in ONE call!
+        val assistantId = "11111111-1111-4111-8111-111111111111"
+        val convId = "22222222-2222-4222-8222-222222222222"
+        val sessionId = "encounter:$assistantId"
+        val store = InMemoryEncounterBindingStore()
+        var nowMs = 2_000_000L
+        var backgroundMountCount = 0
+        val calledOps = mutableListOf<Pair<String, String>>()
+
+        val host = EncounterConversationHost.createForArchiveTest(
+            dispatchWake = { _, _, _, _, _ -> },
+            dispatchEndingSummary = { _, _, _, _, _, _ -> },
+            bindingStore = store,
+            nowProvider = { nowMs },
+            autoResumeRetryDelaysMs = listOf(0L, 10L),
+            autoMountReadyTimeoutMs = 1_500L,
+        )
+        val makeBridge = {
+            FakeEncounterBridge { tool, args, _ ->
+                calledOps += tool to args.toString()
+                when (tool) {
+                    ENCOUNTER_TOOL_JOIN -> buildJsonObject {
+                        put("ok", true)
+                        put("门牌", "841068")
+                        put("身份", "蓝方")
+                    }
+                    ENCOUNTER_TOOL_ACT -> buildJsonObject {
+                        put("ok", true)
+                        put("见闻", "赭石台井口亮着灯，护矿兽可选绕开或迎战。")
+                        put("可选", buildJsonArray { add(JsonPrimitive("探矿 绕开")); add(JsonPrimitive("探矿 迎战")) })
+                        put("账本", "共同钱包 86 枚")
+                    }
+                    ENCOUNTER_TOOL_LEAVE -> buildJsonObject { put("ok", true) }
+                    else -> buildJsonObject { put("ok", true) }
+                }
+            }
+        }
+        val bridge1 = makeBridge()
+        host.openOrBind(sessionId, assistantId, "浮光", convId, "主聊天")
+        host.attachBridge(sessionId, bridge1)
+        host.markPageReady(sessionId, true)
+
+        val tools = createEncounterCompanionTools(host, assistantId, convId, allowUnboundCatalog = true).associateBy { it.name }
+        val actDesc = tools.getValue(ENCOUNTER_TOOL_ACT).description
+        assertTrue(actDesc.contains("探矿 看矿图"))
+        assertTrue(actDesc.contains("探矿 绕开"))
+        assertTrue(actDesc.contains("探矿 迎战"))
+        assertTrue(actDesc.contains("去送信"))
+        assertTrue(actDesc.contains("找活"))
+        assertTrue(actDesc.contains("保密"))
+
+        // Join with keep=true, then user closes Encounter page (`leaveIfSeatedBestEffort` + `closeSession`)
+        tools.getValue(ENCOUNTER_TOOL_JOIN).execute(buildJsonObject { put("room", "841068"); put("keep", true) })
+        assertEquals("841068", store.getByRoom(assistantId, "841068")?.roomCode)
+        host.leaveIfSeatedBestEffort(sessionId)
+        host.closeSession(sessionId)
+        // Durable keepTicket binding MUST survive page close!
+        assertEquals("841068", store.getByRoom(assistantId, "841068")?.roomCode)
+
+        // Register background launcher to simulate Orbis remounting WebView while Encounter UI is closed
+        host.registerBackgroundLauncher { aid, cid ->
+            backgroundMountCount++
+            val bridge2 = makeBridge()
+            host.openOrBind(sessionId, aid, "浮光", cid, "主聊天")
+            host.attachBridge(sessionId, bridge2)
+            host.markPageReady(sessionId, true)
+            true
+        }
+        calledOps.clear()
+
+        // AI calls single-step `encounter_act(["探矿 看矿图"])` directly after page close -> auto-resumes & runs in 1 step!
+        val mineRes = Json.parseToJsonElement(
+            (tools.getValue(ENCOUNTER_TOOL_ACT).execute(
+                buildJsonObject { put("steps", buildJsonArray { add(JsonPrimitive("探矿 看矿图")) }) }
+            ).single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertTrue(mineRes["ok"]!!.jsonPrimitive.boolean)
+        assertEquals(1, backgroundMountCount)
+        assertEquals(listOf(ENCOUNTER_TOOL_JOIN, ENCOUNTER_TOOL_ACT), calledOps.map { it.first })
+        assertTrue(mineRes["见闻"]!!.jsonPrimitive.content.contains("绕开或迎战"))
+
+        // Explicit AI `encounter_leave` still clears bindingStore as documented
+        tools.getValue(ENCOUNTER_TOOL_LEAVE).execute(buildJsonObject {})
+        assertNull(store.getByRoom(assistantId, "841068"))
+    }
 }

@@ -524,27 +524,44 @@ private fun ProviderConfigureOpenAI(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val visibleTtls = if (provider.useResponseApi || provider.openAi56CacheTtl == OpenAiPromptCacheTtl.HYBRID_12H_30M) {
+                OpenAiPromptCacheTtl.entries
+            } else {
+                listOf(OpenAiPromptCacheTtl.DEFAULT_30M, OpenAiPromptCacheTtl.TWELVE_HOURS)
+            }
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                OpenAiPromptCacheTtl.entries.forEachIndexed { index, ttl ->
+                visibleTtls.forEachIndexed { index, ttl ->
                     SegmentedButton(
                         shape = SegmentedButtonDefaults.itemShape(
                             index = index,
-                            count = OpenAiPromptCacheTtl.entries.size,
+                            count = visibleTtls.size,
                         ),
                         label = {
                             Text(
-                                when (ttl) {
+                                text = when (ttl) {
                                     OpenAiPromptCacheTtl.DEFAULT_30M ->
                                         stringResource(R.string.setting_provider_page_openai_56_cache_ttl_30m)
+                                    OpenAiPromptCacheTtl.HYBRID_12H_30M ->
+                                        stringResource(R.string.setting_provider_page_openai_56_cache_ttl_hybrid)
                                     OpenAiPromptCacheTtl.TWELVE_HOURS ->
                                         stringResource(R.string.setting_provider_page_openai_56_cache_ttl_12h)
-                                }
+                                },
+                                maxLines = 1,
                             )
                         },
                         selected = provider.openAi56CacheTtl == ttl,
                         onClick = { onEdit(provider.copy(openAi56CacheTtl = ttl)) },
                     )
                 }
+            }
+            if (provider.openAi56CacheTtl == OpenAiPromptCacheTtl.HYBRID_12H_30M &&
+                (!provider.useResponseApi || !provider.responses56HistoryBreakpoints)
+            ) {
+                Text(
+                    stringResource(R.string.setting_provider_page_openai_56_cache_ttl_hybrid_requires_breakpoints),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
             }
         }
     }

@@ -75,4 +75,61 @@ class CompanionSpaceToolsTest {
     @Test fun factoryOnlyExposesThreeExplicitlyScopedTools() {
         assertEquals(setOf("orbis_secret_base", "orbis_shared_space", "orbis_photo_wall"), createOrbisCompanionSpaceTools { store() }.map { it.name }.toSet())
     }
+
+    @Test fun secretBaseListSupportsQueryHasBodySortLimitAndDateRangeWithoutLeakingBody() {
+        val s = store()
+        val s1 = s.saveHumanStory("吸血鬼夜宴", "在古堡露台见面", "letter")
+        Thread.sleep(15)
+        val s2 = s.saveHumanStory("雪夜漫步", "一起在雪地里走回家", "letter")
+        s.writeStoryBody(s2.id, "鹅毛大雪落满了整条长街，里面藏着秘密暗号。", s2.revision)
+        Thread.sleep(15)
+        val s3 = s.saveHumanStory("春日野餐", "带草莓和气泡水", "letter")
+        s.setStoryPinned(s1.id, true)
+
+        // 1. Default sort keeps pinned first and returns created_at/updated_at metadata without body text.
+        val defaultRes = Json.parseToJsonElement((call("secret_base", """{"action":"list"}""").single() as UIMessagePart.Text).text).jsonObject
+        assertEquals(JsonPrimitive(3), defaultRes["total"])
+        assertEquals(JsonPrimitive(s1.id), defaultRes.getValue("items").jsonArray.first().jsonObject["id"])
+        assertNotNull(defaultRes.getValue("items").jsonArray.first().jsonObject["created_at"])
+        assertFalse(defaultRes.toString().contains("鹅毛大雪落满了整条长街"))
+
+        // 2. has_body=false + sort=created_desc + limit=1 finds the newest unwritten prompt in 1 call.
+        val latestUnwritten = Json.parseToJsonElement(
+            (call("secret_base", """{"action":"list","has_body":false,"sort":"created_desc","limit":1}""").single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertEquals(JsonPrimitive(2), latestUnwritten["total"])
+        assertEquals(JsonPrimitive(3), latestUnwritten["total_all"])
+        assertEquals(JsonPrimitive(1), latestUnwritten["next_offset"])
+        assertEquals(JsonPrimitive(s3.id), latestUnwritten.getValue("items").jsonArray.single().jsonObject["id"])
+
+        // 3. query matches title, prompt, and body while only returning lightweight metadata + matched_in.
+        val bodyHit = Json.parseToJsonElement(
+            (call("secret_base", """{"action":"list","query":"秘密暗号","has_body":true}""").single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertEquals(JsonPrimitive(1), bodyHit["total"])
+        val hitItem = bodyHit.getValue("items").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(s2.id), hitItem["id"])
+        assertEquals(listOf("body"), hitItem.getValue("matched_in").jsonArray.map { it.jsonPrimitive.content })
+        assertFalse(bodyHit.toString().contains("鹅毛大雪"))
+
+        // 4. Date range filter filters strictly and invalid dates fail cleanly.
+        val futureRes = Json.parseToJsonElement(
+            (call("secret_base", """{"action":"list","created_after":"2099-01-01"}""").single() as UIMessagePart.Text).text
+        ).jsonObject
+        assertEquals(JsonPrimitive(0), futureRes["total"])
+        assertThrows(IllegalArgumentException::class.java) {
+            call("secret_base", """{"action":"list","created_after":"not-a-date"}""")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            call("secret_base", """{"action":"list","limit":51}""")
+        }
+
+        // 5. Unexpected key carries actionable allowed-keys hint through companionSpaceError.
+        val err = assertThrows(IllegalArgumentException::class.java) {
+            call("secret_base", """{"action":"list","bogus_field":"x"}""")
+        }
+        val friendly = me.rerere.rikkahub.data.orbis.spaces.companionSpaceError(err)
+        assertTrue(friendly.contains("bogus_field"))
+        assertTrue(friendly.contains("query"))
+    }
 }

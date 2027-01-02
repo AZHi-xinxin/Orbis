@@ -107,6 +107,7 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
     var faceSetup by remember(owner) { mutableStateOf(false) }
     var exportChoice by remember(owner) { mutableStateOf(false) }
     var exportLines by rememberSaveable(owner) { mutableStateOf(false) }
+    var showPetPromptDialog by remember(owner) { mutableStateOf(false) }
     var confirmLeave by remember(owner) { mutableStateOf(false) }
     val floatingPetLive by CharacterFloatingPetRuntime.state.collectAsState()
     var floatingPetState by remember(owner) { mutableStateOf(FloatingPetConfig()) }
@@ -577,6 +578,37 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                                     },
                                 )
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                            Text(
+                                "想做专属 16 动作桌宠？一键复制内置规范提示词发给支持生图打包的 AI，附上角色图即可生成可直接导入的标准 ZIP。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        val cleanName = OrbisPetPromptTemplate.normalizeCharacterTitle(
+                                            assistantName.takeUnless { it == "伙伴" || it == "未命名角色" }
+                                        )
+                                        val ok = copyOrbisPetCreationPrompt(
+                                            context,
+                                            OrbisPetPromptTemplate.buildPrompt(characterName = cleanName),
+                                        )
+                                        notice = if (ok) {
+                                            "已复制 AI 制作专属桌宠提示词（完整 16 动作规范）；发给支持生图与打包的 AI 并附角色参考图即可。"
+                                        } else {
+                                            "复制失败，请点右侧「自定义 / 预览」手动复制。"
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1.35f).testTag("widget-pet-prompt-quick-copy"),
+                                ) { Text("✦ 复制做桌宠提示词", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = { showPetPromptDialog = true },
+                                    modifier = Modifier.weight(0.95f).testTag("widget-pet-prompt-open"),
+                                ) { Text("自定义 / 预览", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
                         }
                     }
                     1 -> {
@@ -786,7 +818,32 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
                             Text("表情需先在高级设置完成面部配准，才能换脸而保持姿势。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         onWorkshop?.let { open -> FilledTonalButton(onClick = open, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) { Text("✦ AI 生图工坊 · 制作小部件素材") } }
-                        WidgetSettingsCard("素材包", "仅支持本页「导出角色包」生成的标准 ZIP；工坊原图请在工坊点「一键导入小部件」或用上方逐张添加") {
+                        WidgetSettingsCard("素材包", "支持本页「导出角色包」或按内置提示词由 AI 生成的标准桌宠 ZIP；工坊原图请在工坊点「一键导入小部件」或用上方逐张添加") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        val cleanName = OrbisPetPromptTemplate.normalizeCharacterTitle(
+                                            assistantName.takeUnless { it == "伙伴" || it == "未命名角色" }
+                                        )
+                                        val ok = copyOrbisPetCreationPrompt(
+                                            context,
+                                            OrbisPetPromptTemplate.buildPrompt(characterName = cleanName),
+                                        )
+                                        notice = if (ok) {
+                                            "已复制 AI 制作专属桌宠提示词（完整 16 动作规范）；生成 ZIP 后可直接导入衣柜或本页素材包。"
+                                        } else {
+                                            "复制失败，请点右侧「自定义 / 预览」查看。"
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1.35f).testTag("widget-pack-prompt-quick-copy"),
+                                ) { Text("✦ 复制制作提示词", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = { showPetPromptDialog = true },
+                                    modifier = Modifier.weight(0.95f).testTag("widget-pack-prompt-open"),
+                                ) { Text("自定义 / 预览", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
                             OutlinedButton(onClick = { packagePicker.launch(arrayOf("application/zip", "application/octet-stream")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("导入角色包") }
                             OutlinedButton(onClick = { exportChoice = true }, enabled = !busy && p.pack != null, modifier = Modifier.fillMaxWidth()) { Text("导出角色包") }
                         }
@@ -997,6 +1054,13 @@ fun CharacterWidgetSettings(owner: String, assistantName: String, onClose: () ->
         text = { Text("默认仅导出素材。若用于自己的备份，可以同时导出台词与桌面短句。") },
         confirmButton = { TextButton(onClick = { exportChoice = false; exportLines = false; exporter.launch("orbis-character.zip") }) { Text("仅素材") } },
         dismissButton = { TextButton(onClick = { exportChoice = false; exportLines = true; exporter.launch("orbis-character-with-lines.zip") }) { Text("包含台词") } })
+    if (showPetPromptDialog) CharacterPetPromptDialog(
+        initialCharacterName = assistantName,
+        onDismiss = { showPetPromptDialog = false },
+        onCopied = { copiedMode ->
+            notice = "已复制「${copiedMode.label}」桌宠制作提示词；生成 ZIP 后可在「人物与素材 → 形象衣柜」点「＋ 导入套装到衣柜」一键换装。"
+        },
+    )
     if (confirmLeave) AlertDialog(onDismissRequest = { confirmLeave = false }, title = { Text("短句尚未保存") }, text = { Text("离开会放弃本次短句编辑，已保存的素材不受影响。") },
         confirmButton = { TextButton(onClick = onClose) { Text("放弃并离开") } }, dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("继续编辑") } })
     if (confirmClearBuiltin && current != null) AlertDialog(

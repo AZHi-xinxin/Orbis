@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.orbis.FreshHumanRecoveryStatus
 import me.rerere.rikkahub.data.orbis.GatewayConflictSnapshot
 
 private const val MOVE_BUILT_IN = "也可以用原助手新建聊天，请助手把内置哨兵迁到新窗口。"
@@ -51,21 +52,31 @@ internal data class GatewayConflictReview(
 }
 
 private fun gatewayReviewBlock(
-    snapshot: GatewayConflictSnapshot, assistantId: Uuid, known: Set<String>,
+    snapshot: GatewayConflictSnapshot,
+    assistantId: Uuid,
+    known: Set<String>,
+    corroboratedLegacyOwner: Boolean = false,
 ): GatewayReviewCheck.Blocked? {
     val owner = "owner_" + assistantId.toString().replace("-", "")
-    // Older stores have no separate owner. Match their original digest, which includes assistant ID.
+    // Older stores have no separate owner. Match their original digest (which includes assistant ID),
+    // or accept a matching durable first-write-wins fresh-human owner record for the same conversation.
     return when (snapshot.owner) {
         owner -> null
-        null, "prior_$owner" -> if (snapshot.fingerprints.first() in known) null else GatewayReviewCheck.Blocked.LEGACY
+        null, "prior_$owner" ->
+            if (snapshot.fingerprints.first() in known || corroboratedLegacyOwner) null
+            else GatewayReviewCheck.Blocked.LEGACY
         else -> GatewayReviewCheck.Blocked.OWNER
     }
 }
 
 internal fun gatewayReviewRows(
-    snapshot: GatewayConflictSnapshot, assistantId: Uuid, labels: Map<String, String>, current: String,
+    snapshot: GatewayConflictSnapshot,
+    assistantId: Uuid,
+    labels: Map<String, String>,
+    current: String,
+    corroboratedLegacyOwner: Boolean = false,
 ): List<String> {
-    if (gatewayReviewBlock(snapshot, assistantId, labels.keys) != null) return emptyList()
+    if (gatewayReviewBlock(snapshot, assistantId, labels.keys, corroboratedLegacyOwner) != null) return emptyList()
     return buildList {
         snapshot.fingerprints.forEachIndexed { i, fp ->
             val name = labels[fp] ?: "原配置已变更或移除，请自行核实"
@@ -83,10 +94,18 @@ internal class ReviewRoute(val provider: ProviderSetting, val model: Model) {
 
 /** Only probe a stored route that exactly matches a still enabled local configuration. */
 internal fun resolveGatewayReview(
-    snapshot: GatewayConflictSnapshot?, assistantId: Uuid?, settings: Settings,
+    snapshot: GatewayConflictSnapshot?,
+    assistantId: Uuid?,
+    settings: Settings,
+    freshHumanStatus: FreshHumanRecoveryStatus = FreshHumanRecoveryStatus.NONE,
 ): GatewayReviewResolution {
     if (snapshot == null) return GatewayReviewResolution(GatewayReviewCheck.NoConflict)
     if (assistantId == null) return GatewayReviewResolution(GatewayReviewCheck.Blocked.WINDOW)
+    if (freshHumanStatus == FreshHumanRecoveryStatus.OWNER_CHANGED) {
+        return GatewayReviewResolution(GatewayReviewCheck.Blocked.OWNER)
+    }
+    val corroboratedLegacyOwner = freshHumanStatus == FreshHumanRecoveryStatus.ACTIVE ||
+        freshHumanStatus == FreshHumanRecoveryStatus.DETACHED
     val assistant = settings.getAssistantById(assistantId)
         ?: return GatewayReviewResolution(GatewayReviewCheck.Blocked.ASSISTANT)
     if (!orbisThreadRecoveryCustomizationsSafe(assistant.customHeaders, assistant.customBodies))
@@ -108,9 +127,16 @@ internal fun resolveGatewayReview(
         if (routes.size == snapshot.fingerprints.size) break
         for (m in p.models) if (m.id != model.id) resolve(m)
     }
-    val rows = gatewayReviewRows(snapshot, assistantId, routes.mapValues { it.value.label() }, current)
+    val rows = gatewayReviewRows(
+        snapshot,
+        assistantId,
+        routes.mapValues { it.value.label() },
+        current,
+        corroboratedLegacyOwner = corroboratedLegacyOwner,
+    )
     if (rows.isEmpty()) return GatewayReviewResolution(
-        gatewayReviewBlock(snapshot, assistantId, routes.keys) ?: GatewayReviewCheck.Blocked.ROUTE
+        gatewayReviewBlock(snapshot, assistantId, routes.keys, corroboratedLegacyOwner = corroboratedLegacyOwner)
+            ?: GatewayReviewCheck.Blocked.ROUTE
     )
     val review = GatewayConflictReview(Uuid.parse(snapshot.conversationId), assistantId, snapshot, current,
         routes.keys.toSet(), rows)
@@ -126,31 +152,63 @@ internal sealed interface ReviewedGatewayProbeOutcome {
         val isCurrent: Boolean,
         val state: OrbisGatewayThreadState?,
     ) : ReviewedGatewayProbeOutcome
+    data class UnsupportedRoutes(
+        val routes: List<UnsupportedGatewayRoute>,
+    ) : ReviewedGatewayProbeOutcome
 }
 
-/** Query each known historical destination once, then recheck the current lane last. */
+/**
+ * Query each known historical destination once, then recheck the current lane last.
+ *
+ * When a route returns [OrbisGatewayThreadState.UNSUPPORTED] (e.g. a non-ST direct/relay provider):
+ * - If its exact fingerprint is present in [acknowledgedUnsupportedFingerprints] (supplied ONLY after
+ *   explicit human confirmation), it passes; if that same route instead returns BUSY/OWNED_BUSY/UNCONFIRMED
+ *   or times out, it STILL fails closed.
+ * - Otherwise it is collected while remaining routes continue to be probed so any real ST gateway
+ *   BUSY/OWNED_BUSY/UNCONFIRMED blocker always takes precedence over [ReviewedGatewayProbeOutcome.UnsupportedRoutes].
+ */
 internal suspend fun reviewedGatewaysProbeOutcome(
     review: GatewayConflictReview,
     labels: Map<String, String> = emptyMap(),
     stillOwner: () -> Boolean,
+    acknowledgedUnsupportedFingerprints: Set<String> = emptySet(),
     probe: suspend (String) -> OrbisGatewayThreadState,
 ): ReviewedGatewayProbeOutcome {
     var activeFp = review.current
+    val unackedUnsupported = mutableListOf<UnsupportedGatewayRoute>()
     return withTimeoutOrNull(25_000) {
         for (fp in (review.known - review.current) + review.current) {
             activeFp = fp
             if (!stillOwner()) return@withTimeoutOrNull ReviewedGatewayProbeOutcome.OwnerChanged
             val state = withTimeoutOrNull(5_000) { probe(fp) }
-            if (state != OrbisGatewayThreadState.IDLE) {
-                return@withTimeoutOrNull ReviewedGatewayProbeOutcome.RouteNotIdle(
-                    fingerprint = fp,
-                    label = labels[fp],
-                    isCurrent = fp == review.current,
-                    state = state,
-                )
+            when (state) {
+                OrbisGatewayThreadState.IDLE -> Unit
+                OrbisGatewayThreadState.UNSUPPORTED -> {
+                    if (fp !in acknowledgedUnsupportedFingerprints) {
+                        unackedUnsupported += UnsupportedGatewayRoute(
+                            fingerprint = fp,
+                            label = labels[fp],
+                            isCurrent = fp == review.current,
+                        )
+                    }
+                }
+                else -> {
+                    return@withTimeoutOrNull ReviewedGatewayProbeOutcome.RouteNotIdle(
+                        fingerprint = fp,
+                        label = labels[fp],
+                        isCurrent = fp == review.current,
+                        state = state,
+                    )
+                }
             }
         }
-        if (stillOwner()) ReviewedGatewayProbeOutcome.AllIdle else ReviewedGatewayProbeOutcome.OwnerChanged
+        if (!stillOwner()) {
+            ReviewedGatewayProbeOutcome.OwnerChanged
+        } else if (unackedUnsupported.isNotEmpty()) {
+            ReviewedGatewayProbeOutcome.UnsupportedRoutes(unackedUnsupported.toList())
+        } else {
+            ReviewedGatewayProbeOutcome.AllIdle
+        }
     } ?: ReviewedGatewayProbeOutcome.RouteNotIdle(
         fingerprint = activeFp,
         label = labels[activeFp],
@@ -164,13 +222,27 @@ internal suspend fun reviewedGatewaysIdle(
     review: GatewayConflictReview,
     stillOwner: () -> Boolean,
     probe: suspend (String) -> OrbisGatewayThreadState,
-): Boolean = reviewedGatewaysProbeOutcome(review, emptyMap(), stillOwner, probe) == ReviewedGatewayProbeOutcome.AllIdle
+): Boolean = reviewedGatewaysProbeOutcome(review, emptyMap(), stillOwner, emptySet(), probe) == ReviewedGatewayProbeOutcome.AllIdle
 
 internal fun reviewedGatewayFailureNotice(outcome: ReviewedGatewayProbeOutcome): String = when (outcome) {
     ReviewedGatewayProbeOutcome.AllIdle ->
         "连接或窗口状态在保存前发生变化，请重新核对。"
     ReviewedGatewayProbeOutcome.OwnerChanged ->
         "核对期间连接或窗口状态发生变化，请等待当前任务结束后重新核对。"
+    is ReviewedGatewayProbeOutcome.UnsupportedRoutes -> {
+        if (outcome.routes.size == 1) {
+            val single = outcome.routes.single()
+            val name = single.label?.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
+            if (single.isCurrent) {
+                "当前连接$name 不支持 ST 网关空闲核对（可能是普通直连/中转或旧版网关）。如确认其为非 ST 直连/中转且当前无未结束任务，可在弹窗中勾选确认后直接恢复；如实为 ST 网关，请先核对网关地址、密钥与兼容性，保留当前及旧版归属核对所需配置；如需继续使用「拍一拍回复 / 可以拒绝」，也可用同一助手新建聊天并迁移哨兵。"
+            } else {
+                "历史连接$name 不支持 ST 网关空闲核对（可能是普通直连/中转或旧版网关）。其余可核对连接已确认为空闲；如确认该历史连接为非 ST 直连/中转且已无未结束任务，可在弹窗中勾选确认后直接恢复；如实为 ST 网关，请先核对对应网关地址、密钥与兼容性，并保留当前模型及旧版归属核对所需的服务商配置，或用同一助手新建聊天并迁移哨兵。"
+            }
+        } else {
+            val names = outcome.routes.joinToString("、") { "「${it.displayLabel()}」" }
+            "连接$names 不支持 ST 网关空闲核对（可能是普通直连/中转或旧版网关）。其余可核对连接已确认为空闲；如确认上述非 ST 连接当前均无未结束任务，可在弹窗中勾选确认后直接恢复；如实为 ST 网关，请先保留当前模型配置核对对应网关，或用同一助手新建聊天并迁移哨兵。"
+        }
+    }
     is ReviewedGatewayProbeOutcome.RouteNotIdle -> {
         val name = outcome.label?.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
         when (outcome.state) {

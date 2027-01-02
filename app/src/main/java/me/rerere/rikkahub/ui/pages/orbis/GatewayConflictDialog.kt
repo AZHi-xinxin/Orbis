@@ -202,3 +202,82 @@ internal fun LocalAutomaticHoldReviewDialog(
         },
     )
 }
+
+internal fun unsupportedGatewayAckComplete(
+    routes: List<me.rerere.rikkahub.service.UnsupportedGatewayRoute>,
+    checked: Boolean,
+): Boolean =
+    routes.isNotEmpty() && routes.all { it.fingerprint.isNotBlank() } && checked
+
+@Composable
+internal fun UnsupportedGatewayRoutesDialog(
+    conversationName: String,
+    routes: List<me.rerere.rikkahub.service.UnsupportedGatewayRoute>,
+    ready: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var checked by remember(routes, ready) { mutableStateOf(false) }
+    var closed by remember(routes) { mutableStateOf(false) }
+    val enabled = ready && !closed
+    val dismiss: () -> Unit = {
+        if (!closed) {
+            closed = true
+            onDismiss()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("确认非 ST 直连/中转连接并恢复哨兵") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(conversationName, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "以下连接不支持 ST 网关空闲核对（通常为普通直连 API 或第三方中转）。其余可核对的 ST 网关已确认空闲：",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                routes.forEach { route ->
+                    Text("• ${route.displayLabel()}", style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(
+                    "说明：若该连接实际是正在运行中的 ST 网关，请勿勾选；如确认为普通直连/中转且当前无未结束任务，勾选确认后将重新核对全部可查 ST 网关并解除本窗口的旧连接保护，旧提醒不会补发，也不会重做旧回复或工具。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!ready) Text("状态已变化，请取消后重新核对。", color = MaterialTheme.colorScheme.error)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .testTag("sentinel-unsupported-routes-ack")
+                        .toggleable(value = checked, enabled = enabled, role = Role.Checkbox) { checked = it }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+                    Text(
+                        "我已确认上述非 ST 直连/中转连接当前无未结束任务，仅恢复本窗口今后的哨兵（旧提醒不补发）",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                modifier = Modifier.testTag("sentinel-unsupported-routes-confirm"),
+                enabled = enabled && unsupportedGatewayAckComplete(routes, checked),
+                onClick = {
+                    if (ready && !closed && unsupportedGatewayAckComplete(routes, checked)) {
+                        closed = true
+                        onConfirm()
+                    }
+                },
+            ) { Text("确认恢复后续哨兵") }
+        },
+        dismissButton = {
+            TextButton(onClick = dismiss, modifier = Modifier.testTag("sentinel-unsupported-routes-cancel")) { Text("取消") }
+        },
+    )
+}

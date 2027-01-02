@@ -51,8 +51,17 @@ import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.GatewayConflictReview
 import me.rerere.rikkahub.service.GatewayReviewCheck
 import me.rerere.rikkahub.service.QueueRecoveryPhase
+import me.rerere.rikkahub.service.UnsupportedGatewayRoute
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
+
+private data class PendingUnsupportedGatewayReview(
+    val conversationId: String,
+    val routes: List<UnsupportedGatewayRoute>,
+    val conflictReview: GatewayConflictReview? = null,
+    val conflictChecked: Set<Int> = emptySet(),
+    val acknowledgedLocalHoldReason: String? = null,
+)
 
 /** Opening this host reads state only. Only an explicit human master click can change configuration. */
 @Composable
@@ -101,6 +110,7 @@ internal fun OrbisSentinelSettingsPanel() {
     var pendingLocalHoldReview by remember {
         mutableStateOf<Pair<String, ChatService.FutureAutomaticWakeRecoveryInspection>?>(null)
     }
+    var pendingUnsupportedReview by remember { mutableStateOf<PendingUnsupportedGatewayReview?>(null) }
     var resumeRefreshTick by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -155,6 +165,12 @@ internal fun OrbisSentinelSettingsPanel() {
                     pendingLocalHoldReview = null
                 }
             }
+            pendingUnsupportedReview?.let { captured ->
+                val live = inspections[captured.conversationId]
+                if (live == null || !live.needed || live.explicitLocalHoldReason != captured.acknowledgedLocalHoldReason) {
+                    pendingUnsupportedReview = null
+                }
+            }
         }
     }
     LaunchedEffect(ruleAssistantIds) {
@@ -200,15 +216,27 @@ internal fun OrbisSentinelSettingsPanel() {
         review: GatewayConflictReview? = null,
         checked: Set<Int> = emptySet(),
         acknowledgedLocalHoldReason: String? = null,
+        unsupportedAck: PendingUnsupportedGatewayReview? = null,
     ) {
         if (saving || recoveringConversationId != null || id !in recoveryConversationIds ||
-            id !in targetIds || pendingReview !== review
+            id !in targetIds
         ) return
-        if (review != null && (review.conversationId.toString() != id || !review.fullyChecked(checked))) return
+        if (unsupportedAck != null) {
+            if (pendingUnsupportedReview !== unsupportedAck || unsupportedAck.conversationId != id) return
+        } else if (pendingReview !== review) {
+            return
+        }
+        val effectiveReview = unsupportedAck?.conflictReview ?: review
+        val effectiveChecked = unsupportedAck?.conflictChecked ?: checked
+        val effectiveLocalHoldReason = unsupportedAck?.acknowledgedLocalHoldReason ?: acknowledgedLocalHoldReason
+        val acknowledgedUnsupportedFingerprints = unsupportedAck?.routes
+            ?.map { it.fingerprint }?.filter { it.isNotBlank() }?.toSet().orEmpty()
+        if (effectiveReview != null && (effectiveReview.conversationId.toString() != id || !effectiveReview.fullyChecked(effectiveChecked))) return
         pendingReview = null
         pendingReviewLocalHoldReason = null
         pendingReviewLocalHoldLabels = emptyList()
         pendingLocalHoldReview = null
+        pendingUnsupportedReview = null
         recoveringConversationId = id
         recoveryNotices = recoveryNotices - id
         recoveryNoticeResolved = recoveryNoticeResolved - id
@@ -216,7 +244,7 @@ internal fun OrbisSentinelSettingsPanel() {
             var submitted = false
             try {
                 val conversationId = Uuid.parse(id)
-                if (review == null) {
+                if (effectiveReview == null && unsupportedAck == null) {
                     val inspection = withContext(Dispatchers.IO) {
                         chat.inspectFutureAutomaticWakeRecovery(conversationId)
                     }
@@ -245,7 +273,7 @@ internal fun OrbisSentinelSettingsPanel() {
                             return@launch
                         }
                     }
-                    if (acknowledgedLocalHoldReason == null && inspection.explicitLocalHoldReason != null) {
+                    if (effectiveLocalHoldReason == null && inspection.explicitLocalHoldReason != null) {
                         pendingLocalHoldReview = id to inspection
                         return@launch
                     }
@@ -253,8 +281,20 @@ internal fun OrbisSentinelSettingsPanel() {
                 // Finish the explicit acknowledgement even if the settings page closes.
                 submitted = true
                 val result = withContext(NonCancellable) {
-                    if (review == null) chat.recoverFutureAutomaticWakes(conversationId, acknowledgedLocalHoldReason)
-                    else chat.recoverReviewedGatewayConflict(review, checked, acknowledgedLocalHoldReason)
+                    if (effectiveReview == null) {
+                        chat.recoverFutureAutomaticWakes(
+                            conversationId = conversationId,
+                            acknowledgedLocalHoldReason = effectiveLocalHoldReason,
+                            acknowledgedUnsupportedFingerprints = acknowledgedUnsupportedFingerprints,
+                        )
+                    } else {
+                        chat.recoverReviewedGatewayConflict(
+                            review = effectiveReview,
+                            checked = effectiveChecked,
+                            acknowledgedLocalHoldReason = effectiveLocalHoldReason,
+                            acknowledgedUnsupportedFingerprints = acknowledgedUnsupportedFingerprints,
+                        )
+                    }
                 }
                 recoveryNotices = recoveryNotices + (id to result.message)
                 if (result.phase == QueueRecoveryPhase.SUCCESS) {
@@ -263,6 +303,18 @@ internal fun OrbisSentinelSettingsPanel() {
                     recoveryReasonLabels = recoveryReasonLabels - id
                 } else {
                     recoveryNoticeResolved = recoveryNoticeResolved - id
+                    if (result.phase == QueueRecoveryPhase.PENDING &&
+                        result.unsupportedGatewayRoutes.isNotEmpty() &&
+                        acknowledgedUnsupportedFingerprints.isEmpty()
+                    ) {
+                        pendingUnsupportedReview = PendingUnsupportedGatewayReview(
+                            conversationId = id,
+                            routes = result.unsupportedGatewayRoutes,
+                            conflictReview = effectiveReview,
+                            conflictChecked = effectiveChecked,
+                            acknowledgedLocalHoldReason = effectiveLocalHoldReason,
+                        )
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
@@ -307,6 +359,16 @@ internal fun OrbisSentinelSettingsPanel() {
                 onDismiss = { if (pendingLocalHoldReview?.first == id) pendingLocalHoldReview = null },
             )
         }
+    }
+    pendingUnsupportedReview?.let { captured ->
+        val id = captured.conversationId
+        UnsupportedGatewayRoutesDialog(
+            conversationName = conversationNames[id] ?: "固定会话",
+            routes = captured.routes,
+            ready = id in targetIds && id in recoveryConversationIds && !saving && recoveringConversationId == null,
+            onConfirm = { recover(id, unsupportedAck = captured) },
+            onDismiss = { if (pendingUnsupportedReview === captured) pendingUnsupportedReview = null },
+        )
     }
     ExternalWakeDisplayPanel()
     OrbisWakeupRefusalPolicyCard(
@@ -396,7 +458,9 @@ internal fun OrbisSentinelSettingsPanel() {
             }
         },
         onHumanMasterChange = { enabled ->
-            if (!saving && recoveringConversationId == null && pendingReview == null) {
+            if (!saving && recoveringConversationId == null && pendingReview == null &&
+                pendingLocalHoldReview == null && pendingUnsupportedReview == null
+            ) {
                 saving = true
                 notice = null
                 scope.launch {

@@ -268,6 +268,7 @@ class ChatToolFactory(
                     persisted && targetPresent
                 },
                 catalogProvider = { builtChatToolsRef },
+                discoveryStore = me.rerere.rikkahub.data.orbis.agentwork.OrbisToolDiscoveryStore.open(context, ownerIdForFolding),
             ))
             hostWorkspaceId(assistant, consultationReferenceOnly)?.let { workspaceId ->
                 val owner = assistant.id.toString()
@@ -1023,6 +1024,13 @@ class ChatToolFactory(
                 val boundForSpaces = if (conversationId == null || liveVoiceCallId != null) null else readBoundConversation()
                 addAll(createOrbisCompanionSpaceTools(context, assistant.id.toString(),
                     address = hostAddress,
+                    encounterPhotos = boundForSpaces?.let { current ->
+                        PhotoWallEncounterPhotos(
+                            me.rerere.rikkahub.data.orbis.encounter.EncounterConversationHost.get(context),
+                            current.assistantId.toString(), current.id.toString(),
+                            stillOwner = { readBoundConversation() != null },
+                        )
+                    },
                     chatImages = boundForSpaces?.let { current ->
                         PhotoWallChatImages.capture(current, readBoundConversation,
                             load = { image -> loadPhotoWallChatImage(context, image) }, present = presentChatImage)

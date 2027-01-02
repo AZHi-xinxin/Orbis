@@ -492,8 +492,9 @@ class ChatVM(
         }
     }
 
-    // 生成完成
+    // 生成完成与流式按句自动朗读
     val generationDoneFlow = chatService.generationDoneFlow
+    val autoReadStreamFlow = chatService.autoReadStreamFlow
 
     fun isCurrentGenerationDone(event: me.rerere.rikkahub.service.ChatGenerationDone): Boolean =
         event.conversationId == _conversationId && chatService.isCurrentGenerationDone(event)

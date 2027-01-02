@@ -9,6 +9,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.util.OrbisGatewayThreadControl
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.orbis.FreshHumanRecoveryStatus
 import me.rerere.rikkahub.data.orbis.GatewayConflictSnapshot
 import me.rerere.rikkahub.service.GatewayReviewCheck.Blocked
 import org.junit.Assert.*
@@ -30,8 +31,11 @@ class GatewayReviewCheckTest {
     )
     private val snapshot = GatewayConflictSnapshot(id, null, listOf(fp(old), fp(current)), false, "revision")
     private fun checkReview(
-        record: GatewayConflictSnapshot? = snapshot, config: Settings = settings(), assistantId: Uuid? = assistant.id,
-    ) = resolveGatewayReview(record, assistantId, config)
+        record: GatewayConflictSnapshot? = snapshot,
+        config: Settings = settings(),
+        assistantId: Uuid? = assistant.id,
+        freshHumanStatus: FreshHumanRecoveryStatus = FreshHumanRecoveryStatus.NONE,
+    ) = resolveGatewayReview(record, assistantId, config, freshHumanStatus)
 
     private fun blocked(expected: Blocked, result: GatewayReviewResolution) {
         assertEquals(expected, result.check)
@@ -81,5 +85,42 @@ class GatewayReviewCheckTest {
         blocked(Blocked.MODEL_OPTIONS, checkReview(config = settings(p = changed)))
         val tuning = listOf(CustomBody("temperature", JsonPrimitive(0.5)))
         assertTrue(checkReview(config = settings(assistant.copy(customBodies = tuning))).check is GatewayConflictReview)
+    }
+
+    @Test fun legacyMigratedFirstRouteCanReviewWhenDurableFreshOwnerCorroborates() {
+        val withoutOld = settings(p = provider.copy(models = listOf(current)))
+        for (origin in listOf(null, "prior_$owner")) {
+            val prior = snapshot.copy(owner = origin, legacyRemainder = true)
+            // Without durable fresh-human owner corroboration (or when unavailable), stay blocked.
+            blocked(Blocked.LEGACY, checkReview(prior, withoutOld, freshHumanStatus = FreshHumanRecoveryStatus.NONE))
+            blocked(Blocked.LEGACY, checkReview(prior, withoutOld, freshHumanStatus = FreshHumanRecoveryStatus.UNAVAILABLE))
+            // With durable fresh-human owner corroboration (ACTIVE or DETACHED), allow explicit human checklist.
+            for (corroborated in listOf(FreshHumanRecoveryStatus.ACTIVE, FreshHumanRecoveryStatus.DETACHED)) {
+                val resolved = checkReview(prior, withoutOld, freshHumanStatus = corroborated)
+                val review = resolved.check as GatewayConflictReview
+                assertEquals(setOf(fp(current)), resolved.routes.keys)
+                assertEquals(3, review.rows.size)
+                assertTrue(review.rows[0].contains("自行核实"))
+                assertTrue(review.rows[1].contains("当前"))
+                assertTrue(review.rows[2].contains("旧版"))
+                assertFalse(review.fullyChecked(setOf(0, 1)))
+                assertTrue(review.fullyChecked(setOf(0, 1, 2)))
+            }
+        }
+        // Cross-assistant records stay strictly blocked even if freshHumanStatus is DETACHED or OWNER_CHANGED.
+        for (other in listOf("mixed_owners", "owner_other", "prior_owner_other")) {
+            blocked(
+                Blocked.OWNER,
+                checkReview(snapshot.copy(owner = other), withoutOld, freshHumanStatus = FreshHumanRecoveryStatus.DETACHED),
+            )
+        }
+        blocked(
+            Blocked.OWNER,
+            checkReview(snapshot.copy(owner = owner), freshHumanStatus = FreshHumanRecoveryStatus.OWNER_CHANGED),
+        )
+        blocked(
+            Blocked.OWNER,
+            checkReview(snapshot.copy(owner = "prior_$owner"), freshHumanStatus = FreshHumanRecoveryStatus.OWNER_CHANGED),
+        )
     }
 }

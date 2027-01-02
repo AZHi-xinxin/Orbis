@@ -7,12 +7,28 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class QueueRecoveryPhase { IDLE, RUNNING, SUCCESS, PENDING, FAILURE }
 
+/** Redacted descriptor for a probed route that returned UNSUPPORTED (e.g. non-ST direct/relay API). */
+data class UnsupportedGatewayRoute(
+    val fingerprint: String,
+    val label: String?,
+    val isCurrent: Boolean,
+) {
+    fun displayLabel(): String {
+        val clean = label?.filterNot(Char::isISOControl)?.trim()?.take(48)?.takeIf { it.isNotBlank() }
+            ?: "已保存的连接"
+        return clean + if (isCurrent) "（当前）" else "（历史连接）"
+    }
+
+    override fun toString(): String = "UnsupportedGatewayRoute(redacted)"
+}
+
 data class QueueRecoveryState(
     val phase: QueueRecoveryPhase = QueueRecoveryPhase.IDLE,
     val message: String = "",
     val retainedMessageCount: Int = 0,
     val heldCallMessageCount: Int = 0,
     val needsReview: Boolean = false,
+    val unsupportedGatewayRoutes: List<UnsupportedGatewayRoute> = emptyList(),
 ) {
     val isRunning: Boolean get() = phase == QueueRecoveryPhase.RUNNING
 }

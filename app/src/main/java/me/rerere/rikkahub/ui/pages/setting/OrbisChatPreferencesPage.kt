@@ -127,6 +127,7 @@ internal fun OrbisChatPreferencesGrid(
             "suggestions" -> 2
             "tool_timing" -> 3
             "observation", "model_timeline" -> 4
+            "queue_send" -> 5 + OrbisChatPreference.entries.indexOf(OrbisChatPreference.QUEUE_SEND)
             else -> null
         }
         if (targetIndex != null) {
@@ -179,7 +180,12 @@ internal fun OrbisChatPreferencesGrid(
             }, key = { it.name }) { preference ->
                 OrbisPreferenceTile(preference.title, preference.description,
                     display.orbisPreferenceValue(preference), enabled,
-                    { onToggle(preference, it) }, Modifier.testTag("chat-preference-${preference.name}"))
+                    { onToggle(preference, it) },
+                    Modifier.testTag("chat-preference-${preference.name}")
+                        .orbisSectionHighlight(
+                            initialSection == "queue_send" && preference == OrbisChatPreference.QUEUE_SEND,
+                            cornerRadius = 22.dp,
+                        ))
             }
             if (display.pasteLongTextAsFile) item("text-limit", span = { GridItemSpan(maxLineSpan) }) {
                 OrbisPreferenceSlider("长文转附件门槛", "超过多少字后转成附件", display.pasteLongTextThreshold.toFloat(),

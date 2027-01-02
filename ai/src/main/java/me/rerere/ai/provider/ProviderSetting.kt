@@ -40,6 +40,9 @@ enum class OpenAiPromptCacheTtl(val apiValue: String?) {
     @SerialName("30m")
     DEFAULT_30M(null),
 
+    @SerialName("hybrid_12h_30m")
+    HYBRID_12H_30M(null),
+
     @SerialName("12h")
     TWELVE_HOURS("12h")
 }

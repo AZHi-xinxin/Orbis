@@ -106,6 +106,8 @@ import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStore
 import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeStatus
 import me.rerere.rikkahub.data.orbis.GatewayRecoveryScopeSummary
 import me.rerere.rikkahub.data.orbis.orbisEventCompletionState
+import me.rerere.rikkahub.data.orbis.owningOrbisEventRecordId
+import me.rerere.rikkahub.data.orbis.reconcileStalePendingToolInboxEvents
 import me.rerere.rikkahub.data.ai.transformers.OrbisEventTransformer
 import me.rerere.ai.ui.canResumeToolExecution
 import me.rerere.ai.ui.finishReasoning
@@ -2627,14 +2629,23 @@ class ChatService(
         _errors.value = emptyList()
     }
 
-    // 生成完成流
+    // 生成完成流与普通聊天流式按句朗读流
     private val _generationDoneFlow = MutableSharedFlow<ChatGenerationDone>()
     val generationDoneFlow: SharedFlow<ChatGenerationDone> = _generationDoneFlow.asSharedFlow()
+    private val _autoReadStreamFlow = MutableSharedFlow<ChatAutoReadStreamEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+    val autoReadStreamFlow: SharedFlow<ChatAutoReadStreamEvent> = _autoReadStreamFlow.asSharedFlow()
+    private val lastAutoReadStreamedTurns = java.util.concurrent.ConcurrentHashMap<Uuid, Pair<Uuid, Set<Uuid>>>()
 
     private suspend fun notifyGenerationDone(session: ConversationSession, completed: Boolean) {
         currentCoroutineContext().ensureActive()
         val snapshot = session.humanContinuation.value?.state?.value ?: session.state.value
-        completedSpeechReply(snapshot, completed)?.let { _generationDoneFlow.emit(it) }
+        val streamed = lastAutoReadStreamedTurns.remove(snapshot.id)
+        val reply = completedSpeechReply(snapshot, completed) ?: return
+        val matchingTurnId = streamed?.takeIf { (_, messageIds) -> reply.messageId in messageIds }?.first
+        _generationDoneFlow.emit(reply.copy(streamedTurnId = matchingTurnId))
     }
 
     fun isCurrentGenerationDone(event: ChatGenerationDone): Boolean {
@@ -2646,6 +2657,7 @@ class ChatService(
         sessions.values.forEach { it.humanContinuation.value?.stop() }
         sessions.values.forEach { it.cleanup() }
         sessions.clear()
+        lastAutoReadStreamedTurns.clear()
     }
 
     // ---- Session 管理 ----
@@ -3161,7 +3173,14 @@ class ChatService(
                     // Restore it without executing anything, and leave Room/old receipts intact.
                     updateConversation(conversationId, conversation, restoreCommittedPrompt = true)
                     session.isInitialized = true
-                    synchronized(session) { humanContinuationFor(session, continuation).requestSave() }
+                    val laneBusy = synchronized(session) {
+                        val lane = humanContinuationFor(session, continuation)
+                        lane.requestSave()
+                        session.hasUnfinishedJobs() || session.submittingMessage != null || lane.job.value?.isActive == true
+                    }
+                    reconcilePendingToolInboxEventsForConversation(
+                        conversationId, continuation.snapshot.currentMessages, laneBusy, "stale_pending_tool_reconciled",
+                    )
                     restoreReasoningResumeCheckpointAsync(conversation)
                     if (selectAssistant) settingsStore.updateAssistant(conversation.assistantId)
                     return@withLock
@@ -3169,6 +3188,13 @@ class ChatService(
                 val recovered = recoverGenerationCheckpoint(session, conversation)
                 updateConversation(conversationId, recovered, restoreCommittedPrompt = true)
                 session.isInitialized = true
+                val busy = synchronized(session) {
+                    session.hasUnfinishedJobs() || session.submittingMessage != null ||
+                        session.humanContinuation.value?.job?.value?.isActive == true
+                }
+                reconcilePendingToolInboxEventsForConversation(
+                    conversationId, recovered.currentMessages, busy, "stale_pending_tool_reconciled",
+                )
                 restoreReasoningResumeCheckpointAsync(recovered)
                 if (selectAssistant) settingsStore.updateAssistant(conversation.assistantId)
             } else {
@@ -3472,7 +3498,9 @@ class ChatService(
         session: ConversationSession, explicitHuman: Boolean, review: GatewayConflictReview? = null,
         onReviewFailure: ((String) -> Unit)? = null,
         onSingleLaneFailure: ((String) -> Unit)? = null,
+        onUnsupportedRoutesDetected: ((List<UnsupportedGatewayRoute>) -> Unit)? = null,
         acknowledgedLocalHoldReason: String? = null,
+        acknowledgedUnsupportedFingerprints: Set<String> = emptySet(),
     ): Boolean {
         val id = session.id.toString()
         fun reportSingleLaneFailure(
@@ -3533,6 +3561,7 @@ class ChatService(
             return false
         }
         val scopeBefore = gatewayRecoveryScopeStore.status(id, fingerprint)
+        val freshBefore = freshHumanRecoveryStore.status(id, before.assistantId.toString())
         val reviewedRoutes = if (review == null) null else {
             if (!explicitHuman || review.conversationId != session.id || review.assistantId != before.assistantId) {
                 onReviewFailure?.invoke("原会话或助手归属已变化，请关闭弹窗刷新状态后重新核对。")
@@ -3546,16 +3575,20 @@ class ChatService(
                 reportSingleLaneFailure(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE)
                 return false
             }
-            if (liveHoldReason != "gateway_terminal_unconfirmed") {
+            if (!review.snapshot.isSingleScope && liveHoldReason != "gateway_terminal_unconfirmed") {
                 onReviewFailure?.invoke("旧连接冲突保护标记已变更或已解除，请关闭弹窗刷新状态。")
                 return false
             }
-            val latest = gatewayRecoveryScopeStore.conflict(id) ?: run {
-                onReviewFailure?.invoke("旧连接冲突记录已清空，请关闭弹窗刷新状态。")
+            val latest = if (review.snapshot.isSingleScope) {
+                gatewayRecoveryScopeStore.singleSnapshot(id)
+            } else {
+                gatewayRecoveryScopeStore.conflict(id)
+            } ?: run {
+                onReviewFailure?.invoke("旧连接保护记录已清空或发生变化，请关闭弹窗刷新状态。")
                 return false
             }
             val resolved = withContext(Dispatchers.Default) {
-                resolveGatewayReview(latest, before.assistantId, settingsBefore)
+                resolveGatewayReview(latest, before.assistantId, settingsBefore, freshBefore)
             }
             if (resolved.check != review) {
                 onReviewFailure?.invoke("核对期间旧连接列表或配置已发生变化，请关闭弹窗重新打开核对。")
@@ -3563,7 +3596,6 @@ class ChatService(
             }
             resolved.routes
         }
-        val freshBefore = freshHumanStatus(session)
         val gatewayBefore = gatewayRecoveryHoldStore.status(id)
         val automaticBefore = runCatching { automaticWakeHoldStore.pauseReason(id) }.getOrElse {
             reportSingleLaneFailure(SingleGatewayRecoveryFailure.STORAGE_UNAVAILABLE)
@@ -3614,8 +3646,10 @@ class ChatService(
         fun stillOwner(): Boolean = localReady() && session.state.value == before &&
             settingsStore.settingsFlow.value == settingsBefore && session.messageQueue.state.value == humanBefore &&
             gatewayRecoveryScopeStore.status(id, fingerprint) == scopeBefore &&
-            (review == null || (gatewayRecoveryScopeStore.conflict(id) == review.snapshot &&
-                runCatching { gatewayRecoveryHoldStore.pauseReason(id) }.getOrElse { return false } == "gateway_terminal_unconfirmed")) &&
+            (review == null || (
+                (if (review.snapshot.isSingleScope) gatewayRecoveryScopeStore.singleSnapshot(id) else gatewayRecoveryScopeStore.conflict(id)) == review.snapshot &&
+                    (review.snapshot.isSingleScope || runCatching { gatewayRecoveryHoldStore.pauseReason(id) }.getOrElse { return false } == "gateway_terminal_unconfirmed")
+                )) &&
             freshHumanStatus(session) == freshBefore && gatewayRecoveryHoldStore.status(id) == gatewayBefore &&
             runCatching { automaticWakeHoldStore.pauseReason(id) }.getOrElse { return false } == automaticBefore &&
             futureAutomaticWakeRecoveryGuard.status(id) == guardBefore && endedGatewayRecoveries[session.id] === endedBefore
@@ -3707,27 +3741,59 @@ class ChatService(
             reportSingleLaneFailure(SingleGatewayRecoveryFailure.STATE_CHANGED, routeLabel)
             return false
         }
+        val effectiveAckUnsupported = if (explicitHuman) acknowledgedUnsupportedFingerprints else emptySet()
         val idle = try {
             if (review != null && reviewedRoutes != null) {
                 val labels = reviewedRoutes.mapValues { it.value.label() } + (fingerprint to ReviewRoute(provider, model).label())
-                val outcome = reviewedGatewaysProbeOutcome(review, labels, ::stillOwner) { fp ->
+                val outcome = reviewedGatewaysProbeOutcome(
+                    review = review,
+                    labels = labels,
+                    stillOwner = ::stillOwner,
+                    acknowledgedUnsupportedFingerprints = effectiveAckUnsupported,
+                ) { fp ->
                     if (fp == fingerprint) gatewayThreadControl.probe(provider, model, id).state
                     else reviewedRoutes.getValue(fp).let { gatewayThreadControl.probe(it.provider, it.model, id).state }
                 }
-                if (outcome != ReviewedGatewayProbeOutcome.AllIdle) {
-                    onReviewFailure?.invoke(reviewedGatewayFailureNotice(outcome))
-                    false
-                } else true
+                when (outcome) {
+                    ReviewedGatewayProbeOutcome.AllIdle -> true
+                    is ReviewedGatewayProbeOutcome.UnsupportedRoutes -> {
+                        onUnsupportedRoutesDetected?.invoke(outcome.routes)
+                        onReviewFailure?.invoke(reviewedGatewayFailureNotice(outcome))
+                        false
+                    }
+                    else -> {
+                        onReviewFailure?.invoke(reviewedGatewayFailureNotice(outcome))
+                        false
+                    }
+                }
             } else {
                 val state = kotlinx.coroutines.withTimeoutOrNull(5_000) {
                     gatewayThreadControl.probe(provider, model, id).state
                 }
-                if (state != OrbisGatewayThreadState.IDLE) {
-                    if (onSingleLaneFailure != null) {
-                        reportSingleLaneFailure(resolveSingleGatewayProbeFailure(state, stillOwner()), routeLabel)
+                when {
+                    state == OrbisGatewayThreadState.IDLE -> true
+                    state == OrbisGatewayThreadState.UNSUPPORTED &&
+                        explicitHuman &&
+                        fingerprint in effectiveAckUnsupported &&
+                        stillOwner() -> true
+                    else -> {
+                        if (state == OrbisGatewayThreadState.UNSUPPORTED && explicitHuman && stillOwner()) {
+                            onUnsupportedRoutesDetected?.invoke(
+                                listOf(
+                                    UnsupportedGatewayRoute(
+                                        fingerprint = fingerprint,
+                                        label = routeLabel,
+                                        isCurrent = true,
+                                    )
+                                )
+                            )
+                        }
+                        if (onSingleLaneFailure != null) {
+                            reportSingleLaneFailure(resolveSingleGatewayProbeFailure(state, stillOwner()), routeLabel)
+                        }
+                        false
                     }
-                    false
-                } else true
+                }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
@@ -3768,8 +3834,11 @@ class ChatService(
                             automaticWakeHoldStore.resumeIfReason(id, automaticBefore)
                         }
                     }, clearScope = {
-                        if (review == null) gatewayRecoveryScopeStore.clearAfterConfirmedIdle(id, fingerprint)
-                        else gatewayRecoveryScopeStore.clearReviewedConflict(review.snapshot)
+                        when {
+                            review == null -> gatewayRecoveryScopeStore.clearAfterConfirmedIdle(id, fingerprint)
+                            review.snapshot.isSingleScope -> gatewayRecoveryScopeStore.clearAfterConfirmedIdle(id, review.snapshot.fingerprints.single())
+                            else -> gatewayRecoveryScopeStore.clearReviewedConflict(review.snapshot)
+                        }
                     },
                     clearFreshRestriction = { freshHumanRecoveryStore.clearAfterConfirmedIdle(id, before.assistantId.toString()) },
                     resumeHumanQueue = {}, // A sentinel must never start old human backlog.
@@ -3793,25 +3862,59 @@ class ChatService(
      */
     internal suspend fun gatewayConflictReview(conversationId: Uuid): GatewayReviewCheck =
         withContext(Dispatchers.IO) {
-            val snapshot = gatewayRecoveryScopeStore.conflict(conversationId.toString())
-            val assistantId = snapshot?.let { conversationRepo.getConversationById(conversationId)?.assistantId }
-            resolveGatewayReview(snapshot, assistantId, settingsStore.settingsFlow.value).check
+            val id = conversationId.toString()
+            val settings = settingsStore.settingsFlow.value
+            val conflict = gatewayRecoveryScopeStore.conflict(id)
+            if (conflict != null) {
+                val assistantId = conversationRepo.getConversationById(conversationId)?.assistantId
+                val freshStatus = assistantId?.let { freshHumanRecoveryStore.status(id, it.toString()) }
+                    ?: FreshHumanRecoveryStatus.NONE
+                return@withContext resolveGatewayReview(conflict, assistantId, settings, freshStatus).check
+            }
+            val single = gatewayRecoveryScopeStore.singleSnapshot(id)
+                ?: return@withContext GatewayReviewCheck.NoConflict
+            val assistantId = conversationRepo.getConversationById(conversationId)?.assistantId
+            val freshStatus = assistantId?.let { freshHumanRecoveryStore.status(id, it.toString()) }
+                ?: FreshHumanRecoveryStatus.NONE
+            val assistant = assistantId?.let { settings.getAssistantById(it) }
+            val model = assistant?.let { settings.findModelById(it.chatModelId ?: settings.chatModelId) }
+            val provider = model?.findProvider(settings.providers)?.copyProvider(models = emptyList())
+            val currentFp = if (assistant != null && model != null && provider != null) {
+                threadRecoveryFingerprint(conversationId, assistant, model, provider)
+            } else null
+            // Same route stays on the ordinary single-lane path (including unsafe-option diagnostics).
+            if (currentFp == null || currentFp == single.fingerprints.single()) {
+                return@withContext GatewayReviewCheck.NoConflict
+            }
+            resolveGatewayReview(single, assistantId, settings, freshStatus).check
         }
 
     internal suspend fun recoverReviewedGatewayConflict(
         review: GatewayConflictReview, checked: Set<Int>,
         acknowledgedLocalHoldReason: String? = null,
+        acknowledgedUnsupportedFingerprints: Set<String> = emptySet(),
     ): QueueRecoveryResult {
         if (!review.fullyChecked(checked))
             return QueueRecoveryState(QueueRecoveryPhase.PENDING, "请逐条核对旧连接。")
-        return recoverFutureAutomaticWakes(review.conversationId, review, acknowledgedLocalHoldReason)
+        return recoverFutureAutomaticWakes(
+            conversationId = review.conversationId,
+            review = review,
+            acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+            acknowledgedUnsupportedFingerprints = acknowledgedUnsupportedFingerprints,
+        )
     }
 
     suspend fun recoverFutureAutomaticWakes(
         conversationId: Uuid,
         acknowledgedLocalHoldReason: String? = null,
+        acknowledgedUnsupportedFingerprints: Set<String> = emptySet(),
     ): QueueRecoveryResult =
-        recoverFutureAutomaticWakes(conversationId, null, acknowledgedLocalHoldReason)
+        recoverFutureAutomaticWakes(
+            conversationId = conversationId,
+            review = null,
+            acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+            acknowledgedUnsupportedFingerprints = acknowledgedUnsupportedFingerprints,
+        )
 
     /**
      * Explicit human-confirmed cleanup for residual protection holds belonging to a conversation
@@ -3890,8 +3993,17 @@ class ChatService(
         conversationId: Uuid,
         review: GatewayConflictReview?,
         acknowledgedLocalHoldReason: String? = null,
+        acknowledgedUnsupportedFingerprints: Set<String> = emptySet(),
     ): QueueRecoveryResult = withContext(Dispatchers.Main.immediate) {
-            fun result(phase: QueueRecoveryPhase, text: String) = QueueRecoveryState(phase, text)
+            fun result(
+                phase: QueueRecoveryPhase,
+                text: String,
+                unsupportedRoutes: List<UnsupportedGatewayRoute> = emptyList(),
+            ) = QueueRecoveryState(
+                phase = phase,
+                message = text,
+                unsupportedGatewayRoutes = unsupportedRoutes,
+            )
             if (gatewayStopInFlight.contains(conversationId) || !queueControls.beginLocalResetIfIdle(conversationId))
                 return@withContext result(QueueRecoveryPhase.PENDING,
                     "已有连接核对或回复收尾正在进行，请稍后再试；没有中断它或补发旧消息。")
@@ -3924,28 +4036,37 @@ class ChatService(
                 }
                 if (review != null) {
                     var failureNotice: String? = null
+                    var unsupportedRoutes: List<UnsupportedGatewayRoute> = emptyList()
                     val restored = refreshIdleGatewayForAutomaticWake(
                         session,
                         explicitHuman = true,
                         review = review,
                         onReviewFailure = { failureNotice = it },
+                        onUnsupportedRoutesDetected = { unsupportedRoutes = it },
                         acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+                        acknowledgedUnsupportedFingerprints = acknowledgedUnsupportedFingerprints,
                     )
                     return@withContext if (restored) reviewedConflictResult(
                         session.messageQueue.state.value.paused ||
                             queuePauseStore.status(conversationId.toString()) != QueuePauseStatus.UNPAUSED,
                         automaticWakeHoldStore.status(conversationId.toString()) != QueuePauseStatus.UNPAUSED,
                     )
-                    else result(QueueRecoveryPhase.PENDING,
-                        failureNotice ?: "连接或窗口状态有变化，或仍有连接未确认空闲。请结束正在进行的任务，检查网关后重新核对。")
+                    else result(
+                        QueueRecoveryPhase.PENDING,
+                        failureNotice ?: "连接或窗口状态有变化，或仍有连接未确认空闲。请结束正在进行的任务，检查网关后重新核对。",
+                        unsupportedRoutes = unsupportedRoutes,
+                    )
                 }
                 var transportFailureNotice: String? = null
+                var singleUnsupportedRoutes: List<UnsupportedGatewayRoute> = emptyList()
                 val transportRefreshed = if (futureWakeGatewayProtection(conversationId).needsIdleCheck) {
                     refreshIdleGatewayForAutomaticWake(
                         session,
                         explicitHuman = true,
                         onSingleLaneFailure = { transportFailureNotice = it },
+                        onUnsupportedRoutesDetected = { singleUnsupportedRoutes = it },
                         acknowledgedLocalHoldReason = acknowledgedLocalHoldReason,
+                        acknowledgedUnsupportedFingerprints = acknowledgedUnsupportedFingerprints,
                     )
                 } else false
                 val id = conversationId.toString()
@@ -3964,7 +4085,11 @@ class ChatService(
                         guardStatus = futureAutomaticWakeRecoveryGuard.status(id),
                         freshStatus = freshHumanStatus(session),
                     )
-                    return@withContext result(QueueRecoveryPhase.PENDING, notice)
+                    return@withContext result(
+                        QueueRecoveryPhase.PENDING,
+                        notice,
+                        unsupportedRoutes = singleUnsupportedRoutes,
+                    )
                 }
                 val freshBefore = freshHumanStatus(session)
                 if (freshBefore == FreshHumanRecoveryStatus.UNAVAILABLE)
@@ -4027,7 +4152,11 @@ class ChatService(
                             gatewaySingleLaneRecoveryNotice(SingleGatewayRecoveryFailure.STATE_CHANGED)
                         else -> gatewayWakeRecoveryNotice(scopeSummary)
                     }
-                    return@withContext result(QueueRecoveryPhase.PENDING, notice)
+                    return@withContext result(
+                        QueueRecoveryPhase.PENDING,
+                        notice,
+                        unsupportedRoutes = singleUnsupportedRoutes,
+                    )
                 }
                 fun stillOwner(): Boolean =
                     sessions[conversationId] === session && session.isInitialized &&
@@ -5534,6 +5663,7 @@ class ChatService(
             val generationId = Uuid.random()
             val foregroundStarted = runCatching { ChatGenerationForegroundService.acquire(context,
                 generationId, session.id) }.getOrDefault(false)
+            var contAutoReadDriver: NormalChatAutoReadDriver? = null
             try {
                 val contVoicePreviousIds = snapshot.currentMessages.map { it.id }.toSet()
                 val contVoiceChunker = voiceStream?.let {
@@ -5542,6 +5672,20 @@ class ChatService(
                         onlyReadOutsideBrackets = settings.displaySetting.ttsOnlyReadOutsideBrackets,
                     )
                 }
+                contAutoReadDriver = if (
+                    voiceStream == null &&
+                    notifyChat &&
+                    !snapshot.isConsultation &&
+                    settingsStore.settingsFlow.value.displaySetting.autoPlayTTSAfterGeneration
+                ) {
+                    NormalChatAutoReadDriver(
+                        conversationId = snapshot.id,
+                        previousMessageIds = contVoicePreviousIds,
+                        onlyReadQuoted = settings.displaySetting.ttsOnlyReadQuoted,
+                        onlyReadOutsideBrackets = settings.displaySetting.ttsOnlyReadOutsideBrackets,
+                        emitEvent = { _autoReadStreamFlow.tryEmit(it) },
+                    )
+                } else null
                 generationLoop.generateText(
                     settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false)),
                     model = model, assistant = assistant, messages = snapshot.currentMessages,
@@ -5595,6 +5739,7 @@ class ChatService(
                                 )
                                 contVoiceChunker.onMessages(newAssistants).forEach { voiceStream.emitSentence(it) }
                             }
+                            contAutoReadDriver?.onMessages(current.currentMessages)
                             if (notifyChat) current.currentMessages.lastOrNull()?.let { message ->
                                 if (message.role == MessageRole.ASSISTANT && message.privateRoomPublicReplyText() != null) {
                                     appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(
@@ -5647,6 +5792,14 @@ class ChatService(
                         voiceStream.abort()
                     }
                 }
+                if (contAutoReadDriver != null) {
+                    val hasPendingTools = current.currentMessages.any { msg ->
+                        msg.parts.any { it is UIMessagePart.Tool && it.isPending }
+                    }
+                    contAutoReadDriver.finish(current.currentMessages, hasPendingTools)?.let { streamed ->
+                        lastAutoReadStreamedTurns[snapshot.id] = streamed
+                    }
+                }
                 if (notifyChat) {
                     // Independent continuations bypass handleMessageComplete. They must still
                     // reach the same foreground/permission-aware system notification subscriber.
@@ -5656,6 +5809,7 @@ class ChatService(
                     notificationEnded = true
                 }
             } finally {
+                contAutoReadDriver?.abort()
                 // Cancellation/error only clears progress. A superseded owner must not clear
                 // the next turn's progress or announce its partial reply as completed.
                 if (notifyChat && !notificationEnded && lane.isCurrent(owner)) {
@@ -5852,6 +6006,9 @@ class ChatService(
                 val currentConversation = session.state.value
                 val (cleaned, count) = currentConversation.clearStaleUnexecutedTools(HostToolFailure.INTERRUPTED)
                 if (count > 0) saveConversationLocked(session, cleaned)
+                reconcilePendingToolInboxEventsForConversation(
+                    conversationId, cleaned.currentMessages, hasActiveJob = false, reason = "stale_pending_tool_cleared",
+                )
                 count
             }
         }
@@ -6864,10 +7021,12 @@ class ChatService(
                     }
 
                     var replyCompleted = false
+                    val ownerEvent = (owningOrbisEventRecordId(updatedConversation.currentMessages, pendingOwner.id)
+                        ?: updatedConversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent?.recordId)
+                        ?.let { orbisEvents.inbox.get(it) }
                     // Only continue generation when all pending tools are handled
                     if (!hasPendingTools) {
-                        val event = updatedConversation.currentMessages.lastOrNull { it.role == MessageRole.USER }
-                            ?.orbisEvent?.recordId?.let { orbisEvents.inbox.get(it) }
+                        val event = ownerEvent
                         try {
                             if (event != null) withContext(Dispatchers.IO) { orbisEvents.inbox.mark(event.id, "generating") }
                             var terminalProof: Pair<String, GenerationTerminalEvidence>? = null
@@ -6898,9 +7057,21 @@ class ChatService(
                             }
                             throw error
                         }
-                    } else if (updatedConversation.consultation != null) {
-                        // Partial multi-tool approval remains explicitly pending, not RUNNING.
-                        persistConsultationOutcome(conversationId, succeeded = true)
+                    } else {
+                        if (ownerEvent != null && ownerEvent.state == "pending_tool") {
+                            val ownerState = orbisEventCompletionState(updatedConversation.currentMessages, ownerEvent.id, hasError = false)
+                            if (ownerState != "pending_tool") {
+                                withContext(Dispatchers.IO) {
+                                    orbisEvents.inbox.mark(ownerEvent.id, ownerState,
+                                        error = if (ownerState == "replied") null else "stale_pending_tool_reconciled")
+                                }
+                                notifyTabletopEventSettled(ownerEvent)
+                            }
+                        }
+                        if (updatedConversation.consultation != null) {
+                            // Partial multi-tool approval remains explicitly pending, not RUNNING.
+                            persistConsultationOutcome(conversationId, succeeded = true)
+                        }
                     }
 
                     if (updatedConversation.consultation == null) notifyGenerationDone(session, replyCompleted)
@@ -7011,10 +7182,36 @@ class ChatService(
                     }
                 }) {
                     current, owner, publish ->
-                    val completed = generateHumanContinuation(session, lane, current, owner, publish, voiceRecord,
-                        requireFreshToolApproval = current.currentMessages.lastOrNull { it.role == MessageRole.USER }
-                            ?.orbisEvent?.source?.let { me.rerere.rikkahub.data.orbis.isImageWorkshopSource(it) } == true)
-                    if (voiceRecord == null && lane.isCurrent(owner)) notifyGenerationDone(session, completed)
+                    val event = (owningOrbisEventRecordId(current.currentMessages, target.message.id)
+                        ?: current.currentMessages.lastOrNull { it.role == MessageRole.USER }?.orbisEvent?.recordId)
+                        ?.let { orbisEvents.inbox.get(it) }
+                    try {
+                        if (event != null && event.state == "pending_tool") {
+                            withContext(Dispatchers.IO) { orbisEvents.inbox.mark(event.id, "generating") }
+                        }
+                        val completed = generateHumanContinuation(session, lane, current, owner, publish, voiceRecord,
+                            requireFreshToolApproval = current.currentMessages.lastOrNull { it.role == MessageRole.USER }
+                                ?.orbisEvent?.source?.let { me.rerere.rikkahub.data.orbis.isImageWorkshopSource(it) } == true)
+                        if (event != null) {
+                            val nextState = if (lane.isCurrent(owner)) {
+                                orbisEventCompletionState(
+                                    compactionAwareEventCompletionMessages(lane.state.value, current, event.id),
+                                    event.id,
+                                    !completed,
+                                )
+                            } else "unknown"
+                            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                runCatching { orbisEvents.inbox.mark(event.id, nextState) }
+                            }
+                            notifyTabletopEventSettled(event)
+                        }
+                        if (voiceRecord == null && lane.isCurrent(owner)) notifyGenerationDone(session, completed)
+                    } catch (error: Exception) {
+                        if (event != null) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                            runCatching { orbisEvents.inbox.mark(event.id, "unknown", "continuation_interrupted_no_auto_retry") }
+                        }
+                        throw error
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { addError(failure, session.id, title = "工具未继续；仍可发送新消息") }
@@ -7114,6 +7311,21 @@ class ChatService(
                 onlyReadOutsideBrackets = settings.displaySetting.ttsOnlyReadOutsideBrackets,
             )
         }
+        val normalAutoReadDriver = if (
+            activeVoiceStream == null &&
+            voiceCallId == null &&
+            consultationTurn == null &&
+            !initialConversation.isConsultation &&
+            settingsStore.settingsFlow.value.displaySetting.autoPlayTTSAfterGeneration
+        ) {
+            NormalChatAutoReadDriver(
+                conversationId = conversationId,
+                previousMessageIds = activeVoicePreviousIds,
+                onlyReadQuoted = settings.displaySetting.ttsOnlyReadQuoted,
+                onlyReadOutsideBrackets = settings.displaySetting.ttsOnlyReadOutsideBrackets,
+                emitEvent = { _autoReadStreamFlow.tryEmit(it) },
+            )
+        } else null
 
         check(!initialSession.generationRecoveryBlocked) { "回复恢复记录待核对，暂不生成。" }
         check(!gatewaySubmissionBlocked(conversationId, freshHumanInput)) { "旧轮正在核对，请等待检查结束后再发送。" }
@@ -7172,8 +7384,13 @@ class ChatService(
             }
         }
 
+        var lastJournalCheckpointNanos = 0L
+
         suspend fun publishCheckpoint(
-            messages: List<UIMessage>, epoch: Long?, transition: GenerationToolTransition? = null,
+            messages: List<UIMessage>,
+            epoch: Long?,
+            transition: GenerationToolTransition? = null,
+            isStreamingProgress: Boolean = false,
         ) {
             val session = getOrCreateSession(conversationId)
             session.orbisPromptEditMutex.withLock {
@@ -7186,18 +7403,29 @@ class ChatService(
                     // Earlier-message regeneration may produce several tool/model turns. Insert
                     // them before the untouched suffix, never replace unrelated later messages.
                     val updated = projectGenerationMessages(current, messages)
-                    // A checkpoint may fit its 8 MiB envelope while a single SQLite row is
-                    // already too large for Android to load. Admit every complete branch row
-                    // before BOTH the journal and the session can observe the new candidate.
-                    me.rerere.rikkahub.data.ai.admitGenerationConversation(
-                        updated, handle.prefixCount, handle.suffixCount)
-                    generationJournal.checkpoint(handle, updated.assistantId, updated.compactionEpoch,
-                        updated.messageNodes.drop(handle.prefixCount).dropLast(handle.suffixCount), transition)
+                    val persistJournal = shouldPersistStreamingJournalCheckpoint(
+                        isStreamingProgress = isStreamingProgress,
+                        hasToolTransition = transition != null,
+                        isConsultationTurn = consultationTurn != null,
+                        lastPersistedNanos = lastJournalCheckpointNanos,
+                        nowNanos = System.nanoTime(),
+                    )
+                    if (persistJournal) {
+                        // A checkpoint may fit its 8 MiB envelope while a single SQLite row is
+                        // already too large for Android to load. Admit every complete branch row
+                        // before BOTH the journal and the session can observe the new candidate.
+                        me.rerere.rikkahub.data.ai.admitGenerationConversation(
+                            updated, handle.prefixCount, handle.suffixCount)
+                        generationJournal.checkpoint(handle, updated.assistantId, updated.compactionEpoch,
+                            updated.messageNodes.drop(handle.prefixCount).dropLast(handle.suffixCount), transition)
+                        lastJournalCheckpointNanos = System.nanoTime()
+                    }
                     voiceCallId?.let { callId ->
                         voiceCalls.update(callId) { captureVoiceCallSource(it, updated, finished = false,
                             capturedAtMs = System.currentTimeMillis()) }
                     }
-                    // Only publish content after its bounded private tail is safely on disk.
+                    // Keep 10Hz UI streaming responsive while bounding disk journal flushes to 1Hz
+                    // for intermediate token deltas; every tool/step boundary flushes immediately.
                     updateConversation(conversationId, updated)
                     if (consultationTurn != null && transition != null) {
                         val saved = requireConsultationCheckpoint(conversationId)
@@ -7542,7 +7770,11 @@ class ChatService(
                     }
                     is GenerationChunk.Messages -> {
                         if (terminalEvidenceCount > 0) terminalEvidence = null
-                        publishCheckpoint(chunk.messages, chunk.contextEpoch)
+                        publishCheckpoint(
+                            messages = chunk.messages,
+                            epoch = chunk.contextEpoch,
+                            isStreamingProgress = chunk.isStreamingProgress,
+                        )
                         if (activeVoiceStream != null && activeVoiceChunker != null && !activeVoiceStream.isAborted) {
                             val newAssistants = chunk.messages.filter { msg ->
                                 msg.id !in activeVoicePreviousIds && msg.role == MessageRole.ASSISTANT &&
@@ -7553,6 +7785,7 @@ class ChatService(
                             )
                             activeVoiceChunker.onMessages(newAssistants).forEach { activeVoiceStream.emitSentence(it) }
                         }
+                        normalAutoReadDriver?.onMessages(chunk.messages)
 
                         // 通知等边缘副作用由 ChatNotificationManager 消费；
                         // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
@@ -7586,6 +7819,14 @@ class ChatService(
                     activeVoiceStream.abort()
                 }
             }
+            if (normalAutoReadDriver != null) {
+                val hasPendingTools = finalConversation.currentMessages.any { msg ->
+                    msg.parts.any { it is UIMessagePart.Tool && it.isPending }
+                }
+                normalAutoReadDriver.finish(finalConversation.currentMessages, hasPendingTools)?.let { streamed ->
+                    lastAutoReadStreamedTurns[conversationId] = streamed
+                }
+            }
             session.orbisPromptEditMutex.withLock {
                 session.writeFence.requireCurrent()
                 saveConversationLocked(session, finalConversation)
@@ -7601,6 +7842,7 @@ class ChatService(
         }.onFailure {
             activeVoiceChunker?.abort()
             activeVoiceStream?.abort()
+            normalAutoReadDriver?.abort()
             // 兜底取消 Live Update 通知（生成开始前失败时 onCompletion 不会执行）
             if (consultationTurn == null) appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
 
@@ -8060,8 +8302,31 @@ class ChatService(
             )
         )
         saveConversationLocked(session, updatedConversation)
+        reconcilePendingToolInboxEventsForConversation(
+            conversationId, updatedConversation.currentMessages, hasActiveJob = false, reason = "interrupted_pending_tool_reconciled",
+        )
         true
         } }
+    }
+
+    private suspend fun reconcilePendingToolInboxEventsForConversation(
+        conversationId: Uuid,
+        messages: List<UIMessage>,
+        hasActiveJob: Boolean,
+        reason: String,
+    ) {
+        val settled = withContext(Dispatchers.IO) {
+            runCatching {
+                reconcileStalePendingToolInboxEvents(
+                    inbox = orbisEvents.inbox,
+                    conversationId = conversationId.toString(),
+                    messages = messages,
+                    hasActiveJob = hasActiveJob,
+                    reason = reason,
+                )
+            }.getOrDefault(emptyList())
+        }
+        settled.forEach { notifyTabletopEventSettled(it) }
     }
 
     // ---- 生成标题 ----
@@ -11241,6 +11506,25 @@ class ChatService(
 
 /** Non-consultation human continuations still belong to this companion's own chat and retain local memory. */
 internal fun humanContinuationAllowsLocalMemory(isConsultation: Boolean): Boolean = !isConsultation
+
+internal const val STREAMING_JOURNAL_CHECKPOINT_INTERVAL_NANOS = 1_000_000_000L
+
+/**
+ * Pure intermediate streaming token chunks keep 10Hz UI updates while bounding disk journal flushes
+ * (JSON encode + SHA-256 + atomic write) to 1Hz. Every step finish, tool transition, consultation
+ * turn, and first streaming emission flushes immediately.
+ */
+internal fun shouldPersistStreamingJournalCheckpoint(
+    isStreamingProgress: Boolean,
+    hasToolTransition: Boolean,
+    isConsultationTurn: Boolean,
+    lastPersistedNanos: Long,
+    nowNanos: Long,
+): Boolean = !isStreamingProgress ||
+    hasToolTransition ||
+    isConsultationTurn ||
+    lastPersistedNanos == 0L ||
+    nowNanos - lastPersistedNanos >= STREAMING_JOURNAL_CHECKPOINT_INTERVAL_NANOS
 
 /** Show only errors belonging to this conversation plus global errors without a conversation target. */
 internal fun filterChatErrorsForConversation(

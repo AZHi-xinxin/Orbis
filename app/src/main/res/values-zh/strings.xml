@@ -967,9 +967,11 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_page_responses56_history">GPT-5.6 Responses 历史断点（实验）</string>
   <string name="setting_provider_page_responses56_history_detail">仅用于官方流式 API，标记历史纯文本消息。沿用所选缓存时长，缓存写入会计费。</string>
   <string name="setting_provider_page_openai_56_cache_ttl">GPT-5.6 缓存保留时长</string>
-  <string name="setting_provider_page_openai_56_cache_ttl_detail">仅在官方 GPT-5.6 流式 API 生效。30 分钟写入 1.25×，12 小时写入 2.5×（约翻倍），读取价相同；日常连续聊天推荐保持 30 分钟。</string>
-  <string name="setting_provider_page_openai_56_cache_ttl_30m">30 分钟（默认）</string>
-  <string name="setting_provider_page_openai_56_cache_ttl_12h">12 小时（写入 2.5×）</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_detail">仅在官方 GPT-5.6 流式 API 生效。30 分钟写入 1.25×，12 小时写入 2.5×，读取价相同；「混合 12h/30m」需开启 Response API 与上方历史断点，长前缀按 12 小时锁住、后续轮次按 30 分钟写入。</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_30m">30 分钟</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_hybrid">混合 12h/30m</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_12h">12 小时</string>
+  <string name="setting_provider_page_openai_56_cache_ttl_hybrid_requires_breakpoints">提示：「混合 12h/30m」需同时开启 Response API 与上方「GPT-5.6 Responses 历史断点」才生效，未开启时自动按 30 分钟处理。</string>
   <string name="setting_provider_page_response_api">Response API</string>
   <string name="setting_provider_page_response_api_warning">Response API是OpenAI新一代API，大部分提供商并不支持，如果你不知道这是什么，不要开启</string>
   <string name="setting_provider_page_save">保存</string>

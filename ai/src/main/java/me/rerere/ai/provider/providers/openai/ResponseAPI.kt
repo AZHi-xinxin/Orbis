@@ -43,6 +43,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.OpenAiPromptCacheTtl
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
@@ -183,12 +184,16 @@ class ResponseAPI(
         // Record source eligibility during the real projection. One flag per emitted
         // user item, independent of assistant/tool fan-out and dropped messages.
         val historyFlags = mutableListOf<Boolean>()
+        var coldStartPrefix: Response56HistoryCache.ColdStartPrefixMeta? = null
+        val captureColdStart = providerSetting.responses56HistoryBreakpoints &&
+            providerSetting.openAi56CacheTtl == OpenAiPromptCacheTtl.HYBRID_12H_30M
         val requestBody = buildRequestBody(
             providerSetting = providerSetting,
             messages = messages,
             params = params,
             stream = true,
             historyFlags = if (providerSetting.responses56HistoryBreakpoints) historyFlags else null,
+            onColdStartPrefix = if (captureColdStart) { meta -> coldStartPrefix = meta } else null,
         )
         return streamWithOrderedKeyFailover(
             keyPoolMode = providerSetting.keyPoolMode,
@@ -198,7 +203,7 @@ class ResponseAPI(
             allowFailover = allowOrderedKeyFailover(providerSetting, params),
             pinnedKey = resolvePinnedStGatewayKey(providerSetting),
         ) { selectedKey ->
-            streamTextOnce(providerSetting, messages, params, requestBody, selectedKey, historyFlags)
+            streamTextOnce(providerSetting, messages, params, requestBody, selectedKey, historyFlags, coldStartPrefix)
         }
     }
 
@@ -210,6 +215,7 @@ class ResponseAPI(
         requestBody: JsonObject,
         selectedKey: String,
         historyFlags: List<Boolean>,
+        coldStartPrefix: Response56HistoryCache.ColdStartPrefixMeta? = null,
     ): Flow<StreamChunk> = callbackFlow {
         val cancelled = AtomicBoolean(false)
         fun isStreamLive(): Boolean = !cancelled.get() && !isClosedForSend && isActive
@@ -218,7 +224,14 @@ class ResponseAPI(
             return@callbackFlow
         }
         val endpoint = "${providerSetting.baseUrl}${providerSetting.responsesPath}".toHttpUrl()
-        val history = projectResponse56History(providerSetting, params, requestBody, endpoint, historyFlags)
+        val history = projectResponse56History(
+            provider = providerSetting,
+            params = params,
+            body = requestBody,
+            endpoint = endpoint,
+            historyFlags = historyFlags,
+            coldStartPrefix = coldStartPrefix,
+        )
         val wireBody = applyResponse56CacheTtl(
             provider = providerSetting,
             params = params,
@@ -319,6 +332,7 @@ class ResponseAPI(
         params: TextGenerationParams,
         stream: Boolean,
         historyFlags: MutableList<Boolean>? = null,
+        onColdStartPrefix: ((Response56HistoryCache.ColdStartPrefixMeta) -> Unit)? = null,
     ): JsonObject {
         me.rerere.ai.util.checkDeepSeekFilesTarget(messages, providerSetting.baseUrl,
             params.customBody.lastOrNull { it.key == "model" }?.value?.let { (it as? JsonPrimitive)?.contentOrNull } ?: params.model.modelId)
@@ -353,6 +367,7 @@ class ResponseAPI(
                     targetModelUuid = params.model.id,
                     modelIdByUuid = params.modelIdByUuid,
                     historyFlags = historyFlags,
+                    onColdStartPrefix = onColdStartPrefix,
                 )
             )
 
@@ -428,6 +443,7 @@ class ResponseAPI(
         body: JsonObject,
         endpoint: okhttp3.HttpUrl,
         historyFlags: List<Boolean>,
+        coldStartPrefix: Response56HistoryCache.ColdStartPrefixMeta? = null,
     ): Response56HistoryCache.Projection? {
         if (!provider.useResponseApi || !provider.responses56HistoryBreakpoints) return null
         return Response56HistoryCache.project(
@@ -438,6 +454,9 @@ class ResponseAPI(
             conversationId = params.orbisConversationId,
             customKeys = params.customBody.map { it.key },
             historyFlags = historyFlags,
+            ttl = provider.openAi56CacheTtl,
+            stepIndex = params.orbisStepIndex,
+            coldStartPrefix = coldStartPrefix,
         )
     }
 
@@ -486,6 +505,54 @@ class ResponseAPI(
         modelIdByUuid = emptyMap(),
     )
 
+    private fun isReplayableHumanTextPart(part: UIMessagePart.Text): Boolean =
+        part.text.isNotBlank() &&
+            part.metadata?.get("request_only") != JsonPrimitive(true) &&
+            part.metadata?.get("human_authored") != JsonPrimitive(false) &&
+            part.metadata?.get("source") != JsonPrimitive("orbis_prompt_injection")
+
+    private fun isReplayableUserTimePart(part: UIMessagePart.Text): Boolean =
+        part.text.isNotBlank() &&
+            part.metadata?.get("orbis_user_message_time_projection") == JsonPrimitive(true) &&
+            part.metadata?.get("source") == JsonPrimitive("orbis_user_message_time")
+
+    private fun isKnownTransientUserTextPart(part: UIMessagePart.Text): Boolean =
+        part.text.isNotBlank() &&
+            !isReplayableUserTimePart(part) && (
+                part.metadata?.get("request_only") == JsonPrimitive(true) ||
+                    part.metadata?.get("human_authored") == JsonPrimitive(false) ||
+                    part.metadata?.get("source") == JsonPrimitive("orbis_prompt_injection")
+            )
+
+    private fun extractColdStartPrefixMeta(message: UIMessage): Response56HistoryCache.ColdStartPrefixMeta? {
+        if (message.role != MessageRole.USER || message.isSynthetic ||
+            message.orbisRecalled || message.orbisEvent != null
+        ) return null
+        if (message.parts.isEmpty() || message.parts.any { it !is UIMessagePart.Text }) return null
+        val textParts = message.parts.filterIsInstance<UIMessagePart.Text>()
+        if (textParts.any { it.text.isBlank() }) return null
+        var splitIndex = -1
+        var hasHuman = false
+        for ((index, part) in textParts.withIndex()) {
+            val human = isReplayableHumanTextPart(part)
+            val replayable = human || isReplayableUserTimePart(part)
+            if (replayable) {
+                splitIndex = index
+                if (human) hasHuman = true
+            } else {
+                break
+            }
+        }
+        if (splitIndex < 0 || !hasHuman) return null
+        for (index in (splitIndex + 1) until textParts.size) {
+            if (!isKnownTransientUserTextPart(textParts[index])) return null
+        }
+        return Response56HistoryCache.ColdStartPrefixMeta(
+            blockTexts = textParts.map { it.text },
+            splitBlockIndex = splitIndex,
+        )
+    }
+
     internal fun buildMessages(
         messages: List<UIMessage>,
         includeHistoryReasoning: Boolean = true,
@@ -493,6 +560,7 @@ class ResponseAPI(
         targetModelUuid: kotlin.uuid.Uuid? = null,
         modelIdByUuid: Map<kotlin.uuid.Uuid, String> = emptyMap(),
         historyFlags: MutableList<Boolean>? = null,
+        onColdStartPrefix: ((Response56HistoryCache.ColdStartPrefixMeta) -> Unit)? = null,
     ) = buildJsonArray {
         val filtered = messages.projectCompactionPairsForProvider(native = false)
             .filter { message ->
@@ -504,6 +572,9 @@ class ResponseAPI(
                 )
             }
         val activeTurnUserIndex = me.rerere.ai.util.lastActiveTurnUserIndex(filtered)
+        if (onColdStartPrefix != null && filtered.size == 1 && activeTurnUserIndex == 0) {
+            extractColdStartPrefixMeta(filtered[0])?.let(onColdStartPrefix)
+        }
         filtered.forEachIndexed { idx, message ->
             if (message.role == MessageRole.ASSISTANT) {
                 val isHistorical = idx < activeTurnUserIndex
@@ -529,20 +600,11 @@ class ResponseAPI(
                         idx < activeTurnUserIndex && !message.isSynthetic && !message.orbisRecalled &&
                             message.orbisEvent == null &&
                             message.parts.any { part ->
-                                part is UIMessagePart.Text &&
-                                    part.text.isNotBlank() &&
-                                    part.metadata?.get("request_only") != JsonPrimitive(true) &&
-                                    part.metadata?.get("human_authored") != JsonPrimitive(false) &&
-                                    part.metadata?.get("source") != JsonPrimitive("orbis_prompt_injection")
+                                part is UIMessagePart.Text && isReplayableHumanTextPart(part)
                             } &&
                             message.parts.all { part ->
-                                part is UIMessagePart.Text && part.text.isNotBlank() && (
-                                    (part.metadata?.get("orbis_user_message_time_projection") == JsonPrimitive(true) &&
-                                        part.metadata?.get("source") == JsonPrimitive("orbis_user_message_time")) ||
-                                    (part.metadata?.get("request_only") != JsonPrimitive(true) &&
-                                        part.metadata?.get("human_authored") != JsonPrimitive(false) &&
-                                        part.metadata?.get("source") != JsonPrimitive("orbis_prompt_injection"))
-                                )
+                                part is UIMessagePart.Text &&
+                                    (isReplayableUserTimePart(part) || isReplayableHumanTextPart(part))
                             }
                     )
                 }

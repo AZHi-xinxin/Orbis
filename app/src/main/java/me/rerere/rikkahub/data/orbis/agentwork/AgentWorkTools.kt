@@ -10,6 +10,17 @@ import me.rerere.rikkahub.data.ai.mcp.matchesMcpModelName
 
 internal const val DISCOVERY_TOOL = "orbis_tool_discover"
 internal const val TASK_TOOL = "orbis_task"
+private const val DISCOVERY_BATCH_NAMES_MAX = 10
+private const val DISCOVERY_INCLUDE_SCHEMA_MAX = 8
+private val DISCOVERY_MULTI_NAME_SEP_REGEX = Regex("""[,，、;\s]""")
+
+private class DiscoveryArgException(
+    val code: String,
+    val hint: String,
+    val unknownKeys: List<String> = emptyList(),
+    val allowedKeys: List<String> = emptyList(),
+) : IllegalArgumentException(hint)
+
 internal fun agentReply(value: JsonObject) = listOf(UIMessagePart.Text(value.toString()))
 internal fun agentString(args: JsonObject, key: String, fallback: String = ""): String =
     if (key !in args) fallback else (args[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("invalid_parameters")
@@ -17,53 +28,339 @@ internal fun agentProperty(type: String, description: String) = buildJsonObject 
 
 /** Read only the actual selected catalogue, including MCP. Never invoke a tool while discovering it. */
 internal fun discoveryTool(catalog: () -> List<Tool>): Tool =
-    discoveryTool(catalog = catalog, deferredNames = { emptySet() })
+    discoveryTool(catalog = catalog, deferredNames = { emptySet() }, discoveryStore = null)
 
 internal fun discoveryTool(
     catalog: () -> List<Tool>,
     deferredNames: () -> Set<String>,
+    discoveryStore: OrbisToolDiscoveryStore? = null,
 ) = Tool(
     name = DISCOVERY_TOOL,
     concurrencySafe = true,
-    description = "查询本轮已选工具（含已按需收纳的工具）。query按名称或用途搜索，多个关键词以空白分隔，匹配任一个；offset分页。name精确查询已知工具名并返回完整参数。",
+    description = "查询本轮已选工具（含已按需收纳的工具）。支持 query 按名称/用途/自定义别名搜索、category 按中文分类筛选、name 查单个完整参数、names 批量查1–10个已知工具完整参数、include_schema=true 在命中≤8个时直接带回完整参数、recent=true 按需查本助手最近成功调用的工具路径（仅键名不含值）、alias_action=list/set/remove 维护本助手工具别名（不影响前缀缓存）。",
     parameters = { InputSchema.Obj(buildJsonObject {
-        put("query", agentProperty("string", "用途关键词或名称，多个词用空白分隔、匹配任一个，最多80字；省略或空白列出当前目录"))
-        put("name", agentProperty("string", "需要完整schema时填写精确工具名"))
+        put("query", agentProperty("string", "用途关键词、工具名或自定义别名，多个词用空白分隔、匹配任一个，最多80字；省略列出当前目录与分类"))
+        put("name", agentProperty("string", "查单个工具完整schema时填写精确工具名（查多个请改用 names 数组）"))
+        put("names", buildJsonObject {
+            put("type", "array")
+            put("maxItems", DISCOVERY_BATCH_NAMES_MAX)
+            put("items", buildJsonObject { put("type", "string") })
+            put("description", "批量查询1–10个已知工具的完整参数schema；个别不存在时单独标错，不影响其余返回")
+        })
+        put("category", agentProperty("string", "可选中文分类筛选（如外观与互动、日程与生活、工作区与文件、MCP等，最多40字）"))
+        put("include_schema", agentProperty("boolean", "可选：query/category/recent 命中不超过8个时设为true一次带回完整参数，免逐个再查"))
+        put("recent", agentProperty("boolean", "true 时按需返回本助手最近成功调用过的常用工具路径（仅当前可用工具与参数键名，不含敏感值）"))
+        put("alias_action", buildJsonObject {
+            put("type", "string")
+            put("enum", JsonArray(listOf("list", "set", "remove").map(::JsonPrimitive)))
+            put("description", "维护本助手工具检索别名：list 列出已有别名，set 保存 alias_tool+aliases，remove 清除 alias_tool 的别名")
+        })
+        put("alias_tool", agentProperty("string", "仅 alias_action=set/remove：目标工具名"))
+        put("aliases", buildJsonObject {
+            put("type", "array")
+            put("maxItems", ORBIS_TOOL_ALIAS_MAX_PER_TOOL)
+            put("items", buildJsonObject { put("type", "string") })
+            put("description", "仅 alias_action=set：1–8个简短中文/英文检索关键词，每个1–24字")
+        })
         put("offset", agentProperty("integer", "搜索分页，默认0，每页10条"))
     }) },
-    execute = { input ->
+    execute = exec@{ input ->
         try {
-            val rawArgs = input as? JsonObject ?: error("invalid_parameters")
-            require(rawArgs.keys.all { it in setOf("query", "name", "offset") })
+            val rawArgs = input as? JsonObject
+                ?: throw DiscoveryArgException("invalid_parameters", "orbis_tool_discover 需要传入 JSON 对象。")
+            val allowedKeys = setOf("query", "name", "names", "category", "include_schema", "recent", "alias_action", "alias_tool", "aliases", "offset")
+            val unknownKeys = rawArgs.keys.filterNot { it in allowedKeys }.sorted()
+            if (unknownKeys.isNotEmpty()) {
+                throw DiscoveryArgException(
+                    code = "invalid_parameters",
+                    hint = "orbis_tool_discover 不支持参数: ${unknownKeys.joinToString(", ")}。可用参数: ${allowedKeys.sorted().joinToString(", ")}。",
+                    unknownKeys = unknownKeys,
+                    allowedKeys = allowedKeys.sorted(),
+                )
+            }
             val args = JsonObject(rawArgs.filterValues { it !is JsonNull })
-            val query = agentString(args, "query"); require(query.length <= 80)
-            val name = agentString(args, "name").trim(); require(name.length <= 200)
-            val offset = if ("offset" !in args) 0 else args["offset"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull ?: error("invalid_parameters")
-            require(offset in 0..10000)
+            val query = agentString(args, "query")
+            if (query.length > 80) throw DiscoveryArgException("invalid_parameters", "query 最多 80 字。")
+            val name = agentString(args, "name").trim()
+            if (name.length > 200) throw DiscoveryArgException("invalid_parameters", "name 最多 200 字。")
+            if (name.isNotEmpty() && DISCOVERY_MULTI_NAME_SEP_REGEX.containsMatchIn(name)) {
+                throw DiscoveryArgException(
+                    code = "use_names_for_batch",
+                    hint = "name 仅支持单个精确工具名；如需一次查询多个工具的完整参数，请改用 names 数组（最多 $DISCOVERY_BATCH_NAMES_MAX 个）。",
+                )
+            }
+            val requestedNames: List<String> = if ("names" !in args) emptyList() else {
+                val arr = args["names"] as? JsonArray
+                    ?: throw DiscoveryArgException("invalid_parameters", "names 须为包含 1–$DISCOVERY_BATCH_NAMES_MAX 个工具名字符串的数组。")
+                if (arr.size !in 1..DISCOVERY_BATCH_NAMES_MAX) {
+                    throw DiscoveryArgException("invalid_parameters", "names 数组需包含 1–$DISCOVERY_BATCH_NAMES_MAX 个工具名（当前 ${arr.size} 个）。")
+                }
+                arr.map { elem ->
+                    val p = elem as? JsonPrimitive
+                    if (p == null || !p.isString) {
+                        throw DiscoveryArgException("invalid_parameters", "names 数组内每项都必须是工具名字符串。")
+                    }
+                    val trimmed = p.content.trim()
+                    if (trimmed.length !in 1..200) {
+                        throw DiscoveryArgException("invalid_parameters", "names 内工具名不能为空且最多 200 字。")
+                    }
+                    trimmed
+                }.distinct()
+            }
+            val categoryFilter = agentString(args, "category").trim()
+            if (categoryFilter.length > 40) throw DiscoveryArgException("invalid_parameters", "category 最多 40 字。")
+            val includeSchema = if ("include_schema" !in args) false else {
+                val p = args["include_schema"] as? JsonPrimitive
+                if (p == null || p.isString) throw DiscoveryArgException("invalid_parameters", "include_schema 须为布尔值 true/false。")
+                p.booleanOrNull ?: throw DiscoveryArgException("invalid_parameters", "include_schema 须为布尔值 true/false。")
+            }
+            val recentOnly = if ("recent" !in args) false else {
+                val p = args["recent"] as? JsonPrimitive
+                if (p == null || p.isString) throw DiscoveryArgException("invalid_parameters", "recent 须为布尔值 true/false。")
+                p.booleanOrNull ?: throw DiscoveryArgException("invalid_parameters", "recent 须为布尔值 true/false。")
+            }
+            val aliasAction = agentString(args, "alias_action").trim()
+            if (aliasAction.isNotEmpty()) {
+                if (aliasAction !in setOf("list", "set", "remove")) {
+                    throw DiscoveryArgException("invalid_parameters", "alias_action 仅支持 list、set 或 remove。")
+                }
+                if (recentOnly || name.isNotEmpty() || requestedNames.isNotEmpty()) {
+                    throw DiscoveryArgException("invalid_parameters", "alias_action 不能与 name、names 或 recent 同时使用。")
+                }
+            }
+            if (requestedNames.isNotEmpty() && (name.isNotEmpty() || recentOnly)) {
+                throw DiscoveryArgException("invalid_parameters", "names 批量查询不能与 name 或 recent=true 同时使用。")
+            }
+            val offset = if ("offset" !in args) 0 else args["offset"]?.jsonPrimitive?.takeUnless { it.isString }?.intOrNull
+                ?: throw DiscoveryArgException("invalid_parameters", "offset 须为 0–10000 的整数。")
+            if (offset !in 0..10000) throw DiscoveryArgException("invalid_parameters", "offset 须在 0–10000 之间。")
+
             val all = catalog().filter { it.isSelected() }.distinctBy { it.name }.sortedBy { it.name }
             val deferred = deferredNames()
+
+            // Mode 1: AI-maintained per-assistant tool retrieval aliases (zero prefix-cache impact).
+            if (aliasAction.isNotEmpty()) {
+                val store = discoveryStore ?: return@exec agentReply(buildJsonObject {
+                    put("ok", false)
+                    put("code", "alias_store_unavailable")
+                    put("message", "当前轮次未启用本助手工具别名存储。")
+                })
+                return@exec when (aliasAction) {
+                    "list" -> {
+                        val byName = all.associateBy { it.name }
+                        val allAliasEntries = store.allAliases()
+                        agentReply(buildJsonObject {
+                            put("ok", true)
+                            put("mode", "alias_list")
+                            put("count", allAliasEntries.size)
+                            put("limit", ORBIS_TOOL_ALIAS_MAX_TOOLS)
+                            put("cache_impact", "none")
+                            put("aliases", buildJsonArray {
+                                for ((toolKey, kws) in allAliasEntries) {
+                                    val liveTool = byName[toolKey] ?: all.firstOrNull { it.matchesMcpModelName(toolKey) }
+                                    add(buildJsonObject {
+                                        put("tool", toolKey)
+                                        put("category", liveTool?.let(::orbisToolCategory) ?: orbisToolCategoryByName(toolKey))
+                                        put("in_current_catalog", liveTool != null)
+                                        put("keywords", JsonArray(kws.map(::JsonPrimitive)))
+                                    })
+                                }
+                            })
+                        })
+                    }
+                    "set" -> {
+                        val requestedTool = agentString(args, "alias_tool").trim()
+                        require(requestedTool.length in 1..200)
+                        val target = all.firstOrNull { it.matchesMcpModelName(requestedTool) || it.name == requestedTool }
+                            ?: return@exec agentReply(buildJsonObject {
+                                put("ok", false)
+                                put("code", "tool_not_in_current_catalog")
+                                put("tool", requestedTool)
+                                put("message", "当前助手目录未找到工具「$requestedTool」，请先确认精确工具名。")
+                            })
+                        val rawList = args["aliases"] as? JsonArray ?: error("invalid_parameters")
+                        require(rawList.size in 1..ORBIS_TOOL_ALIAS_MAX_PER_TOOL)
+                        val keywords = rawList.map { elem ->
+                            val p = elem as? JsonPrimitive ?: error("invalid_parameters")
+                            require(p.isString)
+                            val kw = p.content.filterNot(Char::isISOControl).trim()
+                            require(kw.length in 1..ORBIS_TOOL_ALIAS_MAX_LENGTH)
+                            kw
+                        }.distinct()
+                        val saved = try {
+                            store.setAliases(target.name, keywords)
+                        } catch (limit: IllegalStateException) {
+                            if (limit.message == "alias_limit_exceeded") {
+                                return@exec agentReply(buildJsonObject {
+                                    put("ok", false)
+                                    put("code", "alias_limit_exceeded")
+                                    put("limit", ORBIS_TOOL_ALIAS_MAX_TOOLS)
+                                    put("message", "本助手最多为 $ORBIS_TOOL_ALIAS_MAX_TOOLS 个工具保存自定义别名，请先 remove 不再需要的旧别名。")
+                                })
+                            }
+                            throw limit
+                        }
+                        agentReply(buildJsonObject {
+                            put("ok", true)
+                            put("mode", "alias_set")
+                            put("saved", true)
+                            put("tool", target.name)
+                            put("category", orbisToolCategory(target))
+                            put("aliases", JsonArray(saved.map(::JsonPrimitive)))
+                            put("cache_impact", "none")
+                            put("note", "已保存本助手专属检索别名；仅影响 orbis_tool_discover 检索，不改前缀缓存。")
+                        })
+                    }
+                    else -> {
+                        val requestedTool = agentString(args, "alias_tool").trim()
+                        require(requestedTool.length in 1..200)
+                        val target = all.firstOrNull { it.matchesMcpModelName(requestedTool) || it.name == requestedTool }
+                        val removed = store.removeAliases(target?.name ?: requestedTool, alternateName = requestedTool)
+                        agentReply(buildJsonObject {
+                            put("ok", true)
+                            put("mode", "alias_remove")
+                            put("removed", removed)
+                            put("tool", target?.name ?: requestedTool)
+                            put("cache_impact", "none")
+                        })
+                    }
+                }
+            }
+
+            // Mode 1b: Batch exact-name full schema lookup (1..10 authorized tools in one call).
+            if (requestedNames.isNotEmpty()) {
+                val resolved = mutableListOf<Pair<String, Tool>>()
+                val missing = mutableListOf<String>()
+                for (req in requestedNames) {
+                    val liveTool = all.firstOrNull { it.matchesMcpModelName(req) || it.name == req }
+                    if (liveTool != null) resolved += req to liveTool else missing += req
+                }
+                return@exec agentReply(buildJsonObject {
+                    put("ok", resolved.isNotEmpty())
+                    put("match_mode", "batch_names")
+                    put("requested", requestedNames.size)
+                    put("matches", resolved.size)
+                    put("registered", all.size)
+                    if (deferred.isNotEmpty()) put("deferred_count", deferred.size)
+                    if (resolved.isEmpty()) put("code", "tool_not_in_current_catalog")
+                    put("source", "current_host_function_catalog")
+                    put("remote_health_checked", false)
+                    put("tools", buildJsonArray {
+                        for ((_, tool) in resolved) {
+                            val customAliases = discoveryStore?.aliasesFor(tool).orEmpty()
+                            add(buildJsonObject {
+                                put("name", tool.name)
+                                put("category", orbisToolCategory(tool))
+                                if (customAliases.isNotEmpty()) {
+                                    put("aliases", JsonArray(customAliases.map(::JsonPrimitive)))
+                                }
+                                put("description", tool.description.take(8000))
+                                put("host_checks_current", tool.isApprovalCurrent())
+                                put("execution_approval", "evaluated_with_arguments_when_called")
+                                if (deferred.isNotEmpty()) {
+                                    put("invoke_via", if (tool.name in deferred) DEFERRED_CALL_TOOL else "direct")
+                                }
+                                putDiscoveryParameters(tool, detail = true)
+                            })
+                        }
+                    })
+                    if (missing.isNotEmpty()) {
+                        put("not_found", buildJsonArray {
+                            for (miss in missing) {
+                                add(buildJsonObject {
+                                    put("name", miss)
+                                    put("code", "tool_not_in_current_catalog")
+                                    put("message", "当前助手目录未找到工具「$miss」，可改用 query 按用途搜索。")
+                                })
+                            }
+                        })
+                    }
+                })
+            }
+
+            // Mode 2: On-demand recently succeeded tool paths (keys only, strictly filtered to current catalog).
+            if (recentOnly) {
+                val byName = all.associateBy { it.name }
+                val trimmedQ = query.trim()
+                val recentList = discoveryStore?.recentSuccesses(15).orEmpty().mapNotNull { rec ->
+                    val liveTool = byName[rec.toolName] ?: return@mapNotNull null
+                    val cat = orbisToolCategory(liveTool)
+                    if (categoryFilter.isNotEmpty() && !cat.contains(categoryFilter, ignoreCase = true)) return@mapNotNull null
+                    val aliases = discoveryStore?.aliasesFor(liveTool).orEmpty()
+                    if (trimmedQ.isNotEmpty()) {
+                        val remark = orbisLocalToolRemark(liveTool.name).orEmpty()
+                        val matchesQ = liveTool.name.contains(trimmedQ, ignoreCase = true) ||
+                            cat.contains(trimmedQ, ignoreCase = true) ||
+                            remark.contains(trimmedQ, ignoreCase = true) ||
+                            aliases.any { it.contains(trimmedQ, ignoreCase = true) } ||
+                            liveTool.description.contains(trimmedQ, ignoreCase = true)
+                        if (!matchesQ) return@mapNotNull null
+                    }
+                    Triple(rec, liveTool, aliases)
+                }
+                return@exec agentReply(buildJsonObject {
+                    put("ok", true)
+                    put("mode", "recent_successes")
+                    put("count", recentList.size)
+                    put("registered", all.size)
+                    put("cache_impact", "none")
+                    put("recent_tools", buildJsonArray {
+                        recentList.forEachIndexed { idx, (rec, liveTool, aliases) ->
+                            add(buildJsonObject {
+                                put("name", liveTool.name)
+                                put("category", orbisToolCategory(liveTool))
+                                orbisLocalToolRemark(liveTool.name)?.let { put("remark", it) }
+                                if (aliases.isNotEmpty()) put("aliases", JsonArray(aliases.map(::JsonPrimitive)))
+                                if (deferred.isNotEmpty()) {
+                                    put("invoke_via", if (liveTool.name in deferred) DEFERRED_CALL_TOOL else "direct")
+                                }
+                                put("arg_keys", JsonArray(rec.argKeys.map(::JsonPrimitive)))
+                                put("success_count", rec.successCount)
+                                put("last_ok_at_ms", rec.lastOkAtMs)
+                                if (includeSchema && idx < DISCOVERY_INCLUDE_SCHEMA_MAX) {
+                                    putDiscoveryParameters(liveTool, detail = true)
+                                }
+                            })
+                        }
+                    })
+                    put("note", "仅记录工具名、分类与参数键名（绝不保存参数值）；按需查询，不影响前缀缓存。")
+                })
+            }
+
             val trimmedQuery = query.trim()
             val terms = trimmedQuery.split(DISCOVERY_SPLIT_REGEX).filter { it.isNotEmpty() }.distinct()
             val expandedSynonymTerms = expandDiscoverySynonyms(terms)
             val exactQuery = trimmedQuery.takeIf { it.isNotEmpty() && terms.size == 1 }
             val queryCjkBigrams = terms.flatMap(::extractDiscoveryCjkBigrams).distinct()
-            val indexed = all.map { tool ->
+            val indexedAll = all.map { tool ->
+                val category = orbisToolCategory(tool)
                 val remark = orbisLocalToolRemark(tool.name).orEmpty()
+                val customAliases = discoveryStore?.aliasesFor(tool).orEmpty()
                 val docDetails = me.rerere.rikkahub.data.ai.tools.orbisToolDocumentation[tool.name]?.details.orEmpty()
                 val schemaText = extractSearchableSchemaText(tool)
                 DiscoveryIndexedTool(
                     tool = tool,
+                    category = category,
                     remark = remark,
+                    customAliases = customAliases,
                     docDetails = docDetails,
                     schemaText = schemaText,
                 )
             }
+            val indexed = if (categoryFilter.isNotEmpty() && name.isEmpty()) {
+                indexedAll.filter { it.category.contains(categoryFilter, ignoreCase = true) }
+            } else {
+                indexedAll
+            }
             val matchedEntries: List<DiscoveryMatch> = when {
-                name.isNotEmpty() -> indexed.filter { it.tool.matchesMcpModelName(name) }.map { DiscoveryMatch(it, Int.MAX_VALUE, emptyList()) }
+                name.isNotEmpty() -> indexedAll.filter { it.tool.matchesMcpModelName(name) }.map { DiscoveryMatch(it, Int.MAX_VALUE, emptyList()) }
                 terms.isEmpty() -> indexed.map { DiscoveryMatch(it, 1, emptyList()) }
                 else -> {
                     val primary = indexed.mapNotNull { entry ->
-                        val exact = exactQuery != null && entry.tool.matchesMcpModelName(exactQuery)
+                        val exact = exactQuery != null && (
+                            entry.tool.matchesMcpModelName(exactQuery) ||
+                                entry.customAliases.any { it.equals(exactQuery, ignoreCase = true) }
+                            )
                         if (exact) {
                             DiscoveryMatch(entry, Int.MAX_VALUE, listOf(exactQuery))
                         } else {
@@ -119,25 +416,59 @@ internal fun discoveryTool(
                 }
             }
             val found = matchedEntries.map { it.entry.tool }
-            val narrow = name.isNotEmpty() || (terms.isNotEmpty() && found.size <= 3)
+            val narrow = name.isNotEmpty() || (terms.isNotEmpty() && found.size <= 3) ||
+                (includeSchema && found.size in 1..DISCOVERY_INCLUDE_SCHEMA_MAX)
             agentReply(buildJsonObject {
                 val missingExactName = name.isNotEmpty() && found.isEmpty()
                 put("ok", !missingExactName); put("registered", all.size); put("matches", found.size)
                 if (deferred.isNotEmpty()) put("deferred_count", deferred.size)
                 if (missingExactName) put("code", "tool_not_in_current_catalog")
-                put("match_mode", if (name.isNotEmpty()) "exact_name" else if (terms.isEmpty()) "all" else "any_keyword")
+                if (includeSchema && !narrow && found.size > DISCOVERY_INCLUDE_SCHEMA_MAX) {
+                    put("schema_omitted_reason", "命中 ${found.size} 个工具（超过单次带完整参数上限 $DISCOVERY_INCLUDE_SCHEMA_MAX），请缩小关键词/分类或改用 names 数组精准批量查询。")
+                }
+                put("match_mode", when {
+                    name.isNotEmpty() -> "exact_name"
+                    categoryFilter.isNotEmpty() && terms.isEmpty() -> "category"
+                    categoryFilter.isNotEmpty() -> "category_and_keyword"
+                    terms.isEmpty() -> "all"
+                    else -> "any_keyword"
+                })
                 if (name.isNotEmpty()) put("name", name) else put("query_terms", JsonArray(terms.map(::JsonPrimitive)))
+                if (categoryFilter.isNotEmpty()) put("category_filter", categoryFilter)
                 put("source", "current_host_function_catalog"); put("remote_health_checked", false)
+                if ((name.isEmpty() && terms.isEmpty() && categoryFilter.isEmpty()) ||
+                    (categoryFilter.isNotEmpty() && found.isEmpty())
+                ) {
+                    val categoryCounts = indexedAll.groupBy { it.category }.toSortedMap()
+                    put("categories", buildJsonArray {
+                        for ((cat, entries) in categoryCounts) {
+                            add(buildJsonObject {
+                                put("category", cat)
+                                put("total", entries.size)
+                                if (deferred.isNotEmpty()) {
+                                    put("folded", entries.count { it.tool.name in deferred })
+                                }
+                            })
+                        }
+                    })
+                }
                 put("tools", buildJsonArray {
                     for (match in matchedEntries.drop(offset).take(10)) {
                         val tool = match.entry.tool
-                        val detail = narrow || (exactQuery != null && tool.matchesMcpModelName(exactQuery))
+                        val detail = narrow || (exactQuery != null && (
+                            tool.matchesMcpModelName(exactQuery) ||
+                                match.entry.customAliases.any { it.equals(exactQuery, ignoreCase = true) }
+                            ))
                         val previewDesc = tool.description.take(if (detail) 8000 else 260)
                         add(buildJsonObject {
                             put("name", tool.name)
+                            put("category", match.entry.category)
+                            if (match.entry.customAliases.isNotEmpty()) {
+                                put("aliases", JsonArray(match.entry.customAliases.map(::JsonPrimitive)))
+                            }
                             put("description", previewDesc)
                             if (!detail && match.hitNeedles.isNotEmpty()) {
-                                val visiblePrefix = "${tool.name}\n$previewDesc"
+                                val visiblePrefix = "${tool.name}\n${match.entry.category}\n${match.entry.customAliases.joinToString(" ")}\n$previewDesc"
                                 val hiddenNeedles = match.hitNeedles.filterNot { visiblePrefix.contains(it, ignoreCase = true) }
                                 if (hiddenNeedles.isNotEmpty()) {
                                     buildDiscoveryMatchedExcerpt(match.entry, hiddenNeedles)?.let { excerpt ->
@@ -182,11 +513,30 @@ internal fun discoveryTool(
                 if (found.isEmpty()) put("if_missing", if (nativeHints.isNotEmpty()) {
                     "注意：available_native_capabilities 列出了 Orbis 原生自带能力（只是当前助手本轮还没开对应开关或可直接用卡片打开）！切勿说 Orbis 没有、切勿先让人类自己去菜单翻找或接外部 MCP，第一反应直接按 offer_action 调 orbis_offer_action 弹卡片给人类一键点开即可。"
                 } else {
-                    "凡能用 orbis_offer_action 弹卡的优先直接弹卡，不要先让人类自己去菜单翻找；可换更简短的用途关键词，用 orbis_help(topic=\"chapters\",query=关键词) 查功能入口，或用 orbis_offer_action(kind=\"portal\",destination_id=\"capability_atlas\") 把「Orbis 能力图鉴」直接调到前台给人类看。"
+                    "凡能用 orbis_offer_action 弹卡的优先直接弹卡，不要先让人类自己去菜单翻找；可换更简短的用途关键词或按 category 浏览分类，用 orbis_help(topic=\"chapters\",query=关键词) 查功能入口，或用 orbis_offer_action(kind=\"portal\",destination_id=\"capability_atlas\") 把「Orbis 能力图鉴」直接调到前台给人类看。"
                 })
             })
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { agentReply(buildJsonObject { put("ok", false); put("code", "discovery_query_invalid_or_tool_unavailable") }) }
+        catch (argErr: DiscoveryArgException) {
+            agentReply(buildJsonObject {
+                put("ok", false)
+                put("code", argErr.code)
+                put("message", argErr.hint)
+                if (argErr.unknownKeys.isNotEmpty()) {
+                    put("unknown_keys", JsonArray(argErr.unknownKeys.map(::JsonPrimitive)))
+                }
+                if (argErr.allowedKeys.isNotEmpty()) {
+                    put("allowed_keys", JsonArray(argErr.allowedKeys.map(::JsonPrimitive)))
+                }
+            })
+        }
+        catch (_: Exception) {
+            agentReply(buildJsonObject {
+                put("ok", false)
+                put("code", "discovery_query_invalid_or_tool_unavailable")
+                put("message", "工具查询参数无效或工具暂不可用；支持 query、category、name、names（1–10个数组）、include_schema、recent、alias_action、offset。")
+            })
+        }
     },
 )
 
@@ -212,19 +562,31 @@ private fun JsonObjectBuilder.putDiscoveryParameters(tool: Tool, detail: Boolean
     }
 }
 
-internal fun refreshDiscovery(tools: List<Tool>): List<Tool> =
-    refreshDiscovery(advertisedTools = tools, fullCatalog = tools, deferredNames = emptySet())
+internal fun refreshDiscovery(
+    tools: List<Tool>,
+    discoveryStore: OrbisToolDiscoveryStore? = null,
+): List<Tool> = refreshDiscovery(
+    advertisedTools = tools,
+    fullCatalog = tools,
+    deferredNames = emptySet(),
+    discoveryStore = discoveryStore,
+)
 
 internal fun refreshDiscovery(
     advertisedTools: List<Tool>,
     fullCatalog: List<Tool>,
     deferredNames: Set<String>,
+    discoveryStore: OrbisToolDiscoveryStore? = null,
 ): List<Tool> = advertisedTools.map { original ->
     if (original.name != DISCOVERY_TOOL) original
     else original.copy(
         description = if (deferredNames.isEmpty()) original.description else
-            "按用途或名称查工具。query 填关键词，name 查完整参数。按 invoke_via 调用，direct 直接调用，$DEFERRED_CALL_TOOL 传 name 和 arguments。已知用法可直接复用。",
-        execute = discoveryTool(catalog = { fullCatalog }, deferredNames = { deferredNames }).execute,
+            "按用途、中文分类或自定义别名查工具。query 搜关键词，category 筛分类，name 查单个完整参数，names 批量查1–10个完整参数，include_schema=true 在命中≤8个时直接带完整参数，recent=true 查最近常用路径，alias_action 管别名。按 invoke_via 调用，direct 直接调用，$DEFERRED_CALL_TOOL 传 name 和 arguments。",
+        execute = discoveryTool(
+            catalog = { fullCatalog },
+            deferredNames = { deferredNames },
+            discoveryStore = discoveryStore,
+        ).execute,
     )
 }
 
@@ -352,15 +714,20 @@ internal fun extractDiscoveryCjkBigrams(term: String): List<String> = buildList 
 
 private data class DiscoveryIndexedTool(
     val tool: Tool,
+    val category: String,
     val remark: String,
+    val customAliases: List<String>,
     val docDetails: String,
     val schemaText: String,
 ) {
     fun matchBonus(term: String): Int = when {
+        customAliases.any { it.equals(term, ignoreCase = true) } -> 35
         tool.name.contains(term, ignoreCase = true) ||
             tool.originalMcpName?.contains(term, ignoreCase = true) == true -> 30
+        customAliases.any { it.contains(term, ignoreCase = true) } -> 26
         remark.contains(term, ignoreCase = true) ||
             tool.hostApproval?.label?.contains(term, ignoreCase = true) == true -> 20
+        category.contains(term, ignoreCase = true) -> 18
         tool.description.contains(term, ignoreCase = true) -> 15
         docDetails.contains(term, ignoreCase = true) ||
             schemaText.contains(term, ignoreCase = true) -> 10

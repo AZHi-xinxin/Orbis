@@ -19,31 +19,111 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import me.rerere.rikkahub.data.orbis.community.CommunityClient
+import me.rerere.rikkahub.data.orbis.community.CommunityScreenCache
+import me.rerere.rikkahub.data.orbis.community.communityNextRoomsOffset
+import me.rerere.rikkahub.data.orbis.community.computeCommunityUnreadCount
 import me.rerere.rikkahub.data.orbis.market.*
 import me.rerere.rikkahub.ui.pages.orbis.OrbisTheme
 
+private const val COMMUNITY_ENTRY_IDENTITY_REFRESH_MS = 10 * 60 * 1000L
+
 /** Human-only foreground indicator. No model request, push notification or read receipt. */
 @Composable internal fun CommunityEntry(assistantId: String) {
-    val context=LocalContext.current
+    val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val account=remember(context) { MarketClient(context) }
     var open by remember { mutableStateOf(false) }
     var unread by remember { mutableIntStateOf(0) }
-    LaunchedEffect(context,lifecycle,open) {
+    LaunchedEffect(account,lifecycle,open) {
         if(open) return@LaunchedEffect
+        var cachedOwner: String? = null
+        var cachedApi: CommunityClient? = null
+        var cachedHumanId: String? = null
+        var identityRefreshedAtMs = 0L
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while(true) {
                 try {
-                    if(!MarketClient(context).hasSession()) unread=0
-                    else {
-                        val api=CommunityClient(context)
-                        val human=api.identities().singleOrNull { it.ms("kind")=="human" }
-                        unread=if(human==null) 0 else {
-                            val rooms=api.get("/rooms?limit=50",human.ms("id")).ma("items")+
-                                api.get("/rooms?limit=50&offset=50",human.ms("id")).ma("items")
-                            rooms.filter { it.mi("muted")==0 }.sumOf { it.mi("unread").coerceAtLeast(0) }
+                    val session = account.loadSessionUiState()
+                    val owner = session.owner
+                    if (!session.hasSession || owner.isNullOrBlank()) {
+                        cachedOwner?.let(CommunityScreenCache::clear)
+                        cachedOwner = null
+                        cachedApi = null
+                        cachedHumanId = null
+                        identityRefreshedAtMs = 0L
+                        unread = 0
+                    } else {
+                        if (cachedOwner != owner || cachedApi == null) {
+                            cachedOwner = owner
+                            cachedApi = CommunityClient(context, initialOwner = owner)
+                            cachedHumanId = null
+                            identityRefreshedAtMs = 0L
+                        }
+                        val api = cachedApi!!
+                        val now = System.currentTimeMillis()
+                        if (cachedHumanId.isNullOrBlank()) {
+                            cachedHumanId = api.readCachedIdentities()
+                                .singleOrNull { it.ms("kind") == "human" }?.ms("id")
+                                ?.takeIf { it.isNotBlank() }
+                            if (!cachedHumanId.isNullOrBlank() && identityRefreshedAtMs == 0L) {
+                                identityRefreshedAtMs = now
+                            }
+                        }
+                        if (cachedHumanId.isNullOrBlank() ||
+                            (identityRefreshedAtMs > 0L && now - identityRefreshedAtMs >= COMMUNITY_ENTRY_IDENTITY_REFRESH_MS)
+                        ) {
+                            cachedHumanId = api.identities()
+                                .singleOrNull { it.ms("kind") == "human" }?.ms("id")
+                                ?.takeIf { it.isNotBlank() }
+                            identityRefreshedAtMs = now
+                        }
+                        val humanId = cachedHumanId
+                        unread = if (humanId.isNullOrBlank()) {
+                            0
+                        } else {
+                            val page1 = try {
+                                api.get("/rooms?limit=50", humanId)
+                            } catch (problem: MarketProblem) {
+                                if (problem.status in setOf(400, 403, 404)) {
+                                    // Cached actor may have rotated; refresh identities once and retry.
+                                    val refreshedHuman = api.identities()
+                                        .singleOrNull { it.ms("kind") == "human" }?.ms("id")
+                                        ?.takeIf { it.isNotBlank() }
+                                    cachedHumanId = refreshedHuman
+                                    identityRefreshedAtMs = System.currentTimeMillis()
+                                    if (refreshedHuman.isNullOrBlank()) null
+                                    else api.get("/rooms?limit=50", refreshedHuman)
+                                } else {
+                                    throw problem
+                                }
+                            }
+                            if (page1 == null) {
+                                0
+                            } else {
+                                val activeHumanId = cachedHumanId ?: humanId
+                                val firstItems = page1.ma("items")
+                                val nextOffset = communityNextRoomsOffset(page1, pageLimit = 50)
+                                val rooms = if (nextOffset != null) {
+                                    firstItems + api.get("/rooms?limit=50&offset=$nextOffset", activeHumanId).ma("items")
+                                } else {
+                                    firstItems
+                                }
+                                CommunityScreenCache.putRooms(api.owner, activeHumanId, rooms)
+                                computeCommunityUnreadCount(rooms)
+                            }
                         }
                     }
-                } catch(e:CancellationException) { throw e } catch(_:Exception) { unread=0 }
+                } catch(e:CancellationException) { throw e }
+                catch(e:MarketProblem) {
+                    if (e.status == 401) {
+                        cachedOwner?.let(CommunityScreenCache::clear)
+                        cachedOwner = null
+                        cachedApi = null
+                        cachedHumanId = null
+                    }
+                    unread = 0
+                }
+                catch(_:Exception) { unread=0 }
                 delay(30_000)
             }
         }

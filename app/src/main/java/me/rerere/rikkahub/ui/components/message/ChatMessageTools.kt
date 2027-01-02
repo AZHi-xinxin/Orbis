@@ -128,9 +128,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
 
     val renderer = remember(tool.toolName) { ToolUIRegistry.resolve(tool.toolName) }
     val context = remember(tool, loading) {
+        val redactedArguments = redactApprovalJson(tool.inputAsJson())
         ToolUIContext(
-            tool = tool.copy(input = redactApprovalJson(tool.inputAsJson()).toString()),
-            arguments = redactApprovalJson(tool.inputAsJson()),
+            tool = tool.copy(input = redactedArguments.toString()),
+            arguments = redactedArguments,
             content = if (tool.isExecuted) {
                 runCatching {
                     JsonInstant.parseToJsonElement(

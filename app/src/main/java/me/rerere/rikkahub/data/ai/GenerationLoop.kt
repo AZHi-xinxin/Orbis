@@ -124,6 +124,17 @@ internal class ToolRejectedBeforeExecutionException(
     cause: Throwable? = null,
 ) : IllegalArgumentException("Tool request was rejected before execution", cause)
 
+internal const val STREAMING_VISUAL_EMISSION_INTERVAL_NANOS = 100_000_000L
+
+internal fun shouldEmitStreamingVisualProgress(
+    pluginChecksActive: Boolean,
+    lastVisualEmissionNanos: Long,
+    nowNanos: Long,
+): Boolean = !pluginChecksActive && (
+    lastVisualEmissionNanos == 0L ||
+        nowNanos - lastVisualEmissionNanos >= STREAMING_VISUAL_EMISSION_INTERVAL_NANOS
+)
+
 internal fun toolOutcomeIsUnknown(
     executionStarted: Boolean,
     durableCheckpoints: Boolean,
@@ -282,6 +293,9 @@ class GenerationLoop(
             tools + listOfNotNull(runPrep.modelTimelineTurn?.tool())))
         val allPreparedTools = me.rerere.rikkahub.data.ai.tools.refreshOrbisHelpForTools(
             restoredTools.map { me.rerere.rikkahub.data.ai.tools.projectBuiltinToolAddress(it, runPrep.hostAddress) }, runPrep.hostAddress)
+        val toolDiscoveryStore = if (me.rerere.rikkahub.BuildConfig.ORBIS_ENABLED && !readOnlyLocalMemory) {
+            me.rerere.rikkahub.data.orbis.agentwork.OrbisToolDiscoveryStore.open(context, assistant.id.toString())
+        } else null
         val toolPartition = if (runPrep.fastVoiceCallActive) {
             val fastTools = me.rerere.rikkahub.data.orbis.voice.filterFastVoiceCallTools(
                 allPreparedTools = allPreparedTools,
@@ -300,6 +314,7 @@ class GenerationLoop(
                 pendingToolNames = pendingToolNames,
                 forceIncludeProxy = me.rerere.rikkahub.data.orbis.agentwork.hasPendingDeferredProxyCall(messages),
                 foldingConfig = assistant.orbisToolFolding,
+                discoveryStore = toolDiscoveryStore,
             )
         }
         val tools = toolPartition.advertised
@@ -419,6 +434,8 @@ class GenerationLoop(
 
             // Skip generation if we have approved/denied tool calls to handle
             if (pendingTools.isEmpty()) {
+                // Reset the streaming throttle per step so the first token after each tool call renders immediately.
+                lastVisualEmissionNanos = 0L
                 responseForContinuation = generateInternal(
                     gatewayImageTurn = runPrep.gatewayImageTurn,
                     attachmentMaterialTurn = runPrep.attachmentMaterialTurn,
@@ -443,23 +460,28 @@ class GenerationLoop(
                             settings = settings
                         ) }
                         requireBoundedWorkingMessage(candidate.lastOrNull())
-                        // Persisted UI publication is bounded to 10Hz. The working stream still
-                        // merges every token; final/provider and tool boundaries are never skipped.
+                        // Persisted UI publication is bounded to 10Hz for all chats (both normal
+                        // and durable-checkpoint runs). The working stream still merges every token;
+                        // step completions, provider boundaries, and tool transitions are never skipped.
                         // Stamp lastVisualEmissionNanos AFTER admit+emit so a slow disk/UI boundary
                         // never degrades into a 1-token-per-publish feedback loop.
                         val nowNanos = System.nanoTime()
-                        if (pluginChecks==null && (!durableCheckpoints || lastVisualEmissionNanos == 0L ||
-                            nowNanos - lastVisualEmissionNanos >= 100_000_000L)) {
-                        val visible = transformOutput(candidate) { active -> active.visualTransforms(
-                                    transformers = outputTransformers,
-                                    context = context,
-                                    model = model,
-                                    assistant = assistant,
-                                    settings = settings
-                                ) }
-                        admit(visible)
-                        emit(GenerationChunk.Messages(visible, contextEpoch, isStreamingProgress = true))
-                        lastVisualEmissionNanos = System.nanoTime()
+                        if (shouldEmitStreamingVisualProgress(
+                                pluginChecksActive = pluginChecks != null,
+                                lastVisualEmissionNanos = lastVisualEmissionNanos,
+                                nowNanos = nowNanos,
+                            )
+                        ) {
+                            val visible = transformOutput(candidate) { active -> active.visualTransforms(
+                                transformers = outputTransformers,
+                                context = context,
+                                model = model,
+                                assistant = assistant,
+                                settings = settings
+                            ) }
+                            admit(visible)
+                            emit(GenerationChunk.Messages(visible, contextEpoch, isStreamingProgress = true))
+                            lastVisualEmissionNanos = System.nanoTime()
                         }
                         messages = candidate
                     },
@@ -881,6 +903,9 @@ class GenerationLoop(
                                             admit(previous.dropLast(1) + previous.last().copy(parts = previous.last().parts.map {
                                                 if (it is UIMessagePart.Tool && it.toolCallId == completed.toolCallId) completed else it
                                             }))
+                                            if (timingOutcome == ToolTimingOutcome.COMPLETED) {
+                                                toolDiscoveryStore?.recordSuccessIfEligible(toolDef, args, finalizedOutput)
+                                            }
                                             completed
                                         }
                                     }
@@ -2186,16 +2211,21 @@ internal fun resolveOrbisWakeSource(
     val valid = setOf("human", "sentinel", "geofence", "body_drive", "event", "voice", "hidden_decision")
     explicitWakeSource?.trim()?.takeIf { it in valid }?.let { return it }
     if (readOnlyLocalMemory) return "hidden_decision"
+    // A generated opening or periodic camera frame follows the last spoken turn.
+    val latestInput = messages.lastOrNull { it.role == MessageRole.USER || it.role == MessageRole.SYSTEM }
+    if (latestInput?.isSynthetic == true && latestInput.orbisVoiceCallKind in setOf("opening", "visual")) return "event"
     val latestUser = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }
         ?: messages.lastOrNull { it.role == MessageRole.USER }
     if (latestUser != null) {
-        if (latestUser.orbisVoiceCallId != null || latestUser.orbisVoiceCallKind != null) return "voice"
         val ev = latestUser.orbisEvent
+        // A post-call archive carries a call id too, but the host requested the summary.
+        if (latestUser.orbisVoiceCallKind == "summary_wake" ||
+            ev?.source?.startsWith("voice_archive.", ignoreCase = true) == true) return "event"
+        if (latestUser.orbisVoiceCallId != null || latestUser.orbisVoiceCallKind != null) return "voice"
         if (ev != null) {
             val src = ev.source.lowercase()
             return when {
                 src.startsWith("body_drive.") -> "body_drive"
-                src.startsWith("voice_archive.") -> "voice"
                 src.startsWith("native_sentinel.") -> {
                     val bodyText = latestUser.toText()
                     if (bodyText.contains("位置播报") || bodyText.contains("位置围栏") || bodyText.contains("geofence", ignoreCase = true)) {

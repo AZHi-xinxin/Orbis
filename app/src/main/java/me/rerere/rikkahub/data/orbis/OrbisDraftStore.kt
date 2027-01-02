@@ -39,6 +39,14 @@ class OrbisDraftStore internal constructor(
     private var loaded = false
     private val cache = linkedMapOf<String, OrbisInputDraft>()
 
+    /** Pure in-memory lookup when already loaded; returns null without touching disk if cold. */
+    fun peekLoaded(key: String): OrbisInputDraft? {
+        if (key.isBlank()) return null
+        return synchronized(lock) {
+            if (!loaded) null else cache[key]
+        }
+    }
+
     fun read(key: String): OrbisInputDraft? {
         if (key.isBlank()) return null
         return synchronized(lock) {

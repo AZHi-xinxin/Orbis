@@ -445,6 +445,7 @@ internal fun partitionDeferredTools(
     pendingToolNames: Set<String> = emptySet(),
     forceIncludeProxy: Boolean = false,
     foldingConfig: OrbisToolFoldingConfig = OrbisToolFoldingConfig(),
+    discoveryStore: OrbisToolDiscoveryStore? = null,
 ): DeferredToolPartition {
     val compactDirect = foldingConfig.compactDirectDescriptions
     fun finalizeDirect(base: List<Tool>, fullCatalog: List<Tool>, deferredNames: Set<String>): List<Tool> {
@@ -452,56 +453,74 @@ internal fun partitionDeferredTools(
             advertisedTools = base,
             fullCatalog = fullCatalog,
             deferredNames = deferredNames,
+            discoveryStore = discoveryStore,
         )
         return if (compactDirect) withDiscovery.map(::compactDirectToolForWire) else withDiscovery
     }
 
     if (!enabled) {
+        val refreshedFullCatalog = refreshDiscovery(
+            advertisedTools = allTools,
+            fullCatalog = allTools,
+            deferredNames = emptySet(),
+            discoveryStore = discoveryStore,
+        )
         if (!forceIncludeProxy && !compactDirect) {
             return DeferredToolPartition(
-                advertised = refreshDiscovery(allTools),
+                advertised = refreshedFullCatalog,
                 deferred = emptyList(),
-                fullCatalog = allTools,
+                fullCatalog = refreshedFullCatalog,
             )
         }
         val advertisedBase = buildList {
-            addAll(allTools.filterNot { it.name == DEFERRED_CALL_TOOL })
+            addAll(refreshedFullCatalog.filterNot { it.name == DEFERRED_CALL_TOOL })
             if (compactDirect && none { it.name == DISCOVERY_TOOL }) {
-                add(discoveryTool(catalog = { allTools }, deferredNames = { emptySet() }))
+                add(discoveryTool(catalog = { refreshedFullCatalog }, deferredNames = { emptySet() }, discoveryStore = discoveryStore))
             }
             if (forceIncludeProxy) {
                 add(buildDeferredCallTool(emptyList()))
             }
         }
         return DeferredToolPartition(
-            advertised = finalizeDirect(advertisedBase, allTools, emptySet()),
+            advertised = finalizeDirect(advertisedBase, refreshedFullCatalog, emptySet()),
             deferred = emptyList(),
-            fullCatalog = allTools,
+            fullCatalog = refreshedFullCatalog,
         )
     }
     val selected = allTools.filter { it.isSelected() }
     val (direct, deferred) = selected.partition { !isToolFolded(it, foldingConfig, pendingToolNames) }
     if (deferred.isEmpty() && !forceIncludeProxy) {
+        val refreshedFullCatalog = refreshDiscovery(
+            advertisedTools = allTools,
+            fullCatalog = allTools,
+            deferredNames = emptySet(),
+            discoveryStore = discoveryStore,
+        )
         val advertisedBase = buildList {
-            addAll(allTools.filterNot { it.name == DEFERRED_CALL_TOOL })
+            addAll(refreshedFullCatalog.filterNot { it.name == DEFERRED_CALL_TOOL })
             if (compactDirect && none { it.name == DISCOVERY_TOOL }) {
-                add(discoveryTool(catalog = { allTools }, deferredNames = { emptySet() }))
+                add(discoveryTool(catalog = { refreshedFullCatalog }, deferredNames = { emptySet() }, discoveryStore = discoveryStore))
             }
         }
         return DeferredToolPartition(
-            advertised = finalizeDirect(advertisedBase, allTools, emptySet()),
+            advertised = finalizeDirect(advertisedBase, refreshedFullCatalog, emptySet()),
             deferred = emptyList(),
-            fullCatalog = allTools,
+            fullCatalog = refreshedFullCatalog,
         )
     }
     val deferredNames = deferred.mapTo(mutableSetOf()) { it.name }
+    val fullCatalog = refreshDiscovery(
+        advertisedTools = allTools,
+        fullCatalog = allTools,
+        deferredNames = deferredNames,
+        discoveryStore = discoveryStore,
+    )
     val hasDiscovery = direct.any { it.name == DISCOVERY_TOOL }
     val proxyTool = buildDeferredCallTool(deferred)
-    val fullCatalog = allTools
     val advertisedBase = buildList {
         addAll(direct.filterNot { it.name == DEFERRED_CALL_TOOL })
         if (!hasDiscovery) {
-            add(discoveryTool(catalog = { fullCatalog }, deferredNames = { deferredNames }))
+            add(discoveryTool(catalog = { fullCatalog }, deferredNames = { deferredNames }, discoveryStore = discoveryStore))
         }
         add(proxyTool)
     }
@@ -542,44 +561,57 @@ internal fun resolveEffectiveToolInvocation(
         json.parseToJsonElement(toolCall.input.ifBlank { "{}" })
     }.getOrNull()
     val advertisedDef = advertisedTools.firstOrNull { it.matchesMcpModelName(toolCall.toolName) }
-    if (advertisedDef == null) {
-        // When deferred folding is active, models that see exact signatures in `orbis_tool_call`'s
-        // catalog may occasionally emit a direct tool call for an enabled folded tool. Resolve it
-        // transparently against the assistant's own selected fullCatalog so all host approval,
-        // boundary, and replay guardrails still run without returning a spurious tool_not_provided.
-        val deferredActive = advertisedTools.any { it.name == DEFERRED_CALL_TOOL }
-        val foldedDef = if (deferredActive && toolCall.toolName != DEFERRED_CALL_TOOL) {
-            fullCatalog.firstOrNull {
-                it.name != DEFERRED_CALL_TOOL && it.isSelected() &&
-                    (it.matchesMcpModelName(toolCall.toolName) || it.name == toolCall.toolName)
-            }
-        } else null
-        return if (foldedDef != null) {
-            ResolvedToolInvocation.Target(
-                definition = foldedDef,
-                arguments = outerArgs ?: toolCall.inputAsJson(),
-                isDeferredProxy = false,
-            )
+    val proxyDefinition: Tool = if (advertisedDef == null) {
+        if (toolCall.toolName == DEFERRED_CALL_TOOL && advertisedTools.isNotEmpty() && fullCatalog.isNotEmpty()) {
+            // Symmetric rescue for historical in-context `orbis_tool_call` calls after folding is
+            // turned off or switched to all-direct (`deferred.isEmpty()`): unwrap strictly against
+            // this turn's authorized, selected `fullCatalog` without bypassing any host guardrails.
+            buildDeferredCallTool(emptyList())
         } else {
-            ResolvedToolInvocation.NotProvided
+            // When deferred folding is active, models that see exact signatures in `orbis_tool_call`'s
+            // catalog may occasionally emit a direct tool call for an enabled folded tool. Resolve it
+            // transparently against the assistant's own selected fullCatalog so all host approval,
+            // boundary, and replay guardrails still run without returning a spurious tool_not_provided.
+            val deferredActive = advertisedTools.any { it.name == DEFERRED_CALL_TOOL }
+            val foldedDef = if (deferredActive && toolCall.toolName != DEFERRED_CALL_TOOL) {
+                fullCatalog.firstOrNull {
+                    it.name != DEFERRED_CALL_TOOL && it.isSelected() &&
+                        (it.matchesMcpModelName(toolCall.toolName) || it.name == toolCall.toolName)
+                }
+            } else null
+            return if (foldedDef != null) {
+                ResolvedToolInvocation.Target(
+                    definition = foldedDef,
+                    arguments = outerArgs ?: toolCall.inputAsJson(),
+                    isDeferredProxy = false,
+                )
+            } else {
+                ResolvedToolInvocation.NotProvided
+            }
         }
-    }
-
-    if (advertisedDef.name != DEFERRED_CALL_TOOL) {
-        // Resolve the unabridged definition from fullCatalog so wire compaction never changes
-        // approval fingerprints or strips schema metadata used by host execution checks.
-        val canonicalDef = fullCatalog.firstOrNull {
-            it.name != DEFERRED_CALL_TOOL && (it.matchesMcpModelName(advertisedDef.name) || it.name == advertisedDef.name)
-        } ?: advertisedDef
+    } else if (advertisedDef.name != DEFERRED_CALL_TOOL) {
+        // `orbis_tool_discover` is never wire-compacted and carries this turn's live discoveryStore
+        // and deferredNames; always keep the refreshed advertised definition over any older copy.
+        val canonicalDef = if (advertisedDef.name == DISCOVERY_TOOL) {
+            advertisedDef
+        } else {
+            // Resolve the unabridged definition from fullCatalog so wire compaction never changes
+            // approval fingerprints or strips schema metadata used by host execution checks.
+            fullCatalog.firstOrNull {
+                it.name != DEFERRED_CALL_TOOL && (it.matchesMcpModelName(advertisedDef.name) || it.name == advertisedDef.name)
+            } ?: advertisedDef
+        }
         return ResolvedToolInvocation.Target(
             definition = canonicalDef,
             arguments = outerArgs ?: toolCall.inputAsJson(),
             isDeferredProxy = false,
         )
+    } else {
+        advertisedDef
     }
 
     fun proxyErr(code: String, message: String) = ResolvedToolInvocation.ProxyError(
-        proxyDefinition = advertisedDef,
+        proxyDefinition = proxyDefinition,
         errorJson = buildJsonObject {
             put("ok", false)
             put("code", code)
@@ -589,6 +621,13 @@ internal fun resolveEffectiveToolInvocation(
 
     val obj = outerArgs as? JsonObject
         ?: return proxyErr("deferred_invalid_input", "请传入 JSON 对象，至少包含 name（目标工具名）和可选的 arguments 对象。")
+    val unexpectedOuterKeys = obj.keys.filterNot { it == "name" || it == "arguments" }.sorted()
+    if (unexpectedOuterKeys.isNotEmpty()) {
+        return proxyErr(
+            "deferred_unexpected_top_level_keys",
+            "$DEFERRED_CALL_TOOL 顶层仅支持 name 和 arguments；请将多余参数 [${unexpectedOuterKeys.joinToString(", ")}] 移入 arguments 对象中。",
+        )
+    }
     val targetName = (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
     if (targetName.isEmpty()) {
         return proxyErr("deferred_name_required", "缺少目标工具名 name；请先调用 $DISCOVERY_TOOL(query=关键词) 查询准确名称。")
@@ -616,10 +655,15 @@ internal fun resolveEffectiveToolInvocation(
     }
 
     val targetDef = fullCatalog.firstOrNull {
-        it.name != DEFERRED_CALL_TOOL && (it.matchesMcpModelName(targetName) || it.name == targetName)
+        it.name != DEFERRED_CALL_TOOL && (advertisedDef != null || it.isSelected()) &&
+            (it.matchesMcpModelName(targetName) || it.name == targetName)
     } ?: return proxyErr(
         "deferred_tool_not_found",
-        "未在当前助手目录中找到工具「$targetName」；请先调用 $DISCOVERY_TOOL(query=关键词) 核对准确工具名。",
+        if (targetName.any { it == ',' || it == '，' || it == '、' || it.isWhitespace() }) {
+            "name 每次仅支持单个精确工具名（当前收到「$targetName」）；批量查询参数请改用 $DISCOVERY_TOOL(names=[...])，执行时逐个调用 $DEFERRED_CALL_TOOL。"
+        } else {
+            "未在当前助手目录中找到工具「$targetName」；请先调用 $DISCOVERY_TOOL(query=关键词) 或 $DISCOVERY_TOOL(names=[...]) 核对准确工具名。"
+        },
     )
 
     if (targetDef.requiresStDirectCall()) {

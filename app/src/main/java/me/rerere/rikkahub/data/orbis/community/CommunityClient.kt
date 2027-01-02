@@ -42,11 +42,16 @@ internal fun communityUuid(value: String): String {
 }
 
 /** Reuses the encrypted account session. Public outbox and downloaded attachments are separate. */
-internal class CommunityClient(private val context: Context,private val transport: CommunityTransport? = null) : CommunityApi {
-    private val market = MarketClient(context)
-    override val owner = communityUuid(transport?.owner ?: market.communityOwner() ?: error("请先登录社区账号"))
-    private val root = File(context.noBackupFilesDir, "orbis-community/$owner").apply { mkdirs() }
-    private val images = File(context.filesDir, "orbis-community/$owner").apply { mkdirs() }
+internal class CommunityClient(
+    private val context: Context,
+    private val transport: CommunityTransport? = null,
+    initialOwner: String? = null,
+) : CommunityApi {
+    private val appContext = context.applicationContext ?: context
+    private val market = MarketClient(appContext)
+    override val owner = communityUuid(transport?.owner ?: initialOwner ?: market.communityOwner() ?: error("请先登录社区账号"))
+    private val root: File by lazy { File(appContext.noBackupFilesDir, "orbis-community/$owner") }
+    private val images: File by lazy { File(appContext.filesDir, "orbis-community/$owner") }
 
     override suspend fun get(path: String, actor: String, quick: Boolean): JsonObject {
         val suffix = if (actor.isNotEmpty()) (if ('?' in path) "&" else "?") + "actor=" + communityUuid(actor) else ""
@@ -103,13 +108,38 @@ internal class CommunityClient(private val context: Context,private val transpor
             else submit(file,op) // Same persisted key and body; never creates another publication.
         }
     }
-    suspend fun identities(): List<JsonObject> = get("/identities").ma("items").also {
-        withContext(Dispatchers.IO) { marketAtomic(File(root,"identities.json"), JsonArray(it).toString().toByteArray()) }
+    suspend fun readCachedIdentities(): List<JsonObject> {
+        CommunityScreenCache.getIdentities(owner)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(root, "identities.json")
+                if (!file.isFile) return@runCatching emptyList()
+                val loaded = Json.parseToJsonElement(AtomicFile(file).readFully().decodeToString()).jsonArray
+                    .mapNotNull { it as? JsonObject }
+                if (loaded.isNotEmpty()) CommunityScreenCache.putIdentities(owner, loaded)
+                loaded
+            }.getOrDefault(emptyList())
+        }
     }
-    fun boundAssistant(id: String): JsonObject? = runCatching {
-        Json.parseToJsonElement(AtomicFile(File(root,"identities.json")).readFully().decodeToString()).jsonArray
-            .mapNotNull { it as? JsonObject }.singleOrNull { it.ms("local_key") == id }
-    }.getOrNull()
+    suspend fun identities(): List<JsonObject> = get("/identities").ma("items").also { fresh ->
+        CommunityScreenCache.putIdentities(owner, fresh)
+        withContext(Dispatchers.IO) {
+            val file = File(root, "identities.json")
+            val encoded = JsonArray(fresh).toString().toByteArray()
+            val unchanged = runCatching {
+                file.isFile && file.length() == encoded.size.toLong() && AtomicFile(file).readFully().contentEquals(encoded)
+            }.getOrDefault(false)
+            if (!unchanged) marketAtomic(file, encoded)
+        }
+    }
+    fun boundAssistant(id: String): JsonObject? =
+        CommunityScreenCache.getIdentities(owner)?.singleOrNull { it.ms("local_key") == id }
+            ?: runCatching {
+                val loaded = Json.parseToJsonElement(AtomicFile(File(root,"identities.json")).readFully().decodeToString()).jsonArray
+                    .mapNotNull { it as? JsonObject }
+                if (loaded.isNotEmpty()) CommunityScreenCache.putIdentities(owner, loaded)
+                loaded.singleOrNull { it.ms("local_key") == id }
+            }.getOrNull()
     fun hintPreferences(assistant: String): CommunityHintPreferences = runCatching {
         val file=File(root,"hint-${communityUuid(assistant)}.json")
         if(!file.exists()) CommunityHintPreferences() else CommunityHintPreferences.parse(Json.parseToJsonElement(AtomicFile(file).readFully().decodeToString()).jsonObject)
@@ -149,7 +179,7 @@ internal class CommunityClient(private val context: Context,private val transpor
         marketAtomic(target,bytes); target
     }
     fun savedImage(actor: String,id: String): File? = File(images,"${communityUuid(actor)}/${communityUuid(id)}.jpg").takeIf { it.isFile }
-    fun savedBytes(): Long = images.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun savedBytes(): Long = if (!images.isDirectory) 0L else images.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     fun clearSavedImages() { images.deleteRecursively(); images.mkdirs() }
     companion object { private val writeLock = Mutex() }
 }

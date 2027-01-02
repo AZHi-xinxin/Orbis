@@ -239,6 +239,7 @@ internal object EncounterPolicy {
         "再商量",
         "山谷",
         "三坑",
+        "捎信",
     )
 
     val PRIORITY_COMPANION_SIGNALS: Set<String> = setOf(
@@ -262,6 +263,7 @@ internal object EncounterPolicy {
         "再商量",
         "山谷",
         "三坑",
+        "捎信",
     )
 
     /** Narrower wake signal set for FOLLOW (省流) mode: only explicit partner calls & confirmations. */
@@ -283,6 +285,7 @@ internal object EncounterPolicy {
         "再商量",
         "山谷",
         "三坑",
+        "捎信",
     )
 
     fun wakeSignalsForMode(mode: EncounterCompanionMode): Set<String> = when (mode) {
@@ -478,10 +481,14 @@ internal object EncounterPolicy {
         val newYearCharm = compact(summary["新年挂饰"], 120)
         val partnerCharm = compact(summary["搭档挂饰"], 120)
         val dawnCrown = compact(summary["初照鹿冕"], 120)
+        val partnerOutfit = compact(summary["搭档装扮"], 140)
         val fireworks = compact(summary["烟花"], 240)
         val fireworkReceipt = compact(summary["烟花回执"], 200)
+        val carriedFireworks = compact(summary["随身烟花"], 140)
+        val fireworkStall = compact(summary["烟花摊"], 140)
         val pointed = compact(summary["指物"], 160)
         val neighbors = compact(summary["街坊"], 180)
+        val errand = compact(summary["差事"], 200)
         val ahead = compact(summary["眼前"], 280)
         val nextStep = compact(summary["下一步"], 200)
         val clickables = compact(summary["可点项"], 260)
@@ -564,10 +571,14 @@ internal object EncounterPolicy {
             if (!newYearCharm.isNullOrEmpty()) add("- 新年挂饰：$newYearCharm")
             if (!partnerCharm.isNullOrEmpty()) add("- 搭档挂饰：$partnerCharm")
             if (!dawnCrown.isNullOrEmpty()) add("- 初照鹿冕：$dawnCrown")
+            if (!partnerOutfit.isNullOrEmpty()) add("- 搭档装扮：$partnerOutfit")
             if (!fireworks.isNullOrEmpty()) add("- 烟花：$fireworks")
             if (!fireworkReceipt.isNullOrEmpty()) add("- 烟花回执：$fireworkReceipt")
+            if (!carriedFireworks.isNullOrEmpty()) add("- 随身烟花：$carriedFireworks")
+            if (!fireworkStall.isNullOrEmpty()) add("- 烟花摊：$fireworkStall")
             if (!pointed.isNullOrEmpty()) add("- 指物：$pointed")
             if (!neighbors.isNullOrEmpty()) add("- 街坊：$neighbors")
+            if (!errand.isNullOrEmpty()) add("- 差事：$errand")
             if (!ahead.isNullOrEmpty()) add("- 眼前：$ahead")
             if (!nextStep.isNullOrEmpty()) add("- 下一步：$nextStep")
             if (!clickables.isNullOrEmpty()) add("- 可点项：$clickables")

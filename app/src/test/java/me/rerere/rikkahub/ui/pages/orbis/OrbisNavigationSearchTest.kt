@@ -268,6 +268,12 @@ class OrbisNavigationSearchTest {
 
         // Search aliases surface fine-grained targets directly
         assertEquals("pref_model_timeline", searchOrbisNavigationTargets(entries, "模型时间线").first().id)
+        assertEquals("pref_queue_send", searchOrbisNavigationTargets(entries, "排队发送").first().id)
+        assertEquals(
+            OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("queue_send")),
+            searchOrbisNavigationTargets(entries, "排队发送").first().destination,
+        )
+        assertEquals("pref_queue_send", searchOrbisNavigationTargets(entries, "排队").first().id)
         assertEquals("assistant_model_continuity", searchOrbisNavigationTargets(entries, "换模型提示").first().id)
         assertEquals("assistant_tool_approvals", searchOrbisNavigationTargets(entries, "已允许的工具").first().id)
 

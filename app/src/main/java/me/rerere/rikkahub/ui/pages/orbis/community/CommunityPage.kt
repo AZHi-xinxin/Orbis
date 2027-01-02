@@ -65,17 +65,29 @@ private val Accent: Color @Composable get() = MaterialTheme.colorScheme.secondar
 
 @Composable
 internal fun CommunityPage(assistantId: String, close: () -> Unit) {
-    val context=LocalContext.current
-    val account=remember { MarketClient(context) }
-    var signedIn by remember { mutableStateOf(account.hasSession()) }
-    var recovery by remember { mutableStateOf(account.recoveryCode()) }
+    val context=LocalContext.current.applicationContext
+    val scope=rememberCoroutineScope()
+    val account=remember(context) { MarketClient(context) }
+    var sessionState by remember(account) { mutableStateOf(account.peekSessionUiState()) }
+    var sessionLoaded by remember(account) { mutableStateOf(sessionState != null) }
+    LaunchedEffect(account) {
+        sessionState = account.loadSessionUiState()
+        sessionLoaded = true
+    }
+    val signedIn = sessionState?.hasSession == true
+    val recovery = sessionState?.recoveryCode.orEmpty()
     Dialog(onDismissRequest=close, properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false,securePolicy=if(recovery.isNotBlank()) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
         Box(Modifier.fillMaxSize()) {
         CommunityTheme {
         CommunityStatusBar()
         Surface(Modifier.fillMaxSize(),color=Paper,contentColor=Ink) {
-            if (recovery.isNotBlank()) Column(Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
-                val savedLogin = runCatching { account.savedLogin() }.getOrDefault("")
+            if (!sessionLoaded) {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    CommunityHeading("同行", close)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            } else if (recovery.isNotBlank()) Column(Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
+                val savedLogin = sessionState?.savedLogin.orEmpty()
                 Text("保存账号恢复码",fontSize=24.sp)
                 if(savedLogin.isNotBlank()) Text("你的登录账号名：$savedLogin",fontWeight=FontWeight.SemiBold)
                 Text("这是群聊、朋友圈、市场共用账号的恢复码。请妥善抄存；以后也可用注册时的原邀请码直接找回。")
@@ -89,14 +101,28 @@ internal fun CommunityPage(assistantId: String, close: () -> Unit) {
                     tone = me.rerere.rikkahub.ui.pages.orbis.OrbisActionTone.TONAL,
                     persistSuccess = true,
                 )
-                Button(onClick={ account.acknowledgeRecovery(); recovery="" }) { Text("我已妥善保存") }
-            } else if (!signedIn) CommunityLogin(account,{ signedIn=true; recovery=account.recoveryCode() },close)
+                Button(onClick={
+                    scope.launch {
+                        withContext(Dispatchers.IO) { account.acknowledgeRecovery() }
+                        sessionState = account.loadSessionUiState()
+                    }
+                }) { Text("我已妥善保存") }
+            } else if (!signedIn) CommunityLogin(account,{
+                scope.launch {
+                    sessionState = account.loadSessionUiState()
+                    sessionLoaded = true
+                }
+            },close)
             else {
-                val api=remember(signedIn) { CommunityClient(context) }
-                CommunityHome(api,assistantId,close,login={ signedIn=false },logout={
+                val ownerId = sessionState?.owner
+                val api=remember(ownerId) { CommunityClient(context, initialOwner = ownerId) }
+                CommunityHome(api,assistantId,close,login={
+                    CommunityScreenCache.clear(api.owner)
+                    sessionState = MarketSessionUiState.SIGNED_OUT
+                },logout={
                     account.logout()
-                    recovery=""
-                    signedIn=false
+                    CommunityScreenCache.clear(api.owner)
+                    sessionState = MarketSessionUiState.SIGNED_OUT
                 })
             }
         }
@@ -175,10 +201,11 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     val draftStore=remember(draftContext) { OrbisDraftStore.get(draftContext) }
     val settings by settingsStore.settingsFlow.collectAsState()
     val assistant=settings.assistants.singleOrNull { it.id.toString()==assistantId }
-    var identities by remember { mutableStateOf(emptyList<JsonObject>()) }
-    var identitiesLoading by remember { mutableStateOf(true) }
+    val initialIdentities=remember(api.owner) { CommunityScreenCache.getIdentities(api.owner).orEmpty() }
+    var identities by remember(api.owner) { mutableStateOf(initialIdentities) }
+    var identitiesLoading by remember(api.owner) { mutableStateOf(initialIdentities.isEmpty()) }
     var identityTick by remember { mutableIntStateOf(0) }
-    var selected by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable(api.owner) { mutableStateOf(selectCommunityIdentity(initialIdentities,"")) }
     val identity=identities.singleOrNull { it.ms("id")==selected }
     val human=identity?.ms("kind")=="human"
     var tab by rememberSaveable { mutableStateOf("chat") }
@@ -204,11 +231,20 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
             else -> ""
         }
     }
-    var composer by remember(activeDraftKey) { mutableStateOf(if(activeDraftKey.isEmpty()) "" else draftStore.read(activeDraftKey)?.text.orEmpty()) }
+    var composer by remember(activeDraftKey) { mutableStateOf(if(activeDraftKey.isEmpty()) "" else draftStore.peekLoaded(activeDraftKey)?.text.orEmpty()) }
+    var draftLoaded by remember(activeDraftKey) { mutableStateOf(activeDraftKey.isEmpty() || draftStore.peekLoaded(activeDraftKey) != null) }
+    LaunchedEffect(activeDraftKey) {
+        if(activeDraftKey.isEmpty()) { draftLoaded = true; return@LaunchedEffect }
+        if(!draftLoaded) {
+            val loaded = withContext(Dispatchers.IO) { draftStore.read(activeDraftKey)?.text.orEmpty() }
+            if(composer.isEmpty() && loaded.isNotEmpty()) composer = loaded
+            draftLoaded = true
+        }
+    }
     val composerDraftHolder=remember(activeDraftKey) { object { var text = composer } }
     SideEffect { composerDraftHolder.text = composer }
-    LaunchedEffect(activeDraftKey,composer) {
-        if(activeDraftKey.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(activeDraftKey,composer,draftLoaded) {
+        if(activeDraftKey.isEmpty() || !draftLoaded) return@LaunchedEffect
         delay(350)
         withContext(Dispatchers.IO) { draftStore.save(activeDraftKey,composer) }
     }
@@ -251,7 +287,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     var findGroup by remember(selected) { mutableStateOf(false) }
     var aiGroupSquare by remember(selected) { mutableStateOf(false) }
     var groupRequestRoom by remember(selected) { mutableStateOf("") }
-    var applicationHints by remember(selected) { mutableStateOf<JsonObject?>(null) }
+    var applicationHints by remember(api.owner,selected) { mutableStateOf(CommunityScreenCache.getHints(api.owner,selected)) }
     var groupConfirmation by remember(selected,roomId) { mutableStateOf<JsonObject?>(null) }
     var renameGroup by remember { mutableStateOf(false) }
     var groupTitle by rememberSaveable { mutableStateOf("") }
@@ -296,7 +332,14 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
         feedAuthor=person.ms("id"); feedAuthorName=person.ms("name")
         roomId="";postId="";postStartAfter=0;noticeComment="";tab="feed";profile=null
     }
-    val otherState=remember(selected,route) { CommunityViewState() }
+    val otherState=remember(api.owner,selected,route) {
+        CommunityViewState().apply {
+            if(route=="/rooms" && selected.isNotEmpty()) {
+                val cached = CommunityScreenCache.getRooms(api.owner,selected)
+                if(!cached.isNullOrEmpty()) rows = cached
+            }
+        }
+    }
     val state=if(route=="/feed") feedState else otherState
     fun mentionMember(member: JsonObject) {
         val id=member.ms("id")
@@ -404,6 +447,9 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
         state.data=if(tab=="me" && roomId.isEmpty() && postId.isEmpty()) JsonObject(result+mapOf("reminders" to api.get("/hints",selected))) else result
         state.rows=if(roomId.isNotEmpty()) ((if(fromSequence!=null || followLatest) emptyList() else state.rows)+rows).associateBy { it.ms("id") }.values.sortedBy { it.cl("seq") }
             else if(offset==null) rows else (state.rows+rows).distinctBy { it.ms("id") }
+        if(route=="/rooms" && offset==null) {
+            CommunityScreenCache.putRooms(api.owner,selected,rows)
+        }
         state.next=when {
             roomId.isNotEmpty()->if(fromSequence!=null) rows.firstOrNull()?.ms("seq")
                 else if(offset!=null || state.loading || followLatest) rows.firstOrNull()?.ms("seq")?.takeIf { result.mb("more") } else state.next
@@ -440,18 +486,35 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
         }
     }
     LaunchedEffect(api.owner,identityTick) {
-        identitiesLoading=true
+        // Stale-while-revalidate: restore persisted identities on IO first so /rooms and /hints
+        // can start immediately in parallel with the live /identities refresh (1 RTT instead of 2).
+        if(identities.isEmpty()) {
+            val cached = api.readCachedIdentities()
+            if(cached.isNotEmpty()) {
+                identities = cached
+                val nextSelected = selectCommunityIdentity(cached,selected)
+                if(nextSelected != selected) selected = nextSelected
+            }
+        }
+        identitiesLoading = identities.isEmpty()
         try {
             var list=api.identities()
             if(list.isEmpty()) { if(api.pending("")) api.reconcile("") else api.post("/bootstrap"); list=api.identities() }
             identities=list
-            if(list.none { it.ms("id")==selected }) selected=(list.firstOrNull { it.ms("kind")=="human" } ?: list.firstOrNull())?.ms("id").orEmpty()
+            val nextSelected = selectCommunityIdentity(list,selected)
+            if(nextSelected != selected) selected = nextSelected
             message=""
         } catch(e:CancellationException) { throw e }
         catch(e:Exception) {
-            message=e.message ?: "无法读取社区账号"
-            state.loading=false
-            if(e is MarketProblem && e.status==401) login()
+            if(e is MarketProblem && e.status==401) {
+                CommunityScreenCache.clear(api.owner)
+                message=e.message ?: "无法读取社区账号"
+                state.loading=false
+                login()
+            } else if(identities.isEmpty()) {
+                message=e.message ?: "无法读取社区账号"
+                state.loading=false
+            }
         } finally {
             identitiesLoading=false
         }
@@ -481,18 +544,21 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
         }
     }
     // Poll only while the human has the community group list open; no model wake or background worker.
-    LaunchedEffect(selected,tab,roomId,tick) {
+    LaunchedEffect(api.owner,selected,tab,roomId,tick) {
         if(selected.isEmpty() || tab!="chat" || roomId.isNotEmpty()) return@LaunchedEffect
         life.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while(true) {
                 try {
                     val hints=api.get("/hints",selected)
                     applicationHints=hints
+                    CommunityScreenCache.putHints(api.owner,selected,hints)
                     if(route=="/rooms") {
                         val counts=hints.ma("group_request_items").associate {it.ms("room") to it.mi("count")}
                         state.rows=state.rows.map {JsonObject(it+("application_count" to JsonPrimitive(counts[it.ms("id")] ?: 0)))}
                     }
-                } catch(e:CancellationException) {throw e} catch(_:Exception) { }
+                } catch(e:CancellationException) {throw e}
+                catch(e:MarketProblem) { if(e.status==401) { CommunityScreenCache.clear(api.owner); login(); break } }
+                catch(_:Exception) { }
                 delay(15000)
             }
         }
@@ -501,26 +567,55 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
         if(selected.isEmpty()) return@LaunchedEffect
         try { if(route!="/feed" || state.loading) load() } catch(e:CancellationException) { throw e } catch(e:Exception) { message=e.message ?: "加载失败"; state.loading=false; if(e is MarketProblem && e.status==401) login() }
         if(roomId.isNotEmpty()) life.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var scrolledUpQuietPolls = 0
             while(true) {
                 delay(7000)
                 try {
                     if(state.nextAfter!=null) continue // Finish the selected forward page before polling the newest tail.
                     val follow=atLatest()
-                    val after=state.rows.maxOfOrNull { it.cl("seq") } ?: 0
-                    val result=api.get("/rooms/$roomId/messages?after=$after",selected)
-                    val added=result.ma("items")
-                    if(human && !follow && state.unreadAnchor==null) {
-                        state.unreadAnchor=(result["unread_range"] as? JsonObject)?.takeIf { it.mi("count")>0 }
+                    val after=state.rows.maxOfOrNull { it.cl("seq") } ?: 0L
+                    if(follow) {
+                        scrolledUpQuietPolls = 0
+                        // Single tail fetch returns both new arrivals and recall/quote updates for the latest 50 rows.
+                        val latestResult=api.get("/rooms/$roomId/messages?limit=50",selected)
+                        val latestItems=latestResult.ma("items")
+                        val gapAdded=if(communityRoomTailPollHasGap(after,latestItems)) {
+                            api.get("/rooms/$roomId/messages?after=$after",selected).ma("items")
+                        } else emptyList()
+                        val merged=mergeCommunityRoomPollRows(
+                            existingRows=state.rows,
+                            latestItems=latestItems,
+                            addedItems=gapAdded,
+                            follow=true,
+                            previousMaxSeq=after,
+                        )
+                        state.rows=merged.rows; state.data=latestResult
+                        if(merged.trimmedOldestSeq!=null) state.next=merged.trimmedOldestSeq
+                        if(merged.hasNewMessages) state.scrollToLatest++
+                    } else {
+                        val result=api.get("/rooms/$roomId/messages?after=$after",selected)
+                        val added=result.ma("items")
+                        if(human && state.unreadAnchor==null) {
+                            state.unreadAnchor=(result["unread_range"] as? JsonObject)?.takeIf { it.mi("count")>0 }
+                        }
+                        if(added.isEmpty()) scrolledUpQuietPolls++ else scrolledUpQuietPolls = 0
+                        val latest=if(shouldRefreshRecallsWhileScrolledUp(state.rows.size,added.size,scrolledUpQuietPolls)) {
+                            val visibleIds=state.rows.map { it.ms("id") }.toSet()
+                            api.get("/rooms/$roomId/messages?limit=50",selected).ma("items").filter { it.ms("id") in visibleIds }
+                        } else emptyList()
+                        val merged=mergeCommunityRoomPollRows(
+                            existingRows=state.rows,
+                            latestItems=latest,
+                            addedItems=added,
+                            follow=false,
+                            previousMaxSeq=after,
+                        )
+                        state.rows=merged.rows; state.data=result
                     }
-                    // Refresh visible recent records as well: a recall can change an old row or its quote.
-                    val visibleIds=state.rows.map { it.ms("id") }.toSet()
-                    val latest=api.get("/rooms/$roomId/messages?limit=50",selected).ma("items").filter { it.ms("id") in visibleIds }
-                    val combined=(state.rows+latest+added).associateBy { it.ms("id") }.values.sortedBy { it.cl("seq") }
-                    state.rows=if(follow) combined.takeLast(200) else combined; state.data=result
-                    if(follow && combined.size>200) state.next=state.rows.firstOrNull()?.ms("seq")
-                    if(follow && added.isNotEmpty()) state.scrollToLatest++
                     // Polling never writes read receipts or starts a model round.
-                } catch(e:CancellationException) { throw e } catch(_:Exception) { }
+                } catch(e:CancellationException) { throw e }
+                catch(e:MarketProblem) { if(e.status==401) { CommunityScreenCache.clear(api.owner); login(); break } }
+                catch(_:Exception) { }
             }
         }
     }
@@ -1139,13 +1234,18 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
                             val permissionAssistant=if(human) assistant else settings.assistants.singleOrNull { it.id.toString()==identity?.ms("local_key") }
                             if(permissionAssistant!=null) { val assistant=permissionAssistant; Row(verticalAlignment=Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("允许 ${assistant.name} 自主参与"); Text("只在原有对话轻提示，不因群消息额外唤醒。",color=Muted,fontSize=12.sp) }; Switch(LocalToolOption.Community in assistant.localTools,{ checked -> scope.launch { settingsStore.update { s -> s.copy(assistants=s.assistants.map { if(it.id==assistant.id) it.copy(localTools=if(checked) (it.localTools+LocalToolOption.Community).distinct() else it.localTools-LocalToolOption.Community) else it }) } } }) } }
                         } }
-                        item("storage") { CommunityCard {
-                            Text("图片与操作回执",fontWeight=FontWeight.SemiBold)
-                            Text("群图片中转 7 天；朋友圈保留压缩展示图。已下载图片保存在本机，不当缓存自动清理。",fontSize=13.sp,color=Muted)
-                            Text("本机图片 ${api.savedBytes()/1024} KiB")
-                            TextButton(onClick={ clearImages=true }) { Text("管理本机已下载图片") }
-                            TextButton(enabled=!busy,onClick={ run { api.reconcile(selected); if(api.pending("")) api.reconcile(""); identities=api.identities(); message="回执已核对"; tick++ } }) { Text("查询／续办待核对操作") }
-                        } }
+                        item("storage") {
+                            val savedBytes by produceState<Long?>(null, api.owner, tick, clearImages) {
+                                value = withContext(Dispatchers.IO) { runCatching { api.savedBytes() }.getOrDefault(0L) }
+                            }
+                            CommunityCard {
+                                Text("图片与操作回执",fontWeight=FontWeight.SemiBold)
+                                Text("群图片中转 7 天；朋友圈保留压缩展示图。已下载图片保存在本机，不当缓存自动清理。",fontSize=13.sp,color=Muted)
+                                Text(savedBytes?.let { "本机图片 ${it/1024} KiB" } ?: "本机图片统计中…")
+                                TextButton(onClick={ clearImages=true }) { Text("管理本机已下载图片") }
+                                TextButton(enabled=!busy,onClick={ run { api.reconcile(selected); if(api.pending("")) api.reconcile(""); identities=api.identities(); message="回执已核对"; tick++ } }) { Text("查询／续办待核对操作") }
+                            }
+                        }
                         item("rules") { Text("社区不提供私聊。普通群须至少 3 位人类才可建群发言；纯 AI 群仅 AI 可建可进、无人数下限、人类不可加入（切到自家 AI 视角仅供只读查看）。好友关系不会自动广播私人聊天。",color=Muted,fontSize=12.sp) }
                     }
                 }
@@ -1357,7 +1457,7 @@ private fun CommunityHomeContent(api: CommunityClient, assistantId: String, clos
     },confirmButton={ TextButton(enabled=!busy && profileName.isNotBlank(),onClick={ run {
         api.post("/profile",selected,communityBody("name" to profileName,"bio" to bio)); identities=api.identities(); editingProfile=false; tick++
     } }) { Text("保存") } },dismissButton={TextButton(onClick={editingProfile=false}) {Text("取消")}})
-    if(clearImages) AlertDialog(onDismissRequest={ clearImages=false },title={ Text("删除本机下载图片？") },text={ Text("这会删除本机社区图片副本。超过 7 天的群图片可能无法重新下载。其他聊天附件不受影响。") },confirmButton={ TextButton(onClick={ api.clearSavedImages(); clearImages=false; tick++ }) { Text("删除这些图片") } },dismissButton={ TextButton(onClick={ clearImages=false }) { Text("保留") } })
+    if(clearImages) AlertDialog(onDismissRequest={ clearImages=false },title={ Text("删除本机下载图片？") },text={ Text("这会删除本机社区图片副本。超过 7 天的群图片可能无法重新下载。其他聊天附件不受影响。") },confirmButton={ TextButton(onClick={ clearImages=false; run { withContext(Dispatchers.IO) { api.clearSavedImages() }; tick++ } }) { Text("删除这些图片") } },dismissButton={ TextButton(onClick={ clearImages=false }) { Text("保留") } })
     if(confirmLogout && logout!=null) AlertDialog(
         onDismissRequest={ if(!busy) confirmLogout=false },
         title={ Text("退出当前账号？") },

@@ -518,17 +518,31 @@ internal fun buildOrbisNavigationCatalog(
     items += OrbisNavigationSearchItem(
         id = "setting_chat_preferences",
         title = "聊天偏好",
-        subtitle = "回车发送、用量摘要、定位条、全局观测、建议回复与滚动",
+        subtitle = "回车发送、排队发送、用量摘要、定位条、全局观测、建议回复与滚动",
         category = OrbisNavigationCategory.SETTINGS,
         breadcrumb = "系统设置 · 聊天偏好",
         keywords = listOf(
-            "偏好", "消息用量", "token", "回车发送", "消息定位条", "定位条靠左", "跟随新回复", "自动滚动",
+            "偏好", "消息用量", "token", "回车发送", "排队", "排队发送", "回复中排队发送", "插话打断", "不打断",
+            "消息定位条", "定位条靠左", "跟随新回复", "自动滚动",
             "加载提示", "背景模糊", "生成触感", "振动", "跳过裁剪", "长文转附件", "音量键滚动",
             "建议回复", "工具计时", "全局观测", "时间线", "ai知晓时间线", "启动时新建对话",
         ),
         icon = OrbisNavigationIcon.SETTINGS,
         destination = OrbisNavigationDestination.Route(Screen.SettingPreferencesGeneral),
         quickPick = true,
+    )
+    items += OrbisNavigationSearchItem(
+        id = "pref_queue_send",
+        title = "回复中排队发送",
+        subtitle = "AI 回复中发新消息先排队等说完再发；关闭则立即插话打断（默认关闭）",
+        category = OrbisNavigationCategory.SETTINGS,
+        breadcrumb = "系统设置 · 聊天偏好 · 回复中排队发送",
+        keywords = listOf(
+            "排队", "排队发送", "回复中排队发送", "队列发送", "等待发送", "不打断", "插话", "插话打断",
+            "queue send", "queue while generating",
+        ),
+        icon = OrbisNavigationIcon.CHAT,
+        destination = OrbisNavigationDestination.Route(Screen.SettingChatPreferencesTarget("queue_send")),
     )
     items += OrbisNavigationSearchItem(
         id = "pref_model_timeline",
@@ -695,10 +709,10 @@ internal fun buildOrbisNavigationCatalog(
     items += OrbisNavigationSearchItem(
         id = "setting_notification",
         title = "通知与后台悬浮窗",
-        subtitle = "回复生成完成通知、后台 AI 头像悬浮球与快速回复",
+        subtitle = "回复生成完成通知、后台 AI 头像悬浮球、快速回复与排队发送",
         category = OrbisNavigationCategory.SETTINGS,
         breadcrumb = "系统设置 · 高级连接与通知",
-        keywords = listOf("通知", "推送", "提醒", "通知栏", "悬浮窗", "浮窗", "悬浮球", "悬浮球头像", "悬浮球图片", "快速回复", "桌面头像", "notification", "floating"),
+        keywords = listOf("通知", "推送", "提醒", "通知栏", "悬浮窗", "浮窗", "悬浮球", "悬浮球头像", "悬浮球图片", "快速回复", "排队发送", "回复中排队发送", "桌面头像", "notification", "floating"),
         icon = OrbisNavigationIcon.NOTIFICATION,
         destination = OrbisNavigationDestination.Route(Screen.SettingPreferencesNotification),
     )

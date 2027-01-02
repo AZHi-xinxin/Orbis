@@ -259,6 +259,38 @@ internal fun buildFoldedEncounterSummary(
     if (!pitGallery.isNullOrBlank()) {
         segments.add("三坑图鉴:$pitGallery")
     }
+    // Preserve solo errand (`去送信`/`看差事`/`停送信`) & Miner (`听矿人`/`找活`/`定制首饰`) receipts verbatim-compact
+    val errandStatus = (obj["状态"] as? JsonPrimitive)?.contentOrNull?.trim()
+    val errandDetail = extractReadableField(obj["差事"])
+    if (!errandDetail.isNullOrBlank()) {
+        val statusPrefix = if (!errandStatus.isNullOrEmpty()) "${errandStatus.take(24)} · " else ""
+        segments.add("差事:${statusPrefix}${errandDetail.take(180)}")
+    } else if (!errandStatus.isNullOrEmpty() && place.isEmpty()) {
+        segments.add("状态:${errandStatus.take(40)}")
+    }
+    val mineSight = extractReadableField(obj["见闻"])
+    if (!mineSight.isNullOrBlank()) {
+        segments.add("见闻:${mineSight.take(420)}")
+    }
+    val mineChoices = extractReadableField(obj["可选"])
+    if (!mineChoices.isNullOrBlank()) {
+        segments.add("可选:${mineChoices.take(200)}")
+    }
+    val mineLedger = extractReadableField(obj["账本"])
+    if (!mineLedger.isNullOrBlank()) {
+        segments.add("账本:${mineLedger.take(180)}")
+    }
+    val mineDiary = extractReadableField(obj["手记"])
+    if (!mineDiary.isNullOrBlank()) {
+        segments.add("手记:${mineDiary.take(100)}")
+    }
+    if ((obj["重复回执"] as? JsonPrimitive)?.booleanOrNull == true) {
+        segments.add("重复回执:true")
+    }
+    val soloAdventure = extractReadableField(obj["独自冒险"])
+    if (!soloAdventure.isNullOrBlank()) {
+        segments.add("独自冒险:${soloAdventure.take(120)}")
+    }
     val signals = extractStringList(obj["动静"])
     if (signals.isNotEmpty()) {
         segments.add("动静:${signals.joinToString("、")}")
@@ -329,9 +361,15 @@ private fun extractActStepsFromArgs(argumentsJson: String): List<String> {
     val arr = obj["steps"] as? JsonArray ?: return emptyList()
     return arr.mapNotNull { elem ->
         val s = (elem as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        // Never truncate in-game speech (`说 ...` / `留话 ...`); preserve longer Valley/Three-Pits timing commands
-        if (s.startsWith("说 ") || s.startsWith("留话 ")) s
-        else if (s.startsWith("布阵 ") || s.startsWith("配时 ")) s.take(140)
+        // Never truncate in-game speech (`说 ...` / `留话 ...`), ring-gift speech (`单膝赠戒 ...` / `回应并戴上 ...`),
+        // or Miner diary/custom-jewelry engraving (`探矿 写手记 ...` / `探矿 定制 ...`);
+        // preserve longer Valley/Three-Pits/Miner commands
+        if (s.startsWith("说 ") || s.startsWith("留话 ") || s.startsWith("单膝赠戒 ") || s.startsWith("回应并戴上 ") ||
+            s.startsWith("探矿 写手记 ") || s.startsWith("写手记 ") || s.startsWith("探矿 定制 ") || s.startsWith("定制 ")
+        ) s
+        else if (s.startsWith("布阵 ") || s.startsWith("配时 ") || s.startsWith("探矿 ") || s.startsWith("听矿人 ") ||
+            s.startsWith("提议预算 ") || s.startsWith("去送信 ")
+        ) s.take(140)
         else s.take(40)
     }
 }
